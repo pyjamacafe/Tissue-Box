@@ -770,16 +770,16 @@ struct UpdateSheetView: View {
             }
 
             ScrollView {
-                Text(info.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? "A new release of Tissue Box is available on GitHub."
-                     : info.releaseNotes)
-                    .font(.system(size: 12))
-                    .foregroundColor(.primary.opacity(0.9))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                ReleaseNotesMarkdownView(
+                    markdown: info.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "A new release of Tissue Box is available on GitHub."
+                        : info.releaseNotes
+                )
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
             }
-            .frame(height: 170)
+            .frame(height: 210)
             .background(Color.primary.opacity(0.04))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
@@ -832,6 +832,231 @@ struct UpdateSheetView: View {
 
     private func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+/// Renders GitHub Release Markdown notes with headings, bullets, numbered lists,
+/// fenced code blocks, blockquotes, dividers, and inline styles/links.
+private struct ReleaseNotesMarkdownView: View {
+    let markdown: String
+
+    private enum Block: Identifiable {
+        case heading(id: Int, level: Int, text: String)
+        case bullet(id: Int, indent: Int, text: String)
+        case numbered(id: Int, indent: Int, marker: String, text: String)
+        case codeBlock(id: Int, language: String?, code: String)
+        case blockquote(id: Int, text: String)
+        case divider(id: Int)
+        case paragraph(id: Int, text: String)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _),
+                 .bullet(let id, _, _),
+                 .numbered(let id, _, _, _),
+                 .codeBlock(let id, _, _),
+                 .blockquote(let id, _),
+                 .divider(let id),
+                 .paragraph(let id, _):
+                return id
+            }
+        }
+    }
+
+    private var blocks: [Block] {
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        var out: [Block] = []
+        var i = 0
+        var nextId = 0
+
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.isEmpty {
+                i += 1
+                continue
+            }
+
+            // Fenced code block
+            if trimmed.hasPrefix("```") {
+                let langRaw = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                let lang = langRaw.isEmpty ? nil : langRaw
+                i += 1
+                var codeLines: [String] = []
+                while i < lines.count {
+                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                        i += 1
+                        break
+                    }
+                    codeLines.append(lines[i])
+                    i += 1
+                }
+                out.append(.codeBlock(id: nextId, language: lang, code: codeLines.joined(separator: "\n")))
+                nextId += 1
+                continue
+            }
+
+            // Horizontal divider
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                out.append(.divider(id: nextId))
+                nextId += 1
+                i += 1
+                continue
+            }
+
+            // Headings (#, ##, ###)
+            if trimmed.hasPrefix("### ") {
+                out.append(.heading(id: nextId, level: 3, text: String(trimmed.dropFirst(4))))
+                nextId += 1; i += 1; continue
+            }
+            if trimmed.hasPrefix("## ") {
+                out.append(.heading(id: nextId, level: 2, text: String(trimmed.dropFirst(3))))
+                nextId += 1; i += 1; continue
+            }
+            if trimmed.hasPrefix("# ") {
+                out.append(.heading(id: nextId, level: 1, text: String(trimmed.dropFirst(2))))
+                nextId += 1; i += 1; continue
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix("> ") {
+                out.append(.blockquote(id: nextId, text: String(trimmed.dropFirst(2))))
+                nextId += 1; i += 1; continue
+            }
+
+            // Indentation for lists
+            var spaces = 0
+            for ch in line {
+                if ch == " " { spaces += 1 }
+                else if ch == "\t" { spaces += 2 }
+                else { break }
+            }
+            let indent = min(spaces / 2, 3)
+
+            // Bullet list (-, *, +)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+                out.append(.bullet(id: nextId, indent: indent, text: String(trimmed.dropFirst(2))))
+                nextId += 1; i += 1; continue
+            }
+
+            // Numbered list (1. item)
+            if let dotIdx = trimmed.firstIndex(of: ".") {
+                let digits = trimmed[..<dotIdx]
+                let afterDot = trimmed.index(after: dotIdx)
+                if !digits.isEmpty, digits.count <= 4, digits.allSatisfy(\.isNumber),
+                   afterDot < trimmed.endIndex, trimmed[afterDot] == " " {
+                    let bodyStart = trimmed.index(after: afterDot)
+                    out.append(.numbered(
+                        id: nextId,
+                        indent: indent,
+                        marker: "\(digits).",
+                        text: String(trimmed[bodyStart...])
+                    ))
+                    nextId += 1; i += 1; continue
+                }
+            }
+
+            out.append(.paragraph(id: nextId, text: trimmed))
+            nextId += 1
+            i += 1
+        }
+        return out
+    }
+
+    private func inlineMarkdownText(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(_, let level, let text):
+                    inlineMarkdownText(text)
+                        .font(.system(size: level == 1 ? 15 : (level == 2 ? 13.5 : 12.5), weight: .bold))
+                        .foregroundColor(.primary)
+                        .padding(.top, level == 1 ? 4 : 3)
+
+                case .bullet(_, let indent, let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.secondary)
+                        inlineMarkdownText(text)
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary.opacity(0.9))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, CGFloat(indent) * 14)
+
+                case .numbered(_, let indent, let marker, let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(marker)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(.secondary)
+                        inlineMarkdownText(text)
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary.opacity(0.9))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, CGFloat(indent) * 14)
+
+                case .codeBlock(_, let language, let code):
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let language, !language.isEmpty {
+                            Text(language)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(code)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.primary)
+                                .fixedSize(horizontal: true, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
+
+                case .blockquote(_, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Color.secondary.opacity(0.45))
+                            .frame(width: 2.5)
+                        inlineMarkdownText(text)
+                            .font(.system(size: 12))
+                            .italic()
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+
+                case .divider:
+                    Divider().padding(.vertical, 2)
+
+                case .paragraph(_, let text):
+                    inlineMarkdownText(text)
+                        .font(.system(size: 12))
+                        .foregroundColor(.primary.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 }
 
