@@ -86,7 +86,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   const panStartViewportRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
   const panStartClientPosRef = useRef<Point>({ x: 0, y: 0 });
   const panMovedPastDeadzoneRef = useRef(true);
-  const hasUsedPenRef = useRef(false);
   const isPenActiveRef = useRef(false);
   const lastPenEndTimeRef = useRef(0);
   const activeTouchStartTimeRef = useRef(0);
@@ -789,7 +788,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   };
 
   const PALM_CONTACT_THRESHOLD = 38; // CSS px — resting palm contacts are typically > 40px
-  const PEN_COOLDOWN_MS = 350;
+  const PEN_COOLDOWN_MS = 600;
   const PRE_PEN_ROLLBACK_MS = 280;
   const FINGER_PAN_DEADZONE_PX = 8;
 
@@ -819,7 +818,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     const nowMs = performance.now();
 
     if (e.pointerType === 'pen') {
-      hasUsedPenRef.current = true;
       isPenActiveRef.current = true;
       // Roll back any accidental palm/finger stroke or pan started right before the stylus landed
       if (activePointerTypeRef.current === 'touch') {
@@ -859,9 +857,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
 
     const isMiddleClick = e.button === 1;
-    const stylusModeActive = state.appSettings.pencilOnly || hasUsedPenRef.current;
     const isFingerPan =
-      stylusModeActive &&
+      state.appSettings.pencilOnly &&
       e.pointerType === 'touch' &&
       state.currentTool !== 'select' &&
       state.currentTool !== 'text';
@@ -996,8 +993,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'pen') {
-      // Hovering with a stylus immediately activates stylus mode before tip touches glass
-      hasUsedPenRef.current = true;
+      // Keep palm-rejection cooldown fresh while hovering with a stylus (without permanently locking out finger drawing)
+      lastPenEndTimeRef.current = performance.now();
     }
 
     if (e.pointerType === 'touch') {
