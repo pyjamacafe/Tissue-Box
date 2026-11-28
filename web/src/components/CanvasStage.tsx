@@ -787,8 +787,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     setHideHoverDot(false);
   };
 
-  const PALM_CONTACT_THRESHOLD = 38; // CSS px — resting palm contacts are typically > 40px
-  const PEN_COOLDOWN_MS = 600;
+  const PALM_CONTACT_THRESHOLD = 100; // CSS px — iPadOS fingertips report ~40-65px; only reject giant palm slabs
+  const PEN_COOLDOWN_MS = 450;
   const PRE_PEN_ROLLBACK_MS = 280;
   const FINGER_PAN_DEADZONE_PX = 8;
 
@@ -827,18 +827,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       lastPinchDist.current = null;
       lastPinchCenter.current = null;
     } else if (e.pointerType === 'touch') {
-      // Reject palm / stray finger touches while pen is down, during post-pen cooldown, or with oversized palm area
-      if (
-        isPenActiveRef.current ||
-        isLargePalmContact(e) ||
-        (nowMs - lastPenEndTimeRef.current < PEN_COOLDOWN_MS && touchPoints.current.size === 0)
-      ) {
+      // Ignore stray palm touches while stylus is actively down or with huge palm contact area
+      if (isPenActiveRef.current || isLargePalmContact(e)) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         return;
       }
 
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if browser rejects capture on transient pointer
+      }
+
+      // Always track touch points so 2-finger pan/pinch works immediately (even right after lifting the stylus)
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPoints.current.size >= 2) {
+        // Clear any cooldown-ignored flag on finger #1 so both fingers participate in 2-finger pan/pinch
+        for (const id of touchPoints.current.keys()) {
+          ignoredTouchIdsRef.current.delete(id);
+        }
         // Cancel any single-finger stroke/shape/pan started by finger #1 before entering pinch-zoom
         if (activePointerTypeRef.current === 'touch') {
           abortActiveGesture(true);
@@ -848,12 +855,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         lastPinchCenter.current = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         return;
       }
+
+      // During brief post-pen cooldown, block single-finger drawing (2nd finger can still join above for pan/zoom)
+      if (nowMs - lastPenEndTimeRef.current < PEN_COOLDOWN_MS) {
+        ignoredTouchIdsRef.current.add(e.pointerId);
+        return;
+      }
+    } else {
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if browser rejects capture on transient pointer
+      }
     }
 
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore if browser rejects capture on transient pointer
+    if (e.pointerType === 'pen') {
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
     }
 
     const isMiddleClick = e.button === 1;
@@ -993,21 +1014,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'pen') {
-      // Keep palm-rejection cooldown fresh while hovering with a stylus (without permanently locking out finger drawing)
+      // If stylus moves with no buttons pressed, ensure active-pen lock is released
+      if (e.buttons === 0) {
+        isPenActiveRef.current = false;
+      }
+      // Keep palm-rejection cooldown fresh while hovering with a stylus (without locking out finger drawing)
       lastPenEndTimeRef.current = performance.now();
     }
 
     if (e.pointerType === 'touch') {
-      if (ignoredTouchIdsRef.current.has(e.pointerId) || isPenActiveRef.current) {
+      if (isPenActiveRef.current) {
         return;
       }
-      // If a touch flattens into a palm mid-gesture, discard it immediately
+      // If a touch flattens into a giant palm slab mid-gesture, discard it immediately
       if (isLargePalmContact(e)) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         touchPoints.current.delete(e.pointerId);
         if (activePointerId.current === e.pointerId) {
           abortActiveGesture(true);
         }
+        return;
+      }
+      // Keep tracked finger position updated even if finger #1 landed during cooldown so 2-finger pinch stays accurate
+      if (touchPoints.current.has(e.pointerId) && ignoredTouchIdsRef.current.has(e.pointerId)) {
+        touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        return;
+      }
+      if (ignoredTouchIdsRef.current.has(e.pointerId)) {
         return;
       }
     }
@@ -1239,6 +1272,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={(e) => {
+        if (e.pointerType === 'pen') {
+          isPenActiveRef.current = false;
+        }
+      }}
       onPointerLeave={() => {
         setHoverPos(null);
         setCursorStyle('default');
