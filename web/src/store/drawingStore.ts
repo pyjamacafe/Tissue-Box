@@ -150,6 +150,7 @@ export interface DrawingState {
   canRedo: boolean;
   committedRevision: number;
   isToolbarVisible: boolean;
+  sessionStylusMode: boolean;
   lastErrorMessage: string | null;
   zoomDisplayScale: number;
   currentViewportCenter: Point;
@@ -251,6 +252,7 @@ export class DrawingStore {
       canRedo: false,
       committedRevision: 0,
       isToolbarVisible: true,
+      sessionStylusMode: false,
       lastErrorMessage: null,
       zoomDisplayScale: 1,
       currentViewportCenter: { x: 0, y: 0 },
@@ -1155,6 +1157,31 @@ export class DrawingStore {
   setAppSettings(patch: Partial<AppSettings>): void {
     this.emit({ appSettings: { ...this.state.appSettings, ...patch } }, true);
     this.persistSettings();
+  }
+
+  get isStylusModeActive(): boolean {
+    return this.state.appSettings.pencilOnly || this.state.sessionStylusMode;
+  }
+
+  activateSessionStylusMode(): void {
+    if (!this.state.sessionStylusMode) {
+      this.emit({ sessionStylusMode: true });
+    }
+  }
+
+  toggleStylusMode(): void {
+    if (this.isStylusModeActive) {
+      this.emit(
+        {
+          sessionStylusMode: false,
+          appSettings: { ...this.state.appSettings, pencilOnly: false },
+        },
+        true
+      );
+      this.persistSettings();
+    } else {
+      this.setAppSettings({ pencilOnly: true });
+    }
   }
 
   toggleDarkMode(): void {

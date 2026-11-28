@@ -132,11 +132,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         if (!isPanning.current) setCursorStyle('default');
       }
     };
+    const onBlur = () => {
+      isPenActiveRef.current = false;
+      touchPoints.current.clear();
+      ignoredTouchIdsRef.current.clear();
+      lastPinchDist.current = null;
+      lastPinchCenter.current = null;
+    };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onDown);
       window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -816,21 +825,40 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     if (!el) return;
 
     const nowMs = performance.now();
+    const stylusModeActive = state.appSettings.pencilOnly || state.sessionStylusMode;
 
     if (e.pointerType === 'pen') {
+      drawingStore.activateSessionStylusMode();
       isPenActiveRef.current = true;
       // Roll back any accidental palm/finger stroke or pan started right before the stylus landed
       if (activePointerTypeRef.current === 'touch') {
         const elapsed = nowMs - activeTouchStartTimeRef.current;
         abortActiveGesture(elapsed < PRE_PEN_ROLLBACK_MS);
       }
+      // Clear any lingering touch points so a dropped palm touch can never cause phantom pinch-zoom later
+      touchPoints.current.clear();
+      ignoredTouchIdsRef.current.clear();
       lastPinchDist.current = null;
       lastPinchCenter.current = null;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if browser rejects capture on transient pointer
+      }
     } else if (e.pointerType === 'touch') {
       // Ignore stray palm touches while stylus is actively down or with huge palm contact area
       if (isPenActiveRef.current || isLargePalmContact(e)) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         return;
+      }
+
+      // Per W3C Pointer Events, `isPrimary` on touch pointerdown means this is finger #1:
+      // clear any stale ghost touch IDs that Safari may have dropped without firing pointerup/cancel.
+      if (e.isPrimary) {
+        touchPoints.current.clear();
+        ignoredTouchIdsRef.current.clear();
+        lastPinchDist.current = null;
+        lastPinchCenter.current = null;
       }
 
       try {
@@ -839,10 +867,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         // ignore if browser rejects capture on transient pointer
       }
 
-      // Always track touch points so 2-finger pan/pinch works immediately (even right after lifting the stylus)
+      // Always track touch points so 2-finger pan/pinch works immediately
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPoints.current.size >= 2) {
-        // Clear any cooldown-ignored flag on finger #1 so both fingers participate in 2-finger pan/pinch
         for (const id of touchPoints.current.keys()) {
           ignoredTouchIdsRef.current.delete(id);
         }
@@ -856,8 +883,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         return;
       }
 
-      // During brief post-pen cooldown, block single-finger drawing (2nd finger can still join above for pan/zoom)
-      if (nowMs - lastPenEndTimeRef.current < PEN_COOLDOWN_MS) {
+      // When finger-drawing (not in stylus mode), block single-finger marks during brief post-pen cooldown
+      if (!stylusModeActive && nowMs - lastPenEndTimeRef.current < PEN_COOLDOWN_MS) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         return;
       }
@@ -869,17 +896,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       }
     }
 
-    if (e.pointerType === 'pen') {
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-    }
-
     const isMiddleClick = e.button === 1;
     const isFingerPan =
-      state.appSettings.pencilOnly &&
+      stylusModeActive &&
       e.pointerType === 'touch' &&
       state.currentTool !== 'select' &&
       state.currentTool !== 'text';
@@ -1275,6 +1294,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       onLostPointerCapture={(e) => {
         if (e.pointerType === 'pen') {
           isPenActiveRef.current = false;
+        } else if (e.pointerType === 'touch') {
+          ignoredTouchIdsRef.current.delete(e.pointerId);
+          touchPoints.current.delete(e.pointerId);
+          if (touchPoints.current.size < 2) {
+            lastPinchDist.current = null;
+            lastPinchCenter.current = null;
+          }
+          if (activePointerId.current === e.pointerId) {
+            abortActiveGesture(false);
+          }
         }
       }}
       onPointerLeave={() => {

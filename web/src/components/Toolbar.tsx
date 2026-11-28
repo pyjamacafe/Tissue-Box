@@ -101,7 +101,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     if (tool) return state.currentTool === tool;
     if (id === 'warmPaper') return state.appSettings.isWarmPaper && !state.appSettings.isDarkMode;
     if (id === 'singleTapOptions') return state.appSettings.revealSettingsOnSingleTap;
-    if (id === 'pencilOnly') return state.appSettings.pencilOnly;
+    if (id === 'pencilOnly') return state.appSettings.pencilOnly || state.sessionStylusMode;
     return false;
   };
 
@@ -220,7 +220,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         });
         break;
       case 'pencilOnly':
-        drawingStore.setAppSettings({ pencilOnly: !state.appSettings.pencilOnly });
+        drawingStore.toggleStylusMode();
         break;
       case 'exportWB':
         if (closeMore) props.setShowMore(false);

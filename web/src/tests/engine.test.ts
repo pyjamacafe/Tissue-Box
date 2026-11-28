@@ -809,5 +809,15 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(store.getSnapshot().selectionLasso.length).toBe(2);
     store.cancelActiveInteraction();
     expect(store.getSnapshot().selectionLasso.length).toBe(0);
+
+    // Session stylus mode activates on pen use and toggles cleanly back to finger-draw
+    expect(store.isStylusModeActive).toBe(false);
+    store.activateSessionStylusMode();
+    expect(store.isStylusModeActive).toBe(true);
+    expect(store.getSnapshot().sessionStylusMode).toBe(true);
+    store.toggleStylusMode();
+    expect(store.isStylusModeActive).toBe(false);
+    expect(store.getSnapshot().sessionStylusMode).toBe(false);
+    expect(store.getSnapshot().appSettings.pencilOnly).toBe(false);
   });
 });
