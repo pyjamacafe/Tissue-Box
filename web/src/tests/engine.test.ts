@@ -24,6 +24,7 @@ import { decodeWBJson, encodeWBJson } from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
 import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
+import { buildBoardUrl, parseBoardIdFromLocation } from '../utils/boardUrl';
 import {
   DEFAULT_LIGHT_PRESETS,
   generateId,
@@ -819,5 +820,16 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(store.isStylusModeActive).toBe(false);
     expect(store.getSnapshot().sessionStylusMode).toBe(false);
     expect(store.getSnapshot().appSettings.pencilOnly).toBe(false);
+  });
+
+  it('parses and builds per-tissue deep-link URLs cleanly', () => {
+    expect(parseBoardIdFromLocation('?tissue=abc-123', '')).toBe('abc-123');
+    expect(parseBoardIdFromLocation('', '#/tissue/xyz-789')).toBe('xyz-789');
+    expect(parseBoardIdFromLocation('', '#tissue=foo_42')).toBe('foo_42');
+    expect(parseBoardIdFromLocation('', '')).toBeNull();
+
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/', 'abc-123')).toBe('/?tissue=abc-123');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/?tissue=abc-123', null)).toBe('/');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/#/tissue/old', 'new-1')).toBe('/?tissue=new-1');
   });
 });

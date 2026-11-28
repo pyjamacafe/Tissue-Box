@@ -12,6 +12,7 @@ import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
 import { decodeWBJson, encodeWBJson } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
+import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
 import {
   generateId,
   type BoardFolder,
@@ -26,6 +27,11 @@ export const App: React.FC = () => {
 
   // Library state
   const [showWelcome, setShowWelcome] = useState(true);
+  const [isResolvingInitialUrl, setIsResolvingInitialUrl] = useState(() =>
+    typeof window !== 'undefined'
+      ? parseBoardIdFromLocation(window.location.search, window.location.hash) !== null
+      : false
+  );
   const [boards, setBoards] = useState<BoardMeta[]>([]);
   const [folders, setFolders] = useState<BoardFolder[]>([]);
   const [trashedBoards, setTrashedBoards] = useState<TrashEntry[]>([]);
@@ -62,7 +68,7 @@ export const App: React.FC = () => {
     document.title = showWelcome ? 'Tissue Box' : `Tissue | ${currentBoardName}`;
   }, [showWelcome, currentBoardName]);
 
-  // Initial library load from IndexedDB
+  // Initial library load from IndexedDB + deep-link URL resolution
   useEffect(() => {
     (async () => {
       const idx = await boardStore.loadIndex();
@@ -70,6 +76,27 @@ export const App: React.FC = () => {
       setFolders(idx.folders);
       const trash = await boardStore.loadTrash();
       setTrashedBoards(trash);
+
+      const urlBoardId = parseBoardIdFromLocation(window.location.search, window.location.hash);
+      if (urlBoardId) {
+        const exists = idx.boards.some((b) => b.id === urlBoardId);
+        if (exists) {
+          const data = (await boardStore.loadBoard(urlBoardId)) ?? {
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            scenes: [],
+          };
+          setCurrentBoardId(urlBoardId);
+          drawingStore.loadSaveData(data);
+          setShowWelcome(false);
+          drawingStore.requestRecenter();
+          syncBrowserBoardUrl(urlBoardId, 'replace');
+        } else {
+          syncBrowserBoardUrl(null, 'replace');
+        }
+      }
+      setIsResolvingInitialUrl(false);
     })();
   }, []);
 
@@ -197,9 +224,10 @@ export const App: React.FC = () => {
     setShowScenes(false);
     setShowMore(false);
     setIsCustomizing(false);
+    syncBrowserBoardUrl(id, 'push');
   };
 
-  const openBoard = async (id: string) => {
+  const openBoard = useCallback(async (id: string, syncUrl = true) => {
     const data = (await boardStore.loadBoard(id)) ?? {
       strokes: [],
       placedImages: [],
@@ -214,16 +242,40 @@ export const App: React.FC = () => {
     setShowMore(false);
     setIsCustomizing(false);
     drawingStore.requestRecenter();
-  };
+    if (syncUrl) {
+      syncBrowserBoardUrl(id, 'push');
+    }
+  }, []);
 
-  const closeBoard = () => {
+  const closeBoard = useCallback((syncUrl = true) => {
     drawingStore.flushAutoSave();
     setShowWelcome(true);
     setSettingsTool(null);
     setShowScenes(false);
     setShowMore(false);
     setIsCustomizing(false);
-  };
+    if (syncUrl) {
+      syncBrowserBoardUrl(null, 'push');
+    }
+  }, []);
+
+  // Browser Back / Forward navigation between Home and Tissues
+  useEffect(() => {
+    const onPopState = () => {
+      drawingStore.flushAutoSave();
+      const targetId = parseBoardIdFromLocation(window.location.search, window.location.hash);
+      if (targetId && boardsRef.current.some((b) => b.id === targetId)) {
+        void openBoard(targetId, false);
+      } else {
+        closeBoard(false);
+        if (targetId) {
+          syncBrowserBoardUrl(null, 'replace');
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [openBoard, closeBoard]);
 
   const renameBoard = async (id: string, name: string) => {
     const next = boardsRef.current.map((b) => (b.id === id ? { ...b, name } : b));
@@ -260,6 +312,7 @@ export const App: React.FC = () => {
     if (currentBoardId === id) {
       setCurrentBoardId(null);
       setShowWelcome(true);
+      syncBrowserBoardUrl(null, 'replace');
     }
   };
 
@@ -635,7 +688,7 @@ export const App: React.FC = () => {
         }}
       />
 
-      {showWelcome ? (
+      {isResolvingInitialUrl ? null : showWelcome ? (
         <WelcomeScreen
           boards={boards}
           folders={folders}
@@ -644,7 +697,7 @@ export const App: React.FC = () => {
           isDarkMode={state.appSettings.isDarkMode}
           onToggleDarkMode={() => drawingStore.toggleDarkMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
-          onOpenBoard={openBoard}
+          onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => wbInputRef.current?.click()}
           onDropWBFile={handleImportWBFile}
           onRenameBoard={renameBoard}
@@ -664,6 +717,7 @@ export const App: React.FC = () => {
       ) : (
         <>
           <CanvasStage
+            key={currentBoardId ?? 'canvas'}
             onBeginDraw={() => {
               if (state.pinnedToolbarItems.includes(state.currentTool)) {
                 setSettingsTool(null);
