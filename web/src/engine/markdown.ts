@@ -6,6 +6,9 @@ export const MONOSPACE_FONT_FAMILY =
 
 export const MARKDOWN_LINE_HEIGHT_MULT = 1.28;
 export const MARKDOWN_CODE_PADDING_X = 4;
+export const MARKDOWN_CODE_BLOCK_PADDING_X = 10;
+export const MARKDOWN_CODE_BLOCK_PADDING_Y = 6;
+export const MARKDOWN_CODE_BLOCK_GAP_Y = 4;
 export const MARKDOWN_HORIZONTAL_INSET = 4;
 export const MARKDOWN_VERTICAL_INSET = 2;
 
@@ -15,7 +18,8 @@ export type MarkdownLineKind =
   | { type: 'bullet'; indentLevel: number }
   | { type: 'numbered'; marker: string; indentLevel: number }
   | { type: 'checklist'; checked: boolean; indentLevel: number }
-  | { type: 'blockquote' };
+  | { type: 'blockquote' }
+  | { type: 'codeBlock'; language: string | null; isFirst: boolean; isLast: boolean };
 
 export interface MarkdownSpan {
   text: string;
@@ -46,6 +50,24 @@ export function monospaceCanvasFont(size: number, bold: boolean, italic: boolean
   return `${style}${weight}${size}px ${MONOSPACE_FONT_FAMILY}`;
 }
 
+export function codeBlockHeaderHeight(language: string | null, baseFontSize: number): number {
+  return language && language.length > 0 ? baseFontSize * 0.92 : 0;
+}
+
+/**
+ * Returns true when the draft currently has an odd number of triple-backtick fence lines
+ * (inside an unclosed fenced code block, so Enter should insert a newline).
+ */
+export function isInsideUnclosedCodeFence(rawText: string): boolean {
+  let inFence = false;
+  for (const line of rawText.split('\n')) {
+    if (line.trim().startsWith('```')) {
+      inFence = !inFence;
+    }
+  }
+  return inFence;
+}
+
 function makeLine(kind: MarkdownLineKind, spans: MarkdownSpan[]): MarkdownLine {
   let fontScale = 1;
   let forcesBold = false;
@@ -55,6 +77,8 @@ function makeLine(kind: MarkdownLineKind, spans: MarkdownSpan[]): MarkdownLine {
     forcesBold = true;
   } else if (kind.type === 'blockquote') {
     defaultsItalic = true;
+  } else if (kind.type === 'codeBlock') {
+    fontScale = 0.9;
   }
   return { kind, spans, fontScale, forcesBold, defaultsItalic };
 }
@@ -320,7 +344,66 @@ function parseLine(line: string): MarkdownLine {
 }
 
 export function parseMarkdown(rawText: string): MarkdownLine[] {
-  return rawText.split('\n').map(parseLine);
+  const rawLines = rawText.split('\n');
+  const result: MarkdownLine[] = [];
+  let i = 0;
+
+  while (i < rawLines.length) {
+    const trimmed = rawLines[i].trim();
+    if (trimmed.startsWith('```')) {
+      const langRaw = trimmed.slice(3).trim();
+      const language = langRaw.length > 0 ? langRaw : null;
+      i += 1;
+      const codeLines: string[] = [];
+      while (i < rawLines.length) {
+        if (rawLines[i].trim().startsWith('```')) {
+          i += 1;
+          break;
+        }
+        codeLines.push(rawLines[i]);
+        i += 1;
+      }
+      if (codeLines.length === 0) {
+        result.push(
+          makeLine(
+            { type: 'codeBlock', language, isFirst: true, isLast: true },
+            [{ text: ' ', isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isCode: false }]
+          )
+        );
+      } else {
+        for (let idx = 0; idx < codeLines.length; idx++) {
+          const codeLine = codeLines[idx];
+          result.push(
+            makeLine(
+              {
+                type: 'codeBlock',
+                language: idx === 0 ? language : null,
+                isFirst: idx === 0,
+                isLast: idx === codeLines.length - 1,
+              },
+              codeLine.length > 0
+                ? [
+                    {
+                      text: codeLine,
+                      isBold: false,
+                      isItalic: false,
+                      isUnderline: false,
+                      isStrikethrough: false,
+                      isCode: false,
+                    },
+                  ]
+                : []
+            )
+          );
+        }
+      }
+      continue;
+    }
+    result.push(parseLine(rawLines[i]));
+    i += 1;
+  }
+
+  return result;
 }
 
 /**
@@ -344,7 +427,6 @@ export function toggleMarkdownWrap(
   const after = text.slice(end);
 
   if (end > start) {
-    // Already wrapped immediately outside selection -> unwrap
     if (
       start >= openLen &&
       end + closeLen <= len &&
@@ -357,7 +439,6 @@ export function toggleMarkdownWrap(
         selectionEnd: end - openLen,
       };
     }
-    // Selection itself starts/ends with markers -> unwrap
     if (selected.length >= openLen + closeLen && selected.startsWith(open) && selected.endsWith(close)) {
       const inner = selected.slice(openLen, selected.length - closeLen);
       return {
@@ -366,7 +447,6 @@ export function toggleMarkdownWrap(
         selectionEnd: start + inner.length,
       };
     }
-    // Wrap selection
     return {
       text: before + open + selected + close + after,
       selectionStart: start + openLen,
@@ -374,7 +454,6 @@ export function toggleMarkdownWrap(
     };
   }
 
-  // Collapsed caret between empty markers -> unwrap
   if (
     start >= openLen &&
     start + closeLen <= len &&
@@ -388,7 +467,6 @@ export function toggleMarkdownWrap(
     };
   }
 
-  // Insert marker pair with caret inside
   return {
     text: before + open + close + after,
     selectionStart: start + openLen,
@@ -405,6 +483,7 @@ export function measureMarkdownPrefixWidth(
   switch (kind.type) {
     case 'paragraph':
     case 'heading':
+    case 'codeBlock':
       return 0;
     case 'blockquote':
       return fontSize * 0.85;

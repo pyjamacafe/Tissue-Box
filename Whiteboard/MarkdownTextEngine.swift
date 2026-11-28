@@ -14,6 +14,7 @@ enum MarkdownLineKind: Equatable, Sendable {
     case numbered(marker: String, indentLevel: Int)
     case checklist(checked: Bool, indentLevel: Int)
     case blockquote
+    case codeBlock(language: String?, isFirst: Bool, isLast: Bool)
 }
 
 struct MarkdownSpan: Equatable, Sendable {
@@ -37,6 +38,8 @@ struct MarkdownLine: Equatable, Sendable {
             case 2: return 1.25
             default: return 1.12
             }
+        case .codeBlock:
+            return 0.90
         default:
             return 1.0
         }
@@ -62,6 +65,9 @@ struct MarkdownFormatResult: Equatable, Sendable {
 enum MarkdownTextEngine {
     static let lineHeightMultiplier: CGFloat = 1.28
     static let codePaddingX: CGFloat = 4
+    static let codeBlockPaddingX: CGFloat = 10
+    static let codeBlockPaddingY: CGFloat = 6
+    static let codeBlockGapY: CGFloat = 4
     static let horizontalInset: CGFloat = 4
     static let verticalInset: CGFloat = 2
 
@@ -77,7 +83,6 @@ enum MarkdownTextEngine {
         if let desc = base.fontDescriptor.withSymbolicTraits(traits) {
             return UIFont(descriptor: desc, size: size)
         }
-        // Fallback to Menlo italic/bold-italic if SF Mono italic descriptor unavailable
         let name = bold ? "Menlo-BoldItalic" : "Menlo-Italic"
         return UIFont(name: name, size: size) ?? base
     }
@@ -94,11 +99,67 @@ enum MarkdownTextEngine {
     }
     #endif
 
+    // MARK: - Code Fence Detection Helper (for Enter key in inline editors)
+
+    /// Returns `true` when the text currently has an odd number of triple-backtick fence lines
+    /// (i.e. cursor is inside an unclosed fenced code block, so pressing Enter should insert a newline).
+    static func isInsideUnclosedCodeFence(_ rawText: String) -> Bool {
+        var inFence = false
+        for rawLine in rawText.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+            }
+        }
+        return inFence
+    }
+
     // MARK: - Parsing
 
     static func parse(_ rawText: String) -> [MarkdownLine] {
-        let rawLines = rawText.split(separator: "\n", omittingEmptySubsequences: false)
-        return rawLines.map { parseLine(String($0)) }
+        let rawLines = rawText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var result: [MarkdownLine] = []
+        var i = 0
+
+        while i < rawLines.count {
+            let trimmed = rawLines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                let langRaw = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                let lang: String? = langRaw.isEmpty ? nil : langRaw
+                i += 1
+                var codeLines: [String] = []
+                while i < rawLines.count {
+                    if rawLines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                        i += 1
+                        break
+                    }
+                    codeLines.append(rawLines[i])
+                    i += 1
+                }
+                if codeLines.isEmpty {
+                    result.append(MarkdownLine(
+                        kind: .codeBlock(language: lang, isFirst: true, isLast: true),
+                        spans: [MarkdownSpan(text: " ")]
+                    ))
+                } else {
+                    for (idx, codeLine) in codeLines.enumerated() {
+                        result.append(MarkdownLine(
+                            kind: .codeBlock(
+                                language: idx == 0 ? lang : nil,
+                                isFirst: idx == 0,
+                                isLast: idx == codeLines.count - 1
+                            ),
+                            spans: codeLine.isEmpty ? [] : [MarkdownSpan(text: codeLine)]
+                        ))
+                    }
+                }
+                continue
+            }
+            result.append(parseLine(rawLines[i]))
+            i += 1
+        }
+
+        return result
     }
 
     private static func parseLine(_ line: String) -> MarkdownLine {
@@ -342,7 +403,7 @@ enum MarkdownTextEngine {
                 continue
             }
 
-            // Italic: *...* (must not be ** and inner must not start/end with space)
+            // Italic: *...*
             if ch == "*", !(i + 1 < n && chars[i + 1] == "*"), i + 1 < n, chars[i + 1] != " " {
                 var j = i + 1
                 var closeIdx: Int?
@@ -444,7 +505,6 @@ enum MarkdownTextEngine {
         let after = ns.substring(from: loc + selLen)
 
         if selLen > 0 {
-            // Case A: Already wrapped immediately outside the selection -> unwrap
             if loc >= openLen,
                loc + selLen + closeLen <= len,
                ns.substring(with: NSRange(location: loc - openLen, length: openLen)) == open,
@@ -452,7 +512,6 @@ enum MarkdownTextEngine {
                 let newText = ns.substring(to: loc - openLen) + selected + ns.substring(from: loc + selLen + closeLen)
                 return MarkdownFormatResult(text: newText, selectionLocation: loc - openLen, selectionLength: selLen)
             }
-            // Case B: Selection itself includes the open/close markers -> unwrap
             if selLen >= openLen + closeLen,
                selected.hasPrefix(open),
                selected.hasSuffix(close) {
@@ -461,11 +520,9 @@ enum MarkdownTextEngine {
                 let newText = before + inner + after
                 return MarkdownFormatResult(text: newText, selectionLocation: loc, selectionLength: innerLen)
             }
-            // Case C: Wrap selection
             let newText = before + open + selected + close + after
             return MarkdownFormatResult(text: newText, selectionLocation: loc + openLen, selectionLength: selLen)
         } else {
-            // Collapsed cursor between empty markers -> unwrap
             if loc >= openLen,
                loc + closeLen <= len,
                ns.substring(with: NSRange(location: loc - openLen, length: openLen)) == open,
@@ -473,7 +530,6 @@ enum MarkdownTextEngine {
                 let newText = ns.substring(to: loc - openLen) + ns.substring(from: loc + closeLen)
                 return MarkdownFormatResult(text: newText, selectionLocation: loc - openLen, selectionLength: 0)
             }
-            // Insert marker pair and place caret in the middle
             let newText = before + open + close + after
             return MarkdownFormatResult(text: newText, selectionLocation: loc + openLen, selectionLength: 0)
         }
@@ -483,7 +539,7 @@ enum MarkdownTextEngine {
 
     static func measurePrefixWidth(for kind: MarkdownLineKind, fontSize: CGFloat, baseBold: Bool) -> CGFloat {
         switch kind {
-        case .paragraph, .heading:
+        case .paragraph, .heading, .codeBlock:
             return 0
         case .blockquote:
             return fontSize * 0.85
@@ -504,12 +560,44 @@ enum MarkdownTextEngine {
         return (text as NSString).size(withAttributes: [.font: font]).width
     }
 
+    static func codeBlockHeaderHeight(language: String?, baseFontSize: CGFloat) -> CGFloat {
+        guard let language, !language.isEmpty else { return 0 }
+        return baseFontSize * 0.92
+    }
+
     static func measureLabelSize(text: String, fontSize: CGFloat, baseBold: Bool) -> CGSize {
         let parsed = parse(text)
         var maxW: CGFloat = 0
         var totalH: CGFloat = 0
+        var i = 0
 
-        for line in parsed {
+        while i < parsed.count {
+            let line = parsed[i]
+            if case .codeBlock(let lang, true, _) = line.kind {
+                let codeFontSize = fontSize * line.fontScale
+                let codeLineH = codeFontSize * lineHeightMultiplier
+                let headerH = codeBlockHeaderHeight(language: lang, baseFontSize: fontSize)
+                var blockMaxW: CGFloat = lang.map {
+                    measureRunWidth($0, fontSize: max(9, fontSize * 0.65), bold: true, italic: false)
+                } ?? 0
+                var lineCount = 0
+                var j = i
+                while j < parsed.count {
+                    guard case .codeBlock(_, _, let isLast) = parsed[j].kind else { break }
+                    let raw = parsed[j].spans.map(\.text).joined()
+                    let w = measureRunWidth(raw.isEmpty ? " " : raw, fontSize: codeFontSize, bold: baseBold, italic: false)
+                    if w > blockMaxW { blockMaxW = w }
+                    lineCount += 1
+                    j += 1
+                    if isLast { break }
+                }
+                let boxW = blockMaxW + codeBlockPaddingX * 2
+                if boxW > maxW { maxW = boxW }
+                totalH += codeBlockPaddingY * 2 + headerH + CGFloat(lineCount) * codeLineH + codeBlockGapY
+                i = j
+                continue
+            }
+
             let lineFontSize = fontSize * line.fontScale
             let lineHeight = lineFontSize * lineHeightMultiplier
             var lineW = measurePrefixWidth(for: line.kind, fontSize: lineFontSize, baseBold: baseBold)
@@ -525,6 +613,7 @@ enum MarkdownTextEngine {
             }
             if lineW > maxW { maxW = lineW }
             totalH += lineHeight
+            i += 1
         }
 
         let minLineH = fontSize * lineHeightMultiplier
@@ -555,27 +644,100 @@ enum MarkdownTextEngine {
         #if os(iOS)
         let platformColor = UIColor(color)
         let mutedColor = platformColor.withAlphaComponent(0.75)
-        let codeBgColor = platformColor.withAlphaComponent(0.12).cgColor
+        let langColor = platformColor.withAlphaComponent(0.55)
+        let codeBgColor = platformColor.withAlphaComponent(0.13).cgColor
+        let blockBgColor = platformColor.withAlphaComponent(0.08).cgColor
+        let blockBorderColor = platformColor.withAlphaComponent(0.22).cgColor
         UIGraphicsPushContext(ctx)
         #else
         let platformColor = NSColor(color)
         let mutedColor = platformColor.withAlphaComponent(0.75)
-        let codeBgColor = platformColor.withAlphaComponent(0.12).cgColor
+        let langColor = platformColor.withAlphaComponent(0.55)
+        let codeBgColor = platformColor.withAlphaComponent(0.13).cgColor
+        let blockBgColor = platformColor.withAlphaComponent(0.08).cgColor
+        let blockBorderColor = platformColor.withAlphaComponent(0.22).cgColor
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
         #endif
 
         var cursorY = label.cgPosition.y + verticalInset
         let startX = label.cgPosition.x + horizontalInset
+        var i = 0
 
-        for line in parsed {
+        while i < parsed.count {
+            let line = parsed[i]
+
+            // Fenced code block group
+            if case .codeBlock(let lang, true, _) = line.kind {
+                let codeFontSize = label.fontSize * line.fontScale
+                let codeLineH = codeFontSize * lineHeightMultiplier
+                let headerH = codeBlockHeaderHeight(language: lang, baseFontSize: label.fontSize)
+                let langFontSize = max(9, label.fontSize * 0.65)
+                var blockLines: [String] = []
+                var blockMaxW: CGFloat = lang.map {
+                    measureRunWidth($0, fontSize: langFontSize, bold: true, italic: false)
+                } ?? 0
+                var j = i
+                while j < parsed.count {
+                    guard case .codeBlock(_, _, let isLast) = parsed[j].kind else { break }
+                    let raw = parsed[j].spans.map(\.text).joined()
+                    blockLines.append(raw)
+                    let w = measureRunWidth(raw.isEmpty ? " " : raw, fontSize: codeFontSize, bold: label.isBold, italic: false)
+                    if w > blockMaxW { blockMaxW = w }
+                    j += 1
+                    if isLast { break }
+                }
+
+                let boxW = max(48, blockMaxW + codeBlockPaddingX * 2)
+                let boxH = codeBlockPaddingY * 2 + headerH + CGFloat(blockLines.count) * codeLineH
+                let boxRect = CGRect(x: startX, y: cursorY + 1, width: boxW, height: boxH)
+                let boxPath = CGPath(roundedRect: boxRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+
+                ctx.saveGState()
+                ctx.setFillColor(blockBgColor)
+                ctx.addPath(boxPath)
+                ctx.fillPath()
+                ctx.setStrokeColor(blockBorderColor)
+                ctx.setLineWidth(1)
+                ctx.addPath(boxPath)
+                ctx.strokePath()
+                ctx.restoreGState()
+
+                var innerY = boxRect.minY + codeBlockPaddingY
+                if let lang, !lang.isEmpty {
+                    let langFont = monospaceFont(size: langFontSize, bold: true, italic: false)
+                    let langAttrs: [NSAttributedString.Key: Any] = [
+                        .font: langFont,
+                        .foregroundColor: langColor,
+                    ]
+                    (lang as NSString).draw(at: CGPoint(x: boxRect.minX + codeBlockPaddingX, y: innerY), withAttributes: langAttrs)
+                    innerY += headerH
+                }
+
+                let codeFont = monospaceFont(size: codeFontSize, bold: label.isBold, italic: false)
+                let codeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: codeFont,
+                    .foregroundColor: platformColor,
+                ]
+                for codeLine in blockLines {
+                    if !codeLine.isEmpty {
+                        (codeLine as NSString).draw(at: CGPoint(x: boxRect.minX + codeBlockPaddingX, y: innerY), withAttributes: codeAttrs)
+                    }
+                    innerY += codeLineH
+                }
+
+                cursorY += boxH + codeBlockGapY
+                i = j
+                continue
+            }
+
             let lineFontSize = label.fontSize * line.fontScale
             let lineHeight = lineFontSize * lineHeightMultiplier
             let prefixW = measurePrefixWidth(for: line.kind, fontSize: lineFontSize, baseBold: label.isBold)
 
             // Draw block prefix decoration
             switch line.kind {
-            case .paragraph, .heading:
+            case .paragraph, .heading, .codeBlock:
                 break
             case .blockquote:
                 let barRect = CGRect(
@@ -648,11 +810,14 @@ enum MarkdownTextEngine {
                 let runSize = spanText.size(withAttributes: [.font: font])
 
                 if span.isCode {
+                    // Wrap both top ascenders and bottom descenders comfortably inside the pill
+                    let padY: CGFloat = max(1.5, lineFontSize * 0.06)
+                    let pillH = max(runSize.height, lineFontSize * 1.18) + padY * 2
                     let pillRect = CGRect(
                         x: cursorX,
-                        y: cursorY + lineFontSize * 0.04,
+                        y: cursorY - padY,
                         width: runSize.width + codePaddingX * 2,
-                        height: max(runSize.height, lineFontSize * 1.12)
+                        height: pillH
                     )
                     ctx.saveGState()
                     ctx.setFillColor(codeBgColor)
@@ -679,6 +844,7 @@ enum MarkdownTextEngine {
             }
 
             cursorY += lineHeight
+            i += 1
         }
 
         #if os(iOS)

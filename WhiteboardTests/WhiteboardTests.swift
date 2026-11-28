@@ -1180,9 +1180,13 @@ final class WhiteboardTests: XCTestCase {
         - [ ] Todo
         - [x] Done
         > Quoted note
+        ```swift
+        let x = **not_bold**
+        print(x)
+        ```
         """
         let lines = MarkdownTextEngine.parse(md)
-        XCTAssertEqual(lines.count, 8)
+        XCTAssertEqual(lines.count, 10)
         XCTAssertEqual(lines[0].kind, .heading(level: 1))
         XCTAssertEqual(lines[1].kind, .heading(level: 2))
         XCTAssertEqual(lines[2].kind, .paragraph)
@@ -1197,6 +1201,11 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(lines[5].kind, .checklist(checked: false, indentLevel: 0))
         XCTAssertEqual(lines[6].kind, .checklist(checked: true, indentLevel: 0))
         XCTAssertEqual(lines[7].kind, .blockquote)
+        XCTAssertEqual(lines[8].kind, .codeBlock(language: "swift", isFirst: true, isLast: false))
+        XCTAssertEqual(lines[8].spans.first?.text, "let x = **not_bold**")
+        XCTAssertEqual(lines[9].kind, .codeBlock(language: nil, isFirst: false, isLast: true))
+        XCTAssertTrue(MarkdownTextEngine.isInsideUnclosedCodeFence("```swift\nlet x = 1"))
+        XCTAssertFalse(MarkdownTextEngine.isInsideUnclosedCodeFence("```swift\nlet x = 1\n```"))
 
         // Formatting shortcut wrap & unwrap toggle
         let wrapped = MarkdownTextEngine.toggleWrap(in: "hello world", selection: NSRange(location: 6, length: 5), open: "**", close: "**")

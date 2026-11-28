@@ -23,7 +23,7 @@ import {
   textLabelRotatedCorners,
 } from '../engine/geometry';
 import { colorToCss, type Point } from '../types/model';
-import { toggleMarkdownWrap } from '../engine/markdown';
+import { isInsideUnclosedCodeFence, toggleMarkdownWrap } from '../engine/markdown';
 
 interface CanvasStageProps {
   onBeginDraw?: () => void;
@@ -1474,7 +1474,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 drawingStore.cancelTextEditing();
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                drawingStore.commitTextEditing();
               } else if (e.key === 'Enter' && !e.shiftKey) {
+                if (isInsideUnclosedCodeFence(e.currentTarget.value)) {
+                  // Allow plain Enter to insert newlines while inside an unclosed ``` code block
+                  return;
+                }
                 e.preventDefault();
                 drawingStore.commitTextEditing();
               }

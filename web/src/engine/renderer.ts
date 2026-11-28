@@ -18,6 +18,10 @@ import {
 } from './geometry';
 import { traceStrokeToContext } from './floodFill';
 import {
+  codeBlockHeaderHeight,
+  MARKDOWN_CODE_BLOCK_GAP_Y,
+  MARKDOWN_CODE_BLOCK_PADDING_X,
+  MARKDOWN_CODE_BLOCK_PADDING_Y,
   MARKDOWN_CODE_PADDING_X,
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
@@ -183,8 +187,11 @@ export function drawTextLabel(
   const parsed = parseMarkdown(label.text);
   const fullColor = colorToCss(resolved);
   const mutedColor = colorToCss(resolved, 0.75);
+  const langColor = colorToCss(resolved, 0.55);
   const barColor = colorToCss(resolved, 0.45);
-  const codeBgColor = colorToCss(resolved, 0.12);
+  const codeBgColor = colorToCss(resolved, 0.13);
+  const blockBgColor = colorToCss(resolved, 0.08);
+  const blockBorderColor = colorToCss(resolved, 0.22);
   const checkBgColor = colorToCss(resolved, 0.18);
 
   ctx.save();
@@ -205,8 +212,65 @@ export function drawTextLabel(
 
   let cursorY = label.position.y + MARKDOWN_VERTICAL_INSET;
   const startX = label.position.x + MARKDOWN_HORIZONTAL_INSET;
+  let i = 0;
 
-  for (const line of parsed) {
+  while (i < parsed.length) {
+    const line = parsed[i];
+
+    // Fenced code block group
+    if (line.kind.type === 'codeBlock' && line.kind.isFirst) {
+      const lang = line.kind.language;
+      const codeFontSize = label.fontSize * line.fontScale;
+      const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
+      const headerH = codeBlockHeaderHeight(lang, label.fontSize);
+      const langFontSize = Math.max(9, label.fontSize * 0.65);
+      const blockLines: string[] = [];
+      let blockMaxW = lang ? measureText(lang, langFontSize, true, false) : 0;
+      let j = i;
+      while (j < parsed.length) {
+        const k = parsed[j].kind;
+        if (k.type !== 'codeBlock') break;
+        const raw = parsed[j].spans.map((s) => s.text).join('');
+        blockLines.push(raw);
+        const w = measureText(raw || ' ', codeFontSize, label.isBold, false);
+        if (w > blockMaxW) blockMaxW = w;
+        j += 1;
+        if (k.isLast) break;
+      }
+
+      const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+      const boxH = MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + blockLines.length * codeLineH;
+      const boxY = cursorY + 1;
+
+      traceRoundedRect(ctx, startX, boxY, boxW, boxH, 6);
+      ctx.fillStyle = blockBgColor;
+      ctx.fill();
+      ctx.strokeStyle = blockBorderColor;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      let innerY = boxY + MARKDOWN_CODE_BLOCK_PADDING_Y;
+      if (lang) {
+        ctx.font = monospaceCanvasFont(langFontSize, true, false);
+        ctx.fillStyle = langColor;
+        ctx.fillText(lang, startX + MARKDOWN_CODE_BLOCK_PADDING_X, innerY);
+        innerY += headerH;
+      }
+
+      ctx.font = monospaceCanvasFont(codeFontSize, label.isBold, false);
+      ctx.fillStyle = fullColor;
+      for (const codeLine of blockLines) {
+        if (codeLine.length > 0) {
+          ctx.fillText(codeLine, startX + MARKDOWN_CODE_BLOCK_PADDING_X, innerY);
+        }
+        innerY += codeLineH;
+      }
+
+      cursorY += boxH + MARKDOWN_CODE_BLOCK_GAP_Y;
+      i = j;
+      continue;
+    }
+
     const lineFontSize = label.fontSize * line.fontScale;
     const lineHeight = lineFontSize * MARKDOWN_LINE_HEIGHT_MULT;
     const prefixW = measureMarkdownPrefixWidth(line.kind, lineFontSize, measureText, label.isBold);
@@ -270,16 +334,36 @@ export function drawTextLabel(
       const isBold = label.isBold || line.forcesBold || span.isBold;
       const isItalic = line.defaultsItalic || span.isItalic;
       ctx.font = monospaceCanvasFont(lineFontSize, isBold, isItalic);
-      const runW = ctx.measureText(span.text).width;
+      const metrics = ctx.measureText(span.text);
+      const runW = metrics.width;
 
       if (span.isCode) {
+        // Measure actual glyph box when supported so ascenders never poke above the pill
+        const padY = Math.max(2, lineFontSize * 0.08);
+        const topOffset =
+          typeof metrics.actualBoundingBoxAscent === 'number' &&
+          Number.isFinite(metrics.actualBoundingBoxAscent) &&
+          typeof metrics.actualBoundingBoxDescent === 'number' &&
+          Number.isFinite(metrics.actualBoundingBoxDescent)
+            ? -metrics.actualBoundingBoxAscent - padY
+            : -lineFontSize * 0.08;
+        const pillH =
+          typeof metrics.actualBoundingBoxAscent === 'number' &&
+          Number.isFinite(metrics.actualBoundingBoxAscent) &&
+          typeof metrics.actualBoundingBoxDescent === 'number' &&
+          Number.isFinite(metrics.actualBoundingBoxDescent)
+            ? Math.max(
+                lineFontSize * 1.18,
+                metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent + padY * 2
+              )
+            : lineFontSize * 1.24;
         ctx.fillStyle = codeBgColor;
         traceRoundedRect(
           ctx,
           cursorX,
-          cursorY + lineFontSize * 0.04,
+          cursorY + topOffset,
           runW + MARKDOWN_CODE_PADDING_X * 2,
-          lineFontSize * 1.12,
+          pillH,
           4
         );
         ctx.fill();
@@ -318,6 +402,7 @@ export function drawTextLabel(
     }
 
     cursorY += lineHeight;
+    i += 1;
   }
 
   ctx.restore();

@@ -1620,11 +1620,13 @@ final class InlineCanvasUITextView: UITextView {
         code.wantsPriorityOverSystemBehavior = true
         let codeTick = UIKeyCommand(input: "`", modifierFlags: .command, action: #selector(handleCodeShortcut))
         codeTick.wantsPriorityOverSystemBehavior = true
+        let cmdCommit = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturnCommit))
+        cmdCommit.wantsPriorityOverSystemBehavior = true
         let commit = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(handleReturnCommit))
         commit.wantsPriorityOverSystemBehavior = true
         let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeCancel))
         cancel.wantsPriorityOverSystemBehavior = true
-        cmds.append(contentsOf: [strike, code, codeTick, commit, cancel])
+        cmds.append(contentsOf: [strike, code, codeTick, cmdCommit, commit, cancel])
         return cmds
     }
 
@@ -1636,7 +1638,15 @@ final class InlineCanvasUITextView: UITextView {
         applyMarkdownWrap(open: "`", close: "`")
     }
 
+    @objc private func handleCmdReturnCommit() {
+        onCommit?()
+    }
+
     @objc private func handleReturnCommit() {
+        if MarkdownTextEngine.isInsideUnclosedCodeFence(text ?? "") {
+            insertText("\n")
+            return
+        }
         onCommit?()
     }
 
@@ -3272,10 +3282,19 @@ private struct MacInlineTextEditor: NSViewRepresentable {
                 onCancel?()
                 return
             }
-            if (event.keyCode == 36 || event.keyCode == 76),
-               !event.modifierFlags.contains(.shift) {
-                onCommit?()
-                return
+            if (event.keyCode == 36 || event.keyCode == 76) {
+                if event.modifierFlags.contains(.command) {
+                    onCommit?()
+                    return
+                }
+                if !event.modifierFlags.contains(.shift) {
+                    if MarkdownTextEngine.isInsideUnclosedCodeFence(string) {
+                        super.keyDown(with: event)
+                        return
+                    }
+                    onCommit?()
+                    return
+                }
             }
             super.keyDown(with: event)
         }

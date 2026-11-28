@@ -19,7 +19,7 @@ import {
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
-import { parseMarkdown, toggleMarkdownWrap } from '../engine/markdown';
+import { isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap } from '../engine/markdown';
 import { decodeWBJson, encodeWBJson } from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
 import { BoardStore } from '../store/boardStore';
@@ -720,10 +720,14 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
       '- [ ] Todo',
       '- [x] Done',
       '> Quoted note',
+      '```ts',
+      'const x = **literal**;',
+      'console.log(x);',
+      '```',
     ].join('\n');
 
     const lines = parseMarkdown(md);
-    expect(lines.length).toBe(8);
+    expect(lines.length).toBe(10);
     expect(lines[0].kind).toEqual({ type: 'heading', level: 1 });
     expect(lines[1].kind).toEqual({ type: 'heading', level: 2 });
     expect(lines[2].kind).toEqual({ type: 'paragraph' });
@@ -738,6 +742,11 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(lines[5].kind).toEqual({ type: 'checklist', checked: false, indentLevel: 0 });
     expect(lines[6].kind).toEqual({ type: 'checklist', checked: true, indentLevel: 0 });
     expect(lines[7].kind).toEqual({ type: 'blockquote' });
+    expect(lines[8].kind).toEqual({ type: 'codeBlock', language: 'ts', isFirst: true, isLast: false });
+    expect(lines[8].spans[0]?.text).toBe('const x = **literal**;');
+    expect(lines[9].kind).toEqual({ type: 'codeBlock', language: null, isFirst: false, isLast: true });
+    expect(isInsideUnclosedCodeFence('```ts\nconst x = 1')).toBe(true);
+    expect(isInsideUnclosedCodeFence('```ts\nconst x = 1\n```')).toBe(false);
 
     // Formatting shortcut wrap/unwrap
     const wrapped = toggleMarkdownWrap('hello world', 6, 11, '**', '**');

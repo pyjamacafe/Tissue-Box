@@ -42,6 +42,10 @@ import {
 } from './geometry';
 import { resolveShapeColor, resolveStrokeColor, resolveTextColor } from './renderer';
 import {
+  codeBlockHeaderHeight,
+  MARKDOWN_CODE_BLOCK_GAP_Y,
+  MARKDOWN_CODE_BLOCK_PADDING_X,
+  MARKDOWN_CODE_BLOCK_PADDING_Y,
   MARKDOWN_CODE_PADDING_X,
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
@@ -399,7 +403,10 @@ async function drawPageContent(
       const resolved = resolveTextColor(lbl, textPresets);
       const color = toPdfRgb(resolved);
       const mutedColor = blendRgbOnBg(resolved, 0.75, bgR, bgG, bgB);
-      const codeBgColor = blendRgbOnBg(resolved, 0.12, bgR, bgG, bgB);
+      const langColor = blendRgbOnBg(resolved, 0.55, bgR, bgG, bgB);
+      const codeBgColor = blendRgbOnBg(resolved, 0.13, bgR, bgG, bgB);
+      const blockBgColor = blendRgbOnBg(resolved, 0.08, bgR, bgG, bgB);
+      const blockBorderColor = blendRgbOnBg(resolved, 0.22, bgR, bgG, bgB);
       const barColor = blendRgbOnBg(resolved, 0.45, bgR, bgG, bgB);
       const checkBgColor = blendRgbOnBg(resolved, 0.18, bgR, bgG, bgB);
       const parsed = parseMarkdown(lbl.text);
@@ -475,8 +482,80 @@ async function drawPageContent(
 
       let cursorY = lbl.position.y + MARKDOWN_VERTICAL_INSET;
       const startX = lbl.position.x + MARKDOWN_HORIZONTAL_INSET;
+      let li = 0;
 
-      for (const line of parsed) {
+      while (li < parsed.length) {
+        const line = parsed[li];
+
+        if (line.kind.type === 'codeBlock' && line.kind.isFirst) {
+          const lang = line.kind.language;
+          const codeFontSize = lbl.fontSize * line.fontScale;
+          const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
+          const headerH = codeBlockHeaderHeight(lang, lbl.fontSize);
+          const langFontSize = Math.max(9, lbl.fontSize * 0.65);
+          const blockLines: string[] = [];
+          let blockMaxW = lang ? measurePdfText(lang, langFontSize, true, false) : 0;
+          let j = li;
+          while (j < parsed.length) {
+            const k = parsed[j].kind;
+            if (k.type !== 'codeBlock') break;
+            const raw = parsed[j].spans.map((s) => s.text).join('');
+            blockLines.push(raw);
+            const w = measurePdfText(raw || ' ', codeFontSize, lbl.isBold, false);
+            if (w > blockMaxW) blockMaxW = w;
+            j += 1;
+            if (k.isLast) break;
+          }
+
+          const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+          const boxH = MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + blockLines.length * codeLineH;
+          const boxY = cursorY + 1;
+          drawCanvasRect(startX, boxY, boxW, boxH, blockBgColor, blockBorderColor, 1);
+
+          let innerY = boxY + MARKDOWN_CODE_BLOCK_PADDING_Y;
+          if (lang) {
+            const pt = xformPt({ x: startX + MARKDOWN_CODE_BLOCK_PADDING_X, y: innerY + langFontSize * 0.88 });
+            try {
+              page.drawText(sanitizePdfText(lang), {
+                x: mapX(pt.x),
+                y: mapY(pt.y),
+                size: langFontSize * scale,
+                font: pickFont(true, false),
+                color: langColor,
+                rotate: degrees(pdfRotDeg),
+              });
+            } catch {
+              // ignore
+            }
+            innerY += headerH;
+          }
+
+          const codeFont = pickFont(lbl.isBold, false);
+          for (const codeLine of blockLines) {
+            const safe = sanitizePdfText(codeLine);
+            if (safe) {
+              const pt = xformPt({ x: startX + MARKDOWN_CODE_BLOCK_PADDING_X, y: innerY + codeFontSize * 0.88 });
+              try {
+                page.drawText(safe, {
+                  x: mapX(pt.x),
+                  y: mapY(pt.y),
+                  size: codeFontSize * scale,
+                  font: codeFont,
+                  color,
+                  rotate: degrees(pdfRotDeg),
+                });
+              } catch {
+                // ignore
+              }
+            }
+            innerY += codeLineH;
+          }
+
+          cursorY += boxH + MARKDOWN_CODE_BLOCK_GAP_Y;
+          li = j;
+          continue;
+        }
+
         const lineFontSize = lbl.fontSize * line.fontScale;
         const lineHeight = lineFontSize * MARKDOWN_LINE_HEIGHT_MULT;
         const prefixW = measureMarkdownPrefixWidth(line.kind, lineFontSize, measurePdfText, lbl.isBold);
@@ -547,9 +626,9 @@ async function drawPageContent(
           if (span.isCode) {
             drawCanvasRect(
               cursorX,
-              cursorY + lineFontSize * 0.04,
+              cursorY - lineFontSize * 0.04,
               runW + MARKDOWN_CODE_PADDING_X * 2,
-              lineFontSize * 1.12,
+              lineFontSize * 1.24,
               codeBgColor
             );
             cursorX += MARKDOWN_CODE_PADDING_X;
@@ -582,6 +661,7 @@ async function drawPageContent(
         }
 
         cursorY += lineHeight;
+        li += 1;
       }
     }
   }

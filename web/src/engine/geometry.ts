@@ -11,6 +11,10 @@ import type {
   TextLabel,
 } from '../types/model';
 import {
+  codeBlockHeaderHeight,
+  MARKDOWN_CODE_BLOCK_GAP_Y,
+  MARKDOWN_CODE_BLOCK_PADDING_X,
+  MARKDOWN_CODE_BLOCK_PADDING_Y,
   MARKDOWN_CODE_PADDING_X,
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
@@ -669,8 +673,36 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
 
   let maxW = 0;
   let totalH = 0;
+  let i = 0;
 
-  for (const line of parsed) {
+  while (i < parsed.length) {
+    const line = parsed[i];
+    if (line.kind.type === 'codeBlock' && line.kind.isFirst) {
+      const lang = line.kind.language;
+      const codeFontSize = label.fontSize * line.fontScale;
+      const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
+      const headerH = codeBlockHeaderHeight(lang, label.fontSize);
+      const langFontSize = Math.max(9, label.fontSize * 0.65);
+      let blockMaxW = lang ? measureText(lang, langFontSize, true, false) : 0;
+      let lineCount = 0;
+      let j = i;
+      while (j < parsed.length) {
+        const k = parsed[j].kind;
+        if (k.type !== 'codeBlock') break;
+        const raw = parsed[j].spans.map((s) => s.text).join('');
+        const w = measureText(raw || ' ', codeFontSize, label.isBold, false);
+        if (w > blockMaxW) blockMaxW = w;
+        lineCount += 1;
+        j += 1;
+        if (k.isLast) break;
+      }
+      const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+      if (boxW > maxW) maxW = boxW;
+      totalH += MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + lineCount * codeLineH + MARKDOWN_CODE_BLOCK_GAP_Y;
+      i = j;
+      continue;
+    }
+
     const lineFontSize = label.fontSize * line.fontScale;
     const lineHeight = lineFontSize * MARKDOWN_LINE_HEIGHT_MULT;
     let lineW = measureMarkdownPrefixWidth(line.kind, lineFontSize, measureText, label.isBold);
@@ -691,6 +723,7 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
 
     if (lineW > maxW) maxW = lineW;
     totalH += lineHeight;
+    i += 1;
   }
 
   const minLineH = label.fontSize * MARKDOWN_LINE_HEIGHT_MULT;
