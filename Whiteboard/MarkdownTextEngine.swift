@@ -62,14 +62,264 @@ struct MarkdownFormatResult: Equatable, Sendable {
     let selectionLength: Int
 }
 
+enum SyntaxTokenKind: Equatable, Sendable {
+    case plain
+    case keyword
+    case string
+    case comment
+    case number
+    case type
+    case annotation
+}
+
+struct SyntaxToken: Equatable, Sendable {
+    let text: String
+    let kind: SyntaxTokenKind
+}
+
 enum MarkdownTextEngine {
     static let lineHeightMultiplier: CGFloat = 1.28
     static let codePaddingX: CGFloat = 4
     static let codeBlockPaddingX: CGFloat = 10
     static let codeBlockPaddingY: CGFloat = 6
     static let codeBlockGapY: CGFloat = 4
+    static let gutterPadRight: CGFloat = 8
+    static let gutterGapAfterDivider: CGFloat = 8
     static let horizontalInset: CGFloat = 4
     static let verticalInset: CGFloat = 2
+
+    // MARK: - Lightweight Syntax Highlighter
+
+    private static let sharedKeywords: Set<String> = [
+        // Swift / C / Java / JS / TS / Go / Rust / Python / Shell
+        "func", "let", "var", "const", "return", "if", "else", "elif", "for", "while", "do", "in", "of",
+        "switch", "case", "default", "break", "continue", "guard", "defer", "where", "repeat", "fallthrough",
+        "struct", "class", "enum", "protocol", "extension", "interface", "type", "typealias", "impl", "trait",
+        "import", "export", "from", "as", "package", "module", "use", "mod", "pub", "public", "private",
+        "fileprivate", "internal", "protected", "static", "final", "override", "mutating", "nonmutating",
+        "open", "weak", "unowned", "lazy", "inout", "throws", "rethrows", "throw", "try", "catch", "finally",
+        "async", "await", "yield", "fn", "def", "lambda", "pass", "with", "raise", "except", "del", "global",
+        "nonlocal", "and", "or", "not", "is", "new", "delete", "typeof", "instanceof", "void", "match",
+        "loop", "move", "ref", "unsafe", "extern", "crate", "chan", "go", "select", "range", "map",
+        "init", "deinit", "subscript", "associatedtype", "some", "any", "actor", "nonisolated", "isolated",
+        "true", "false", "nil", "null", "undefined", "None", "True", "False", "self", "Self", "this", "super",
+        "then", "fi", "esac", "done", "function", "local", "readonly", "echo",
+    ]
+
+    private static let sqlKeywords: Set<String> = [
+        "select", "from", "where", "join", "left", "right", "inner", "outer", "on", "group", "by", "order",
+        "having", "limit", "offset", "insert", "into", "values", "update", "set", "delete", "create", "table",
+        "alter", "drop", "index", "as", "and", "or", "not", "null", "is", "in", "like", "between", "distinct",
+        "union", "all", "asc", "desc", "case", "when", "then", "else", "end", "count", "sum", "avg", "min", "max",
+    ]
+
+    private static let primitiveTypes: Set<String> = [
+        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "f32", "f64",
+        "float", "double", "bool", "boolean", "char", "byte", "short", "long", "str", "string",
+        "number", "object", "symbol", "bigint", "never", "unknown", "dict", "list", "tuple", "set",
+    ]
+
+    static func tokenizeCodeBlock(_ lines: [String], language: String?) -> [[SyntaxToken]] {
+        let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let usesHashComment = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "rb", "ruby", "toml", "r", "perl"].contains(lang)
+        let usesDashComment = ["sql", "lua", "haskell", "hs"].contains(lang)
+        let isSQL = lang == "sql"
+        let isJSON = lang == "json"
+
+        var inBlockComment = false
+        var allLines: [[SyntaxToken]] = []
+
+        for line in lines {
+            var tokens: [SyntaxToken] = []
+            let chars = Array(line)
+            let n = chars.count
+            var i = 0
+
+            func appendToken(_ text: String, _ kind: SyntaxTokenKind) {
+                guard !text.isEmpty else { return }
+                if let last = tokens.last, last.kind == kind {
+                    tokens[tokens.count - 1] = SyntaxToken(text: last.text + text, kind: kind)
+                } else {
+                    tokens.append(SyntaxToken(text: text, kind: kind))
+                }
+            }
+
+            while i < n {
+                if inBlockComment {
+                    var j = i
+                    while j + 1 < n && !(chars[j] == "*" && chars[j + 1] == "/") {
+                        j += 1
+                    }
+                    if j + 1 < n {
+                        appendToken(String(chars[i..<(j + 2)]), .comment)
+                        i = j + 2
+                        inBlockComment = false
+                    } else {
+                        appendToken(String(chars[i..<n]), .comment)
+                        i = n
+                    }
+                    continue
+                }
+
+                let ch = chars[i]
+
+                // Block comment /* ... */
+                if !isJSON && ch == "/" && i + 1 < n && chars[i + 1] == "*" {
+                    var j = i + 2
+                    while j + 1 < n && !(chars[j] == "*" && chars[j + 1] == "/") {
+                        j += 1
+                    }
+                    if j + 1 < n {
+                        appendToken(String(chars[i..<(j + 2)]), .comment)
+                        i = j + 2
+                    } else {
+                        appendToken(String(chars[i..<n]), .comment)
+                        i = n
+                        inBlockComment = true
+                    }
+                    continue
+                }
+
+                // Line comments: //, #, --
+                if !isJSON && ch == "/" && i + 1 < n && chars[i + 1] == "/" {
+                    appendToken(String(chars[i..<n]), .comment)
+                    break
+                }
+                if usesHashComment && ch == "#" {
+                    appendToken(String(chars[i..<n]), .comment)
+                    break
+                }
+                if usesDashComment && ch == "-" && i + 1 < n && chars[i + 1] == "-" {
+                    appendToken(String(chars[i..<n]), .comment)
+                    break
+                }
+
+                // Strings: "...", '...', `...`
+                if ch == "\"" || ch == "`" || (ch == "'" && !isJSON) {
+                    var j = i + 1
+                    var closed = false
+                    while j < n {
+                        if chars[j] == "\\" && j + 1 < n {
+                            j += 2
+                            continue
+                        }
+                        if chars[j] == ch {
+                            j += 1
+                            closed = true
+                            break
+                        }
+                        j += 1
+                    }
+                    if closed || ch != "'" {
+                        appendToken(String(chars[i..<j]), .string)
+                        i = j
+                        continue
+                    }
+                }
+
+                // Annotations / decorators / preprocessor: @MainActor, #include
+                if !isJSON && (ch == "@" || (!usesHashComment && ch == "#")) && i + 1 < n && (chars[i + 1].isLetter || chars[i + 1] == "_") {
+                    var j = i + 1
+                    while j < n && (chars[j].isLetter || chars[j].isNumber || chars[j] == "_") {
+                        j += 1
+                    }
+                    appendToken(String(chars[i..<j]), .annotation)
+                    i = j
+                    continue
+                }
+
+                // Numbers (decimal / hex)
+                if ch.isNumber && (i == 0 || !(chars[i - 1].isLetter || chars[i - 1] == "_")) {
+                    var j = i
+                    if ch == "0" && j + 1 < n && (chars[j + 1] == "x" || chars[j + 1] == "X") {
+                        j += 2
+                        while j < n && (chars[j].isHexDigit || chars[j] == "_") { j += 1 }
+                    } else {
+                        while j < n && (chars[j].isNumber || chars[j] == "_") { j += 1 }
+                        if j < n && chars[j] == "." && j + 1 < n && chars[j + 1].isNumber {
+                            j += 1
+                            while j < n && (chars[j].isNumber || chars[j] == "_") { j += 1 }
+                        }
+                    }
+                    appendToken(String(chars[i..<j]), .number)
+                    i = j
+                    continue
+                }
+
+                // Identifiers / keywords / types
+                if ch.isLetter || ch == "_" {
+                    var j = i + 1
+                    while j < n && (chars[j].isLetter || chars[j].isNumber || chars[j] == "_") {
+                        j += 1
+                    }
+                    let word = String(chars[i..<j])
+                    let kind: SyntaxTokenKind
+                    if isJSON {
+                        kind = (word == "true" || word == "false" || word == "null") ? .keyword : .plain
+                    } else if isSQL && sqlKeywords.contains(word.lowercased()) {
+                        kind = .keyword
+                    } else if sharedKeywords.contains(word) {
+                        kind = .keyword
+                    } else if primitiveTypes.contains(word) {
+                        kind = .type
+                    } else if let first = word.first, first.isUppercase, word.count > 1, word.contains(where: \.isLowercase) {
+                        kind = .type
+                    } else {
+                        kind = .plain
+                    }
+                    appendToken(word, kind)
+                    i = j
+                    continue
+                }
+
+                appendToken(String(ch), .plain)
+                i += 1
+            }
+
+            allLines.append(tokens)
+        }
+
+        return allLines
+    }
+
+    static func syntaxColor(for kind: SyntaxTokenKind, isDarkMode: Bool, fallback: Color) -> Color {
+        switch kind {
+        case .plain:
+            return fallback
+        case .keyword:
+            return isDarkMode
+                ? Color(red: 0.99, green: 0.37, blue: 0.64) // #FC5FA3
+                : Color(red: 0.61, green: 0.14, blue: 0.58) // #9B2393
+        case .string:
+            return isDarkMode
+                ? Color(red: 0.99, green: 0.42, blue: 0.36) // #FC6A5D
+                : Color(red: 0.77, green: 0.10, blue: 0.09) // #C41A16
+        case .comment:
+            return isDarkMode
+                ? Color(red: 0.50, green: 0.55, blue: 0.60) // #7F8C98
+                : Color(red: 0.36, green: 0.42, blue: 0.47) // #5D6C79
+        case .number:
+            return isDarkMode
+                ? Color(red: 0.82, green: 0.75, blue: 0.41) // #D0BF69
+                : Color(red: 0.11, green: 0.00, blue: 0.81) // #1C00CF
+        case .type:
+            return isDarkMode
+                ? Color(red: 0.36, green: 0.85, blue: 1.00) // #5DD8FF
+                : Color(red: 0.11, green: 0.42, blue: 0.49) // #1C6B7C
+        case .annotation:
+            return isDarkMode
+                ? Color(red: 0.70, green: 0.51, blue: 0.92) // #B281EB
+                : Color(red: 0.50, green: 0.31, blue: 0.72) // #804FB8
+        }
+    }
+
+    static func measureGutterWidth(lineCount: Int, codeFontSize: CGFloat) -> (textW: CGFloat, totalW: CGFloat) {
+        let digits = max(1, String(max(1, lineCount)).count)
+        let sample = String(repeating: "8", count: digits)
+        let textW = measureRunWidth(sample, fontSize: codeFontSize, bold: false, italic: false)
+        return (textW, textW + gutterPadRight + 1 + gutterGapAfterDivider)
+    }
 
     // MARK: - Monospace Platform Font Helper
 
@@ -577,9 +827,10 @@ enum MarkdownTextEngine {
                 let codeFontSize = fontSize * line.fontScale
                 let codeLineH = codeFontSize * lineHeightMultiplier
                 let headerH = codeBlockHeaderHeight(language: lang, baseFontSize: fontSize)
-                var blockMaxW: CGFloat = lang.map {
+                let langW: CGFloat = lang.map {
                     measureRunWidth($0, fontSize: max(9, fontSize * 0.65), bold: true, italic: false)
                 } ?? 0
+                var blockMaxW: CGFloat = 0
                 var lineCount = 0
                 var j = i
                 while j < parsed.count {
@@ -591,7 +842,9 @@ enum MarkdownTextEngine {
                     j += 1
                     if isLast { break }
                 }
-                let boxW = blockMaxW + codeBlockPaddingX * 2
+                let gutter = measureGutterWidth(lineCount: lineCount, codeFontSize: codeFontSize)
+                let contentW = max(langW, gutter.totalW + blockMaxW)
+                let boxW = max(48, contentW + codeBlockPaddingX * 2)
                 if boxW > maxW { maxW = boxW }
                 totalH += codeBlockPaddingY * 2 + headerH + CGFloat(lineCount) * codeLineH + codeBlockGapY
                 i = j
@@ -626,7 +879,8 @@ enum MarkdownTextEngine {
     static func drawTextLabel(
         _ label: TextLabel,
         in ctx: CGContext,
-        color: Color
+        color: Color,
+        isDarkMode: Bool = false
     ) {
         guard !label.text.isEmpty else { return }
         let parsed = parse(label.text)
@@ -645,17 +899,21 @@ enum MarkdownTextEngine {
         let platformColor = UIColor(color)
         let mutedColor = platformColor.withAlphaComponent(0.75)
         let langColor = platformColor.withAlphaComponent(0.55)
+        let lineNumColor = platformColor.withAlphaComponent(0.42)
         let codeBgColor = platformColor.withAlphaComponent(0.13).cgColor
         let blockBgColor = platformColor.withAlphaComponent(0.08).cgColor
         let blockBorderColor = platformColor.withAlphaComponent(0.22).cgColor
+        let dividerColor = platformColor.withAlphaComponent(0.16).cgColor
         UIGraphicsPushContext(ctx)
         #else
         let platformColor = NSColor(color)
         let mutedColor = platformColor.withAlphaComponent(0.75)
         let langColor = platformColor.withAlphaComponent(0.55)
+        let lineNumColor = platformColor.withAlphaComponent(0.42)
         let codeBgColor = platformColor.withAlphaComponent(0.13).cgColor
         let blockBgColor = platformColor.withAlphaComponent(0.08).cgColor
         let blockBorderColor = platformColor.withAlphaComponent(0.22).cgColor
+        let dividerColor = platformColor.withAlphaComponent(0.16).cgColor
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
         #endif
@@ -667,16 +925,17 @@ enum MarkdownTextEngine {
         while i < parsed.count {
             let line = parsed[i]
 
-            // Fenced code block group
+            // Fenced code block group with line numbers + syntax highlighting
             if case .codeBlock(let lang, true, _) = line.kind {
                 let codeFontSize = label.fontSize * line.fontScale
                 let codeLineH = codeFontSize * lineHeightMultiplier
                 let headerH = codeBlockHeaderHeight(language: lang, baseFontSize: label.fontSize)
                 let langFontSize = max(9, label.fontSize * 0.65)
-                var blockLines: [String] = []
-                var blockMaxW: CGFloat = lang.map {
+                let langW: CGFloat = lang.map {
                     measureRunWidth($0, fontSize: langFontSize, bold: true, italic: false)
                 } ?? 0
+                var blockLines: [String] = []
+                var blockMaxW: CGFloat = 0
                 var j = i
                 while j < parsed.count {
                     guard case .codeBlock(_, _, let isLast) = parsed[j].kind else { break }
@@ -688,7 +947,9 @@ enum MarkdownTextEngine {
                     if isLast { break }
                 }
 
-                let boxW = max(48, blockMaxW + codeBlockPaddingX * 2)
+                let gutter = measureGutterWidth(lineCount: blockLines.count, codeFontSize: codeFontSize)
+                let contentW = max(langW, gutter.totalW + blockMaxW)
+                let boxW = max(48, contentW + codeBlockPaddingX * 2)
                 let boxH = codeBlockPaddingY * 2 + headerH + CGFloat(blockLines.count) * codeLineH
                 let boxRect = CGRect(x: startX, y: cursorY + 1, width: boxW, height: boxH)
                 let boxPath = CGPath(roundedRect: boxRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
@@ -711,17 +972,60 @@ enum MarkdownTextEngine {
                         .foregroundColor: langColor,
                     ]
                     (lang as NSString).draw(at: CGPoint(x: boxRect.minX + codeBlockPaddingX, y: innerY), withAttributes: langAttrs)
+                    let sepY = innerY + headerH - 3
+                    ctx.saveGState()
+                    ctx.setStrokeColor(dividerColor)
+                    ctx.setLineWidth(1)
+                    ctx.move(to: CGPoint(x: boxRect.minX + 1, y: sepY))
+                    ctx.addLine(to: CGPoint(x: boxRect.maxX - 1, y: sepY))
+                    ctx.strokePath()
+                    ctx.restoreGState()
                     innerY += headerH
                 }
 
-                let codeFont = monospaceFont(size: codeFontSize, bold: label.isBold, italic: false)
-                let codeAttrs: [NSAttributedString.Key: Any] = [
-                    .font: codeFont,
-                    .foregroundColor: platformColor,
+                // Vertical gutter divider between line numbers and code
+                let dividerX = boxRect.minX + codeBlockPaddingX + gutter.textW + gutterPadRight
+                ctx.saveGState()
+                ctx.setStrokeColor(dividerColor)
+                ctx.setLineWidth(1)
+                ctx.move(to: CGPoint(x: dividerX, y: innerY))
+                ctx.addLine(to: CGPoint(x: dividerX, y: innerY + CGFloat(blockLines.count) * codeLineH))
+                ctx.strokePath()
+                ctx.restoreGState()
+
+                let lineNumFont = monospaceFont(size: codeFontSize, bold: false, italic: false)
+                let lineNumAttrs: [NSAttributedString.Key: Any] = [
+                    .font: lineNumFont,
+                    .foregroundColor: lineNumColor,
                 ]
-                for codeLine in blockLines {
-                    if !codeLine.isEmpty {
-                        (codeLine as NSString).draw(at: CGPoint(x: boxRect.minX + codeBlockPaddingX, y: innerY), withAttributes: codeAttrs)
+                let tokenizedLines = tokenizeCodeBlock(blockLines, language: lang)
+                let codeStartX = dividerX + 1 + gutterGapAfterDivider
+
+                for (lineIdx, tokens) in tokenizedLines.enumerated() {
+                    let numStr = "\(lineIdx + 1)" as NSString
+                    let numW = numStr.size(withAttributes: [.font: lineNumFont]).width
+                    numStr.draw(
+                        at: CGPoint(x: dividerX - gutterPadRight - numW, y: innerY),
+                        withAttributes: lineNumAttrs
+                    )
+
+                    var tokX = codeStartX
+                    for tok in tokens {
+                        let tokItalic = tok.kind == .comment
+                        let tokBold = label.isBold || tok.kind == .keyword
+                        let tokFont = monospaceFont(size: codeFontSize, bold: tokBold, italic: tokItalic)
+                        let tokColor = syntaxColor(for: tok.kind, isDarkMode: isDarkMode, fallback: color)
+                        #if os(iOS)
+                        let fg = UIColor(tokColor)
+                        #else
+                        let fg = NSColor(tokColor)
+                        #endif
+                        let nsTok = tok.text as NSString
+                        nsTok.draw(at: CGPoint(x: tokX, y: innerY), withAttributes: [
+                            .font: tokFont,
+                            .foregroundColor: fg,
+                        ])
+                        tokX += nsTok.size(withAttributes: [.font: tokFont]).width
                     }
                     innerY += codeLineH
                 }

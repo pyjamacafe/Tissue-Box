@@ -82,10 +82,10 @@ enum StrokeRenderer {
         ctx.restoreGState()
     }
 
-    static func drawTextLabel(_ label: TextLabel, in ctx: CGContext, textPresets: [Color]) {
+    static func drawTextLabel(_ label: TextLabel, in ctx: CGContext, textPresets: [Color], isDarkMode: Bool = false) {
         guard !label.text.isEmpty else { return }
         let color = resolveTextColor(for: label, textPresets: textPresets)
-        MarkdownTextEngine.drawTextLabel(label, in: ctx, color: color)
+        MarkdownTextEngine.drawTextLabel(label, in: ctx, color: color, isDarkMode: isDarkMode)
     }
 
     static func drawFill(_ fill: FillShape, in ctx: CGContext, fillPresets: [Color], cachedPath: CGPath? = nil) {
@@ -221,7 +221,7 @@ enum StrokeRenderer {
             drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
         }
         for lbl in textLabels {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets)
+            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
         }
 
         guard let image = ctx.makeImage(),
@@ -288,7 +288,7 @@ enum StrokeRenderer {
             drawStroke(s, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
         }
         for lbl in textLabels {
-            drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets)
+            drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
         }
         pdf.endPDFPage()
         pdf.closePDF()
@@ -350,7 +350,7 @@ enum StrokeRenderer {
             for st in strokes {
                 drawStroke(st, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
             }
-            for lbl in textLabels { drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets) }
+            for lbl in textLabels { drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: isDarkMode) }
             pdf.restoreGState()
             pdf.endPDFPage()
         }
@@ -416,7 +416,7 @@ enum StrokeRenderer {
         for st in strokes {
             drawStroke(st, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
         }
-        for lbl in textLabels { drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets) }
+        for lbl in textLabels { drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode) }
 
         guard let cgImg = ctx.makeImage() else { return nil }
         #if os(iOS)
@@ -482,7 +482,7 @@ enum StrokeRenderer {
             drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
         }
         for lbl in textLabels {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets)
+            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
         }
 
         guard let cgImg = ctx.makeImage() else { return nil }

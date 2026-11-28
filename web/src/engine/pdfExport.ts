@@ -47,11 +47,16 @@ import {
   MARKDOWN_CODE_BLOCK_PADDING_X,
   MARKDOWN_CODE_BLOCK_PADDING_Y,
   MARKDOWN_CODE_PADDING_X,
+  MARKDOWN_GUTTER_GAP_AFTER_DIVIDER,
+  MARKDOWN_GUTTER_PAD_RIGHT,
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
   MARKDOWN_VERTICAL_INSET,
+  measureCodeGutterWidth,
   measureMarkdownPrefixWidth,
   parseMarkdown,
+  syntaxColorRgb,
+  tokenizeCodeBlock,
 } from './markdown';
 import { stripDataUrlPrefix } from './wbCodec';
 
@@ -404,9 +409,11 @@ async function drawPageContent(
       const color = toPdfRgb(resolved);
       const mutedColor = blendRgbOnBg(resolved, 0.75, bgR, bgG, bgB);
       const langColor = blendRgbOnBg(resolved, 0.55, bgR, bgG, bgB);
+      const lineNumColor = blendRgbOnBg(resolved, 0.42, bgR, bgG, bgB);
       const codeBgColor = blendRgbOnBg(resolved, 0.13, bgR, bgG, bgB);
       const blockBgColor = blendRgbOnBg(resolved, 0.08, bgR, bgG, bgB);
       const blockBorderColor = blendRgbOnBg(resolved, 0.22, bgR, bgG, bgB);
+      const dividerColor = blendRgbOnBg(resolved, 0.16, bgR, bgG, bgB);
       const barColor = blendRgbOnBg(resolved, 0.45, bgR, bgG, bgB);
       const checkBgColor = blendRgbOnBg(resolved, 0.18, bgR, bgG, bgB);
       const parsed = parseMarkdown(lbl.text);
@@ -493,8 +500,9 @@ async function drawPageContent(
           const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
           const headerH = codeBlockHeaderHeight(lang, lbl.fontSize);
           const langFontSize = Math.max(9, lbl.fontSize * 0.65);
+          const langW = lang ? measurePdfText(lang, langFontSize, true, false) : 0;
           const blockLines: string[] = [];
-          let blockMaxW = lang ? measurePdfText(lang, langFontSize, true, false) : 0;
+          let blockMaxW = 0;
           let j = li;
           while (j < parsed.length) {
             const k = parsed[j].kind;
@@ -507,7 +515,9 @@ async function drawPageContent(
             if (k.isLast) break;
           }
 
-          const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+          const gutter = measureCodeGutterWidth(blockLines.length, codeFontSize, measurePdfText);
+          const contentW = Math.max(langW, gutter.totalW + blockMaxW);
+          const boxW = Math.max(48, contentW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
           const boxH = MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + blockLines.length * codeLineH;
           const boxY = cursorY + 1;
           drawCanvasRect(startX, boxY, boxW, boxH, blockBgColor, blockBorderColor, 1);
@@ -527,26 +537,66 @@ async function drawPageContent(
             } catch {
               // ignore
             }
+            const sepY = innerY + headerH - 3;
+            drawCanvasLine({ x: startX + 1, y: sepY }, { x: startX + boxW - 1, y: sepY }, 1, dividerColor);
             innerY += headerH;
           }
 
-          const codeFont = pickFont(lbl.isBold, false);
-          for (const codeLine of blockLines) {
-            const safe = sanitizePdfText(codeLine);
-            if (safe) {
-              const pt = xformPt({ x: startX + MARKDOWN_CODE_BLOCK_PADDING_X, y: innerY + codeFontSize * 0.88 });
+          const dividerX = startX + MARKDOWN_CODE_BLOCK_PADDING_X + gutter.textW + MARKDOWN_GUTTER_PAD_RIGHT;
+          drawCanvasLine(
+            { x: dividerX, y: innerY },
+            { x: dividerX, y: innerY + blockLines.length * codeLineH },
+            1,
+            dividerColor
+          );
+
+          const tokenizedLines = tokenizeCodeBlock(blockLines, lang);
+          const codeStartX = dividerX + 1 + MARKDOWN_GUTTER_GAP_AFTER_DIVIDER;
+          const lineNumFont = pickFont(false, false);
+
+          for (let lineIdx = 0; lineIdx < tokenizedLines.length; lineIdx++) {
+            const numStr = String(lineIdx + 1);
+            const numW = lineNumFont.widthOfTextAtSize(numStr, codeFontSize);
+            const numPt = xformPt({
+              x: dividerX - MARKDOWN_GUTTER_PAD_RIGHT - numW,
+              y: innerY + codeFontSize * 0.88,
+            });
+            try {
+              page.drawText(numStr, {
+                x: mapX(numPt.x),
+                y: mapY(numPt.y),
+                size: codeFontSize * scale,
+                font: lineNumFont,
+                color: lineNumColor,
+                rotate: degrees(pdfRotDeg),
+              });
+            } catch {
+              // ignore
+            }
+
+            let tokX = codeStartX;
+            for (const tok of tokenizedLines[lineIdx]) {
+              const safe = sanitizePdfText(tok.text);
+              if (!safe) continue;
+              const tokItalic = tok.kind === 'comment';
+              const tokBold = lbl.isBold || tok.kind === 'keyword';
+              const tokFont = pickFont(tokBold, tokItalic);
+              const syn = syntaxColorRgb(tok.kind, params.isDarkMode);
+              const tokColor = syn ? rgb(syn.r, syn.g, syn.b) : color;
+              const pt = xformPt({ x: tokX, y: innerY + codeFontSize * 0.88 });
               try {
                 page.drawText(safe, {
                   x: mapX(pt.x),
                   y: mapY(pt.y),
                   size: codeFontSize * scale,
-                  font: codeFont,
-                  color,
+                  font: tokFont,
+                  color: tokColor,
                   rotate: degrees(pdfRotDeg),
                 });
               } catch {
                 // ignore
               }
+              tokX += tokFont.widthOfTextAtSize(safe, codeFontSize);
             }
             innerY += codeLineH;
           }

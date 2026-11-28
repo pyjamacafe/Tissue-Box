@@ -340,7 +340,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     for (const lbl of state.textLabels) {
       if (state.isEditingText && state.editingTextId === lbl.id) continue;
       if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), visibleRect)) continue;
-      drawTextLabel(ctx, lbl, textPresets);
+      drawTextLabel(ctx, lbl, textPresets, state.appSettings.isDarkMode);
     }
     ctx.restore();
   }, [

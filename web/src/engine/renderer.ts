@@ -23,12 +23,17 @@ import {
   MARKDOWN_CODE_BLOCK_PADDING_X,
   MARKDOWN_CODE_BLOCK_PADDING_Y,
   MARKDOWN_CODE_PADDING_X,
+  MARKDOWN_GUTTER_GAP_AFTER_DIVIDER,
+  MARKDOWN_GUTTER_PAD_RIGHT,
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
   MARKDOWN_VERTICAL_INSET,
+  measureCodeGutterWidth,
   measureMarkdownPrefixWidth,
   monospaceCanvasFont,
   parseMarkdown,
+  syntaxColorRgb,
+  tokenizeCodeBlock,
 } from './markdown';
 import { imageBase64ToDataUrl } from './wbCodec';
 
@@ -180,7 +185,8 @@ function traceRoundedRect(
 export function drawTextLabel(
   ctx: CanvasRenderingContext2D,
   label: TextLabel,
-  textPresets: CodableColor[]
+  textPresets: CodableColor[],
+  isDarkMode = false
 ): void {
   if (!label.text) return;
   const resolved = resolveTextColor(label, textPresets);
@@ -188,10 +194,12 @@ export function drawTextLabel(
   const fullColor = colorToCss(resolved);
   const mutedColor = colorToCss(resolved, 0.75);
   const langColor = colorToCss(resolved, 0.55);
+  const lineNumColor = colorToCss(resolved, 0.42);
   const barColor = colorToCss(resolved, 0.45);
   const codeBgColor = colorToCss(resolved, 0.13);
   const blockBgColor = colorToCss(resolved, 0.08);
   const blockBorderColor = colorToCss(resolved, 0.22);
+  const dividerColor = colorToCss(resolved, 0.16);
   const checkBgColor = colorToCss(resolved, 0.18);
 
   ctx.save();
@@ -217,15 +225,16 @@ export function drawTextLabel(
   while (i < parsed.length) {
     const line = parsed[i];
 
-    // Fenced code block group
+    // Fenced code block group with line numbers + syntax highlighting
     if (line.kind.type === 'codeBlock' && line.kind.isFirst) {
       const lang = line.kind.language;
       const codeFontSize = label.fontSize * line.fontScale;
       const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
       const headerH = codeBlockHeaderHeight(lang, label.fontSize);
       const langFontSize = Math.max(9, label.fontSize * 0.65);
+      const langW = lang ? measureText(lang, langFontSize, true, false) : 0;
       const blockLines: string[] = [];
-      let blockMaxW = lang ? measureText(lang, langFontSize, true, false) : 0;
+      let blockMaxW = 0;
       let j = i;
       while (j < parsed.length) {
         const k = parsed[j].kind;
@@ -238,7 +247,9 @@ export function drawTextLabel(
         if (k.isLast) break;
       }
 
-      const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+      const gutter = measureCodeGutterWidth(blockLines.length, codeFontSize, measureText);
+      const contentW = Math.max(langW, gutter.totalW + blockMaxW);
+      const boxW = Math.max(48, contentW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
       const boxH = MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + blockLines.length * codeLineH;
       const boxY = cursorY + 1;
 
@@ -254,14 +265,49 @@ export function drawTextLabel(
         ctx.font = monospaceCanvasFont(langFontSize, true, false);
         ctx.fillStyle = langColor;
         ctx.fillText(lang, startX + MARKDOWN_CODE_BLOCK_PADDING_X, innerY);
+        const sepY = innerY + headerH - 3;
+        ctx.save();
+        ctx.strokeStyle = dividerColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(startX + 1, sepY);
+        ctx.lineTo(startX + boxW - 1, sepY);
+        ctx.stroke();
+        ctx.restore();
         innerY += headerH;
       }
 
-      ctx.font = monospaceCanvasFont(codeFontSize, label.isBold, false);
-      ctx.fillStyle = fullColor;
-      for (const codeLine of blockLines) {
-        if (codeLine.length > 0) {
-          ctx.fillText(codeLine, startX + MARKDOWN_CODE_BLOCK_PADDING_X, innerY);
+      const dividerX = startX + MARKDOWN_CODE_BLOCK_PADDING_X + gutter.textW + MARKDOWN_GUTTER_PAD_RIGHT;
+      ctx.save();
+      ctx.strokeStyle = dividerColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(dividerX, innerY);
+      ctx.lineTo(dividerX, innerY + blockLines.length * codeLineH);
+      ctx.stroke();
+      ctx.restore();
+
+      const tokenizedLines = tokenizeCodeBlock(blockLines, lang);
+      const codeStartX = dividerX + 1 + MARKDOWN_GUTTER_GAP_AFTER_DIVIDER;
+
+      for (let lineIdx = 0; lineIdx < tokenizedLines.length; lineIdx++) {
+        const numStr = String(lineIdx + 1);
+        ctx.font = monospaceCanvasFont(codeFontSize, false, false);
+        const numW = ctx.measureText(numStr).width;
+        ctx.fillStyle = lineNumColor;
+        ctx.fillText(numStr, dividerX - MARKDOWN_GUTTER_PAD_RIGHT - numW, innerY);
+
+        let tokX = codeStartX;
+        for (const tok of tokenizedLines[lineIdx]) {
+          const tokItalic = tok.kind === 'comment';
+          const tokBold = label.isBold || tok.kind === 'keyword';
+          ctx.font = monospaceCanvasFont(codeFontSize, tokBold, tokItalic);
+          const rgb = syntaxColorRgb(tok.kind, isDarkMode);
+          ctx.fillStyle = rgb
+            ? `rgb(${Math.round(rgb.r * 255)}, ${Math.round(rgb.g * 255)}, ${Math.round(rgb.b * 255)})`
+            : fullColor;
+          ctx.fillText(tok.text, tokX, innerY);
+          tokX += ctx.measureText(tok.text).width;
         }
         innerY += codeLineH;
       }
@@ -630,7 +676,7 @@ export async function renderPNGBlob(params: {
     }
   }
   for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets);
+    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
   }
   ctx.restore();
 
@@ -702,7 +748,7 @@ export async function renderBoardThumbnailDataUrl(params: {
     }
   }
   for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets);
+    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
   }
   ctx.restore();
 
@@ -777,7 +823,7 @@ export async function renderSceneThumbnailDataUrl(params: {
     }
   }
   for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets);
+    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
   }
   ctx.restore();
 

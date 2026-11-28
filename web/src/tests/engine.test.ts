@@ -19,7 +19,7 @@ import {
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
-import { isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap } from '../engine/markdown';
+import { isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
 import { decodeWBJson, encodeWBJson } from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
 import { BoardStore } from '../store/boardStore';
@@ -747,6 +747,20 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(lines[9].kind).toEqual({ type: 'codeBlock', language: null, isFirst: false, isLast: true });
     expect(isInsideUnclosedCodeFence('```ts\nconst x = 1')).toBe(true);
     expect(isInsideUnclosedCodeFence('```ts\nconst x = 1\n```')).toBe(false);
+
+    // Syntax tokenizer & multi-line block comment handling
+    const tokenized = tokenizeCodeBlock(
+      ['@MainActor func greet(name: String) -> Int {', '  let msg = "hi" /* block', '  comment */ return 42 // end', '}'],
+      'swift'
+    );
+    expect(tokenized.length).toBe(4);
+    expect(tokenized[0].some((t) => t.text === '@MainActor' && t.kind === 'annotation')).toBe(true);
+    expect(tokenized[0].some((t) => t.text === 'func' && t.kind === 'keyword')).toBe(true);
+    expect(tokenized[0].some((t) => t.text === 'String' && t.kind === 'type')).toBe(true);
+    expect(tokenized[1].some((t) => t.text === '"hi"' && t.kind === 'string')).toBe(true);
+    expect(tokenized[2].some((t) => t.text.includes('comment */') && t.kind === 'comment')).toBe(true);
+    expect(tokenized[2].some((t) => t.text === '42' && t.kind === 'number')).toBe(true);
+    expect(tokenized[2].some((t) => t.text === '// end' && t.kind === 'comment')).toBe(true);
 
     // Formatting shortcut wrap/unwrap
     const wrapped = toggleMarkdownWrap('hello world', 6, 11, '**', '**');

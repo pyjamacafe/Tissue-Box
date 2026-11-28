@@ -19,6 +19,7 @@ import {
   MARKDOWN_HORIZONTAL_INSET,
   MARKDOWN_LINE_HEIGHT_MULT,
   MARKDOWN_VERTICAL_INSET,
+  measureCodeGutterWidth,
   measureMarkdownPrefixWidth,
   monospaceCanvasFont,
   parseMarkdown,
@@ -683,7 +684,8 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
       const codeLineH = codeFontSize * MARKDOWN_LINE_HEIGHT_MULT;
       const headerH = codeBlockHeaderHeight(lang, label.fontSize);
       const langFontSize = Math.max(9, label.fontSize * 0.65);
-      let blockMaxW = lang ? measureText(lang, langFontSize, true, false) : 0;
+      const langW = lang ? measureText(lang, langFontSize, true, false) : 0;
+      let blockMaxW = 0;
       let lineCount = 0;
       let j = i;
       while (j < parsed.length) {
@@ -696,7 +698,9 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
         j += 1;
         if (k.isLast) break;
       }
-      const boxW = Math.max(48, blockMaxW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
+      const gutter = measureCodeGutterWidth(lineCount, codeFontSize, measureText);
+      const contentW = Math.max(langW, gutter.totalW + blockMaxW);
+      const boxW = Math.max(48, contentW + MARKDOWN_CODE_BLOCK_PADDING_X * 2);
       if (boxW > maxW) maxW = boxW;
       totalH += MARKDOWN_CODE_BLOCK_PADDING_Y * 2 + headerH + lineCount * codeLineH + MARKDOWN_CODE_BLOCK_GAP_Y;
       i = j;

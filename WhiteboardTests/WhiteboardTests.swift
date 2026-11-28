@@ -1207,6 +1207,20 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertTrue(MarkdownTextEngine.isInsideUnclosedCodeFence("```swift\nlet x = 1"))
         XCTAssertFalse(MarkdownTextEngine.isInsideUnclosedCodeFence("```swift\nlet x = 1\n```"))
 
+        // Syntax tokenizer & multi-line block comment handling
+        let tokenized = MarkdownTextEngine.tokenizeCodeBlock(
+            ["@MainActor func greet(name: String) -> Int {", "  let msg = \"hi\" /* block", "  comment */ return 42 // end", "}"],
+            language: "swift"
+        )
+        XCTAssertEqual(tokenized.count, 4)
+        XCTAssertTrue(tokenized[0].contains(where: { $0.text == "@MainActor" && $0.kind == .annotation }))
+        XCTAssertTrue(tokenized[0].contains(where: { $0.text == "func" && $0.kind == .keyword }))
+        XCTAssertTrue(tokenized[0].contains(where: { $0.text == "String" && $0.kind == .type }))
+        XCTAssertTrue(tokenized[1].contains(where: { $0.text == "\"hi\"" && $0.kind == .string }))
+        XCTAssertTrue(tokenized[2].contains(where: { $0.text.contains("comment */") && $0.kind == .comment }))
+        XCTAssertTrue(tokenized[2].contains(where: { $0.text == "42" && $0.kind == .number }))
+        XCTAssertTrue(tokenized[2].contains(where: { $0.text == "// end" && $0.kind == .comment }))
+
         // Formatting shortcut wrap & unwrap toggle
         let wrapped = MarkdownTextEngine.toggleWrap(in: "hello world", selection: NSRange(location: 6, length: 5), open: "**", close: "**")
         XCTAssertEqual(wrapped.text, "hello **world**")

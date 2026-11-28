@@ -284,7 +284,7 @@ class CommittedLayerView: UIView {
         for lbl in model.textLabels {
             if model.isEditingText && model.editingTextId == lbl.id { continue }
             guard lbl.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-            StrokeRenderer.drawTextLabel(lbl, in: ctx, textPresets: textPresets)
+            StrokeRenderer.drawTextLabel(lbl, in: ctx, textPresets: textPresets, isDarkMode: isDark)
         }
 
         ctx.restoreGState()
@@ -1883,7 +1883,7 @@ private struct CommittedStrokesCanvas: View {
                 if isEditingText && editingTextId == lbl.id { continue }
                 guard !lbl.text.isEmpty, lbl.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
                 context.withCGContext { cgCtx in
-                    StrokeRenderer.drawTextLabel(lbl, in: cgCtx, textPresets: model.textPresets)
+                    StrokeRenderer.drawTextLabel(lbl, in: cgCtx, textPresets: model.textPresets, isDarkMode: isDarkMode)
                 }
             }
         }
