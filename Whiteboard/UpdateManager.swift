@@ -1,0 +1,765 @@
+import CryptoKit
+import Foundation
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+// MARK: - Semantic Version & GitHub Release Models
+
+nonisolated struct SemVer: Comparable, Equatable, Sendable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let isPrerelease: Bool
+
+    init?(_ raw: String) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        guard !s.isEmpty else { return nil }
+
+        // Strip build metadata (+...)
+        if let plusIdx = s.firstIndex(of: "+") {
+            s = String(s[..<plusIdx])
+        }
+
+        var prerelease = false
+        if let dashIdx = s.firstIndex(of: "-") {
+            prerelease = true
+            s = String(s[..<dashIdx])
+        }
+
+        let parts = s.split(separator: ".").map(String.init)
+        guard !parts.isEmpty, parts.count <= 3 else { return nil }
+        guard let maj = Int(parts[0]) else { return nil }
+        let minVal = parts.count >= 2 ? Int(parts[1]) : 0
+        let patVal = parts.count >= 3 ? Int(parts[2]) : 0
+        guard let minVal, let patVal, maj >= 0, minVal >= 0, patVal >= 0 else { return nil }
+
+        self.major = maj
+        self.minor = minVal
+        self.patch = patVal
+        self.isPrerelease = prerelease
+    }
+
+    static func < (lhs: SemVer, rhs: SemVer) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        // 1.8.0-beta < 1.8.0
+        return lhs.isPrerelease && !rhs.isPrerelease
+    }
+}
+
+nonisolated struct GitHubAsset: Codable, Equatable, Sendable {
+    let name: String
+    let browserDownloadURL: URL
+    let size: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadURL = "browser_download_url"
+        case size
+    }
+}
+
+nonisolated struct GitHubRelease: Codable, Equatable, Sendable {
+    let tagName: String
+    let name: String?
+    let body: String?
+    let htmlURL: URL
+    let publishedAt: String?
+    let draft: Bool
+    let prerelease: Bool
+    let assets: [GitHubAsset]
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case name
+        case body
+        case htmlURL = "html_url"
+        case publishedAt = "published_at"
+        case draft
+        case prerelease
+        case assets
+    }
+}
+
+nonisolated struct ReleaseUpdateInfo: Equatable, Sendable {
+    let version: String
+    let tagName: String
+    let title: String
+    let releaseNotes: String
+    let releasePageURL: URL
+    let publishedAt: Date?
+    let dmgAsset: GitHubAsset?
+    let zipAsset: GitHubAsset?
+    let checksumAsset: GitHubAsset?
+}
+
+// MARK: - Pure Update Helpers (Cross-Platform Testable)
+
+nonisolated enum UpdateReleaseHelper {
+    static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/pyjamacafe/Tissue-Box/releases/latest")!
+    static let releasesPageURL = URL(string: "https://github.com/pyjamacafe/Tissue-Box/releases")!
+
+    static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        guard let candVer = SemVer(candidate), let currVer = SemVer(current) else {
+            return false
+        }
+        return candVer > currVer
+    }
+
+    static func selectMacAssets(from assets: [GitHubAsset]) -> (dmg: GitHubAsset?, zip: GitHubAsset?, checksums: GitHubAsset?) {
+        let lowerAssets = assets.map { ($0.name.lowercased(), $0) }
+
+        let dmg = lowerAssets.first(where: { $0.0.contains("macos") && $0.0.hasSuffix(".dmg") })?.1
+            ?? lowerAssets.first(where: { $0.0.hasSuffix(".dmg") })?.1
+
+        let zip = lowerAssets.first(where: { $0.0.contains("macos") && $0.0.hasSuffix(".zip") })?.1
+            ?? lowerAssets.first(where: { $0.0.hasSuffix(".zip") && !$0.0.contains("ios") })?.1
+
+        let checksums = lowerAssets.first(where: { $0.0 == "sha256sums.txt" || $0.0.contains("sha256") })?.1
+
+        return (dmg, zip, checksums)
+    }
+
+    /// Parses standard `shasum -a 256` output lines (`<64-hex>  <filename>`) into `[filename: hexDigest]`.
+    static func parseSHA256Sums(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2 else { continue }
+            let digest = String(parts[0]).lowercased()
+            guard digest.count == 64, digest.allSatisfy(\.isHexDigit) else { continue }
+            var filename = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            if filename.hasPrefix("*") { filename.removeFirst() }
+            result[filename] = digest
+        }
+        return result
+    }
+
+    static func makeUpdateInfo(from release: GitHubRelease) -> ReleaseUpdateInfo {
+        let cleanVersion = release.tagName.hasPrefix("v") || release.tagName.hasPrefix("V")
+            ? String(release.tagName.dropFirst())
+            : release.tagName
+        let selected = selectMacAssets(from: release.assets)
+        let iso = ISO8601DateFormatter()
+        let published = release.publishedAt.flatMap { iso.date(from: $0) }
+        return ReleaseUpdateInfo(
+            version: cleanVersion,
+            tagName: release.tagName,
+            title: (release.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? release.name!
+                : "Tissue Box \(cleanVersion)",
+            releaseNotes: release.body ?? "",
+            releasePageURL: release.htmlURL,
+            publishedAt: published,
+            dmgAsset: selected.dmg,
+            zipAsset: selected.zip,
+            checksumAsset: selected.checksums
+        )
+    }
+}
+
+// MARK: - macOS Update Manager & Sheet UI
+
+#if os(macOS)
+
+@MainActor
+@Observable
+final class UpdateManager {
+    enum State: Equatable {
+        case idle
+        case checking
+        case upToDate(currentVersion: String)
+        case available(ReleaseUpdateInfo)
+        case downloading(ReleaseUpdateInfo, progress: Double, bytesReceived: Int64, totalBytes: Int64)
+        case verifying(ReleaseUpdateInfo)
+        case readyToInstallDMG(ReleaseUpdateInfo, fileURL: URL, checksumVerified: Bool)
+        case installing(ReleaseUpdateInfo)
+        case error(String)
+    }
+
+    var state: State = .idle
+    var showUpdateSheet: Bool = false
+    var availableUpdate: ReleaseUpdateInfo?
+
+    @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private var activeTask: Task<Void, Never>?
+
+    private static let lastCheckKey = "TissueBox.Update.LastCheckDate"
+    private static let skippedVersionKey = "TissueBox.Update.SkippedVersion"
+    private static let autoCheckKey = "TissueBox.Update.AutoCheckEnabled"
+    private static let autoCheckInterval: TimeInterval = 12 * 60 * 60 // 12 hours
+
+    init(userDefaults: UserDefaults = .standard, session: URLSession = .shared) {
+        self.userDefaults = userDefaults
+        self.session = session
+    }
+
+    var currentAppVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    }
+
+    var automaticChecksEnabled: Bool {
+        get {
+            if userDefaults.object(forKey: Self.autoCheckKey) == nil { return true }
+            return userDefaults.bool(forKey: Self.autoCheckKey)
+        }
+        set {
+            userDefaults.set(newValue, forKey: Self.autoCheckKey)
+        }
+    }
+
+    var skippedVersion: String? {
+        get { userDefaults.string(forKey: Self.skippedVersionKey) }
+        set { userDefaults.set(newValue, forKey: Self.skippedVersionKey) }
+    }
+
+    var isSandboxed: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    }
+
+    /// True when the running `.app` bundle can be replaced in-place (unsandboxed & writable).
+    var canSelfReplaceApp: Bool {
+        guard !isSandboxed else { return false }
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return false }
+        let parentDir = bundleURL.deletingLastPathComponent().path
+        return FileManager.default.isWritableFile(atPath: parentDir)
+    }
+
+    func checkOnLaunchIfNeeded() {
+        guard automaticChecksEnabled else { return }
+        if let last = userDefaults.object(forKey: Self.lastCheckKey) as? Date,
+           Date().timeIntervalSince(last) < Self.autoCheckInterval {
+            return
+        }
+        checkForUpdates(userInitiated: false)
+    }
+
+    func checkForUpdates(userInitiated: Bool) {
+        activeTask?.cancel()
+        if userInitiated {
+            showUpdateSheet = true
+            state = .checking
+        }
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var request = URLRequest(url: UpdateReleaseHelper.latestReleaseAPIURL)
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                request.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                request.timeoutInterval = 20
+
+                let (data, response) = try await self.session.data(for: request)
+                try Task.checkCancellation()
+
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    if userInitiated {
+                        self.state = .error("GitHub returned status \(http.statusCode). Please try again later.")
+                    }
+                    return
+                }
+
+                let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+                self.userDefaults.set(Date(), forKey: Self.lastCheckKey)
+
+                guard !release.draft, !release.prerelease else {
+                    if userInitiated {
+                        self.state = .upToDate(currentVersion: self.currentAppVersion)
+                    }
+                    return
+                }
+
+                let info = UpdateReleaseHelper.makeUpdateInfo(from: release)
+                if UpdateReleaseHelper.isNewerVersion(info.version, than: self.currentAppVersion) {
+                    self.availableUpdate = info
+                    if userInitiated || self.skippedVersion != info.version {
+                        self.state = .available(info)
+                        self.showUpdateSheet = true
+                    }
+                } else {
+                    self.availableUpdate = nil
+                    if userInitiated {
+                        self.state = .upToDate(currentVersion: self.currentAppVersion)
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if userInitiated {
+                    self.state = .error("Could not check for updates: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func skipVersion(_ version: String) {
+        skippedVersion = version
+        showUpdateSheet = false
+    }
+
+    func cancelActiveDownload() {
+        activeTask?.cancel()
+        activeTask = nil
+        if let info = availableUpdate {
+            state = .available(info)
+        } else {
+            state = .idle
+        }
+    }
+
+    /// Downloads the appropriate macOS asset (`.zip` for in-place relaunch when unsandboxed,
+    /// or `.dmg` when sandboxed), verifies its SHA-256 against `SHA256SUMS.txt`, and installs/opens it.
+    func downloadAndInstall(_ info: ReleaseUpdateInfo, onBeforeQuit: @escaping () -> Void) {
+        let useSelfReplace = canSelfReplaceApp && info.zipAsset != nil
+        guard let asset = (useSelfReplace ? info.zipAsset : (info.dmgAsset ?? info.zipAsset)) else {
+            NSWorkspace.shared.open(info.releasePageURL)
+            return
+        }
+
+        activeTask?.cancel()
+        state = .downloading(info, progress: 0, bytesReceived: 0, totalBytes: asset.size)
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updatesDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("TissueBoxUpdates", isDirectory: true)
+                try FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
+                let destURL = updatesDir.appendingPathComponent(asset.name)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    try? FileManager.default.removeItem(at: destURL)
+                }
+
+                // Stream download with live progress + incremental SHA-256 hashing
+                var req = URLRequest(url: asset.browserDownloadURL)
+                req.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                let (bytes, response) = try await self.session.bytes(for: req)
+                try Task.checkCancellation()
+
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    self.state = .error("Download failed (HTTP \(http.statusCode)).")
+                    return
+                }
+
+                let expectedTotal = response.expectedContentLength > 0 ? response.expectedContentLength : asset.size
+                FileManager.default.createFile(atPath: destURL.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: destURL)
+                defer { try? handle.close() }
+
+                var hasher = SHA256()
+                var buffer = Data()
+                buffer.reserveCapacity(65_536)
+                var received: Int64 = 0
+                var lastProgressUpdate = Date.distantPast
+
+                for try await byte in bytes {
+                    buffer.append(byte)
+                    if buffer.count >= 65_536 {
+                        try Task.checkCancellation()
+                        hasher.update(data: buffer)
+                        try handle.write(contentsOf: buffer)
+                        received += Int64(buffer.count)
+                        buffer.removeAll(keepingCapacity: true)
+
+                        let now = Date()
+                        if now.timeIntervalSince(lastProgressUpdate) >= 0.08 {
+                            lastProgressUpdate = now
+                            let progress = expectedTotal > 0 ? min(1.0, Double(received) / Double(expectedTotal)) : 0
+                            self.state = .downloading(info, progress: progress, bytesReceived: received, totalBytes: expectedTotal)
+                        }
+                    }
+                }
+
+                if !buffer.isEmpty {
+                    hasher.update(data: buffer)
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll()
+                }
+                try handle.close()
+
+                let computedDigest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+
+                // Verify SHA-256 against SHA256SUMS.txt if provided in the release
+                var checksumVerified = false
+                if let sumAsset = info.checksumAsset {
+                    self.state = .verifying(info)
+                    var sumReq = URLRequest(url: sumAsset.browserDownloadURL)
+                    sumReq.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                    let (sumData, sumResp) = try await self.session.data(for: sumReq)
+                    try Task.checkCancellation()
+                    if let http = sumResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                       let sumText = String(data: sumData, encoding: .utf8) {
+                        let table = UpdateReleaseHelper.parseSHA256Sums(sumText)
+                        if let expectedDigest = table[asset.name] {
+                            guard expectedDigest == computedDigest else {
+                                try? FileManager.default.removeItem(at: destURL)
+                                self.state = .error("Checksum mismatch for \(asset.name). Download discarded for safety.")
+                                return
+                            }
+                            checksumVerified = true
+                        }
+                    }
+                }
+
+                if useSelfReplace {
+                    self.state = .installing(info)
+                    try self.performInPlaceInstallAndRelaunch(zipURL: destURL, onBeforeQuit: onBeforeQuit)
+                } else {
+                    self.state = .readyToInstallDMG(info, fileURL: destURL, checksumVerified: checksumVerified)
+                    NSWorkspace.shared.open(destURL)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.state = .error("Update download failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func performInPlaceInstallAndRelaunch(zipURL: URL, onBeforeQuit: () -> Void) throws {
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TissueBoxStage-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unzip.arguments = ["-xk", zipURL.path, stageDir.path]
+        try unzip.run()
+        unzip.waitUntilExit()
+        guard unzip.terminationStatus == 0 else {
+            throw NSError(domain: "TissueBoxUpdate", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to extract downloaded archive."
+            ])
+        }
+
+        let extractedItems = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
+        guard let newAppURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
+            throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Downloaded archive did not contain Tissue Box.app."
+            ])
+        }
+
+        let currentAppURL = Bundle.main.bundleURL
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let script = """
+        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+        rm -rf "$1" && mv "$2" "$1" && xattr -dr com.apple.quarantine "$1" 2>/dev/null || true
+        open "$1"
+        rm -rf "$3" "$4"
+        """
+
+        onBeforeQuit()
+
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = ["-c", script, "update-helper", currentAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
+        try helper.run()
+
+        NSApp.terminate(nil)
+    }
+}
+
+// MARK: - Update Sheet View (macOS)
+
+struct UpdateSheetView: View {
+    @Bindable var updater: UpdateManager
+    var onBeforeQuit: () -> Void
+    @State private var copiedGatekeeperCmd = false
+
+    private static let gatekeeperCommand = "xattr -dr com.apple.quarantine \"/Applications/Tissue Box.app\""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 14) {
+                Image("logo")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(headerTitle)
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                    Text(headerSubtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+            .padding(20)
+
+            Divider()
+
+            // Main Body
+            Group {
+                switch updater.state {
+                case .idle, .checking:
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Checking GitHub Releases for a newer version…")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 150)
+
+                case .upToDate(let current):
+                    VStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundColor(.green)
+                        Text("You’re up to date!")
+                            .font(.headline)
+                        Text("Tissue Box \(current) is the latest available release.")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 150)
+
+                case .available(let info):
+                    releaseNotesSection(info)
+
+                case .downloading(let info, let progress, let received, let total):
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Downloading Tissue Box \(info.version)…")
+                            .font(.headline)
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                        HStack {
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if total > 0 {
+                                Text("\(formatBytes(received)) of \(formatBytes(total))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, minHeight: 150)
+
+                case .verifying(let info):
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("Verifying SHA-256 checksum for \(info.version)…")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 150)
+
+                case .installing(let info):
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("Installing Tissue Box \(info.version) and relaunching…")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 150)
+
+                case .readyToInstallDMG(let info, let fileURL, let verified):
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundColor(.green)
+                                .font(.title3)
+                            Text("Tissue Box \(info.version) Downloaded")
+                                .font(.headline)
+                            if verified {
+                                Text("SHA-256 Verified")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.15))
+                                    .foregroundColor(.green)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        Text("The installer disk image has been opened. Drag **Tissue Box.app** into **Applications** to replace the existing version, then relaunch.")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("If macOS Gatekeeper blocks first launch (ad-hoc signed build):")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            HStack(spacing: 8) {
+                                Text(Self.gatekeeperCommand)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button(copiedGatekeeperCmd ? "Copied" : "Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(Self.gatekeeperCommand, forType: .string)
+                                    copiedGatekeeperCmd = true
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(8)
+                            .background(Color.primary.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+
+                        HStack(spacing: 10) {
+                            Button("Open DMG") {
+                                NSWorkspace.shared.open(fileURL)
+                            }
+                            Button("Reveal in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                            }
+                        }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                case .error(let msg):
+                    VStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 32))
+                            .foregroundColor(.orange)
+                        Text("Update Check Failed")
+                            .font(.headline)
+                        Text(msg)
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, minHeight: 150)
+                }
+            }
+
+            Divider()
+
+            // Footer controls
+            HStack {
+                Toggle("Check automatically", isOn: Binding(
+                    get: { updater.automaticChecksEnabled },
+                    set: { updater.automaticChecksEnabled = $0 }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+                Spacer()
+
+                footerButtons
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 480)
+    }
+
+    private var headerTitle: String {
+        switch updater.state {
+        case .available(let info), .downloading(let info, _, _, _), .verifying(let info), .installing(let info), .readyToInstallDMG(let info, _, _):
+            return "Update Available — v\(info.version)"
+        case .upToDate:
+            return "Software Update"
+        case .error:
+            return "Software Update"
+        default:
+            return "Checking for Updates"
+        }
+    }
+
+    private var headerSubtitle: String {
+        "Current version: \(updater.currentAppVersion)"
+    }
+
+    @ViewBuilder
+    private func releaseNotesSection(_ info: ReleaseUpdateInfo) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("What’s New in \(info.tagName)")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Link("View on GitHub", destination: info.releasePageURL)
+                    .font(.caption)
+            }
+
+            ScrollView {
+                Text(info.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? "A new release of Tissue Box is available on GitHub."
+                     : info.releaseNotes)
+                    .font(.system(size: 12))
+                    .foregroundColor(.primary.opacity(0.9))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .frame(height: 170)
+            .background(Color.primary.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
+        .padding(20)
+    }
+
+    @ViewBuilder
+    private var footerButtons: some View {
+        switch updater.state {
+        case .available(let info):
+            Button("Skip") {
+                updater.skipVersion(info.version)
+            }
+            Button("Later") {
+                updater.showUpdateSheet = false
+            }
+            Button(updater.canSelfReplaceApp && info.zipAsset != nil ? "Install & Relaunch" : "Download Update") {
+                updater.downloadAndInstall(info, onBeforeQuit: onBeforeQuit)
+            }
+            .keyboardShortcut(.defaultAction)
+
+        case .downloading:
+            Button("Cancel") {
+                updater.cancelActiveDownload()
+            }
+
+        case .verifying, .installing:
+            EmptyView()
+
+        case .error:
+            Button("Open Releases") {
+                NSWorkspace.shared.open(UpdateReleaseHelper.releasesPageURL)
+            }
+            Button("Retry") {
+                updater.checkForUpdates(userInitiated: true)
+            }
+            Button("Close") {
+                updater.showUpdateSheet = false
+            }
+            .keyboardShortcut(.defaultAction)
+
+        default:
+            Button("Done") {
+                updater.showUpdateSheet = false
+            }
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+#endif

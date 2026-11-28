@@ -3,16 +3,25 @@ import SwiftUI
 @main
 struct WhiteboardApp: App {
     @State private var model = DrawingModel()
+    #if os(macOS)
+    @State private var updater = UpdateManager()
+    #endif
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(model)
+                #if os(macOS)
+                .environment(updater)
+                #endif
                 .onChange(of: model.currentBoardId) { _, _ in setTitle() }
                 .onChange(of: model.showWelcome) { _, _ in setTitle() }
                 .onChange(of: model.welcomeFolderName) { _, _ in setTitle() }
                 .onAppear {
                     setTitle()
+                    #if os(macOS)
+                    updater.checkOnLaunchIfNeeded()
+                    #endif
                 }
                 #if os(macOS)
                 .frame(minWidth: 800, minHeight: 560)
@@ -29,6 +38,11 @@ struct WhiteboardApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Tissue Box") { model.showAbout = true }
+                #if os(macOS)
+                Button("Check for Updates…") {
+                    updater.checkForUpdates(userInitiated: true)
+                }
+                #endif
             }
             CommandGroup(after: .saveItem) {
                 Button("Open…") { model.openCmd() }

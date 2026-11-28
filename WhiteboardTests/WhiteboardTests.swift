@@ -1255,4 +1255,70 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertGreaterThan(model.pngData(size: size, offset: offset, scale: 2)?.count ?? 0, 500)
         XCTAssertGreaterThan(model.pdfData(size: size, offset: offset)?.count ?? 0, 500)
     }
+
+    func testGitHubUpdateVersionComparisonAssetSelectionAndChecksums() throws {
+        // SemVer parsing and comparison
+        XCTAssertTrue(UpdateReleaseHelper.isNewerVersion("v1.8.0", than: "1.7.0"))
+        XCTAssertTrue(UpdateReleaseHelper.isNewerVersion("1.10.0", than: "1.9.9"))
+        XCTAssertTrue(UpdateReleaseHelper.isNewerVersion("2.0", than: "1.9.9"))
+        XCTAssertTrue(UpdateReleaseHelper.isNewerVersion("1.8.0", than: "1.8.0-beta.1"))
+        XCTAssertFalse(UpdateReleaseHelper.isNewerVersion("v1.7.0", than: "1.7.0"))
+        XCTAssertFalse(UpdateReleaseHelper.isNewerVersion("1.6.9", than: "1.7.0"))
+        XCTAssertFalse(UpdateReleaseHelper.isNewerVersion("invalid", than: "1.7.0"))
+
+        // GitHub Release JSON decoding & macOS asset selection
+        let json = """
+        {
+          "tag_name": "v1.8.0",
+          "name": "Tissue Box 1.8.0",
+          "body": "- Auto update checker\\n- Bug fixes",
+          "html_url": "https://github.com/pyjamacafe/Tissue-Box/releases/tag/v1.8.0",
+          "published_at": "2026-11-28T10:00:00Z",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "TissueBox-1.8.0-iOS-arm64.ipa",
+              "browser_download_url": "https://github.com/pyjamacafe/Tissue-Box/releases/download/v1.8.0/TissueBox-1.8.0-iOS-arm64.ipa",
+              "size": 123456
+            },
+            {
+              "name": "TissueBox-1.8.0-macOS-arm64.dmg",
+              "browser_download_url": "https://github.com/pyjamacafe/Tissue-Box/releases/download/v1.8.0/TissueBox-1.8.0-macOS-arm64.dmg",
+              "size": 4500000
+            },
+            {
+              "name": "TissueBox-1.8.0-macOS-arm64.zip",
+              "browser_download_url": "https://github.com/pyjamacafe/Tissue-Box/releases/download/v1.8.0/TissueBox-1.8.0-macOS-arm64.zip",
+              "size": 4200000
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/pyjamacafe/Tissue-Box/releases/download/v1.8.0/SHA256SUMS.txt",
+              "size": 320
+            }
+          ]
+        }
+        """
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: Data(json.utf8))
+        let info = UpdateReleaseHelper.makeUpdateInfo(from: release)
+        XCTAssertEqual(info.version, "1.8.0")
+        XCTAssertEqual(info.dmgAsset?.name, "TissueBox-1.8.0-macOS-arm64.dmg")
+        XCTAssertEqual(info.zipAsset?.name, "TissueBox-1.8.0-macOS-arm64.zip")
+        XCTAssertEqual(info.checksumAsset?.name, "SHA256SUMS.txt")
+        XCTAssertNotNil(info.publishedAt)
+
+        // SHA256SUMS.txt parsing
+        let digestA = String(repeating: "a", count: 64)
+        let digestB = String(repeating: "f", count: 64)
+        let sums = """
+        \(digestA)  TissueBox-1.8.0-macOS-arm64.dmg
+        \(digestB) *TissueBox-1.8.0-macOS-arm64.zip
+        badline
+        """
+        let parsed = UpdateReleaseHelper.parseSHA256Sums(sums)
+        XCTAssertEqual(parsed["TissueBox-1.8.0-macOS-arm64.dmg"], digestA)
+        XCTAssertEqual(parsed["TissueBox-1.8.0-macOS-arm64.zip"], digestB)
+        XCTAssertEqual(parsed.count, 2)
+    }
 }

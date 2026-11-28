@@ -7,6 +7,9 @@ import UIKit
 
 struct ContentView: View {
     @Environment(DrawingModel.self) var model
+    #if os(macOS)
+    @Environment(UpdateManager.self) var updater
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var hoveredTool: String?
     @State private var settingsTool: Tool?
@@ -257,6 +260,18 @@ struct ContentView: View {
                 AboutView()
                     .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
             }
+            #if os(macOS)
+            .sheet(isPresented: Binding(
+                get: { updater.showUpdateSheet },
+                set: { updater.showUpdateSheet = $0 }
+            )) {
+                UpdateSheetView(
+                    updater: updater,
+                    onBeforeQuit: { model.flushAutoSave(drainBackgroundQueue: true) }
+                )
+                .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+            }
+            #endif
             .animation(.easeOut(duration: 0.15), value: model.showDeleteMenu)
             .confirmationDialog("Clear Canvas?", isPresented: $model.showClearConfirmation, titleVisibility: .visible) {
                 Button("Clear", role: .destructive) { model.clear() }

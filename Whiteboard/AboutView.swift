@@ -2,8 +2,11 @@ import SwiftUI
 
 struct AboutView: View {
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(UpdateManager.self) private var updater
+    #endif
 
-    static let repoURL = URL(string: "https://github.com/pyjamacafe/Whiteboard")!
+    static let repoURL = URL(string: "https://github.com/pyjamacafe/Tissue-Box")!
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -35,14 +38,33 @@ struct AboutView: View {
                             .padding(.top, 2)
                     }
 
-                    Link(destination: Self.repoURL) {
-                        Label("github.com/pyjamacafe/Whiteboard", systemImage: "link")
-                            .font(.callout.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .liquidGlassInteractiveCapsule()
+                    HStack(spacing: 10) {
+                        Link(destination: Self.repoURL) {
+                            Label("github.com/pyjamacafe/Tissue-Box", systemImage: "link")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .liquidGlassInteractiveCapsule()
+                        }
+                        .pointingHand()
+
+                        #if os(macOS)
+                        Button {
+                            dismiss()
+                            DispatchQueue.main.async {
+                                updater.checkForUpdates(userInitiated: true)
+                            }
+                        } label: {
+                            Label("Check for Updates…", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .liquidGlassInteractiveCapsule()
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+                        #endif
                     }
-                    .pointingHand()
 
                     Divider()
 
