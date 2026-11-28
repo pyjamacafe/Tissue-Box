@@ -416,7 +416,7 @@ final class UpdateManager {
 
                 if useSelfReplace {
                     self.state = .installing(info)
-                    try self.performInPlaceInstallAndRelaunch(zipURL: destURL, onBeforeQuit: onBeforeQuit)
+                    try await self.performInPlaceInstallAndRelaunch(zipURL: destURL, onBeforeQuit: onBeforeQuit)
                 } else {
                     self.state = .readyToInstallDMG(info, fileURL: destURL, checksumVerified: checksumVerified)
                     NSWorkspace.shared.open(destURL)
@@ -429,42 +429,47 @@ final class UpdateManager {
         }
     }
 
-    private func performInPlaceInstallAndRelaunch(zipURL: URL, onBeforeQuit: () -> Void) throws {
+    private func performInPlaceInstallAndRelaunch(zipURL: URL, onBeforeQuit: () -> Void) async throws {
         let stageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TissueBoxStage-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
 
-        let unzip = Process()
-        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        unzip.arguments = ["-xk", zipURL.path, stageDir.path]
-        try unzip.run()
-        unzip.waitUntilExit()
-        guard unzip.terminationStatus == 0 else {
-            throw NSError(domain: "TissueBoxUpdate", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Failed to extract downloaded archive."
-            ])
-        }
+        // Extract and prepare staged app off the main actor so the UI spinner stays smooth
+        let newAppURL: URL = try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
 
-        let extractedItems = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
-        guard let newAppURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
-            throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Downloaded archive did not contain Tissue Box.app."
-            ])
-        }
-
-        // Clear any quarantine attributes & ensure executable permissions on staged app before swapping
-        let xattr = Process()
-        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        xattr.arguments = ["-dr", "com.apple.quarantine", newAppURL.path]
-        try? xattr.run()
-        xattr.waitUntilExit()
-
-        let macOSBinDir = newAppURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
-        if let binaries = try? FileManager.default.contentsOfDirectory(at: macOSBinDir, includingPropertiesForKeys: nil) {
-            for bin in binaries {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+            let unzip = Process()
+            unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            unzip.arguments = ["-xk", zipURL.path, stageDir.path]
+            try unzip.run()
+            unzip.waitUntilExit()
+            guard unzip.terminationStatus == 0 else {
+                throw NSError(domain: "TissueBoxUpdate", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to extract downloaded archive."
+                ])
             }
-        }
+
+            let extractedItems = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
+            guard let appURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
+                throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "Downloaded archive did not contain Tissue Box.app."
+                ])
+            }
+
+            // Clear quarantine attributes & ensure executable permissions on staged app before swapping
+            let xattr = Process()
+            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            xattr.arguments = ["-dr", "com.apple.quarantine", appURL.path]
+            try? xattr.run()
+            xattr.waitUntilExit()
+
+            let macOSBinDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            if let binaries = try? FileManager.default.contentsOfDirectory(at: macOSBinDir, includingPropertiesForKeys: nil) {
+                for bin in binaries {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+                }
+            }
+            return appURL
+        }.value
 
         let currentAppURL = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -477,9 +482,9 @@ final class UpdateManager {
             STAGE="$3"
             ZIP="$4"
             BACKUP="${APP}.backup.$$"
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done
             mv "$APP" "$BACKUP" || exit 1
-            if mv "$NEW_APP" "$APP"; then
+            if mv "$NEW_APP" "$APP" 2>/dev/null || ditto "$NEW_APP" "$APP"; then
               rm -rf "$BACKUP"
             else
               mv "$BACKUP" "$APP"
@@ -487,7 +492,8 @@ final class UpdateManager {
             fi
             xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
             chmod +x "$APP/Contents/MacOS/"* 2>/dev/null || true
-            open -n "$APP"
+            sleep 0.2
+            open "$APP"
             rm -rf "$STAGE" "$ZIP"
             """
 
@@ -496,9 +502,13 @@ final class UpdateManager {
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sh")
             helper.arguments = ["-c", script, "update-helper", currentAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
+            helper.standardInput = FileHandle.nullDevice
+            helper.standardOutput = FileHandle.nullDevice
+            helper.standardError = FileHandle.nullDevice
             try helper.run()
 
-            NSApp.terminate(nil)
+            // Exit unconditionally (NSApp.terminate is blocked while a modal SwiftUI sheet is attached)
+            exit(0)
         } else {
             // Target directory requires administrator privileges — use native macOS Touch ID / password prompt
             func shQuote(_ s: String) -> String {
@@ -511,7 +521,7 @@ final class UpdateManager {
             let backupQ = shQuote(currentAppURL.path + ".backup.\(pid)")
 
             let privilegedCmd = """
-            mv \(appQ) \(backupQ) && (mv \(newQ) \(appQ) && rm -rf \(backupQ) || (mv \(backupQ) \(appQ); exit 1)) && (xattr -dr com.apple.quarantine \(appQ) 2>/dev/null || true) && (chmod +x \(appQ)/Contents/MacOS/* 2>/dev/null || true) && rm -rf \(stageQ) \(zipQ)
+            mv \(appQ) \(backupQ) && ((mv \(newQ) \(appQ) 2>/dev/null || ditto \(newQ) \(appQ)) && rm -rf \(backupQ) || (mv \(backupQ) \(appQ); exit 1)) && (xattr -dr com.apple.quarantine \(appQ) 2>/dev/null || true) && (chmod +x \(appQ)/Contents/MacOS/* 2>/dev/null || true) && rm -rf \(stageQ) \(zipQ)
             """
             let escapedForAppleScript = privilegedCmd
                 .replacingOccurrences(of: "\\", with: "\\\\")
@@ -532,13 +542,16 @@ final class UpdateManager {
                 throw NSError(domain: "TissueBoxUpdate", code: 4, userInfo: [NSLocalizedDescriptionKey: msg])
             }
 
-            // Relaunch the newly installed app and quit this instance
+            // Relaunch the newly installed app and exit unconditionally
             let relaunch = Process()
             relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-            relaunch.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; open -n \"$1\"", "relaunch-helper", currentAppURL.path]
+            relaunch.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done; sleep 0.2; open \"$1\"", "relaunch-helper", currentAppURL.path]
+            relaunch.standardInput = FileHandle.nullDevice
+            relaunch.standardOutput = FileHandle.nullDevice
+            relaunch.standardError = FileHandle.nullDevice
             try relaunch.run()
 
-            NSApp.terminate(nil)
+            exit(0)
         }
     }
 }
