@@ -1125,6 +1125,33 @@ export class DrawingStore {
     this.emit({ isEditingText: false, editingTextId: null, editingTextDraft: '' }, true);
   }
 
+  /**
+   * Discards any uncommitted in-progress stroke, shape, or lasso without pushing
+   * to undo history (used on `pointercancel` palm rejection or when a 2nd finger
+   * lands for pinch-zoom).
+   */
+  cancelActiveInteraction(): void {
+    this.pendingDeselectPoint = null;
+    this.isMoving = false;
+    this.isResizing = false;
+    this.resizeImageId = null;
+    this.resizeShapeId = null;
+    const hasActive =
+      this.state.currentStroke !== null ||
+      this.state.currentShape !== null ||
+      this.state.selectionLasso.length > 0 ||
+      this.state.isRotating;
+    if (!hasActive) return;
+    this.emit({
+      currentStroke: null,
+      currentShape: null,
+      selectionLasso: [],
+      isRotating: false,
+      selectionRotationAngle: 0,
+      isRotationSnapped: false,
+    });
+  }
+
   setAppSettings(patch: Partial<AppSettings>): void {
     this.emit({ appSettings: { ...this.state.appSettings, ...patch } }, true);
     this.persistSettings();

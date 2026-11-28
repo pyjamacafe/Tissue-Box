@@ -79,9 +79,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   const [hideHoverDot, setHideHoverDot] = useState(false);
 
   const activePointerId = useRef<number | null>(null);
+  const activePointerTypeRef = useRef<string | null>(null);
   const isPanning = useRef(false);
   const spaceHeld = useRef(false);
   const lastPanPos = useRef<Point>({ x: 0, y: 0 });
+  const panStartViewportRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
+  const panStartClientPosRef = useRef<Point>({ x: 0, y: 0 });
+  const panMovedPastDeadzoneRef = useRef(true);
+  const hasUsedPenRef = useRef(false);
+  const isPenActiveRef = useRef(false);
+  const lastPenEndTimeRef = useRef(0);
+  const activeTouchStartTimeRef = useRef(0);
+  const ignoredTouchIdsRef = useRef<Set<number>>(new Set());
   const touchPoints = useRef<Map<number, Point>>(new Map());
   const lastPinchDist = useRef<number | null>(null);
   const lastPinchCenter = useRef<Point | null>(null);
@@ -779,15 +788,63 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     setHideHoverDot(false);
   };
 
+  const PALM_CONTACT_THRESHOLD = 38; // CSS px — resting palm contacts are typically > 40px
+  const PEN_COOLDOWN_MS = 350;
+  const PRE_PEN_ROLLBACK_MS = 280;
+  const FINGER_PAN_DEADZONE_PX = 8;
+
+  const isLargePalmContact = (e: React.PointerEvent<HTMLDivElement>): boolean =>
+    e.pointerType === 'touch' && (e.width > PALM_CONTACT_THRESHOLD || e.height > PALM_CONTACT_THRESHOLD);
+
+  const abortActiveGesture = (revertPan = false) => {
+    clearShapeHold();
+    if (isPanning.current) {
+      isPanning.current = false;
+      if (revertPan && panStartViewportRef.current) {
+        const saved = panStartViewportRef.current;
+        setViewport((v) => ({ ...v, offsetX: saved.offsetX, offsetY: saved.offsetY }));
+      }
+      panStartViewportRef.current = null;
+      panMovedPastDeadzoneRef.current = true;
+    }
+    drawingStore.cancelActiveInteraction();
+    activePointerId.current = null;
+    activePointerTypeRef.current = null;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
     if (!el) return;
-    el.setPointerCapture(e.pointerId);
 
-    if (e.pointerType === 'touch') {
+    const nowMs = performance.now();
+
+    if (e.pointerType === 'pen') {
+      hasUsedPenRef.current = true;
+      isPenActiveRef.current = true;
+      // Roll back any accidental palm/finger stroke or pan started right before the stylus landed
+      if (activePointerTypeRef.current === 'touch') {
+        const elapsed = nowMs - activeTouchStartTimeRef.current;
+        abortActiveGesture(elapsed < PRE_PEN_ROLLBACK_MS);
+      }
+      lastPinchDist.current = null;
+      lastPinchCenter.current = null;
+    } else if (e.pointerType === 'touch') {
+      // Reject palm / stray finger touches while pen is down, during post-pen cooldown, or with oversized palm area
+      if (
+        isPenActiveRef.current ||
+        isLargePalmContact(e) ||
+        (nowMs - lastPenEndTimeRef.current < PEN_COOLDOWN_MS && touchPoints.current.size === 0)
+      ) {
+        ignoredTouchIdsRef.current.add(e.pointerId);
+        return;
+      }
+
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touchPoints.current.size === 2) {
-        clearShapeHold();
+      if (touchPoints.current.size >= 2) {
+        // Cancel any single-finger stroke/shape/pan started by finger #1 before entering pinch-zoom
+        if (activePointerTypeRef.current === 'touch') {
+          abortActiveGesture(true);
+        }
         const pts = Array.from(touchPoints.current.values());
         lastPinchDist.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         lastPinchCenter.current = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
@@ -795,14 +852,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       }
     }
 
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if browser rejects capture on transient pointer
+    }
+
     const isMiddleClick = e.button === 1;
+    const stylusModeActive = state.appSettings.pencilOnly || hasUsedPenRef.current;
     const isFingerPan =
-      state.appSettings.pencilOnly && e.pointerType === 'touch' && state.currentTool !== 'select';
+      stylusModeActive &&
+      e.pointerType === 'touch' &&
+      state.currentTool !== 'select' &&
+      state.currentTool !== 'text';
 
     if (isMiddleClick || isFingerPan || spaceHeld.current) {
       isPanning.current = true;
       activePointerId.current = e.pointerId;
+      activePointerTypeRef.current = e.pointerType;
       lastPanPos.current = { x: e.clientX, y: e.clientY };
+      panStartClientPosRef.current = { x: e.clientX, y: e.clientY };
+      panStartViewportRef.current = {
+        offsetX: viewportRef.current.offsetX,
+        offsetY: viewportRef.current.offsetY,
+      };
+      // Require small deadzone for finger pan so brief palm rests don't nudge the canvas
+      panMovedPastDeadzoneRef.current = !isFingerPan;
+      if (e.pointerType === 'touch') {
+        activeTouchStartTimeRef.current = nowMs;
+      }
       setCursorStyle('grabbing');
       setHideHoverDot(true);
       return;
@@ -831,6 +909,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
 
     activePointerId.current = e.pointerId;
+    activePointerTypeRef.current = e.pointerType;
+    if (e.pointerType === 'touch') {
+      activeTouchStartTimeRef.current = nowMs;
+    }
 
     if (state.currentTool === 'select') {
       const hasSel = drawingStore.hasSelection || state.selectionBoundary.length > 0;
@@ -913,14 +995,34 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen') {
+      // Hovering with a stylus immediately activates stylus mode before tip touches glass
+      hasUsedPenRef.current = true;
+    }
+
+    if (e.pointerType === 'touch') {
+      if (ignoredTouchIdsRef.current.has(e.pointerId) || isPenActiveRef.current) {
+        return;
+      }
+      // If a touch flattens into a palm mid-gesture, discard it immediately
+      if (isLargePalmContact(e)) {
+        ignoredTouchIdsRef.current.add(e.pointerId);
+        touchPoints.current.delete(e.pointerId);
+        if (activePointerId.current === e.pointerId) {
+          abortActiveGesture(true);
+        }
+        return;
+      }
+    }
+
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect) {
+    if (rect && e.pointerType !== 'touch') {
       setHoverPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
     }
 
     if (e.pointerType === 'touch' && touchPoints.current.has(e.pointerId)) {
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touchPoints.current.size === 2) {
+      if (touchPoints.current.size >= 2) {
         const pts = Array.from(touchPoints.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
@@ -951,6 +1053,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     if (activePointerId.current !== e.pointerId) return;
 
     if (isPanning.current) {
+      if (!panMovedPastDeadzoneRef.current) {
+        const dist = Math.hypot(
+          e.clientX - panStartClientPosRef.current.x,
+          e.clientY - panStartClientPosRef.current.y
+        );
+        if (dist < FINGER_PAN_DEADZONE_PX) return;
+        panMovedPastDeadzoneRef.current = true;
+        lastPanPos.current = { x: e.clientX, y: e.clientY };
+        return;
+      }
       const dx = e.clientX - lastPanPos.current.x;
       const dy = e.clientY - lastPanPos.current.y;
       lastPanPos.current = { x: e.clientX, y: e.clientY };
@@ -1017,7 +1129,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'touch') {
+    if (e.pointerType === 'pen') {
+      isPenActiveRef.current = false;
+      lastPenEndTimeRef.current = performance.now();
+    } else if (e.pointerType === 'touch') {
+      ignoredTouchIdsRef.current.delete(e.pointerId);
       touchPoints.current.delete(e.pointerId);
       if (touchPoints.current.size < 2) {
         lastPinchDist.current = null;
@@ -1026,10 +1142,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
     if (activePointerId.current !== e.pointerId) return;
     activePointerId.current = null;
+    activePointerTypeRef.current = null;
     clearShapeHold();
 
     if (isPanning.current) {
       isPanning.current = false;
+      panStartViewportRef.current = null;
+      panMovedPastDeadzoneRef.current = true;
       updateDynamicCursor(e.clientX, e.clientY);
       return;
     }
@@ -1058,6 +1177,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
 
     if (state.currentTool !== 'fill' && state.currentTool !== 'text') {
       drawingStore.endStroke(scale);
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen') {
+      isPenActiveRef.current = false;
+      lastPenEndTimeRef.current = performance.now();
+    } else if (e.pointerType === 'touch') {
+      ignoredTouchIdsRef.current.delete(e.pointerId);
+      touchPoints.current.delete(e.pointerId);
+      if (touchPoints.current.size < 2) {
+        lastPinchDist.current = null;
+        lastPinchCenter.current = null;
+      }
+    }
+    if (activePointerId.current === e.pointerId) {
+      abortActiveGesture(true);
+      updateDynamicCursor(e.clientX, e.clientY);
     }
   };
 
@@ -1104,7 +1241,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onPointerLeave={() => {
         setHoverPos(null);
         setCursorStyle('default');

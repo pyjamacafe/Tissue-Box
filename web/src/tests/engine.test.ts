@@ -782,4 +782,32 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(new TextDecoder().decode(pdfBytes!.slice(0, 5))).toBe('%PDF-');
     expect(pdfBytes!.length).toBeGreaterThan(1000);
   });
+
+  it('discards uncommitted strokes, shapes, and lassos on cancelActiveInteraction without affecting history', () => {
+    const store = new DrawingStore(false);
+    store.selectTool('pen');
+    store.beginStroke({ x: 10, y: 10 }, false);
+    store.addStrokePoint({ x: 40, y: 40 });
+    expect(store.getSnapshot().currentStroke).not.toBeNull();
+
+    store.cancelActiveInteraction();
+    expect(store.getSnapshot().currentStroke).toBeNull();
+    expect(store.getSnapshot().strokes.length).toBe(0);
+    expect(store.getSnapshot().canUndo).toBe(false);
+
+    store.selectTool('shape');
+    store.beginShape({ x: 20, y: 20 });
+    store.updateShape({ x: 80, y: 80 });
+    expect(store.getSnapshot().currentShape).not.toBeNull();
+    store.cancelActiveInteraction();
+    expect(store.getSnapshot().currentShape).toBeNull();
+    expect(store.getSnapshot().shapes.length).toBe(0);
+
+    store.selectTool('select');
+    store.beginLasso({ x: 0, y: 0 });
+    store.addLassoPoint({ x: 50, y: 50 });
+    expect(store.getSnapshot().selectionLasso.length).toBe(2);
+    store.cancelActiveInteraction();
+    expect(store.getSnapshot().selectionLasso.length).toBe(0);
+  });
 });
