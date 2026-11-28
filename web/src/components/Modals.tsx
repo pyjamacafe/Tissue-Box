@@ -149,18 +149,18 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
       <div className="modal-body about-body">
         <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="about-logo" />
         <h1>Tissue Box</h1>
-        <div className="about-version">Version 1.8.0 (Web / PWA)</div>
+        <div className="about-version">Version 1.8.1 (Web / PWA)</div>
         <p className="about-tagline">
           Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.
         </p>
         <a
           className="glass-capsule about-link"
-          href="https://github.com/pyjamacafe/Whiteboard"
+          href="https://github.com/pyjamacafe/Tissue-Box"
           target="_blank"
           rel="noreferrer"
         >
           <Icon name="externalLink" size={14} />
-          <span>github.com/pyjamacafe/Whiteboard</span>
+          <span>Check Source</span>
         </a>
 
         <div className="license-box">

@@ -3,6 +3,7 @@ import SwiftUI
 struct AboutView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
+    @Environment(DrawingModel.self) private var model
     @Environment(UpdateManager.self) private var updater
     #endif
 
@@ -40,7 +41,7 @@ struct AboutView: View {
 
                     HStack(spacing: 10) {
                         Link(destination: Self.repoURL) {
-                            Label("github.com/pyjamacafe/Tissue-Box", systemImage: "link")
+                            Label("Check Source", systemImage: "chevron.left.forwardslash.chevron.right")
                                 .font(.callout.weight(.medium))
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
@@ -50,16 +51,33 @@ struct AboutView: View {
 
                         #if os(macOS)
                         Button {
+                            let pending = updater.availableUpdate
                             dismiss()
                             DispatchQueue.main.async {
-                                updater.checkForUpdates(userInitiated: true)
+                                if let info = pending {
+                                    updater.showUpdateSheet = true
+                                    updater.downloadAndInstall(info) {
+                                        model.flushAutoSave(drainBackgroundQueue: true)
+                                    }
+                                } else {
+                                    updater.checkForUpdates(userInitiated: true)
+                                }
                             }
                         } label: {
-                            Label("Check for Updates…", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.callout.weight(.medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .liquidGlassInteractiveCapsule()
+                            if updater.availableUpdate != nil {
+                                Label("Install Update", systemImage: "arrow.down.circle.fill")
+                                    .font(.callout.weight(.medium))
+                                    .foregroundColor(.accentColor)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .liquidGlassInteractiveCapsule()
+                            } else {
+                                Label("Check Update", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.callout.weight(.medium))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .liquidGlassInteractiveCapsule()
+                            }
                         }
                         .buttonStyle(.plain)
                         .pointingHand()
@@ -92,6 +110,13 @@ struct AboutView: View {
             }
         }
         .frame(minWidth: 440, minHeight: 480)
+        #if os(macOS)
+        .onAppear {
+            if updater.availableUpdate == nil && updater.state == .idle {
+                updater.checkForUpdates(userInitiated: false, suppressPopup: true)
+            }
+        }
+        #endif
     }
 
     private static let mitLicenseText = """

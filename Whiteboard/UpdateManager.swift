@@ -244,7 +244,7 @@ final class UpdateManager {
         checkForUpdates(userInitiated: false)
     }
 
-    func checkForUpdates(userInitiated: Bool) {
+    func checkForUpdates(userInitiated: Bool, suppressPopup: Bool = false) {
         activeTask?.cancel()
         if userInitiated {
             showUpdateSheet = true
@@ -282,7 +282,7 @@ final class UpdateManager {
                 let info = UpdateReleaseHelper.makeUpdateInfo(from: release)
                 if UpdateReleaseHelper.isNewerVersion(info.version, than: self.currentAppVersion) {
                     self.availableUpdate = info
-                    if userInitiated || self.skippedVersion != info.version {
+                    if !suppressPopup && (userInitiated || self.skippedVersion != info.version) {
                         self.state = .available(info)
                         self.showUpdateSheet = true
                     }
