@@ -7,6 +7,10 @@ import AppKit
 struct WelcomeView: View {
     var model: DrawingModel
     let onStart: () -> Void
+    #if os(macOS)
+    @Environment(UpdateManager.self) private var updater
+    @State private var isHoveringUpdate = false
+    #endif
 
     enum SidebarSelection: Hashable {
         case all
@@ -302,8 +306,96 @@ struct WelcomeView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 16)
             }
+
+            #if os(macOS)
+            if let update = updater.availableUpdate {
+                Divider()
+                    .padding(.horizontal, 12)
+                sidebarUpdateButton(update)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            #endif
         }
+        #if os(macOS)
+        .animation(.easeOut(duration: 0.2), value: updater.availableUpdate?.version)
+        #endif
     }
+
+    #if os(macOS)
+    private func sidebarUpdateButton(_ update: ReleaseUpdateInfo) -> some View {
+        let subtitle: String = {
+            switch updater.state {
+            case .downloading(_, let progress, _, _):
+                return "Downloading… \(Int((progress * 100).rounded()))%"
+            case .verifying:
+                return "Verifying download…"
+            case .installing:
+                return "Installing & relaunching…"
+            default:
+                return "v\(update.version) · Click to update"
+            }
+        }()
+
+        let isBusy: Bool = {
+            switch updater.state {
+            case .downloading, .verifying, .installing: return true
+            default: return false
+            }
+        }()
+
+        return Button {
+            updater.presentAvailableUpdate()
+        } label: {
+            HStack(spacing: 9) {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 18, height: 18)
+                } else {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(.accentColor)
+                        .frame(width: 18, height: 18)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(isBusy ? "Updating Tissue Box" : "Update Available")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary.opacity(0.75))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.accentColor.opacity(isHoveringUpdate ? 0.18 : 0.11))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.accentColor.opacity(isHoveringUpdate ? 0.45 : 0.25), lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringUpdate = $0 }
+        .pointingHand()
+        .help("View release notes and update to Tissue Box v\(update.version)")
+    }
+    #endif
 
     private func sidebarSectionLabel(_ text: String) -> some View {
         Text(text)

@@ -196,7 +196,7 @@ final class UpdateManager {
     private static let lastCheckKey = "TissueBox.Update.LastCheckDate"
     private static let skippedVersionKey = "TissueBox.Update.SkippedVersion"
     private static let autoCheckKey = "TissueBox.Update.AutoCheckEnabled"
-    private static let autoCheckInterval: TimeInterval = 12 * 60 * 60 // 12 hours
+    private static let autoCheckInterval: TimeInterval = 15 * 60 // 15 minutes
 
     init(userDefaults: UserDefaults = .standard, session: URLSession = .shared) {
         self.userDefaults = userDefaults
@@ -243,7 +243,21 @@ final class UpdateManager {
            Date().timeIntervalSince(last) < Self.autoCheckInterval {
             return
         }
-        checkForUpdates(userInitiated: false)
+        checkForUpdates(userInitiated: false, suppressPopup: true)
+    }
+
+    func presentAvailableUpdate() {
+        guard let info = availableUpdate else {
+            checkForUpdates(userInitiated: true)
+            return
+        }
+        switch state {
+        case .downloading, .verifying, .installing, .readyToInstallDMG:
+            break
+        default:
+            state = .available(info)
+        }
+        showUpdateSheet = true
     }
 
     func checkForUpdates(userInitiated: Bool, suppressPopup: Bool = false) {
@@ -283,10 +297,12 @@ final class UpdateManager {
 
                 let info = UpdateReleaseHelper.makeUpdateInfo(from: release)
                 if UpdateReleaseHelper.isNewerVersion(info.version, than: self.currentAppVersion) {
-                    self.availableUpdate = info
-                    if !suppressPopup && (userInitiated || self.skippedVersion != info.version) {
-                        self.state = .available(info)
-                        self.showUpdateSheet = true
+                    if userInitiated || self.skippedVersion != info.version {
+                        self.availableUpdate = info
+                        if !suppressPopup {
+                            self.state = .available(info)
+                            self.showUpdateSheet = true
+                        }
                     }
                 } else {
                     self.availableUpdate = nil
@@ -306,6 +322,9 @@ final class UpdateManager {
 
     func skipVersion(_ version: String) {
         skippedVersion = version
+        if availableUpdate?.version == version {
+            availableUpdate = nil
+        }
         showUpdateSheet = false
     }
 
