@@ -1119,10 +1119,15 @@ class DrawingCanvasView: UIView {
             syncInlineTextEditor()
             committedLayer.setNeedsDisplay()
             liveOverlay.setNeedsDisplay()
-            if model.currentTool == .text, let existing = model.hitTestTextLabel(at: cp) {
-                model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
-                syncInlineTextEditor()
-                committedLayer.setNeedsDisplay()
+            if (model.currentTool == .text || model.currentTool == .select),
+               let existing = model.hitTestTextLabel(at: cp) {
+                _ = model.selectElement(at: cp, scale: scale)
+                Self.lastTextTapId = existing.id
+                Self.lastTextTap = Date()
+                Self.lastSelectTap = Self.lastTextTap
+                model.beginMove(at: cp, scale: scale)
+                syncDashAnimationState()
+                liveOverlay.setNeedsDisplay()
             }
             return
         }
@@ -1172,6 +1177,17 @@ class DrawingCanvasView: UIView {
                     Self.lastSelectTap = now
                     model.beginMove(at: cp, scale: scale)
                 } else {
+                    if let hitOtherText = model.hitTestTextLabel(at: cp) {
+                        let now = Date()
+                        _ = model.selectElement(at: cp, scale: scale)
+                        Self.lastSelectTap = now
+                        Self.lastTextTapId = hitOtherText.id
+                        Self.lastTextTap = now
+                        model.beginMove(at: cp, scale: scale)
+                        syncDashAnimationState()
+                        liveOverlay.setNeedsDisplay()
+                        return
+                    }
                     model.clearSelection()
                     model.pendingDeselectPoint = cp
                     syncDashAnimationState()
@@ -1179,6 +1195,17 @@ class DrawingCanvasView: UIView {
                     return
                 }
             } else {
+                if let hitText = model.hitTestTextLabel(at: cp) {
+                    let now = Date()
+                    _ = model.selectElement(at: cp, scale: scale)
+                    Self.lastSelectTap = now
+                    Self.lastTextTapId = hitText.id
+                    Self.lastTextTap = now
+                    model.beginMove(at: cp, scale: scale)
+                    syncDashAnimationState()
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
                 let now = Date()
                 if !model.hasElement(at: cp, scale: scale), now.timeIntervalSince(Self.lastEmptyTap) < 0.4 {
                     Self.lastEmptyTap = .distantPast
@@ -1211,11 +1238,41 @@ class DrawingCanvasView: UIView {
 
         if model.currentTool == .text {
             let cp = toCanvas(touch.location(in: self))
-            if let existing = model.hitTestTextLabel(at: cp) {
-                model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
-            } else {
-                model.beginTextEditing(at: cp)
+            if !model.selectedTextIds.isEmpty, model.hitTestRotateHandle(cp, scale: scale) {
+                model.beginRotate(at: cp, scale: scale)
+                liveOverlay.setNeedsDisplay()
+                return
             }
+            if let existing = model.hitTestTextLabel(at: cp) {
+                let now = Date()
+                if Self.lastTextTapId == existing.id && now.timeIntervalSince(Self.lastTextTap) < 0.4 {
+                    Self.lastTextTapId = nil
+                    Self.lastTextTap = .distantPast
+                    model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
+                    syncInlineTextEditor()
+                    committedLayer.setNeedsDisplay()
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
+                Self.lastTextTapId = existing.id
+                Self.lastTextTap = now
+                if model.selectedTextIds != [existing.id] {
+                    _ = model.selectElement(at: cp, scale: scale)
+                }
+                model.beginMove(at: cp, scale: scale)
+                syncDashAnimationState()
+                liveOverlay.setNeedsDisplay()
+                return
+            }
+            Self.lastTextTapId = nil
+            Self.lastTextTap = .distantPast
+            if model.hasSelectedItems {
+                model.clearSelection()
+                syncDashAnimationState()
+                liveOverlay.setNeedsDisplay()
+                return
+            }
+            model.beginTextEditing(at: cp)
             syncInlineTextEditor()
             committedLayer.setNeedsDisplay()
             return
@@ -1248,10 +1305,27 @@ class DrawingCanvasView: UIView {
             hasUsedPencil = true
         }
         let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
-        guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select else { return }
+        guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select || model.currentTool == .text else { return }
         #endif
 
-        if model.currentTool == .fill || model.currentTool == .text { return }
+        if model.currentTool == .fill { return }
+
+        if model.currentTool == .text {
+            if model.isRotating {
+                let cur = toCanvas(touch.location(in: self))
+                model.updateRotate(to: cur, snapTo15Degrees: false)
+                committedLayer.setNeedsDisplay()
+                liveOverlay.setNeedsDisplay()
+            } else if model.isMoving {
+                let cur = toCanvas(touch.location(in: self))
+                let delta = CGSize(width: cur.x - model.lastMovePoint.x, height: cur.y - model.lastMovePoint.y)
+                model.moveSelected(by: delta)
+                model.lastMovePoint = cur
+                committedLayer.setNeedsDisplay()
+                liveOverlay.setNeedsDisplay()
+            }
+            return
+        }
 
         if model.currentTool == .shape {
             model.updateShape(to: toCanvas(touch.location(in: self)), constrain: false)
@@ -1325,6 +1399,18 @@ class DrawingCanvasView: UIView {
             lastPencilEndTime = CACurrentMediaTime()
         }
         isTouchActive = false
+        if model?.currentTool == .text {
+            if model?.isRotating == true {
+                model?.commitRotate()
+                committedLayer.setNeedsDisplay()
+            } else if model?.isMoving == true {
+                model?.commitMove()
+                committedLayer.setNeedsDisplay()
+            }
+            syncDashAnimationState()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
         if model?.currentTool == .select {
             if model?.showDeleteMenu == true { return }
             if let tapPt = model?.pendingDeselectPoint {
@@ -1369,6 +1455,18 @@ class DrawingCanvasView: UIView {
             lastPencilEndTime = CACurrentMediaTime()
         }
         isTouchActive = false
+        if model?.currentTool == .text {
+            if model?.isRotating == true {
+                model?.commitRotate()
+                committedLayer.setNeedsDisplay()
+            } else if model?.isMoving == true {
+                model?.commitMove()
+                committedLayer.setNeedsDisplay()
+            }
+            syncDashAnimationState()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
         if model?.currentTool == .select {
             model?.pendingDeselectPoint = nil
             if model?.isRotating == true {
@@ -1570,6 +1668,8 @@ extension DrawingCanvasView: UITextViewDelegate {
 extension DrawingCanvasView {
     static var lastSelectTap: Date = .distantPast
     static var lastEmptyTap: Date = .distantPast
+    static var lastTextTap: Date = .distantPast
+    static var lastTextTapId: UUID? = nil
 }
 
 // MARK: - macOS Canvas
@@ -2073,6 +2173,8 @@ struct CanvasView: View {
 
     static var lastSelectTap: Date = .distantPast
     static var lastEmptyTap: Date = .distantPast
+    static var lastTextTap: Date = .distantPast
+    static var lastTextTapId: UUID? = nil
 
     @State private var keyMonitor: Any?
     @State private var scrollMonitor: Any?
@@ -2855,8 +2957,14 @@ struct CanvasPointerHandler {
             model.lastCanvasTapLocation = canvas
             if model.isEditingText {
                 model.commitTextEditing()
-                if model.currentTool == .text, let existing = model.hitTestTextLabel(at: canvas) {
-                    model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
+                if (model.currentTool == .text || model.currentTool == .select),
+                   let existing = model.hitTestTextLabel(at: canvas) {
+                    let now = Date()
+                    _ = model.selectElement(at: canvas, scale: scale)
+                    CanvasView.lastTextTapId = existing.id
+                    CanvasView.lastTextTap = now
+                    CanvasView.lastSelectTap = now
+                    model.beginMove(at: canvas, scale: scale)
                 }
                 return
             }
@@ -2908,12 +3016,30 @@ struct CanvasPointerHandler {
                     CanvasView.lastSelectTap = now
                     model.beginMove(at: canvas, scale: scale)
                 } else {
+                    if let hitOtherText = model.hitTestTextLabel(at: canvas) {
+                        let now = Date()
+                        _ = model.selectElement(at: canvas, scale: scale)
+                        CanvasView.lastSelectTap = now
+                        CanvasView.lastTextTapId = hitOtherText.id
+                        CanvasView.lastTextTap = now
+                        model.beginMove(at: canvas, scale: scale)
+                        return
+                    }
                     model.clearSelection()
                     model.pendingDeselectPoint = canvas
                 }
                 return
             }
             if drawing && model.selectionLasso.isEmpty {
+                if let hitText = model.hitTestTextLabel(at: canvas) {
+                    let now = Date()
+                    _ = model.selectElement(at: canvas, scale: scale)
+                    CanvasView.lastSelectTap = now
+                    CanvasView.lastTextTapId = hitText.id
+                    CanvasView.lastTextTap = now
+                    model.beginMove(at: canvas, scale: scale)
+                    return
+                }
                 let now = Date()
                 let onElement = model.hasElement(at: canvas, scale: scale)
                 if !onElement, now.timeIntervalSince(CanvasView.lastEmptyTap) < 0.4 {
@@ -2948,10 +3074,40 @@ struct CanvasPointerHandler {
 
         if model.currentTool == .text {
             if drawing {
+                if !model.selectedTextIds.isEmpty, model.hitTestRotateHandle(canvas, scale: scale) {
+                    model.beginRotate(at: canvas, scale: scale)
+                    return
+                }
                 if let existing = model.hitTestTextLabel(at: canvas) {
-                    model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
-                } else {
-                    model.beginTextEditing(at: canvas)
+                    let now = Date()
+                    if CanvasView.lastTextTapId == existing.id && now.timeIntervalSince(CanvasView.lastTextTap) < 0.4 {
+                        CanvasView.lastTextTapId = nil
+                        CanvasView.lastTextTap = .distantPast
+                        model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
+                        return
+                    }
+                    CanvasView.lastTextTapId = existing.id
+                    CanvasView.lastTextTap = now
+                    if model.selectedTextIds != [existing.id] {
+                        _ = model.selectElement(at: canvas, scale: scale)
+                    }
+                    model.beginMove(at: canvas, scale: scale)
+                    return
+                }
+                CanvasView.lastTextTapId = nil
+                CanvasView.lastTextTap = .distantPast
+                if model.hasSelectedItems {
+                    model.clearSelection()
+                    return
+                }
+                model.beginTextEditing(at: canvas)
+            } else {
+                if model.isRotating {
+                    model.updateRotate(to: canvas, snapTo15Degrees: shiftPressed)
+                } else if model.isMoving {
+                    let delta = CGSize(width: canvas.x - model.lastMovePoint.x, height: canvas.y - model.lastMovePoint.y)
+                    model.moveSelected(by: delta, lockAspect: shiftPressed)
+                    model.lastMovePoint = canvas
                 }
             }
             return
@@ -2966,7 +3122,15 @@ struct CanvasPointerHandler {
     }
 
     func onEnd() {
-        if model.currentTool == .fill || model.currentTool == .text { return }
+        if model.currentTool == .fill { return }
+        if model.currentTool == .text {
+            if model.isRotating {
+                model.commitRotate()
+            } else if model.isMoving {
+                model.commitMove()
+            }
+            return
+        }
         if model.currentTool == .shape {
             model.endShape()
             return

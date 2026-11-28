@@ -96,6 +96,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   const shapeHoldTimer = useRef<number | null>(null);
   const shapeHoldAnchor = useRef<Point>({ x: 0, y: 0 });
   const lastSelectTapRef = useRef(0);
+  const lastTextTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
   const lastEmptyTapRef = useRef(0);
   const animRafRef = useRef<number | null>(null);
   const dashPhaseRef = useRef(0);
@@ -714,17 +715,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       return;
     }
     if (state.currentTool === 'text') {
-      setCursorStyle('text');
+      const cpText = toCanvas(clientX, clientY);
+      const scaleText = Math.max(viewportRef.current.scale, 0.01);
+      if (state.isRotating) {
+        setCursorStyle('grabbing');
+      } else if (drawingStore.isMoving) {
+        setCursorStyle('move');
+      } else if (state.selectedTextIds.length > 0 && drawingStore.hitTestRotateHandle(cpText, scaleText)) {
+        setCursorStyle('grab');
+      } else if (drawingStore.hitTestTextLabel(cpText)) {
+        setCursorStyle('move');
+      } else {
+        setCursorStyle('text');
+      }
       setHideHoverDot(true);
       return;
     }
     if (state.currentTool === 'shape') {
-      setCursorStyle('crosshair');
-      setHideHoverDot(true);
+      setCursorStyle('default');
+      setHideHoverDot(false);
       return;
     }
     if (state.currentTool !== 'select') {
-      setCursorStyle('crosshair');
+      setCursorStyle('default');
       setHideHoverDot(false);
       return;
     }
@@ -743,7 +756,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         const sh = state.shapes.find((x) => x.id === drawingStore.resizeShapeId);
         if (sh) {
           setCursorStyle(
-            isLineLikeShape(sh.kind) ? 'crosshair' : resizeCssCursor(drawingStore.resizeCorner, sh.rotation ?? 0)
+            isLineLikeShape(sh.kind) ? 'move' : resizeCssCursor(drawingStore.resizeCorner, sh.rotation ?? 0)
           );
           setHideHoverDot(true);
           return;
@@ -769,7 +782,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       const sh = state.shapes.find((x) => x.id === shapeHit.shapeId);
       if (sh) {
         setCursorStyle(
-          isLineLikeShape(sh.kind) ? 'crosshair' : resizeCssCursor(shapeHit.handleIndex, sh.rotation ?? 0)
+          isLineLikeShape(sh.kind) ? 'move' : resizeCssCursor(shapeHit.handleIndex, sh.rotation ?? 0)
         );
         setHideHoverDot(true);
         return;
@@ -936,11 +949,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
 
     if (state.isEditingText) {
       drawingStore.commitTextEditing();
-      if (state.currentTool === 'text') {
-        const existing = drawingStore.hitTestTextLabel(cp);
-        if (existing) {
-          drawingStore.beginTextEditing(existing.position, existing.id);
-        }
+      const existing = drawingStore.hitTestTextLabel(cp);
+      if (existing && (state.currentTool === 'text' || state.currentTool === 'select')) {
+        drawingStore.selectElement(cp, scale);
+        lastTextTapRef.current = { id: existing.id, time: Date.now() };
+        lastSelectTapRef.current = Date.now();
+        activePointerId.current = e.pointerId;
+        activePointerTypeRef.current = e.pointerType;
+        drawingStore.beginMove(cp, scale);
       }
       return;
     }
@@ -972,23 +988,52 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
           (state.selectionBoundary.length > 0 && drawingStore.isPointInSelectionBoundary(cp));
         if (onSelected) {
           const now = Date.now();
+          const hitLbl = drawingStore.hitTestTextLabel(cp);
+          if (
+            hitLbl &&
+            state.selectedTextIds.includes(hitLbl.id) &&
+            ((lastTextTapRef.current.id === hitLbl.id && now - lastTextTapRef.current.time < 380) ||
+              now - lastSelectTapRef.current < 380)
+          ) {
+            lastSelectTapRef.current = 0;
+            lastTextTapRef.current = { id: '', time: 0 };
+            drawingStore.beginTextEditing(hitLbl.position, hitLbl.id);
+            activePointerId.current = null;
+            return;
+          }
           if (now - lastSelectTapRef.current < 360) {
             lastSelectTapRef.current = 0;
-            const hitLbl = drawingStore.hitTestTextLabel(cp);
-            if (hitLbl && state.selectedTextIds.includes(hitLbl.id)) {
-              drawingStore.beginTextEditing(hitLbl.position, hitLbl.id);
-              activePointerId.current = null;
-              return;
-            }
             drawingStore.setQuickMenu(true, { x: e.clientX + 20, y: e.clientY - 12 });
             return;
           }
           lastSelectTapRef.current = now;
+          if (hitLbl) {
+            lastTextTapRef.current = { id: hitLbl.id, time: now };
+          }
+          drawingStore.beginMove(cp, scale);
+          return;
+        }
+        const hitOtherText = drawingStore.hitTestTextLabel(cp);
+        if (hitOtherText) {
+          const now = Date.now();
+          drawingStore.selectElement(cp, scale);
+          lastSelectTapRef.current = now;
+          lastTextTapRef.current = { id: hitOtherText.id, time: now };
           drawingStore.beginMove(cp, scale);
           return;
         }
         drawingStore.clearSelection();
         drawingStore.pendingDeselectPoint = cp;
+        return;
+      }
+
+      const hitText = drawingStore.hitTestTextLabel(cp);
+      if (hitText) {
+        const now = Date.now();
+        drawingStore.selectElement(cp, scale);
+        lastSelectTapRef.current = now;
+        lastTextTapRef.current = { id: hitText.id, time: now };
+        drawingStore.beginMove(cp, scale);
         return;
       }
 
@@ -1015,13 +1060,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
 
     if (state.currentTool === 'text') {
-      activePointerId.current = null;
+      if (state.selectedTextIds.length > 0 && drawingStore.hitTestRotateHandle(cp, scale)) {
+        drawingStore.beginRotate(cp, scale);
+        updateDynamicCursor(e.clientX, e.clientY);
+        return;
+      }
       const existing = drawingStore.hitTestTextLabel(cp);
       if (existing) {
-        drawingStore.beginTextEditing(existing.position, existing.id);
-      } else {
-        drawingStore.beginTextEditing(cp);
+        const now = Date.now();
+        if (lastTextTapRef.current.id === existing.id && now - lastTextTapRef.current.time < 380) {
+          lastTextTapRef.current = { id: '', time: 0 };
+          activePointerId.current = null;
+          drawingStore.beginTextEditing(existing.position, existing.id);
+          return;
+        }
+        lastTextTapRef.current = { id: existing.id, time: now };
+        if (!state.selectedTextIds.includes(existing.id) || state.selectedTextIds.length !== 1) {
+          drawingStore.selectElement(cp, scale);
+        }
+        drawingStore.beginMove(cp, scale);
+        updateDynamicCursor(e.clientX, e.clientY);
+        return;
       }
+      lastTextTapRef.current = { id: '', time: 0 };
+      if (drawingStore.hasSelection) {
+        drawingStore.clearSelection();
+        activePointerId.current = null;
+        return;
+      }
+      activePointerId.current = null;
+      drawingStore.beginTextEditing(cp);
       return;
     }
 
@@ -1152,7 +1220,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       return;
     }
 
-    if (state.currentTool === 'fill' || state.currentTool === 'text') return;
+    if (state.currentTool === 'text') {
+      if (state.isRotating) {
+        drawingStore.updateRotate(cp, e.shiftKey);
+        return;
+      }
+      if (drawingStore.isMoving) {
+        const delta = {
+          width: cp.x - drawingStore.lastMovePoint.x,
+          height: cp.y - drawingStore.lastMovePoint.y,
+        };
+        drawingStore.moveSelected(delta, e.shiftKey);
+        drawingStore.lastMovePoint = cp;
+      }
+      return;
+    }
+
+    if (state.currentTool === 'fill') return;
 
     if (state.currentTool === 'shape') {
       drawingStore.updateShape(cp, e.shiftKey);
@@ -1224,7 +1308,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       return;
     }
 
-    if (state.currentTool !== 'fill' && state.currentTool !== 'text') {
+    if (state.currentTool === 'text') {
+      if (state.isRotating) {
+        drawingStore.commitRotate();
+      } else if (drawingStore.isMoving) {
+        drawingStore.commitMove();
+      }
+      updateDynamicCursor(e.clientX, e.clientY);
+      return;
+    }
+
+    if (state.currentTool !== 'fill') {
       drawingStore.endStroke(scale);
     }
   };
