@@ -244,7 +244,12 @@ nonisolated final class BoardStore: @unchecked Sendable {
         if let baseDirectory {
             self.baseDirectory = baseDirectory
         } else {
-            self.baseDirectory = Self.defaultBoardsDirectory(fileManager: fileManager)
+            let target = Self.defaultBoardsDirectory(fileManager: fileManager)
+            #if os(macOS)
+            Self.migrateLegacyMacStorageIfNeeded(to: target, fileManager: fileManager)
+            Self.migrateLegacyMacPreferencesIfNeeded(fileManager: fileManager)
+            #endif
+            self.baseDirectory = target
         }
         ensureDirectoryExists(self.baseDirectory)
     }
@@ -253,12 +258,108 @@ nonisolated final class BoardStore: @unchecked Sendable {
         #if os(macOS)
         let root = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
+        return root.appendingPathComponent("Tissue Box", isDirectory: true)
         #else
         let root = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
-        #endif
         return root.appendingPathComponent("com.whiteboard.boards", isDirectory: true)
+        #endif
     }
+
+    #if os(macOS)
+    /// Copies existing boards, assets, thumbnails, and trash from legacy sandboxed or
+    /// `com.whiteboard.boards` directories into `~/Library/Application Support/Tissue Box/`
+    /// on first launch when the new directory has no boards yet.
+    @discardableResult
+    static func migrateLegacyMacStorageIfNeeded(
+        to targetDirectory: URL,
+        legacyCandidates: [URL]? = nil,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let targetIndex = targetDirectory.appendingPathComponent("boards.json")
+        if fileManager.fileExists(atPath: targetIndex.path) {
+            return false
+        }
+        if let existing = try? fileManager.contentsOfDirectory(atPath: targetDirectory.path),
+           existing.contains(where: { $0.hasSuffix(".wb") || $0 == "boards.json" }) {
+            return false
+        }
+
+        let candidates: [URL]
+        if let legacyCandidates {
+            candidates = legacyCandidates
+        } else {
+            let home = fileManager.homeDirectoryForCurrentUser
+            let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? home.appendingPathComponent("Library/Application Support", isDirectory: true)
+            let bundleId = Bundle.main.bundleIdentifier ?? "Typobrahe.Whiteboard"
+            var list: [URL] = [
+                home.appendingPathComponent("Library/Containers/\(bundleId)/Data/Library/Application Support/Tissue Box", isDirectory: true),
+                home.appendingPathComponent("Library/Containers/\(bundleId)/Data/Library/Application Support/com.whiteboard.boards", isDirectory: true),
+                home.appendingPathComponent("Library/Containers/Typobrahe.Whiteboard/Data/Library/Application Support/com.whiteboard.boards", isDirectory: true),
+                appSupport.appendingPathComponent("com.whiteboard.boards", isDirectory: true),
+            ]
+            // Deduplicate while preserving priority order and excluding target itself
+            var seen = Set<String>([targetDirectory.standardizedFileURL.path])
+            list = list.filter { url in
+                let p = url.standardizedFileURL.path
+                return seen.insert(p).inserted
+            }
+            candidates = list
+        }
+
+        guard let source = candidates.first(where: { dir in
+            guard fileManager.fileExists(atPath: dir.path) else { return false }
+            let idxPath = dir.appendingPathComponent("boards.json").path
+            if fileManager.fileExists(atPath: idxPath) { return true }
+            if let files = try? fileManager.contentsOfDirectory(atPath: dir.path) {
+                return files.contains(where: { $0.hasSuffix(".wb") })
+            }
+            return false
+        }) else {
+            return false
+        }
+
+        do {
+            try fileManager.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
+            let items = try fileManager.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+            for item in items {
+                let dest = targetDirectory.appendingPathComponent(item.lastPathComponent)
+                if !fileManager.fileExists(atPath: dest.path) {
+                    try? fileManager.copyItem(at: item, to: dest)
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// One-time migration of saved presets & preferences from the legacy macOS App Sandbox
+    /// container plist into unsandboxed `UserDefaults.standard`.
+    static func migrateLegacyMacPreferencesIfNeeded(
+        userDefaults: UserDefaults = .standard,
+        fileManager: FileManager = .default
+    ) {
+        let markerKey = "TissueBox.MigratedSandboxPrefs"
+        guard !userDefaults.bool(forKey: markerKey) else { return }
+        // Only migrate when running unsandboxed
+        guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil else { return }
+
+        let bundleId = Bundle.main.bundleIdentifier ?? "Typobrahe.Whiteboard"
+        let plistURL = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Containers/\(bundleId)/Data/Library/Preferences/\(bundleId).plist")
+        if fileManager.fileExists(atPath: plistURL.path),
+           let dict = NSDictionary(contentsOf: plistURL) as? [String: Any] {
+            for (key, value) in dict {
+                if userDefaults.object(forKey: key) == nil {
+                    userDefaults.set(value, forKey: key)
+                }
+            }
+        }
+        userDefaults.set(true, forKey: markerKey)
+    }
+    #endif
 
     var indexURL: URL { baseDirectory.appendingPathComponent("boards.json") }
     var trashDirectory: URL { baseDirectory.appendingPathComponent(".trash", isDirectory: true) }

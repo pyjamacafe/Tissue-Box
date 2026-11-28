@@ -226,12 +226,14 @@ final class UpdateManager {
         ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
     }
 
-    /// True when the running `.app` bundle can be replaced in-place (unsandboxed & writable).
+    /// True when the running `.app` bundle can be replaced in-place (unsandboxed macOS `.app`).
     var canSelfReplaceApp: Bool {
         guard !isSandboxed else { return false }
-        let bundleURL = Bundle.main.bundleURL
-        guard bundleURL.pathExtension == "app" else { return false }
-        let parentDir = bundleURL.deletingLastPathComponent().path
+        return Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    private var isAppParentWritable: Bool {
+        let parentDir = Bundle.main.bundleURL.deletingLastPathComponent().path
         return FileManager.default.isWritableFile(atPath: parentDir)
     }
 
@@ -450,23 +452,94 @@ final class UpdateManager {
             ])
         }
 
+        // Clear any quarantine attributes & ensure executable permissions on staged app before swapping
+        let xattr = Process()
+        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        xattr.arguments = ["-dr", "com.apple.quarantine", newAppURL.path]
+        try? xattr.run()
+        xattr.waitUntilExit()
+
+        let macOSBinDir = newAppURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        if let binaries = try? FileManager.default.contentsOfDirectory(at: macOSBinDir, includingPropertiesForKeys: nil) {
+            for bin in binaries {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+            }
+        }
+
         let currentAppURL = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
-        let script = """
-        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        rm -rf "$1" && mv "$2" "$1" && xattr -dr com.apple.quarantine "$1" 2>/dev/null || true
-        open "$1"
-        rm -rf "$3" "$4"
-        """
 
-        onBeforeQuit()
+        if isAppParentWritable {
+            // Atomic swap-with-backup, quarantine cleanup, permissions fix, and relaunch — zero prompts
+            let script = """
+            APP="$1"
+            NEW_APP="$2"
+            STAGE="$3"
+            ZIP="$4"
+            BACKUP="${APP}.backup.$$"
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            mv "$APP" "$BACKUP" || exit 1
+            if mv "$NEW_APP" "$APP"; then
+              rm -rf "$BACKUP"
+            else
+              mv "$BACKUP" "$APP"
+              exit 1
+            fi
+            xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+            chmod +x "$APP/Contents/MacOS/"* 2>/dev/null || true
+            open -n "$APP"
+            rm -rf "$STAGE" "$ZIP"
+            """
 
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = ["-c", script, "update-helper", currentAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
-        try helper.run()
+            onBeforeQuit()
 
-        NSApp.terminate(nil)
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+            helper.arguments = ["-c", script, "update-helper", currentAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
+            try helper.run()
+
+            NSApp.terminate(nil)
+        } else {
+            // Target directory requires administrator privileges — use native macOS Touch ID / password prompt
+            func shQuote(_ s: String) -> String {
+                "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            }
+            let appQ = shQuote(currentAppURL.path)
+            let newQ = shQuote(newAppURL.path)
+            let stageQ = shQuote(stageDir.path)
+            let zipQ = shQuote(zipURL.path)
+            let backupQ = shQuote(currentAppURL.path + ".backup.\(pid)")
+
+            let privilegedCmd = """
+            mv \(appQ) \(backupQ) && (mv \(newQ) \(appQ) && rm -rf \(backupQ) || (mv \(backupQ) \(appQ); exit 1)) && (xattr -dr com.apple.quarantine \(appQ) 2>/dev/null || true) && (chmod +x \(appQ)/Contents/MacOS/* 2>/dev/null || true) && rm -rf \(stageQ) \(zipQ)
+            """
+            let escapedForAppleScript = privilegedCmd
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let appleScriptSource = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
+
+            onBeforeQuit()
+
+            var errDict: NSDictionary?
+            guard let scriptObj = NSAppleScript(source: appleScriptSource) else {
+                throw NSError(domain: "TissueBoxUpdate", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Could not prepare administrator installer."
+                ])
+            }
+            _ = scriptObj.executeAndReturnError(&errDict)
+            if let errDict {
+                let msg = (errDict[NSAppleScript.errorMessage] as? String) ?? "Administrator authorization was cancelled."
+                throw NSError(domain: "TissueBoxUpdate", code: 4, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+
+            // Relaunch the newly installed app and quit this instance
+            let relaunch = Process()
+            relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+            relaunch.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; open -n \"$1\"", "relaunch-helper", currentAppURL.path]
+            try relaunch.run()
+
+            NSApp.terminate(nil)
+        }
     }
 }
 

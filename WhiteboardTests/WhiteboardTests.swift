@@ -1321,4 +1321,37 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(parsed["TissueBox-1.8.0-macOS-arm64.zip"], digestB)
         XCTAssertEqual(parsed.count, 2)
     }
+
+    #if os(macOS)
+    func testMacLegacyStorageMigrationToTissueBoxDirectory() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TissueBoxMigrationTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let legacyDir = root.appendingPathComponent("com.whiteboard.boards", isDirectory: true)
+        let targetDir = root.appendingPathComponent("Tissue Box", isDirectory: true)
+        let legacyStore = BoardStore(baseDirectory: legacyDir)
+
+        let meta = BoardMeta(id: "b1", name: "Napkin Sketch", created: Date(), modified: Date())
+        try legacyStore.saveIndex(BoardIndex(boards: [meta], folders: []))
+        try legacyStore.saveBoardSync(id: "b1", saveData: SaveData(strokes: [], placedImages: [], fills: []))
+
+        // First migration copies boards into the new Tissue Box folder
+        let migrated = BoardStore.migrateLegacyMacStorageIfNeeded(to: targetDir, legacyCandidates: [legacyDir])
+        XCTAssertTrue(migrated)
+
+        let newStore = BoardStore(baseDirectory: targetDir)
+        let loadedIdx = try newStore.loadIndex()
+        XCTAssertEqual(loadedIdx.boards.count, 1)
+        XCTAssertEqual(loadedIdx.boards[0].name, "Napkin Sketch")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newStore.boardURL(for: "b1").path))
+
+        // Running migration again is a no-op once boards.json exists in target
+        let secondRun = BoardStore.migrateLegacyMacStorageIfNeeded(to: targetDir, legacyCandidates: [legacyDir])
+        XCTAssertFalse(secondRun)
+
+        // Default macOS boards directory now ends with "Tissue Box"
+        XCTAssertEqual(BoardStore.defaultBoardsDirectory().lastPathComponent, "Tissue Box")
+    }
+    #endif
 }
