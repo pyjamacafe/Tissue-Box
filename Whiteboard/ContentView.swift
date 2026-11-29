@@ -1856,7 +1856,7 @@ struct ContentView: View {
                     .frame(height: max(56, listHeight))
                 }
             }
-            .frame(width: 240)
+            .frame(width: 308)
             .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
             .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         }
@@ -1905,6 +1905,20 @@ struct ContentView: View {
                         model.renameScene(id: scene.id, to: renameSceneText)
                         renamingSceneId = nil
                     }
+                Button(action: {
+                    model.renameScene(id: scene.id, to: renameSceneText)
+                    renamingSceneId = nil
+                }) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                        .frame(width: 24, height: 24)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Save Name")
+                .pointingHand()
             } else {
                 Button(action: {
                     model.goToScene(scene)
@@ -1924,58 +1938,102 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHand()
-            }
 
-            Menu {
-                Button {
-                    showScenes = false
-                    exportSceneTarget = scene
-                    exportFormat = .singleScenePDF
-                    exportAction()
-                } label: {
-                    Label("Export Scene as PDF", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    model.updateSceneToCurrentView(id: scene.id)
-                } label: {
-                    Label("Update to Current View", systemImage: "viewfinder")
-                }
-                Button {
-                    renameSceneText = scene.name
-                    renamingSceneId = scene.id
-                } label: {
-                    Label("Rename", systemImage: "pencil")
-                }
-                if index > 0 {
-                    Button {
-                        model.moveScene(id: scene.id, direction: -1)
-                    } label: {
-                        Label("Move Up", systemImage: "arrow.up")
+                HStack(spacing: 2) {
+                    Button(action: {
+                        showScenes = false
+                        exportSceneTarget = scene
+                        exportFormat = .singleScenePDF
+                        exportAction()
+                    }) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
                     }
-                }
-                if index < model.scenes.count - 1 {
-                    Button {
-                        model.moveScene(id: scene.id, direction: 1)
-                    } label: {
-                        Label("Move Down", systemImage: "arrow.down")
+                    .buttonStyle(.plain)
+                    .help("Export Scene as PDF")
+                    .pointingHand()
+
+                    Button(action: {
+                        model.updateSceneToCurrentView(id: scene.id)
+                    }) {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
                     }
+                    .buttonStyle(.plain)
+                    .help("Update to Current View")
+                    .pointingHand()
+
+                    Button(action: {
+                        renameSceneText = scene.name
+                        renamingSceneId = scene.id
+                    }) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Rename Scene")
+                    .pointingHand()
+
+                    Button(role: .destructive, action: {
+                        model.deleteScene(id: scene.id)
+                    }) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.red.opacity(0.85))
+                            .frame(width: 24, height: 24)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Delete Scene")
+                    .pointingHand()
                 }
-                Divider()
-                Button(role: .destructive) {
-                    model.deleteScene(id: scene.id)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .pointingHand()
+        }
+        .contextMenu {
+            if index > 0 {
+                Button {
+                    model.moveScene(id: scene.id, direction: -1)
+                } label: {
+                    Label("Move Up", systemImage: "arrow.up")
+                }
+            }
+            if index < model.scenes.count - 1 {
+                Button {
+                    model.moveScene(id: scene.id, direction: 1)
+                } label: {
+                    Label("Move Down", systemImage: "arrow.down")
+                }
+            }
+            Button {
+                model.updateSceneToCurrentView(id: scene.id)
+            } label: {
+                Label("Update to Current View", systemImage: "viewfinder")
+            }
+            Button {
+                renameSceneText = scene.name
+                renamingSceneId = scene.id
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive) {
+                model.deleteScene(id: scene.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

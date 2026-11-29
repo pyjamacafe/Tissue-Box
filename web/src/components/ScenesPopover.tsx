@@ -169,48 +169,50 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({
                   <div className="scene-sub">{Math.round(scene.scale * 100)}%</div>
                 </div>
 
-                <div className="scene-row-actions" onClick={(e) => e.stopPropagation()}>
-                  {onExportActiveScenePDF && (
+                {renamingId !== scene.id && (
+                  <div className="scene-row-actions" onClick={(e) => e.stopPropagation()}>
+                    {onExportActiveScenePDF && (
+                      <button
+                        type="button"
+                        className="row-icon-btn"
+                        data-tooltip="Export Scene as PDF"
+                        onClick={() => {
+                          onClose();
+                          onExportActiveScenePDF(scene.id);
+                        }}
+                      >
+                        <Icon name="exportPDF" size={13} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="row-icon-btn"
-                      data-tooltip="Export Scene as PDF"
+                      data-tooltip="Update to Current View"
+                      onClick={() => drawingStore.updateSceneToCurrentView(scene.id)}
+                    >
+                      <Icon name="center" size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="row-icon-btn"
+                      data-tooltip="Rename Scene"
                       onClick={() => {
-                        onClose();
-                        onExportActiveScenePDF(scene.id);
+                        setRenamingId(scene.id);
+                        setRenameText(scene.name);
                       }}
                     >
-                      <Icon name="exportPDF" size={13} />
+                      <Icon name="rename" size={13} />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="row-icon-btn"
-                    title="Update to Current View"
-                    onClick={() => drawingStore.updateSceneToCurrentView(scene.id)}
-                  >
-                    <Icon name="center" size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="row-icon-btn"
-                    title="Rename Scene"
-                    onClick={() => {
-                      setRenamingId(scene.id);
-                      setRenameText(scene.name);
-                    }}
-                  >
-                    <Icon name="rename" size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="row-icon-btn destructive"
-                    title="Delete Scene"
-                    onClick={() => drawingStore.deleteScene(scene.id)}
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      className="row-icon-btn destructive"
+                      data-tooltip="Delete Scene"
+                      onClick={() => drawingStore.deleteScene(scene.id)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
