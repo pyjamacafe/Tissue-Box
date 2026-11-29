@@ -2375,20 +2375,20 @@ final class WhiteboardTests: XCTestCase {
         model.togglePencilSqueezePalette(at: nil, fallbackSize: viewport)
         XCTAssertEqual(model.pencilSqueezePaletteLocation, CGPoint(x: 500, y: 350))
 
-        // 4. Clamping keeps palette inside viewport bounds and flips below near top edge
+        // 4. Clamping keeps the circular wheel centered on the tip and inside viewport bounds
         let topCorner = PencilSqueezePaletteView.clampedCenter(
             for: CGPoint(x: 20, y: 18),
             in: viewport
         )
         XCTAssertGreaterThanOrEqual(topCorner.x, PencilSqueezePaletteView.estimatedSize.width / 2 + 14)
-        XCTAssertGreaterThan(topCorner.y, 18) // flipped below tip near top edge
+        XCTAssertGreaterThanOrEqual(topCorner.y, PencilSqueezePaletteView.estimatedSize.height / 2 + 14)
 
         let rightEdge = PencilSqueezePaletteView.clampedCenter(
             for: CGPoint(x: 995, y: 400),
             in: viewport
         )
         XCTAssertLessThanOrEqual(rightEdge.x, viewport.width - PencilSqueezePaletteView.estimatedSize.width / 2 - 14)
-        XCTAssertLessThan(rightEdge.y, 400) // floats above tip when room allows
+        XCTAssertEqual(rightEdge.y, 400, accuracy: 0.5)
 
         // 5. switchToPreviousToolFromPencil toggles cleanly
         model.selectTool(.pen)
