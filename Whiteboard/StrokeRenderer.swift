@@ -514,9 +514,11 @@ enum StrokeRenderer {
 struct ExportDocument: FileDocument {
     let data: Data
 
-    static var wbType: UTType { UTType(filenameExtension: "wb") ?? .data }
-    static var readableContentTypes: [UTType] { [.data, .json] }
-    static var writableContentTypes: [UTType] { [.data, .png, .pdf, .json, wbType] }
+    static var wbType: UTType {
+        UTType("com.tissuebox.wb") ?? UTType(filenameExtension: "wb") ?? .data
+    }
+    static var readableContentTypes: [UTType] { [wbType, .json, .data] }
+    static var writableContentTypes: [UTType] { [wbType, .data, .png, .pdf, .json] }
 
     init(data: Data) { self.data = data }
 

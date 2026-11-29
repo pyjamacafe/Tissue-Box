@@ -23,6 +23,9 @@ struct WhiteboardApp: App {
                     updater.checkOnLaunchIfNeeded()
                     #endif
                 }
+                .onOpenURL { url in
+                    model.openExternalFile(url: url)
+                }
                 #if os(macOS)
                 .frame(minWidth: 800, minHeight: 560)
                 .background(WindowAccessor(model: model))

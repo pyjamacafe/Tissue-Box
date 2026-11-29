@@ -125,6 +125,19 @@ struct WelcomeView: View {
             model.loadTrash()
             contentFocused = true
         }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            var handled = false
+            for provider in providers where provider.canLoadObject(ofClass: URL.self) {
+                handled = true
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url, url.pathExtension.lowercased() == "wb" else { return }
+                    Task { @MainActor in
+                        model.openExternalFile(url: url)
+                    }
+                }
+            }
+            return handled
+        }
         .onChange(of: selection) { _, newSelection in
             switch newSelection {
             case .folder(let id):

@@ -1499,4 +1499,86 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(fresh.editingTextDraft, "Alpha <c:3>Beta</c>")
         XCTAssertEqual(fresh.editingTextPresetIndex, 0) // base text box color unchanged
     }
+
+    func testImportWebAndNativeWBFilesFromWelcomeScreen() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertTrue(model.showWelcome)
+
+        // Web-style portable .wb JSON (including non-UUID ids, [x,y] points, data-URL imageData)
+        let webWB = """
+        {
+          "strokes": [
+            {
+              "id": "web-stroke-1",
+              "points": [[10, 20], [50, 80]],
+              "color": { "r": 0.1, "g": 0.2, "b": 0.9, "a": 1 },
+              "lineWidth": 3,
+              "isEraser": false,
+              "presetIndex": 5,
+              "isCatmullRom": false,
+              "isSharpie": false
+            }
+          ],
+          "placedImages": [
+            {
+              "id": "web-img-1",
+              "position": { "x": 15, "y": 25 },
+              "size": { "x": 100, "y": 60 },
+              "imageData": "data:image/png;base64,iVBORw0KGgo=",
+              "rotation": 0
+            }
+          ],
+          "fills": [],
+          "scenes": [
+            { "id": "scene-1", "name": "Scene 1", "centerX": 30, "centerY": 40, "scale": 1 }
+          ],
+          "shapes": [
+            {
+              "id": "shape-1",
+              "kind": "rectangle",
+              "start": { "x": 0, "y": 0 },
+              "end": { "x": 100, "y": 50 },
+              "color": { "r": 0, "g": 0, "b": 0, "a": 1 },
+              "presetIndex": 0,
+              "lineWidth": 2.5,
+              "isFilled": false,
+              "rotation": 0
+            }
+          ],
+          "textLabels": [
+            {
+              "id": "txt-1",
+              "text": "Hello <c:2>World</c>",
+              "position": { "x": 5, "y": 10 },
+              "fontSize": 16,
+              "color": { "r": 0, "g": 0, "b": 0, "a": 1 },
+              "presetIndex": 0,
+              "isBold": false,
+              "rotation": 0
+            }
+          ]
+        }
+        """
+
+        let ok = model.importWBFile(data: Data(webWB.utf8), suggestedName: "Web Export")
+        XCTAssertTrue(ok)
+        XCTAssertFalse(model.showWelcome)
+        XCTAssertTrue(model.needsRecenter)
+        XCTAssertEqual(model.boards.first?.name, "Web Export")
+        XCTAssertEqual(model.strokes.count, 1)
+        XCTAssertEqual(model.placedImages.count, 1)
+        XCTAssertFalse(model.placedImages[0].imageData.isEmpty)
+        XCTAssertEqual(model.shapes.count, 1)
+        XCTAssertEqual(model.textLabels.count, 1)
+        XCTAssertEqual(model.scenes.count, 1)
+
+        // Importing a second file with the same name auto-uniquifies and binary plist also decodes
+        let plistData = try PropertyListEncoder().encode(
+            SaveData(strokes: model.strokes, placedImages: [], fills: [], scenes: model.scenes)
+        )
+        let ok2 = model.importWBFile(data: plistData, suggestedName: "Web Export")
+        XCTAssertTrue(ok2)
+        XCTAssertEqual(model.boards.first?.name, "Web Export 2")
+        XCTAssertEqual(model.strokes.count, 1)
+    }
 }

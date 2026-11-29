@@ -214,22 +214,13 @@ struct ContentView: View {
                     model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data]) { result in
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [ExportDocument.wbType, .json, .data, .item]
+            ) { result in
                 switch result {
                 case .success(let url):
-                    let shouldStop = url.startAccessingSecurityScopedResource()
-                    defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
-                    if let utType = UTType(filenameExtension: url.pathExtension), utType.conforms(to: .image) {
-                        model.addImage(url: url)
-                    } else {
-                        do {
-                            let data = try Data(contentsOf: url)
-                            model.loadData(data)
-                            model.openFileURL = url
-                        } catch {
-                            model.lastErrorMessage = "Could not open file: \(error.localizedDescription)"
-                        }
-                    }
+                    model.openExternalFile(url: url)
                 case .failure(let error):
                     model.lastErrorMessage = "Import failed: \(error.localizedDescription)"
                 }
@@ -1709,8 +1700,14 @@ struct ContentView: View {
             } else if provider.canLoadObject(ofClass: URL.self) {
                 accepted = true
                 _ = provider.loadObject(ofClass: URL.self) { fileURL, _ in
-                    guard let fileURL,
-                          let utType = UTType(filenameExtension: fileURL.pathExtension),
+                    guard let fileURL else { return }
+                    if fileURL.pathExtension.lowercased() == "wb" {
+                        Task { @MainActor in
+                            model.openExternalFile(url: fileURL)
+                        }
+                        return
+                    }
+                    guard let utType = UTType(filenameExtension: fileURL.pathExtension),
                           utType.conforms(to: .image) else { return }
                     Task { @MainActor in
                         let shouldStop = fileURL.startAccessingSecurityScopedResource()
@@ -1730,7 +1727,7 @@ struct ContentView: View {
         case .wb:
             exportData = model.saveData()
             exportType = ExportDocument.wbType
-            exportName = baseName
+            exportName = baseName.lowercased().hasSuffix(".wb") ? baseName : baseName + ".wb"
         case .png:
             exportData = model.pngData(size: size, offset: offset, scale: 4)
             exportType = .png

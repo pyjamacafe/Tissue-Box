@@ -18,6 +18,20 @@ nonisolated struct CanvasScene: Identifiable, Codable, Equatable, Sendable {
         self.scale = Double(scale)
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, centerX, centerY, scale
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Scene"
+        centerX = (try? c.decode(Double.self, forKey: .centerX)) ?? 0
+        centerY = (try? c.decode(Double.self, forKey: .centerY)) ?? 0
+        let decodedScale = (try? c.decode(Double.self, forKey: .scale)) ?? 1.0
+        scale = decodedScale > 0 ? decodedScale : 1.0
+    }
+
     var center: CGPoint {
         CGPoint(x: centerX, y: centerY)
     }
@@ -58,7 +72,7 @@ nonisolated struct SaveData: Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        strokes = try c.decode([Stroke].self, forKey: .strokes)
+        strokes = try c.decodeIfPresent([Stroke].self, forKey: .strokes) ?? []
         placedImages = try c.decodeIfPresent([PlacedImage].self, forKey: .placedImages) ?? []
         fills = try c.decodeIfPresent([FillShape].self, forKey: .fills) ?? []
         scenes = try c.decodeIfPresent([CanvasScene].self, forKey: .scenes) ?? []

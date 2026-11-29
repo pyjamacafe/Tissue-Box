@@ -45,11 +45,11 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         points = try c.decode([CGPoint].self, forKey: .points)
         color = try c.decode(CodableColor.self, forKey: .color)
         lineWidth = try c.decode(CGFloat.self, forKey: .lineWidth)
-        isEraser = try c.decode(Bool.self, forKey: .isEraser)
+        isEraser = try c.decodeIfPresent(Bool.self, forKey: .isEraser) ?? false
         presetIndex = try c.decodeIfPresent(Int.self, forKey: .presetIndex) ?? -1
         isCatmullRom = try c.decodeIfPresent(Bool.self, forKey: .isCatmullRom) ?? false
         isSharpie = try c.decodeIfPresent(Bool.self, forKey: .isSharpie) ?? false
@@ -108,10 +108,22 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         position = try c.decode(CodablePoint.self, forKey: .position)
         size = try c.decode(CodablePoint.self, forKey: .size)
-        imageData = try c.decode(Data.self, forKey: .imageData)
+        if let rawData = try? c.decode(Data.self, forKey: .imageData) {
+            imageData = rawData
+        } else if let str = try? c.decode(String.self, forKey: .imageData) {
+            let b64: String
+            if str.hasPrefix("data:"), let comma = str.firstIndex(of: ",") {
+                b64 = String(str[str.index(after: comma)...])
+            } else {
+                b64 = str
+            }
+            imageData = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) ?? Data()
+        } else {
+            imageData = Data()
+        }
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
     }
 
@@ -183,6 +195,22 @@ nonisolated struct CodablePoint: Codable, Equatable, Sendable {
     let y: Double
     init(_ p: CGPoint) { x = Double(p.x); y = Double(p.y) }
     var cgPoint: CGPoint { CGPoint(x: x, y: y) }
+
+    enum CodingKeys: String, CodingKey { case x, y }
+
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self),
+           let vx = try? c.decode(Double.self, forKey: .x),
+           let vy = try? c.decode(Double.self, forKey: .y) {
+            x = vx; y = vy
+        } else if var unkeyed = try? decoder.unkeyedContainer(),
+                  let vx = try? unkeyed.decode(Double.self),
+                  let vy = try? unkeyed.decode(Double.self) {
+            x = vx; y = vy
+        } else {
+            x = 0; y = 0
+        }
+    }
 }
 
 nonisolated enum ShapeKind: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -281,7 +309,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         kind = try c.decode(ShapeKind.self, forKey: .kind)
         start = try c.decode(CodablePoint.self, forKey: .start)
         end = try c.decode(CodablePoint.self, forKey: .end)
@@ -526,7 +554,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         text = try c.decode(String.self, forKey: .text)
         position = try c.decode(CodablePoint.self, forKey: .position)
         fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 22
@@ -4812,10 +4840,22 @@ final class DrawingModel {
         return try? JSONEncoder().encode(data)
     }
 
+    /// Decodes a `.wb` file payload (portable JSON from Web/macOS/iOS, or internal binary plist).
+    static func decodeWBData(_ data: Data) throws -> SaveData {
+        do {
+            return try JSONDecoder().decode(SaveData.self, from: data)
+        } catch let jsonError {
+            if let plistSave = try? PropertyListDecoder().decode(SaveData.self, from: data) {
+                return plistSave
+            }
+            throw jsonError
+        }
+    }
+
     func loadData(_ data: Data) {
         if isEditingText { cancelTextEditing() }
         do {
-            let save = try JSONDecoder().decode(SaveData.self, from: data)
+            let save = try Self.decodeWBData(data)
             saveState()
             strokes = save.strokes
             placedImages = save.placedImages
@@ -4827,9 +4867,97 @@ final class DrawingModel {
             imageCache.removeAll()
             migratePresetIndices()
             spatialGrid.rebuild(with: strokes)
+            needsRecenter = true
             updateUndoRedo()
+            if currentBoardId != nil {
+                scheduleAutoSave()
+            }
         } catch {
             reportError("Failed to open file: \(error.localizedDescription)")
+        }
+    }
+
+    /// Imports an external `.wb` file into a new Tissue in the library and opens it on the canvas.
+    @discardableResult
+    func importWBFile(data: Data, suggestedName: String? = nil, folderId: String? = nil) -> Bool {
+        if isEditingText { commitTextEditing() }
+        do {
+            let save = try Self.decodeWBData(data)
+            flushAutoSave()
+
+            let rawBase = (suggestedName ?? "Imported Tissue")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = rawBase.isEmpty ? "Imported Tissue" : rawBase
+            let existingNames = Set(boards.map(\.name))
+            var candidate = base
+            var n = 2
+            while existingNames.contains(candidate) {
+                candidate = "\(base) \(n)"
+                n += 1
+            }
+
+            let id = String(UUID().uuidString.prefix(8).lowercased())
+            let meta = BoardMeta(id: id, name: candidate, created: Date(), modified: Date())
+            boards.insert(meta, at: 0)
+            if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+                folders[idx].boardIds.insert(id, at: 0)
+            }
+            saveBoards()
+
+            currentBoardId = meta.id
+            openFileURL = store.boardURL(for: meta.id)
+            resetCanvasState()
+            strokes = save.strokes
+            placedImages = save.placedImages
+            fills = save.fills
+            shapes = save.shapes
+            textLabels = save.textLabels
+            scenes = save.scenes
+            activeSceneId = save.scenes.first?.id
+            migratePresetIndices()
+            spatialGrid.rebuild(with: strokes)
+
+            let persisted = SaveData(
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                scenes: scenes,
+                shapes: shapes,
+                textLabels: textLabels
+            )
+            try store.saveBoardSync(id: meta.id, saveData: persisted)
+            invalidateThumbnail(for: meta.id)
+
+            showWelcome = false
+            needsRecenter = true
+            updateUndoRedo()
+            return true
+        } catch {
+            reportError("Failed to open .wb file: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Opens a `.wb` file (or image) from an external file URL (Finder, Open dialog, drag & drop).
+    func openExternalFile(url: URL) {
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+
+        if url.pathExtension.lowercased() != "wb",
+           let utType = UTType(filenameExtension: url.pathExtension),
+           utType.conforms(to: .image) {
+            if !showWelcome {
+                addImage(url: url)
+            }
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let name = url.deletingPathExtension().lastPathComponent
+            _ = importWBFile(data: data, suggestedName: name)
+        } catch {
+            reportError("Could not open file: \(error.localizedDescription)")
         }
     }
 

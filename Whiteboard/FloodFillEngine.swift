@@ -32,7 +32,7 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         contours = try c.decode([[CGPoint]].self, forKey: .contours)
         color = try c.decode(CodableColor.self, forKey: .color)
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
