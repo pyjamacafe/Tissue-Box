@@ -2849,3 +2849,314 @@ kbd {
 .secondary-pill-btn:hover {
   background: var(--hover-strong);
 }
+
+
+/* Circular Liquid Glass Radial Tool Palette (Popover Top-Layer) */
+.radial-palette-popover {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  inset: auto;
+  border: none;
+  background: transparent;
+  overflow: visible;
+  color: var(--text);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.2s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .radial-palette-popover {
+    transform: translate(-50%, -50%) scale(0.86);
+  }
+}
+
+.radial-palette-popover::backdrop {
+  background: transparent;
+}
+
+.radial-palette-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])),
+.radial-palette-popover.radial-fallback-open {
+  display: block;
+  opacity: 1;
+}
+
+@starting-style {
+  .radial-palette-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .radial-palette-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])),
+  .radial-palette-popover.radial-fallback-open {
+    transform: translate(-50%, -50%) scale(1);
+  }
+
+  @starting-style {
+    .radial-palette-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])) {
+      transform: translate(-50%, -50%) scale(0.86);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radial-palette-popover {
+    transition-duration: 0.1s;
+  }
+}
+
+@supports not selector(:popover-open) {
+  .radial-palette-popover:not(.\:popover-open):not(.radial-fallback-open) {
+    display: none;
+  }
+  .radial-palette-popover.radial-fallback-open {
+    z-index: 95;
+  }
+}
+
+.radial-palette-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.radial-ring {
+  position: relative;
+  width: 224px;
+  height: 224px;
+  display: grid;
+  place-items: center;
+  filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.18));
+}
+
+.theme-dark .radial-ring {
+  filter: drop-shadow(0 14px 30px rgba(0, 0, 0, 0.52));
+}
+
+.radial-donut-backdrop {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  mask-image: radial-gradient(circle, transparent 43px, #000 43.75px);
+  -webkit-mask-image: radial-gradient(circle, transparent 43px, #000 43.75px);
+  pointer-events: none;
+}
+
+.radial-donut-rim {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.radial-donut-rim.outer {
+  inset: 0;
+  border: 1px solid var(--surface-border);
+  box-shadow: inset 0 1px 0 var(--surface-highlight);
+}
+
+.radial-donut-rim.inner {
+  width: 86px;
+  height: 86px;
+  border: 1px solid var(--surface-border);
+}
+
+.radial-slot {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.radial-slot:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.radial-slot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.radial-slot.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.radial-slot.active:hover {
+  background: var(--accent);
+  filter: brightness(1.06);
+}
+
+.radial-slot.destructive:not(:disabled) {
+  color: var(--danger);
+  background: rgba(255, 59, 48, 0.12);
+}
+
+.radial-slot.destructive:hover:not(:disabled) {
+  background: rgba(255, 59, 48, 0.22);
+}
+
+.radial-slot:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.radial-more-dot {
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  pointer-events: none;
+}
+
+.radial-color-rainbow {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  padding: 2.5px;
+  background: conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #007aff, #af52de, #ff3b30);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.radial-color-core {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 2px solid var(--surface-strong);
+}
+
+.radial-swatch-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid var(--surface-border);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.radial-swatch-slot:hover .radial-swatch-dot {
+  transform: scale(1.08);
+}
+
+.radial-swatch-slot.selected .radial-swatch-dot {
+  box-shadow: 0 0 0 2px var(--surface-strong), 0 0 0 4.5px var(--accent);
+}
+
+.radial-width-dot {
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.78;
+}
+
+.radial-slot.active .radial-width-dot {
+  opacity: 1;
+}
+
+.radial-opacity-disc {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+  border: 1.5px solid var(--surface-border);
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.14);
+}
+
+.radial-opacity-slot.selected .radial-opacity-disc {
+  box-shadow: 0 0 0 2px var(--surface-strong), 0 0 0 4px var(--accent);
+}
+
+.radial-text-size-slot {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.radial-center-hub {
+  position: relative;
+  z-index: 2;
+  border: none;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--text);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+
+.radial-center-hub:hover {
+  background: var(--hover-strong);
+}
+
+.radial-center-hub:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.radial-center-close {
+  width: 44px;
+  height: 44px;
+  color: var(--text-secondary);
+}
+
+.radial-center-back {
+  width: 56px;
+  height: 56px;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.radial-undo-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+}
+
+.radial-undo-btn {
+  width: 32px;
+  height: 28px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.radial-undo-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.radial-undo-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}

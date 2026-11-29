@@ -92,6 +92,8 @@ export type IconName =
   | 'sliders'
   | 'dock'
   | 'rotateReset'
+  | 'rotateCw'
+  | 'palette'
   | 'zoomIn'
   | 'zoomOut'
   | 'restore'
@@ -791,6 +793,23 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <path d="M4.5 11A7.5 7.5 0 1 1 6.7 17.3" />
           <path d="M4.5 6.5V11H9" />
+        </svg>
+      );
+    case 'rotateCw':
+      return (
+        <svg {...common}>
+          <path d="M19.5 11A7.5 7.5 0 1 0 17.3 17.3" />
+          <path d="M19.5 6.5V11H15" />
+        </svg>
+      );
+    case 'palette':
+      return (
+        <svg {...common}>
+          <path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 21 7.5C21 5 17 3 12 3Z" />
+          <circle cx="8" cy="10" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="11.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="15.5" cy="9" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="7.5" cy="14" r="1.2" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'zoomIn':

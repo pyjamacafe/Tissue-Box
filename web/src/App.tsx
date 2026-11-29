@@ -3,6 +3,7 @@ import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
+import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
@@ -55,7 +56,13 @@ export const App: React.FC = () => {
   const [showAbout, setShowAbout] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showZoomPill, setShowZoomPill] = useState(false);
+  const [radialPalette, setRadialPalette] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
 
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const zoomHideTimer = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const wbInputRef = useRef<HTMLInputElement>(null);
@@ -306,6 +313,7 @@ export const App: React.FC = () => {
     setShowScenes(false);
     setShowMore(false);
     setIsCustomizing(false);
+    setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
     if (syncUrl) {
       syncBrowserBoardUrl(null, 'push');
     }
@@ -735,6 +743,20 @@ export const App: React.FC = () => {
           drawingStore.cycleCanvasBackground();
           return;
         }
+        if (key === 'q' && !e.shiftKey && !state.isEditingText) {
+          e.preventDefault();
+          setShowScenes(false);
+          setShowMore(false);
+          setRadialPalette((prev) => {
+            if (prev.open) return { ...prev, open: false };
+            const pos = lastPointerPosRef.current ?? {
+              x: window.innerWidth / 2,
+              y: window.innerHeight / 2,
+            };
+            return { open: true, x: pos.x, y: pos.y };
+          });
+          return;
+        }
         if (key === 'p') {
           selectToolWithMoreOptions('pen');
           return;
@@ -822,7 +844,12 @@ export const App: React.FC = () => {
   ]);
 
   return (
-    <div className={`app-root ${state.appSettings.isDarkMode ? 'theme-dark' : ''}`}>
+    <div
+      className={`app-root ${state.appSettings.isDarkMode ? 'theme-dark' : ''}`}
+      onPointerMove={(e) => {
+        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      }}
+    >
       <input
         ref={imageInputRef}
         type="file"
@@ -891,8 +918,20 @@ export const App: React.FC = () => {
               }
               setShowScenes(false);
               setShowMore(false);
+              setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
             }}
             onEditImageCaption={() => setShowImageCaptionModal(true)}
+            onOpenRadialPalette={(pos) => {
+              setShowScenes(false);
+              setShowMore(false);
+              setRadialPalette({ open: true, x: pos.x, y: pos.y });
+            }}
+          />
+
+          <RadialPalette
+            open={radialPalette.open}
+            anchor={{ x: radialPalette.x, y: radialPalette.y }}
+            onClose={() => setRadialPalette((p) => (p.open ? { ...p, open: false } : p))}
           />
 
           <QuickSelectionMenu />

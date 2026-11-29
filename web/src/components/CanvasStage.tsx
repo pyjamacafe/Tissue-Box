@@ -35,6 +35,7 @@ import { SelectionPill } from './SelectionPill';
 interface CanvasStageProps {
   onBeginDraw?: () => void;
   onEditImageCaption?: () => void;
+  onOpenRadialPalette?: (pos: { x: number; y: number }) => void;
 }
 
 function resizeCssCursor(corner: number, rotation: number): string {
@@ -64,7 +65,11 @@ function drawSmoothPolygon(
   if (close) ctx.closePath();
 }
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditImageCaption }) => {
+export const CanvasStage: React.FC<CanvasStageProps> = ({
+  onBeginDraw,
+  onEditImageCaption,
+  onOpenRadialPalette,
+}) => {
   const state = useDrawingState();
   const containerRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1078,6 +1083,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
       return;
     }
 
+    if (
+      !state.isEditingText &&
+      (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
+    ) {
+      return;
+    }
+
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
     if (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0)) {
@@ -1471,6 +1483,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      !state.isEditingText &&
+      (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
+    ) {
+      onOpenRadialPalette?.({ x: e.clientX, y: e.clientY });
+      return;
+    }
     if (e.pointerType === 'pen') {
       isPenActiveRef.current = false;
       lastPenEndTimeRef.current = performance.now();
@@ -1587,6 +1606,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onContextMenu={(e) => {
+        if (!state.isEditingText) {
+          e.preventDefault();
+        }
+      }}
       onLostPointerCapture={(e) => {
         if (e.pointerType === 'pen') {
           isPenActiveRef.current = false;

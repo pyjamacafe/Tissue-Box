@@ -78,6 +78,7 @@ export const HelpModal: React.FC<{
     ['Add scene', '⇧X'],
     ['Previous / Next scene', ', / .'],
     ['Toggle toolbar', 'Tab'],
+    ['Radial tool palette', 'Right-click / Q'],
     ['Undo / Redo', `${MOD}Z / ${MOD}⇧Z`],
     ['Copy / Paste', `${MOD}C / ${MOD}V`],
     ['Delete selected', '⌫ / Del'],
