@@ -225,6 +225,14 @@ struct ContentView: View {
                     }
                 }
                 .navigationTitle(canvasWindowTitle)
+                .onAppear {
+                    model.notifyEnteredCanvasForWalkthrough()
+                }
+                .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
+                    if model.showCanvasWalkthrough {
+                        WalkthroughOverlayView(mode: .canvas, model: model, anchors: anchors)
+                    }
+                }
                 .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
                     handleImageDrop(providers: providers)
                 }
@@ -309,8 +317,10 @@ struct ContentView: View {
             }
             #endif
             .sheet(isPresented: $model.showHelp) {
-                HelpView()
-                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                HelpView(onStartWalkthrough: {
+                    model.startWalkthroughFromHelp()
+                })
+                .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             .sheet(isPresented: $model.showAbout) {
                 AboutView()
@@ -896,7 +906,9 @@ struct ContentView: View {
                 .pencilHoverEffect()
             } else {
                 actionToolbarButton(for: .home)
+                    .walkthroughAnchor(.canvasHomeMore)
                 settingsMenu
+                    .walkthroughAnchor(.canvasHomeMore)
             }
         }
         .buttonStyle(.plain)
@@ -928,9 +940,18 @@ struct ContentView: View {
     @ViewBuilder
     private func toolbarItemView(for item: ToolbarItemID) -> some View {
         if let tool = item.associatedTool {
-            toolButton(systemName: item.systemImage, tool: tool)
+            if tool == .pen || tool == .sharpie || tool == .fill {
+                toolButton(systemName: item.systemImage, tool: tool)
+                    .walkthroughAnchor(.canvasDrawingTools)
+            } else if tool == .select {
+                toolButton(systemName: item.systemImage, tool: tool)
+                    .walkthroughAnchor(.canvasSelectTool)
+            } else {
+                toolButton(systemName: item.systemImage, tool: tool)
+            }
         } else if item == .scenes {
             scenesToolbarGroup
+                .walkthroughAnchor(.canvasScenesGroup)
         } else {
             actionToolbarButton(for: item)
         }

@@ -357,7 +357,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             return (
               <React.Fragment key={item}>
                 {scenesDivider}
-                <div className={`scenes-group ${isVertical ? 'vertical' : ''}`}>
+                <div className={`scenes-group ${isVertical ? 'vertical' : ''}`} data-tour-id="canvas-scenes-group">
                   <button
                     type="button"
                     className="toolbar-btn compact"
@@ -410,10 +410,17 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
           const tipLabel = getTooltip(item);
           const tipKey = getShortcut(item);
+          const tourId =
+            item === 'pen' || item === 'sharpie' || item === 'fill'
+              ? 'canvas-drawing-tools'
+              : item === 'select'
+              ? 'canvas-select-tool'
+              : undefined;
           return (
             <button
               key={item}
               type="button"
+              data-tour-id={tourId}
               className={`toolbar-btn ${isActive(item) ? 'active' : ''} ${
                 item === 'clear' ? 'destructive' : ''
               }`}
@@ -443,6 +450,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           <>
             <button
               type="button"
+              data-tour-id="canvas-home-more"
               className="toolbar-btn"
               data-tooltip="Home"
               data-shortcut="H"
@@ -458,6 +466,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             </button>
             <button
               type="button"
+              data-tour-id="canvas-home-more"
               className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
               data-tooltip="More Tools & Settings"
               aria-label="More Tools & Settings"

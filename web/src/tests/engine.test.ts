@@ -29,6 +29,7 @@ import {
   isBinaryWB,
 } from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
+import { createStarterTissueSaveData } from '../engine/starterTissue';
 import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
 import { buildBoardUrl, parseBoardIdFromLocation } from '../utils/boardUrl';
@@ -1199,5 +1200,48 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(decoded.placedImages[0].hasBorder).toBe(true);
     expect(decoded.placedImages[0].blurEdges).toBe(true);
     expect(decoded.placedImages[0].caption).toBe('fig 1. architecture');
+  });
+
+  it('seeds starter tissue with 3 scenes and runs first-time walkthrough lifecycle', () => {
+    const starter = createStarterTissueSaveData();
+    expect(starter.scenes.length).toBe(3);
+    expect(starter.strokes.length).toBeGreaterThanOrEqual(2);
+    expect(starter.fills.length).toBeGreaterThanOrEqual(1);
+    expect((starter.shapes ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((starter.textLabels ?? []).length).toBe(3);
+    expect(starter.placedImages.length).toBe(1);
+    expect(starter.placedImages[0].hasBorder).toBe(true);
+
+    // Brand-new install (0 existing boards) triggers starter seeding + Welcome walkthrough
+    const freshStore = new DrawingStore(false);
+    const res = freshStore.prepareFirstLaunchOnboarding(0);
+    expect(res.shouldSeedStarter).toBe(true);
+    expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(true);
+
+    // Finishing welcome transitions cleanly into Canvas walkthrough
+    freshStore.finishWelcomeWalkthroughForCanvas();
+    expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(false);
+    freshStore.notifyEnteredCanvasForWalkthrough();
+    expect(freshStore.getSnapshot().showCanvasWalkthrough).toBe(true);
+    expect(freshStore.getSnapshot().canvasWalkthroughStep).toBe(0);
+
+    // Completing canvas walkthrough prevents re-triggering
+    freshStore.completeCanvasWalkthrough();
+    expect(freshStore.getSnapshot().showCanvasWalkthrough).toBe(false);
+    freshStore.notifyEnteredCanvasForWalkthrough();
+    expect(freshStore.getSnapshot().showCanvasWalkthrough).toBe(false);
+
+    // Replay from Help re-opens at step 0
+    freshStore.setCanvasWalkthroughStep(3);
+    freshStore.startWalkthroughFromHelp(false);
+    expect(freshStore.getSnapshot().showCanvasWalkthrough).toBe(true);
+    expect(freshStore.getSnapshot().canvasWalkthroughStep).toBe(0);
+
+    // Existing user (>0 boards) is not interrupted
+    const existingStore = new DrawingStore(false);
+    const existingRes = existingStore.prepareFirstLaunchOnboarding(2);
+    expect(existingRes.shouldSeedStarter).toBe(false);
+    expect(existingStore.getSnapshot().showWelcomeWalkthrough).toBe(false);
+    expect(existingStore.hasCompletedCanvasWalkthrough).toBe(true);
   });
 });

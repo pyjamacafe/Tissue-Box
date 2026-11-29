@@ -8,9 +8,11 @@ import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
 import { Toolbar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
+import { WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
 import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
+import { createStarterTissueSaveData } from './engine/starterTissue';
 import { decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
@@ -76,14 +78,35 @@ export const App: React.FC = () => {
   useEffect(() => {
     (async () => {
       const idx = await boardStore.loadIndex();
-      setBoards(idx.boards);
-      setFolders(idx.folders);
+      let initialBoards = idx.boards;
+      const initialFolders = idx.folders;
+
+      const { shouldSeedStarter } = drawingStore.prepareFirstLaunchOnboarding(initialBoards.length);
+      if (shouldSeedStarter) {
+        const starterId = generateId();
+        const now = Date.now();
+        const starterMeta: BoardMeta = {
+          id: starterId,
+          name: 'Getting Started',
+          created: now,
+          modified: now,
+          isPinned: false,
+        };
+        const starterData = createStarterTissueSaveData();
+        await boardStore.saveBoard(starterId, starterData);
+        initialBoards = [starterMeta, ...initialBoards];
+        await boardStore.saveIndex({ boards: initialBoards, folders: initialFolders });
+        drawingStore.setStarterTissueBoardId(starterId);
+      }
+
+      setBoards(initialBoards);
+      setFolders(initialFolders);
       const trash = await boardStore.loadTrash();
       setTrashedBoards(trash);
 
       const urlBoardId = parseBoardIdFromLocation(window.location.search, window.location.hash);
       if (urlBoardId) {
-        const exists = idx.boards.some((b) => b.id === urlBoardId);
+        const exists = initialBoards.some((b) => b.id === urlBoardId);
         if (exists) {
           const data = (await boardStore.loadBoard(urlBoardId)) ?? {
             strokes: [],
@@ -229,6 +252,7 @@ export const App: React.FC = () => {
     setShowMore(false);
     setIsCustomizing(false);
     syncBrowserBoardUrl(id, 'push');
+    drawingStore.notifyEnteredCanvasForWalkthrough();
   };
 
   const openBoard = useCallback(async (id: string, syncUrl = true) => {
@@ -245,11 +269,34 @@ export const App: React.FC = () => {
     setShowScenes(false);
     setShowMore(false);
     setIsCustomizing(false);
-    drawingStore.requestRecenter();
+    if (data.scenes && data.scenes.length > 0) {
+      drawingStore.navigateToScene(data.scenes[0].id);
+    } else {
+      drawingStore.requestRecenter();
+    }
     if (syncUrl) {
       syncBrowserBoardUrl(id, 'push');
     }
+    drawingStore.notifyEnteredCanvasForWalkthrough();
   }, []);
+
+  const handleFinishWelcomeWalkthrough = async () => {
+    drawingStore.finishWelcomeWalkthroughForCanvas();
+    const preferredId = drawingStore.starterTissueBoardId;
+    if (preferredId && boardsRef.current.some((b) => b.id === preferredId)) {
+      await openBoard(preferredId);
+      return;
+    }
+    if (boardsRef.current.length > 0) {
+      await openBoard(boardsRef.current[0].id);
+      return;
+    }
+    const starterData = createStarterTissueSaveData();
+    await createBoard(undefined, starterData, 'Getting Started');
+    if (starterData.scenes && starterData.scenes.length > 0) {
+      drawingStore.navigateToScene(starterData.scenes[0].id);
+    }
+  };
 
   const closeBoard = useCallback((syncUrl = true) => {
     drawingStore.flushAutoSave();
@@ -541,7 +588,7 @@ export const App: React.FC = () => {
 
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal) return;
+    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.showCanvasWalkthrough) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -731,6 +778,8 @@ export const App: React.FC = () => {
     showSettings,
     showClearConfirm,
     showRenameTissue,
+    showImageCaptionModal,
+    state.showCanvasWalkthrough,
     state.currentTool,
     state.isEditingText,
     state.pinnedToolbarItems,
@@ -887,9 +936,34 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
+      {showHelp && (
+        <HelpModal
+          onClose={() => setShowHelp(false)}
+          onStartWalkthrough={() => drawingStore.startWalkthroughFromHelp(showWelcome)}
+        />
+      )}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+
+      {!isResolvingInitialUrl && showWelcome && state.showWelcomeWalkthrough && (
+        <WalkthroughOverlay
+          mode="welcome"
+          stepIndex={state.welcomeWalkthroughStep}
+          onStepChange={(next) => drawingStore.setWelcomeWalkthroughStep(next)}
+          onSkip={() => drawingStore.skipWelcomeWalkthrough()}
+          onFinish={handleFinishWelcomeWalkthrough}
+        />
+      )}
+
+      {!isResolvingInitialUrl && !showWelcome && state.showCanvasWalkthrough && (
+        <WalkthroughOverlay
+          mode="canvas"
+          stepIndex={state.canvasWalkthroughStep}
+          onStepChange={(next) => drawingStore.setCanvasWalkthroughStep(next)}
+          onSkip={() => drawingStore.completeCanvasWalkthrough()}
+          onFinish={() => drawingStore.completeCanvasWalkthrough()}
+        />
+      )}
 
       {showClearConfirm && (
         <ConfirmModal

@@ -256,7 +256,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       }}
     >
       {/* Sidebar */}
-      <aside className={`welcome-sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <aside className={`welcome-sidebar ${sidebarOpen ? 'open' : ''}`} data-tour-id="welcome-sidebar">
         <div className="sidebar-brand">
           <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="sidebar-logo" />
           <span className="sidebar-title">Tissue Box</span>
@@ -436,7 +436,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       </aside>
 
       {/* Main Content */}
-      <main className="welcome-main">
+      <main className="welcome-main" data-tour-id="welcome-content">
         <header className="welcome-titlebar">
           <div className="titlebar-left">
             <button

@@ -1201,6 +1201,10 @@ final class DrawingModel {
     var showHelp: Bool = false
     var showAbout: Bool = false
     var showSettingsSheet: Bool = false
+    var showWelcomeWalkthrough: Bool = false
+    var welcomeWalkthroughStep: Int = 0
+    var showCanvasWalkthrough: Bool = false
+    var canvasWalkthroughStep: Int = 0
     var isToolbarVisible: Bool = true
     var showWelcome: Bool = true
     var needsRecenter: Bool = false
@@ -1254,6 +1258,11 @@ final class DrawingModel {
     @ObservationIgnored private let maxRecent = 5
     @ObservationIgnored private let defaultsKey = "savedDefaults"
     @ObservationIgnored private let toolbarLayoutKey = "pinnedToolbarItems"
+    @ObservationIgnored private let welcomeWalkthroughKey = "hasCompletedWelcomeWalkthrough_v1"
+    @ObservationIgnored private let canvasWalkthroughKey = "hasCompletedCanvasWalkthrough_v1"
+    @ObservationIgnored private let starterTissueSeededKey = "hasSeededStarterTissue_v1"
+    @ObservationIgnored private let starterTissueIdKey = "starterTissueBoardId_v1"
+    @ObservationIgnored private var continueWalkthroughOnCanvas = false
 
     @ObservationIgnored private var settingsSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
@@ -5523,5 +5532,377 @@ final class DrawingModel {
         thumbnailKeys = thumbnailKeys.filter { !$0.hasPrefix(prefix) }
         inFlightThumbnails = inFlightThumbnails.filter { !$0.hasPrefix(prefix) }
         store.invalidateDiskThumbnails(for: boardId)
+    }
+
+    // MARK: - First-Time Walkthrough & Starter Tissue
+
+    var hasCompletedWelcomeWalkthrough: Bool {
+        userDefaults.bool(forKey: welcomeWalkthroughKey)
+    }
+
+    var hasCompletedCanvasWalkthrough: Bool {
+        userDefaults.bool(forKey: canvasWalkthroughKey)
+    }
+
+    var hasSeededStarterTissue: Bool {
+        userDefaults.bool(forKey: starterTissueSeededKey)
+    }
+
+    /// Runs once on Welcome screen appearance to seed the deletable "Getting Started"
+    /// sample tissue and launch the visual walkthrough for brand-new users (0 boards),
+    /// while skipping existing users who already have saved tissues.
+    func prepareFirstLaunchOnboardingIfNeeded() {
+        if !hasSeededStarterTissue {
+            if !boards.isEmpty {
+                // Existing user upgrading to this version — do not interrupt.
+                userDefaults.set(true, forKey: starterTissueSeededKey)
+                userDefaults.set(true, forKey: welcomeWalkthroughKey)
+                userDefaults.set(true, forKey: canvasWalkthroughKey)
+                return
+            }
+            let seededId = seedStarterTissue()
+            userDefaults.set(true, forKey: starterTissueSeededKey)
+            userDefaults.set(seededId, forKey: starterTissueIdKey)
+            continueWalkthroughOnCanvas = true
+            welcomeWalkthroughStep = 0
+            showWelcomeWalkthrough = true
+            return
+        }
+
+        if showWelcome && !hasCompletedWelcomeWalkthrough && !showWelcomeWalkthrough {
+            welcomeWalkthroughStep = 0
+            showWelcomeWalkthrough = true
+        }
+    }
+
+    /// Replays the visual walkthrough from Help & Shortcuts on either Welcome or Canvas.
+    func startWalkthroughFromHelp() {
+        showHelp = false
+        if showWelcome {
+            continueWalkthroughOnCanvas = true
+            welcomeWalkthroughStep = 0
+            showWelcomeWalkthrough = true
+        } else {
+            canvasWalkthroughStep = 0
+            showCanvasWalkthrough = true
+        }
+    }
+
+    /// Skips both Welcome and Canvas walkthroughs so the user is not prompted again.
+    func skipWelcomeWalkthrough() {
+        userDefaults.set(true, forKey: welcomeWalkthroughKey)
+        userDefaults.set(true, forKey: canvasWalkthroughKey)
+        continueWalkthroughOnCanvas = false
+        showWelcomeWalkthrough = false
+    }
+
+    /// Completes the Welcome intro step, opens the starter (or first/new) tissue,
+    /// and seamlessly launches the 6-step Canvas Spotlight Walkthrough.
+    func finishWelcomeWalkthroughAndOpenCanvas() {
+        userDefaults.set(true, forKey: welcomeWalkthroughKey)
+        showWelcomeWalkthrough = false
+        continueWalkthroughOnCanvas = true
+
+        let preferredId = userDefaults.string(forKey: starterTissueIdKey)
+        if let preferredId, boards.contains(where: { $0.id == preferredId }) {
+            loadBoard(id: preferredId)
+        } else if let first = boards.first {
+            loadBoard(id: first.id)
+        } else {
+            let newId = seedStarterTissue()
+            userDefaults.set(newId, forKey: starterTissueIdKey)
+            loadBoard(id: newId)
+        }
+
+        showWelcome = false
+        if let firstScene = scenes.first {
+            activeSceneId = firstScene.id
+            pendingSceneNavigation = firstScene
+        }
+        canvasWalkthroughStep = 0
+        showCanvasWalkthrough = true
+    }
+
+    /// Called when the Canvas view appears so a first-time user who opened a tissue
+    /// directly still sees the Canvas Spotlight Walkthrough once.
+    func notifyEnteredCanvasForWalkthrough() {
+        if continueWalkthroughOnCanvas || !hasCompletedCanvasWalkthrough {
+            continueWalkthroughOnCanvas = false
+            if !showCanvasWalkthrough {
+                canvasWalkthroughStep = 0
+                showCanvasWalkthrough = true
+            }
+        }
+    }
+
+    func completeCanvasWalkthrough() {
+        userDefaults.set(true, forKey: canvasWalkthroughKey)
+        continueWalkthroughOnCanvas = false
+        showCanvasWalkthrough = false
+    }
+
+    /// Creates a deletable "Getting Started" sample tissue with 3 pre-built Scenes
+    /// demonstrating Pen/Sharpie/Fill, Markdown Text & Shapes, and Styled Images & Export.
+    @discardableResult
+    func seedStarterTissue() -> String {
+        let id = String(UUID().uuidString.prefix(8).lowercased())
+        let now = Date()
+        let meta = BoardMeta(id: id, name: "Getting Started", created: now, modified: now)
+
+        // Scene 1 (center 0, 0): Sketch, Sharpie Glow, Shapes & Fill
+        let scene1 = CanvasScene(name: "1. Sketch & Fill", center: CGPoint(x: 0, y: 0), scale: 1.0)
+        // Scene 2 (center 1150, 0): Markdown Notes & Shapes
+        let scene2 = CanvasScene(name: "2. Markdown Notes", center: CGPoint(x: 1150, y: 0), scale: 1.0)
+        // Scene 3 (center 2300, 0): Styled Image & Export
+        let scene3 = CanvasScene(name: "3. Images & Export", center: CGPoint(x: 2300, y: 0), scale: 1.0)
+
+        let inkColor = CodableColor(r: 0.12, g: 0.12, b: 0.14, a: 1.0)
+        let blueColor = CodableColor(r: 0.0, g: 0.48, b: 1.0, a: 1.0)
+        let orangeColor = CodableColor(r: 1.0, g: 0.58, b: 0.0, a: 1.0)
+        let tealColor = CodableColor(r: 0.0, g: 0.71, b: 0.85, a: 1.0)
+        let greenColor = CodableColor(r: 0.20, g: 0.78, b: 0.35, a: 1.0)
+
+        // Scene 1: Smooth wave stroke + Sharpie highlight + filled diamond badge
+        let wavePts: [CGPoint] = (0...18).map { i in
+            let t = CGFloat(i) / 18.0
+            return CGPoint(x: -240 + t * 220, y: 55 + sin(t * .pi * 2) * 28)
+        }
+        let penStroke = Stroke(
+            points: wavePts,
+            codableColor: blueColor,
+            lineWidth: 3.0,
+            isEraser: false,
+            presetIndex: 1,
+            isCatmullRom: true,
+            isSharpie: false
+        )
+
+        let highlightPts: [CGPoint] = [
+            CGPoint(x: -245, y: -102),
+            CGPoint(x: -140, y: -105),
+            CGPoint(x: -20, y: -101),
+            CGPoint(x: 85, y: -104),
+        ]
+        let sharpieStroke = Stroke(
+            points: highlightPts,
+            codableColor: orangeColor,
+            lineWidth: 10.0,
+            isEraser: false,
+            presetIndex: 2,
+            isCatmullRom: true,
+            isSharpie: true
+        )
+
+        // Filled polygon inside a circle-like loop on the right of Scene 1
+        let circleCenter = CGPoint(x: 155, y: 38)
+        let circleRadius: CGFloat = 58
+        let circleLoop: [CGPoint] = (0..<24).map { i in
+            let a = (CGFloat(i) / 24.0) * .pi * 2
+            return CGPoint(x: circleCenter.x + cos(a) * circleRadius, y: circleCenter.y + sin(a) * circleRadius)
+        }
+        let sampleFill = FillShape(
+            contours: [circleLoop],
+            codableColor: tealColor,
+            opacity: 0.45,
+            presetIndex: 3
+        )
+
+        let s1Title = TextLabel(
+            text: "# 1. Sketch & Fill\nTry **Pen** (`P`), **Sharpie** (`S`), and **Fill** (`F`) inside any closed loop.\nPress `B` anytime to cycle *Plain / Grid / Dots / Ruled*.",
+            position: CGPoint(x: -250, y: -140),
+            fontSize: 18,
+            codableColor: inkColor,
+            presetIndex: 0,
+            isBold: false
+        )
+
+        let s1CircleOutline = CanvasShape(
+            kind: .ellipse,
+            start: CGPoint(x: circleCenter.x - circleRadius, y: circleCenter.y - circleRadius),
+            end: CGPoint(x: circleCenter.x + circleRadius, y: circleCenter.y + circleRadius),
+            codableColor: tealColor,
+            presetIndex: 3,
+            lineWidth: 2.5,
+            isFilled: false
+        )
+
+        let s1Arrow = CanvasShape(
+            kind: .arrow,
+            start: CGPoint(x: -5, y: 50),
+            end: CGPoint(x: 84, y: 42),
+            codableColor: inkColor,
+            presetIndex: 0,
+            lineWidth: 2.5,
+            isFilled: false
+        )
+
+        // Scene 2: Markdown Notes & Shapes
+        let s2Text = TextLabel(
+            text: "# 2. Markdown Notes\nClick text to edit with the floating bar:\n- **Bold**, *italic*, ~~strike~~, `code`\n- Formulas: E = mc<sup>2</sup> and H<sub>2</sub>O\n- [x] Hover text edge to move\n- [ ] Press `R` for crisp vector shapes",
+            position: CGPoint(x: 910, y: -115),
+            fontSize: 18,
+            codableColor: inkColor,
+            presetIndex: 0,
+            isBold: false
+        )
+
+        let s2Box = CanvasShape(
+            kind: .rectangle,
+            start: CGPoint(x: 1290, y: -60),
+            end: CGPoint(x: 1410, y: 30),
+            codableColor: greenColor,
+            presetIndex: 4,
+            lineWidth: 2.5,
+            isFilled: true
+        )
+
+        let s2Diamond = CanvasShape(
+            kind: .diamond,
+            start: CGPoint(x: 1300, y: 65),
+            end: CGPoint(x: 1400, y: 145),
+            codableColor: blueColor,
+            presetIndex: 1,
+            lineWidth: 2.5,
+            isFilled: true
+        )
+
+        let s2Arrow = CanvasShape(
+            kind: .arrow,
+            start: CGPoint(x: 1350, y: 34),
+            end: CGPoint(x: 1350, y: 60),
+            codableColor: inkColor,
+            presetIndex: 0,
+            lineWidth: 2.0,
+            isFilled: false
+        )
+
+        // Scene 3: Styled Image & Scenes Export
+        let s3Text = TextLabel(
+            text: "# 3. Images & Scenes\nSelect the card below for **Border**, **Soft Edges** & **Caption**.\nUse **‹ / ›** (or `,` / `.`) to glide across Scenes and export PDF!",
+            position: CGPoint(x: 2050, y: -155),
+            fontSize: 18,
+            codableColor: inkColor,
+            presetIndex: 0,
+            isBold: false
+        )
+
+        var placedImages: [PlacedImage] = []
+        if let samplePNG = Self.makeStarterSampleImagePNG() {
+            placedImages.append(
+                PlacedImage(
+                    position: CGPoint(x: 2140, y: -45),
+                    size: CGSize(width: 320, height: 190),
+                    imageData: samplePNG,
+                    hasBorder: true,
+                    blurEdges: false,
+                    caption: "napkin-diagram.png · try Soft Edges!"
+                )
+            )
+        }
+
+        let saveData = SaveData(
+            strokes: [sharpieStroke, penStroke],
+            placedImages: placedImages,
+            fills: [sampleFill],
+            scenes: [scene1, scene2, scene3],
+            shapes: [s1CircleOutline, s1Arrow, s2Box, s2Diamond, s2Arrow],
+            textLabels: [s1Title, s2Text, s3Text]
+        )
+
+        boards.insert(meta, at: 0)
+        saveBoards()
+        do {
+            try store.saveBoardSync(id: id, saveData: saveData)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+        invalidateThumbnail(for: id)
+        return id
+    }
+
+    /// Programmatically renders a crisp, lightweight 320×190 sample diagram PNG for Scene 3 of the starter tissue.
+    private static func makeStarterSampleImagePNG() -> Data? {
+        let width = 320
+        let height = 190
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        // Flip to top-left origin for intuitive drawing
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+
+        // Soft café paper backdrop gradient
+        let gradColors = [
+            CGColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 1.0),
+            CGColor(red: 0.99, green: 0.96, blue: 0.92, alpha: 1.0),
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0, 1]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: CGFloat(width), y: CGFloat(height)),
+                options: []
+            )
+        }
+
+        // Subtle grid dots
+        ctx.setFillColor(CGColor(red: 0.45, green: 0.52, blue: 0.65, alpha: 0.18))
+        for gx in stride(from: 20, to: width, by: 20) {
+            for gy in stride(from: 20, to: height, by: 20) {
+                ctx.fillEllipse(in: CGRect(x: gx - 1, y: gy - 1, width: 2, height: 2))
+            }
+        }
+
+        // Three mini workflow blocks connected by arrows
+        let boxes: [(CGRect, CGColor)] = [
+            (CGRect(x: 26, y: 66, width: 72, height: 56), CGColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 0.85)),
+            (CGRect(x: 124, y: 66, width: 72, height: 56), CGColor(red: 0.0, green: 0.71, blue: 0.85, alpha: 0.85)),
+            (CGRect(x: 222, y: 66, width: 72, height: 56), CGColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 0.85)),
+        ]
+        for (rect, strokeCol) in boxes {
+            let path = CGPath(roundedRect: rect, cornerWidth: 10, cornerHeight: 10, transform: nil)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.88))
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.setStrokeColor(strokeCol)
+            ctx.setLineWidth(2.5)
+            ctx.addPath(path)
+            ctx.strokePath()
+            // Inner decorative lines
+            ctx.setFillColor(strokeCol.copy(alpha: 0.35) ?? strokeCol)
+            ctx.fill(CGRect(x: rect.minX + 12, y: rect.minY + 18, width: rect.width - 24, height: 6))
+            ctx.fill(CGRect(x: rect.minX + 12, y: rect.minY + 32, width: rect.width - 34, height: 5))
+        }
+
+        // Connecting arrows
+        ctx.setStrokeColor(CGColor(red: 0.22, green: 0.25, blue: 0.32, alpha: 0.75))
+        ctx.setLineWidth(2.2)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for startX in [CGFloat(100), CGFloat(198)] {
+            let endX = startX + 21
+            ctx.move(to: CGPoint(x: startX, y: 94))
+            ctx.addLine(to: CGPoint(x: endX, y: 94))
+            ctx.move(to: CGPoint(x: endX - 6, y: 89))
+            ctx.addLine(to: CGPoint(x: endX, y: 94))
+            ctx.addLine(to: CGPoint(x: endX - 6, y: 99))
+            ctx.strokePath()
+        }
+
+        guard let cgImg = ctx.makeImage() else { return nil }
+        #if os(iOS)
+        return UIImage(cgImage: cgImg).pngData()
+        #else
+        let rep = NSBitmapImageRep(cgImage: cgImg)
+        return rep.representation(using: .png, properties: [:])
+        #endif
     }
 }

@@ -1839,4 +1839,63 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertNotNil(scenePDF)
         XCTAssertGreaterThan(scenePDF?.count ?? 0, 100)
     }
+
+    func testFirstTimeWalkthroughAndStarterTissueOnboarding() throws {
+        // 1. Fresh install (0 boards): seeds "Getting Started" with 3 scenes & starts Welcome walkthrough
+        let freshModel = DrawingModel(store: store, userDefaults: testDefaults)
+
+        XCTAssertTrue(freshModel.boards.isEmpty)
+        freshModel.prepareFirstLaunchOnboardingIfNeeded()
+        XCTAssertEqual(freshModel.boards.count, 1)
+        XCTAssertEqual(freshModel.boards.first?.name, "Getting Started")
+        XCTAssertTrue(freshModel.showWelcomeWalkthrough)
+        XCTAssertFalse(freshModel.hasCompletedWelcomeWalkthrough)
+        XCTAssertFalse(freshModel.hasCompletedCanvasWalkthrough)
+
+        // Transition from Welcome walkthrough into Canvas walkthrough with sample tissue loaded
+        freshModel.finishWelcomeWalkthroughAndOpenCanvas()
+        XCTAssertFalse(freshModel.showWelcomeWalkthrough)
+        XCTAssertTrue(freshModel.hasCompletedWelcomeWalkthrough)
+        XCTAssertFalse(freshModel.showWelcome)
+        XCTAssertTrue(freshModel.showCanvasWalkthrough)
+        XCTAssertEqual(freshModel.scenes.count, 3)
+        XCTAssertFalse(freshModel.strokes.isEmpty)
+        XCTAssertFalse(freshModel.fills.isEmpty)
+        XCTAssertFalse(freshModel.shapes.isEmpty)
+        XCTAssertFalse(freshModel.textLabels.isEmpty)
+        XCTAssertEqual(freshModel.placedImages.count, 1)
+        XCTAssertTrue(freshModel.placedImages[0].hasBorder)
+
+        // Complete canvas walkthrough — should not auto-show again
+        freshModel.completeCanvasWalkthrough()
+        XCTAssertFalse(freshModel.showCanvasWalkthrough)
+        XCTAssertTrue(freshModel.hasCompletedCanvasWalkthrough)
+        freshModel.notifyEnteredCanvasForWalkthrough()
+        XCTAssertFalse(freshModel.showCanvasWalkthrough)
+
+        // Replay from Help re-opens walkthrough from step 0
+        freshModel.canvasWalkthroughStep = 4
+        freshModel.startWalkthroughFromHelp()
+        XCTAssertTrue(freshModel.showCanvasWalkthrough)
+        XCTAssertEqual(freshModel.canvasWalkthroughStep, 0)
+
+        // 2. Existing user (already has a board): upgrading must NOT interrupt or seed starter
+        let existingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WhiteboardTests-existing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: existingDir) }
+        let existingSuite = "com.whiteboard.tests.existing.\(UUID().uuidString)"
+        let existingDefaults = UserDefaults(suiteName: existingSuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: existingSuite) }
+
+        let existingModel = DrawingModel(store: BoardStore(baseDirectory: existingDir), userDefaults: existingDefaults)
+        existingModel.createBoard(name: "Existing Work")
+        existingModel.showWelcome = true
+        existingModel.prepareFirstLaunchOnboardingIfNeeded()
+        XCTAssertEqual(existingModel.boards.count, 1)
+        XCTAssertEqual(existingModel.boards.first?.name, "Existing Work")
+        XCTAssertFalse(existingModel.showWelcomeWalkthrough)
+        XCTAssertTrue(existingModel.hasCompletedWelcomeWalkthrough)
+        XCTAssertTrue(existingModel.hasCompletedCanvasWalkthrough)
+    }
 }

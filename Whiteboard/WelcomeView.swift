@@ -100,10 +100,12 @@ struct WelcomeView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
+                .walkthroughAnchor(.welcomeSidebar)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 260)
         } detail: {
             ZStack(alignment: .bottom) {
                 mainContent
+                    .walkthroughAnchor(.welcomeContent)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if let toast = undoToast {
@@ -134,7 +136,13 @@ struct WelcomeView: View {
         .accentColor(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
         .onAppear {
             model.loadTrash()
+            model.prepareFirstLaunchOnboardingIfNeeded()
             contentFocused = true
+        }
+        .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
+            if model.showWelcomeWalkthrough {
+                WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
+            }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             var handled = false

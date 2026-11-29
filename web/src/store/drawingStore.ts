@@ -160,6 +160,10 @@ export interface DrawingState {
   zoomDisplayScale: number;
   currentViewportCenter: Point;
   currentViewportScale: number;
+  showWelcomeWalkthrough: boolean;
+  welcomeWalkthroughStep: number;
+  showCanvasWalkthrough: boolean;
+  canvasWalkthroughStep: number;
 }
 
 export class DrawingStore {
@@ -264,6 +268,10 @@ export class DrawingStore {
       zoomDisplayScale: 1,
       currentViewportCenter: { x: 0, y: 0 },
       currentViewportScale: 1,
+      showWelcomeWalkthrough: false,
+      welcomeWalkthroughStep: 0,
+      showCanvasWalkthrough: false,
+      canvasWalkthroughStep: 0,
     };
     this.initSystemThemeListener();
     if (loadPersisted) {
@@ -4186,6 +4194,148 @@ export class DrawingStore {
       true
     );
     this.scheduleAutoSave();
+  }
+
+  // MARK: - First-Time Walkthrough & Starter Tissue
+
+  private continueWalkthroughOnCanvas = false;
+  private walkthroughMemoryFlags = {
+    welcomeDone: false,
+    canvasDone: false,
+    starterSeeded: false,
+    starterId: null as string | null,
+  };
+
+  private readWalkthroughFlag(key: string, fallback: boolean): boolean {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const v = localStorage.getItem(key);
+        if (v !== null) return v === '1';
+      }
+    } catch {
+      // ignore storage errors in restricted environments
+    }
+    return fallback;
+  }
+
+  private writeWalkthroughFlag(key: string, val: boolean): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(key, val ? '1' : '0');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  get hasCompletedWelcomeWalkthrough(): boolean {
+    return this.readWalkthroughFlag('tissuebox.walkthrough.welcome.v1', this.walkthroughMemoryFlags.welcomeDone);
+  }
+
+  get hasCompletedCanvasWalkthrough(): boolean {
+    return this.readWalkthroughFlag('tissuebox.walkthrough.canvas.v1', this.walkthroughMemoryFlags.canvasDone);
+  }
+
+  get hasSeededStarterTissue(): boolean {
+    return this.readWalkthroughFlag('tissuebox.starter.seeded.v1', this.walkthroughMemoryFlags.starterSeeded);
+  }
+
+  get starterTissueBoardId(): string | null {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return localStorage.getItem('tissuebox.starter.id.v1') ?? this.walkthroughMemoryFlags.starterId;
+      }
+    } catch {
+      // ignore
+    }
+    return this.walkthroughMemoryFlags.starterId;
+  }
+
+  setStarterTissueBoardId(id: string): void {
+    this.walkthroughMemoryFlags.starterId = id;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('tissuebox.starter.id.v1', id);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Evaluates first-launch onboarding state. Returns `true` if a brand-new install
+   * (0 existing boards, never seeded) should seed the "Getting Started" sample tissue.
+   */
+  prepareFirstLaunchOnboarding(existingBoardCount: number): { shouldSeedStarter: boolean } {
+    if (!this.hasSeededStarterTissue) {
+      if (existingBoardCount > 0) {
+        // Existing user upgrading — mark onboarding complete without interrupting.
+        this.walkthroughMemoryFlags.starterSeeded = true;
+        this.walkthroughMemoryFlags.welcomeDone = true;
+        this.walkthroughMemoryFlags.canvasDone = true;
+        this.writeWalkthroughFlag('tissuebox.starter.seeded.v1', true);
+        this.writeWalkthroughFlag('tissuebox.walkthrough.welcome.v1', true);
+        this.writeWalkthroughFlag('tissuebox.walkthrough.canvas.v1', true);
+        return { shouldSeedStarter: false };
+      }
+      this.walkthroughMemoryFlags.starterSeeded = true;
+      this.writeWalkthroughFlag('tissuebox.starter.seeded.v1', true);
+      this.continueWalkthroughOnCanvas = true;
+      this.emit({ showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
+      return { shouldSeedStarter: true };
+    }
+
+    if (!this.hasCompletedWelcomeWalkthrough && !this.state.showWelcomeWalkthrough) {
+      this.emit({ showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
+    }
+    return { shouldSeedStarter: false };
+  }
+
+  setWelcomeWalkthroughStep(step: number): void {
+    this.emit({ welcomeWalkthroughStep: Math.max(0, step) });
+  }
+
+  setCanvasWalkthroughStep(step: number): void {
+    this.emit({ canvasWalkthroughStep: Math.max(0, step) });
+  }
+
+  startWalkthroughFromHelp(isOnWelcome: boolean): void {
+    if (isOnWelcome) {
+      this.continueWalkthroughOnCanvas = true;
+      this.emit({ showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
+    } else {
+      this.emit({ showCanvasWalkthrough: true, canvasWalkthroughStep: 0 });
+    }
+  }
+
+  skipWelcomeWalkthrough(): void {
+    this.walkthroughMemoryFlags.welcomeDone = true;
+    this.walkthroughMemoryFlags.canvasDone = true;
+    this.writeWalkthroughFlag('tissuebox.walkthrough.welcome.v1', true);
+    this.writeWalkthroughFlag('tissuebox.walkthrough.canvas.v1', true);
+    this.continueWalkthroughOnCanvas = false;
+    this.emit({ showWelcomeWalkthrough: false });
+  }
+
+  finishWelcomeWalkthroughForCanvas(): void {
+    this.walkthroughMemoryFlags.welcomeDone = true;
+    this.writeWalkthroughFlag('tissuebox.walkthrough.welcome.v1', true);
+    this.continueWalkthroughOnCanvas = true;
+    this.emit({ showWelcomeWalkthrough: false });
+  }
+
+  notifyEnteredCanvasForWalkthrough(): void {
+    if (this.continueWalkthroughOnCanvas || !this.hasCompletedCanvasWalkthrough) {
+      this.continueWalkthroughOnCanvas = false;
+      this.emit({ showCanvasWalkthrough: true, canvasWalkthroughStep: 0 });
+    }
+  }
+
+  completeCanvasWalkthrough(): void {
+    this.walkthroughMemoryFlags.canvasDone = true;
+    this.writeWalkthroughFlag('tissuebox.walkthrough.canvas.v1', true);
+    this.continueWalkthroughOnCanvas = false;
+    this.emit({ showCanvasWalkthrough: false });
   }
 }
 

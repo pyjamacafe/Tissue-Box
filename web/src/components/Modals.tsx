@@ -4,7 +4,10 @@ import { Icon, type IconName } from './Icons';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
 
-export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+export const HelpModal: React.FC<{ onClose: () => void; onStartWalkthrough?: () => void }> = ({
+  onClose,
+  onStartWalkthrough,
+}) => {
   const tools: { icon: IconName; color: string; title: string; key: string; detail: string }[] = [
     {
       icon: 'pen',
@@ -95,9 +98,24 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <p>Quick sketching like on a café napkin — everything you need at a glance.</p>
             </div>
           </div>
-          <button type="button" className="primary-pill-btn" onClick={onClose}>
-            Done
-          </button>
+          <div className="modal-header-actions">
+            {onStartWalkthrough && (
+              <button
+                type="button"
+                className="accent-chip-btn"
+                onClick={() => {
+                  onClose();
+                  onStartWalkthrough();
+                }}
+              >
+                <Icon name="sparkles" size={13} />
+                <span>Visual Tour</span>
+              </button>
+            )}
+            <button type="button" className="primary-pill-btn" onClick={onClose}>
+              Done
+            </button>
+          </div>
         </div>
 
         <div className="modal-body">

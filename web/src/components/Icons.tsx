@@ -68,6 +68,7 @@ export type IconName =
   | 'sort'
   | 'lock'
   | 'wand'
+  | 'sparkles'
   | 'arrowsH'
   | 'replace'
   | 'blend'
@@ -762,6 +763,14 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <circle cx="12" cy="12" r="8.5" />
           <path d="M12 3.5A8.5 8.5 0 0 1 12 20.5Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'sparkles':
+      return (
+        <svg {...common}>
+          <path d="M12 3L13.9 8.6L19.5 10.5L13.9 12.4L12 18L10.1 12.4L4.5 10.5L10.1 8.6L12 3Z" />
+          <path d="M19 3.5V6.5M17.5 5H20.5" />
+          <path d="M5.5 16.5V19.5M4 18H7" />
         </svg>
       );
   }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HelpView: View {
     @Environment(\.dismiss) private var dismiss
+    var onStartWalkthrough: (() -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,24 @@ struct HelpView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
+                        if let onStartWalkthrough {
+                            Button {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    onStartWalkthrough()
+                                }
+                            } label: {
+                                Label("Visual Tour", systemImage: "sparkles")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHand()
+                        }
                     }
                     .padding(.bottom, 2)
 
