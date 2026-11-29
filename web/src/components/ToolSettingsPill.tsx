@@ -243,7 +243,34 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
               </button>
             ))}
           </div>
-          {!isLineLikeShape(state.shapeSettings.kind) && (
+          {isLineLikeShape(state.shapeSettings.kind) ? (
+            <>
+              <div className="pill-divider" />
+              <div className="eraser-mode-row">
+                {(
+                  [
+                    { style: 'straight', label: 'Straight Connector', icon: 'connectorStraight' },
+                    { style: 'curved', label: 'Curved Connector', icon: 'connectorCurved' },
+                    { style: 'elbow', label: 'Elbow Connector', icon: 'connectorElbow' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.style}
+                    type="button"
+                    className={`mini-icon-btn ${
+                      (state.shapeSettings.connectorStyle ?? 'straight') === opt.style
+                        ? 'active'
+                        : ''
+                    }`}
+                    title={opt.label}
+                    onClick={() => drawingStore.setShapeSettings({ connectorStyle: opt.style })}
+                  >
+                    <Icon name={opt.icon} size={15} />
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
             <>
               <div className="pill-divider" />
               <button

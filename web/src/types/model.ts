@@ -62,6 +62,28 @@ export interface CanvasScene {
 
 export type ShapeKind = 'rectangle' | 'ellipse' | 'triangle' | 'diamond' | 'line' | 'arrow';
 
+export type ConnectorAnchor = 'top' | 'right' | 'bottom' | 'left' | 'center';
+
+export interface ConnectorBinding {
+  shapeId: string;
+  anchor: ConnectorAnchor;
+}
+
+export type ConnectorStyle = 'straight' | 'curved' | 'elbow';
+
+export interface ConnectorSnapTarget {
+  shapeId: string;
+  anchor: ConnectorAnchor;
+  point: Point;
+}
+
+export interface QuickConnectHandle {
+  shapeId: string;
+  anchor: ConnectorAnchor;
+  anchorPoint: Point;
+  handlePoint: Point;
+}
+
 export interface CanvasShape {
   id: string;
   kind: ShapeKind;
@@ -73,6 +95,9 @@ export interface CanvasShape {
   isFilled: boolean;
   /** Radians, clockwise in canvas (y-down) coordinates (for 2D shapes) */
   rotation: number;
+  connectorStyle?: ConnectorStyle;
+  startBinding?: ConnectorBinding | null;
+  endBinding?: ConnectorBinding | null;
 }
 
 export interface TextLabel {
@@ -246,6 +271,7 @@ export interface ShapeSettings {
   lineWidth: number;
   widthOptions: number[];
   isFilled: boolean;
+  connectorStyle: ConnectorStyle;
   lightPresets: CodableColor[];
   darkPresets: CodableColor[];
 }
@@ -397,6 +423,7 @@ export function defaultShapeSettings(): ShapeSettings {
     lineWidth: 2.5,
     widthOptions: [2, 2.5, 3, 3.5, 4],
     isFilled: false,
+    connectorStyle: 'straight',
     lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
     darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
   };

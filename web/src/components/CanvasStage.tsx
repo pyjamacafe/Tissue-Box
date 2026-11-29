@@ -12,11 +12,13 @@ import {
 import { imageBase64ToDataUrl } from '../engine/wbCodec';
 import {
   boundingBox,
+  CONNECTOR_EDGE_ANCHORS,
   distanceSquared,
   imageRotatedBoundingBox,
   imageRotatedCorners,
   isLineLikeShape,
   rectsIntersect,
+  shapeAnchorPoint,
   shapeRotatedBoundingBox,
   shapeRotatedCorners,
   textLabelRotatedBoundingBox,
@@ -518,6 +520,46 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
         ctx.restore();
       }
 
+      // Magnetic connector snap target highlight + anchor dots
+      if (state.activeSnapTarget) {
+        const snap = state.activeSnapTarget;
+        const target = state.shapes.find((sh) => sh.id === snap.shapeId);
+        if (target) {
+          ctx.save();
+          ctx.translate(viewport.offsetX, viewport.offsetY);
+          ctx.scale(safeScale, safeScale);
+          const highlightShape = {
+            ...target,
+            color: { r: 0, g: 0.48, b: 1, a: 0.55 },
+            presetIndex: -1,
+            lineWidth: 3 / safeScale,
+            isFilled: false,
+          };
+          drawCanvasShape(ctx, highlightShape, []);
+          ctx.restore();
+
+          ctx.save();
+          for (const anchor of CONNECTOR_EDGE_ANCHORS) {
+            const ap = toScreen(shapeAnchorPoint(target, anchor));
+            const isSnapped = anchor === snap.anchor;
+            if (isSnapped) {
+              ctx.beginPath();
+              ctx.arc(ap.x, ap.y, 12, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(0, 122, 255, 0.22)';
+              ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.arc(ap.x, ap.y, isSnapped ? 6.5 : 4.5, 0, Math.PI * 2);
+            ctx.fillStyle = isSnapped ? '#007aff' : '#ffffff';
+            ctx.fill();
+            ctx.strokeStyle = isSnapped ? '#ffffff' : '#007aff';
+            ctx.lineWidth = 1.75;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
       const phase = dashPhaseRef.current;
 
       // Active lasso drawing
@@ -602,17 +644,45 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
             ctx.stroke();
           }
           ctx.setLineDash([]);
-          for (const pt of handles) {
+          handles.forEach((pt, idx) => {
+            const isBound =
+              isLineLikeShape(sh.kind) &&
+              ((idx === 0 && Boolean(sh.startBinding)) || (idx === 1 && Boolean(sh.endBinding)));
             ctx.beginPath();
-            ctx.arc(pt.x, pt.y, 4.8, 0, Math.PI * 2);
-            ctx.fillStyle = '#007aff';
+            ctx.arc(pt.x, pt.y, isBound ? 5.6 : 4.8, 0, Math.PI * 2);
+            ctx.fillStyle = isBound ? '#34c759' : '#007aff';
             ctx.fill();
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 1.6;
             ctx.stroke();
-          }
+          });
           ctx.restore();
         }
+      }
+
+      // Quick-connect handles around a single selected 2D shape
+      const qcHandles = drawingStore.activeQuickConnectHandles(safeScale);
+      if (qcHandles.length > 0) {
+        ctx.save();
+        for (const qh of qcHandles) {
+          const hp = toScreen(qh.handlePoint);
+          ctx.beginPath();
+          ctx.arc(hp.x, hp.y, 7.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(0, 122, 255, 0.16)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(0, 122, 255, 0.85)';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(hp.x - 3.2, hp.y);
+          ctx.lineTo(hp.x + 3.2, hp.y);
+          ctx.moveTo(hp.x, hp.y - 3.2);
+          ctx.lineTo(hp.x, hp.y + 3.2);
+          ctx.strokeStyle = '#007aff';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+        ctx.restore();
       }
 
       // Selected TextLabel dashed borders
@@ -727,6 +797,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     viewport,
     state.currentStroke,
     state.currentShape,
+    state.activeSnapTarget,
+    state.isQuickConnecting,
     state.selectionLasso,
     state.selectionBoundary,
     state.selectedStrokeIds,
@@ -864,8 +936,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
       applyCursor('grabbing');
       return;
     }
+    if (state.isQuickConnecting) {
+      applyCursor('crosshair');
+      return;
+    }
     if (drawingStore.isMoving) {
       applyCursor('move');
+      return;
+    }
+
+    if (drawingStore.hitTestQuickConnectHandle(cp, scale)) {
+      applyCursor('crosshair');
       return;
     }
 
@@ -1075,6 +1156,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
           updateDynamicCursor(e.clientX, e.clientY);
           return;
         }
+        const qcHit = drawingStore.hitTestQuickConnectHandle(cp, scale);
+        if (qcHit) {
+          drawingStore.beginQuickConnect(qcHit, cp, scale);
+          updateDynamicCursor(e.clientX, e.clientY);
+          return;
+        }
         if (
           drawingStore.hitTestResizeHandle(cp, scale) !== null ||
           drawingStore.hitTestShapeHandle(cp, scale) !== null
@@ -1171,7 +1258,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     }
 
     if (state.currentTool === 'shape') {
-      drawingStore.beginShape(cp);
+      drawingStore.beginShape(cp, scale);
       return;
     }
 
@@ -1317,6 +1404,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     const scale = Math.max(viewportRef.current.scale, 0.01);
 
     if (state.currentTool === 'select') {
+      if (state.isQuickConnecting) {
+        drawingStore.updateShape(cp, e.shiftKey, scale);
+        return;
+      }
       if (drawingStore.pendingDeselectPoint) {
         const thresh = 6 / Math.max(scale, 0.1);
         if (distanceSquared(drawingStore.pendingDeselectPoint, cp) > thresh * thresh) {
@@ -1336,7 +1427,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
           width: cp.x - drawingStore.lastMovePoint.x,
           height: cp.y - drawingStore.lastMovePoint.y,
         };
-        drawingStore.moveSelected(delta, e.shiftKey);
+        drawingStore.moveSelected(delta, e.shiftKey, scale);
         drawingStore.lastMovePoint = cp;
         return;
       }
@@ -1365,7 +1456,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     if (state.currentTool === 'fill') return;
 
     if (state.currentTool === 'shape') {
-      drawingStore.updateShape(cp, e.shiftKey);
+      drawingStore.updateShape(cp, e.shiftKey, scale);
       return;
     }
 
@@ -1414,7 +1505,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
 
     const scale = Math.max(viewportRef.current.scale, 0.01);
     if (state.currentTool === 'select') {
-      if (drawingStore.pendingDeselectPoint) {
+      if (state.isQuickConnecting) {
+        drawingStore.endShape();
+      } else if (drawingStore.pendingDeselectPoint) {
         const tap = drawingStore.pendingDeselectPoint;
         drawingStore.pendingDeselectPoint = null;
         drawingStore.selectElement(tap, scale);

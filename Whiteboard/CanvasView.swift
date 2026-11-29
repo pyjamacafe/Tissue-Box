@@ -77,6 +77,8 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.selectedShapeIds.count
         let _ = model.selectedTextIds.count
         let _ = model.currentShape
+        let _ = model.activeSnapTarget
+        let _ = model.isQuickConnecting
         let _ = model.isEditingText
         let _ = model.editingTextDraft
         let _ = model.editingTextSelectionRevision
@@ -339,6 +341,35 @@ class LiveOverlayView: UIView {
             StrokeRenderer.drawShape(currentShape, in: ctx, shapePresets: model.shapePresets)
         }
 
+        // Magnetic connector snap target highlight + anchor dots (iOS)
+        if let snap = model.activeSnapTarget,
+           let target = model.shapes.first(where: { $0.id == snap.shapeId }) {
+            ctx.saveGState()
+            let targetPath = target.makeCGPath()
+            ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(3 / scale)
+            ctx.addPath(targetPath)
+            ctx.strokePath()
+            for anchor in ConnectorAnchor.edgeAnchors {
+                let ap = target.anchorPoint(for: anchor)
+                let isSnapped = anchor == snap.anchor
+                let r: CGFloat = (isSnapped ? 7 : 4.5) / scale
+                let dotRect = CGRect(x: ap.x - r, y: ap.y - r, width: r * 2, height: r * 2)
+                if isSnapped {
+                    let haloR: CGFloat = 12 / scale
+                    let haloRect = CGRect(x: ap.x - haloR, y: ap.y - haloR, width: haloR * 2, height: haloR * 2)
+                    ctx.setFillColor(UIColor.systemBlue.withAlphaComponent(0.22).cgColor)
+                    ctx.fillEllipse(in: haloRect)
+                }
+                ctx.setFillColor(isSnapped ? UIColor.systemBlue.cgColor : UIColor.white.cgColor)
+                ctx.fillEllipse(in: dotRect)
+                ctx.setStrokeColor(isSnapped ? UIColor.white.cgColor : UIColor.systemBlue.cgColor)
+                ctx.setLineWidth(1.8 / scale)
+                ctx.strokeEllipse(in: dotRect)
+            }
+            ctx.restoreGState()
+        }
+
         if !model.selectionLasso.isEmpty {
             drawDashedPolygon(model.selectionLasso, close: false, color: UIColor.systemBlue.withAlphaComponent(0.6), in: ctx)
         }
@@ -392,13 +423,38 @@ class LiveOverlayView: UIView {
             }
             ctx.setLineDash(phase: 0, lengths: [])
             let handleSize: CGFloat = 10 / scale
-            for pt in handles {
-                let handle = CGRect(x: pt.x - handleSize / 2, y: pt.y - handleSize / 2, width: handleSize, height: handleSize)
-                ctx.setFillColor(UIColor.systemBlue.cgColor)
+            for (idx, pt) in handles.enumerated() {
+                let isBound = sh.kind.isLineLike && ((idx == 0 && sh.startBinding != nil) || (idx == 1 && sh.endBinding != nil))
+                let hs = isBound ? 12 / scale : handleSize
+                let handle = CGRect(x: pt.x - hs / 2, y: pt.y - hs / 2, width: hs, height: hs)
+                ctx.setFillColor(isBound ? UIColor.systemGreen.cgColor : UIColor.systemBlue.cgColor)
                 ctx.fillEllipse(in: handle)
                 ctx.setStrokeColor(UIColor.white.cgColor)
                 ctx.setLineWidth(1.5 / scale)
                 ctx.strokeEllipse(in: handle)
+            }
+            ctx.restoreGState()
+        }
+
+        // Quick-connect handles around a single selected 2D shape (iOS)
+        let qcHandles = model.activeQuickConnectHandles(scale: scale)
+        if !qcHandles.isEmpty {
+            ctx.saveGState()
+            let r: CGFloat = 7.5 / scale
+            let plusArm: CGFloat = 3.2 / scale
+            for qh in qcHandles {
+                let circle = CGRect(x: qh.handlePoint.x - r, y: qh.handlePoint.y - r, width: r * 2, height: r * 2)
+                ctx.setFillColor(UIColor.systemBlue.withAlphaComponent(0.18).cgColor)
+                ctx.fillEllipse(in: circle)
+                ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.85).cgColor)
+                ctx.setLineWidth(1.4 / scale)
+                ctx.strokeEllipse(in: circle)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: qh.handlePoint.x - plusArm, y: qh.handlePoint.y))
+                ctx.addLine(to: CGPoint(x: qh.handlePoint.x + plusArm, y: qh.handlePoint.y))
+                ctx.move(to: CGPoint(x: qh.handlePoint.x, y: qh.handlePoint.y - plusArm))
+                ctx.addLine(to: CGPoint(x: qh.handlePoint.x, y: qh.handlePoint.y + plusArm))
+                ctx.strokePath()
             }
             ctx.restoreGState()
         }
@@ -1164,6 +1220,11 @@ class DrawingCanvasView: UIView {
                     liveOverlay.setNeedsDisplay()
                     return
                 }
+                if let qh = model.hitTestQuickConnectHandle(cp, scale: scale) {
+                    model.beginQuickConnect(from: qh, at: cp, scale: scale)
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
                 if model.hitTestResizeHandle(cp, scale: scale) != nil || model.hitTestShapeHandle(cp, scale: scale) != nil {
                     let now = Date()
                     if now.timeIntervalSince(Self.lastSelectTap) < 0.4 {
@@ -1268,7 +1329,7 @@ class DrawingCanvasView: UIView {
         }
 
         if model.currentTool == .shape {
-            model.beginShape(at: toCanvas(touch.location(in: self)))
+            model.beginShape(at: toCanvas(touch.location(in: self)), scale: scale)
             liveOverlay.setNeedsDisplay()
             return
         }
@@ -1382,13 +1443,18 @@ class DrawingCanvasView: UIView {
         }
 
         if model.currentTool == .shape {
-            model.updateShape(to: toCanvas(touch.location(in: self)), constrain: false)
+            model.updateShape(to: toCanvas(touch.location(in: self)), constrain: false, scale: scale)
             liveOverlay.setNeedsDisplay()
             return
         }
 
         if model.currentTool == .select {
             if model.showDeleteMenu { return }
+            if model.isQuickConnecting {
+                model.updateShape(to: toCanvas(touch.location(in: self)), constrain: false, scale: scale)
+                liveOverlay.setNeedsDisplay()
+                return
+            }
             if let start = model.pendingDeselectPoint {
                 let cur = toCanvas(touch.location(in: self))
                 let threshold = 6 / max(scale, 0.1)
@@ -1409,7 +1475,7 @@ class DrawingCanvasView: UIView {
             } else if model.isMoving || model.isResizing {
                 let cur = toCanvas(touch.location(in: self))
                 let delta = CGSize(width: cur.x - model.lastMovePoint.x, height: cur.y - model.lastMovePoint.y)
-                model.moveSelected(by: delta)
+                model.moveSelected(by: delta, scale: scale)
                 model.lastMovePoint = cur
                 committedLayer.setNeedsDisplay()
                 liveOverlay.setNeedsDisplay()
@@ -1467,7 +1533,10 @@ class DrawingCanvasView: UIView {
         }
         if model?.currentTool == .select {
             if model?.showDeleteMenu == true { return }
-            if let tapPt = model?.pendingDeselectPoint {
+            if model?.isQuickConnecting == true {
+                model?.endShape()
+                committedLayer.setNeedsDisplay()
+            } else if let tapPt = model?.pendingDeselectPoint {
                 model?.pendingDeselectPoint = nil
                 _ = model?.selectElement(at: tapPt, scale: scale)
             } else if model?.isRotating == true {
@@ -2056,6 +2125,33 @@ private struct LiveInteractionCanvas: View {
                 let tf = CGAffineTransform(translationX: offset.width, y: offset.height)
                     .scaledBy(x: safeScale, y: safeScale)
 
+                // Magnetic connector snap target highlight + anchor dots (macOS)
+                if let snap = model.activeSnapTarget,
+                   let target = model.shapes.first(where: { $0.id == snap.shapeId }) {
+                    context.drawLayer { layerCtx in
+                        layerCtx.translateBy(x: offset.width, y: offset.height)
+                        layerCtx.scaleBy(x: safeScale, y: safeScale)
+                        layerCtx.stroke(
+                            Path(target.makeCGPath()),
+                            with: .color(.blue.opacity(0.55)),
+                            lineWidth: 3 / safeScale
+                        )
+                    }
+                    for anchor in ConnectorAnchor.edgeAnchors {
+                        let ap = target.anchorPoint(for: anchor).applying(tf)
+                        let isSnapped = anchor == snap.anchor
+                        if isSnapped {
+                            let haloR: CGFloat = 12
+                            let haloRect = CGRect(x: ap.x - haloR, y: ap.y - haloR, width: haloR * 2, height: haloR * 2)
+                            context.fill(Path(ellipseIn: haloRect), with: .color(.blue.opacity(0.22)))
+                        }
+                        let r: CGFloat = isSnapped ? 6.5 : 4.5
+                        let dotRect = CGRect(x: ap.x - r, y: ap.y - r, width: r * 2, height: r * 2)
+                        context.fill(Path(ellipseIn: dotRect), with: .color(isSnapped ? .blue : .white))
+                        context.stroke(Path(ellipseIn: dotRect), with: .color(isSnapped ? .white : .blue), lineWidth: 1.75)
+                    }
+                }
+
                 if !model.selectionLasso.isEmpty {
                     let lPath = smoothPolygonPath(model.selectionLasso, close: false, transform: tf)
                     context.stroke(
@@ -2112,11 +2208,29 @@ private struct LiveInteractionCanvas: View {
                         )
                     }
                     let hs: CGFloat = 9
-                    for pt in handles {
-                        let handle = CGRect(x: pt.x - hs / 2, y: pt.y - hs / 2, width: hs, height: hs)
-                        context.fill(Path(ellipseIn: handle), with: .color(.blue))
+                    for (idx, pt) in handles.enumerated() {
+                        let isBound = sh.kind.isLineLike && ((idx == 0 && sh.startBinding != nil) || (idx == 1 && sh.endBinding != nil))
+                        let size: CGFloat = isBound ? 11 : hs
+                        let handle = CGRect(x: pt.x - size / 2, y: pt.y - size / 2, width: size, height: size)
+                        context.fill(Path(ellipseIn: handle), with: .color(isBound ? .green : .blue))
                         context.stroke(Path(ellipseIn: handle), with: .color(.white), lineWidth: 1.5)
                     }
+                }
+
+                // Quick-connect handles around a single selected 2D shape (macOS)
+                let qcHandles = model.activeQuickConnectHandles(scale: safeScale)
+                for qh in qcHandles {
+                    let hp = qh.handlePoint.applying(tf)
+                    let r: CGFloat = 7.5
+                    let circle = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: circle), with: .color(.blue.opacity(0.16)))
+                    context.stroke(Path(ellipseIn: circle), with: .color(.blue.opacity(0.85)), lineWidth: 1.4)
+                    var plus = Path()
+                    plus.move(to: CGPoint(x: hp.x - 3.2, y: hp.y))
+                    plus.addLine(to: CGPoint(x: hp.x + 3.2, y: hp.y))
+                    plus.move(to: CGPoint(x: hp.x, y: hp.y - 3.2))
+                    plus.addLine(to: CGPoint(x: hp.x, y: hp.y + 3.2))
+                    context.stroke(plus, with: .color(.blue), lineWidth: 1.4)
                 }
 
                 for lbl in model.textLabels where model.selectedTextIds.contains(lbl.id) {
@@ -2974,9 +3088,13 @@ struct DrawingInputOverlay: NSViewRepresentable {
                             : resizeCursor(forCorner: model.resizeCorner, rotation: sh.cgRotation)
                     }
                 }
+                if model.isQuickConnecting { return NSCursor.crosshair }
                 if model.isRotating { return NSCursor.closedHand }
                 if model.isMoving { return Self.moveHandleCursor }
 
+                if model.hitTestQuickConnectHandle(cp, scale: safeScale) != nil {
+                    return NSCursor.crosshair
+                }
                 if let hit = model.hitTestResizeHandle(cp, scale: safeScale),
                    let img = model.placedImages.first(where: { $0.id == hit.imgId }) {
                     return resizeCursor(forCorner: hit.corner, rotation: img.cgRotation)
@@ -3182,9 +3300,13 @@ struct CanvasPointerHandler {
                 model.updateRotate(to: canvas, snapTo15Degrees: shiftPressed)
                 return
             }
+            if model.isQuickConnecting {
+                model.updateShape(to: canvas, constrain: shiftPressed, scale: scale)
+                return
+            }
             if model.isMoving || model.isResizing {
                 let delta = CGSize(width: canvas.x - model.lastMovePoint.x, height: canvas.y - model.lastMovePoint.y)
-                model.moveSelected(by: delta, lockAspect: shiftPressed)
+                model.moveSelected(by: delta, lockAspect: shiftPressed, scale: scale)
                 model.lastMovePoint = canvas
                 return
             }
@@ -3192,6 +3314,10 @@ struct CanvasPointerHandler {
             if drawing && hasSelection {
                 if model.hitTestRotateHandle(canvas, scale: scale) {
                     model.beginRotate(at: canvas, scale: scale)
+                    return
+                }
+                if let qh = model.hitTestQuickConnectHandle(canvas, scale: scale) {
+                    model.beginQuickConnect(from: qh, at: canvas, scale: scale)
                     return
                 }
                 if model.hitTestResizeHandle(canvas, scale: scale) != nil || model.hitTestShapeHandle(canvas, scale: scale) != nil {
@@ -3273,9 +3399,9 @@ struct CanvasPointerHandler {
 
         if model.currentTool == .shape {
             if drawing {
-                model.beginShape(at: canvas)
+                model.beginShape(at: canvas, scale: scale)
             } else {
-                model.updateShape(to: canvas, constrain: shiftPressed)
+                model.updateShape(to: canvas, constrain: shiftPressed, scale: scale)
             }
             return
         }
@@ -3356,7 +3482,9 @@ struct CanvasPointerHandler {
             return
         }
         if model.currentTool == .select {
-            if let tapPt = model.pendingDeselectPoint {
+            if model.isQuickConnecting {
+                model.endShape()
+            } else if let tapPt = model.pendingDeselectPoint {
                 model.pendingDeselectPoint = nil
                 _ = model.selectElement(at: tapPt, scale: scale)
             } else if model.isRotating {

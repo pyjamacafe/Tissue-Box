@@ -1,10 +1,12 @@
 import type {
   CanvasShape,
+  ConnectorAnchor,
   EraserMode,
   EraseTarget,
   FillShape,
   PlacedImage,
   Point,
+  QuickConnectHandle,
   Rect,
   ShapeKind,
   Stroke,
@@ -508,14 +510,268 @@ export function shapeRotatedCorners(shape: CanvasShape): Point[] {
   return raw.map((p) => rotatePoint(p, c, shape.rotation));
 }
 
+export const CONNECTOR_EDGE_ANCHORS: readonly ConnectorAnchor[] = [
+  'top',
+  'right',
+  'bottom',
+  'left',
+];
+
+export function connectorAnchorOutwardNormal(anchor: ConnectorAnchor): Point {
+  switch (anchor) {
+    case 'top':
+      return { x: 0, y: -1 };
+    case 'right':
+      return { x: 1, y: 0 };
+    case 'bottom':
+      return { x: 0, y: 1 };
+    case 'left':
+      return { x: -1, y: 0 };
+    case 'center':
+      return { x: 0, y: 0 };
+  }
+}
+
+export function shapeAnchorPoint(shape: CanvasShape, anchor: ConnectorAnchor): Point {
+  const r = shapeRect(shape);
+  const midX = r.x + r.width / 2;
+  const midY = r.y + r.height / 2;
+  let local: Point;
+  switch (anchor) {
+    case 'top':
+      local = { x: midX, y: r.y };
+      break;
+    case 'right':
+      local =
+        shape.kind === 'triangle'
+          ? { x: midX + r.width * 0.25, y: midY }
+          : { x: r.x + r.width, y: midY };
+      break;
+    case 'bottom':
+      local = { x: midX, y: r.y + r.height };
+      break;
+    case 'left':
+      local =
+        shape.kind === 'triangle'
+          ? { x: midX - r.width * 0.25, y: midY }
+          : { x: r.x, y: midY };
+      break;
+    case 'center':
+      local = { x: midX, y: midY };
+      break;
+  }
+  if (!shape.rotation) return local;
+  return rotatePoint(local, shapeCenter(shape), shape.rotation);
+}
+
+export function shapeAnchorOutwardNormal(shape: CanvasShape, anchor: ConnectorAnchor): Point {
+  const base = connectorAnchorOutwardNormal(anchor);
+  if (!shape.rotation || (base.x === 0 && base.y === 0)) return base;
+  const c = Math.cos(shape.rotation);
+  const s = Math.sin(shape.rotation);
+  return { x: base.x * c - base.y * s, y: base.x * s + base.y * c };
+}
+
+export function shapeQuickConnectHandles(
+  shape: CanvasShape,
+  scale = 1
+): QuickConnectHandle[] {
+  if (isLineLikeShape(shape.kind)) return [];
+  const offsetDist = 18 / Math.max(scale, 0.25);
+  return CONNECTOR_EDGE_ANCHORS.map((anchor) => {
+    const ap = shapeAnchorPoint(shape, anchor);
+    const n = shapeAnchorOutwardNormal(shape, anchor);
+    return {
+      shapeId: shape.id,
+      anchor,
+      anchorPoint: ap,
+      handlePoint: { x: ap.x + n.x * offsetDist, y: ap.y + n.y * offsetDist },
+    };
+  });
+}
+
+function resolvedConnectorNormals(shape: CanvasShape): { startNormal: Point; endNormal: Point } {
+  const dx = shape.end.x - shape.start.x;
+  const dy = shape.end.y - shape.start.y;
+  const defaultStart: Point =
+    Math.abs(dx) >= Math.abs(dy)
+      ? { x: dx >= 0 ? 1 : -1, y: 0 }
+      : { x: 0, y: dy >= 0 ? 1 : -1 };
+  const defaultEnd: Point = { x: -defaultStart.x, y: -defaultStart.y };
+
+  const startNormal =
+    shape.startBinding && shape.startBinding.anchor !== 'center'
+      ? connectorAnchorOutwardNormal(shape.startBinding.anchor)
+      : defaultStart;
+  const endNormal =
+    shape.endBinding && shape.endBinding.anchor !== 'center'
+      ? connectorAnchorOutwardNormal(shape.endBinding.anchor)
+      : defaultEnd;
+  return { startNormal, endNormal };
+}
+
+export function connectorCubicControlPoints(shape: CanvasShape): [Point, Point] {
+  const p0 = shape.start;
+  const p3 = shape.end;
+  const dist = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+  const handle = dist < 24 ? dist * 0.45 : Math.min(Math.max(dist * 0.42, 36), 220);
+  const { startNormal: n1, endNormal: n2 } = resolvedConnectorNormals(shape);
+  return [
+    { x: p0.x + n1.x * handle, y: p0.y + n1.y * handle },
+    { x: p3.x + n2.x * handle, y: p3.y + n2.y * handle },
+  ];
+}
+
+export function connectorElbowPoints(shape: CanvasShape): Point[] {
+  const s = shape.start;
+  const e = shape.end;
+  const dx = e.x - s.x;
+  const dy = e.y - s.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 2) return [s, e];
+
+  const { startNormal: n1, endNormal: n2 } = resolvedConnectorNormals(shape);
+  const stub = Math.min(28, Math.max(12, dist * 0.22));
+  const s1 = { x: s.x + n1.x * stub, y: s.y + n1.y * stub };
+  const e1 = { x: e.x + n2.x * stub, y: e.y + n2.y * stub };
+
+  const n1Horiz = Math.abs(n1.x) > 0.5;
+  const n2Horiz = Math.abs(n2.x) > 0.5;
+
+  const raw: Point[] = [s];
+  if (n1Horiz && n2Horiz) {
+    const sameDir = n1.x * n2.x > 0;
+    if (!sameDir && (e1.x - s1.x) * n1.x >= 0) {
+      const midX = (s1.x + e1.x) / 2;
+      raw.push({ x: midX, y: s.y }, { x: midX, y: e.y });
+    } else if (sameDir) {
+      const outerX = n1.x > 0 ? Math.max(s1.x, e1.x) : Math.min(s1.x, e1.x);
+      raw.push({ x: outerX, y: s.y }, { x: outerX, y: e.y });
+    } else {
+      const midY = Math.abs(e.y - s.y) < 36 ? s.y - 44 : (s.y + e.y) / 2;
+      raw.push(s1, { x: s1.x, y: midY }, { x: e1.x, y: midY }, e1);
+    }
+  } else if (!n1Horiz && !n2Horiz) {
+    const sameDir = n1.y * n2.y > 0;
+    if (!sameDir && (e1.y - s1.y) * n1.y >= 0) {
+      const midY = (s1.y + e1.y) / 2;
+      raw.push({ x: s.x, y: midY }, { x: e.x, y: midY });
+    } else if (sameDir) {
+      const outerY = n1.y > 0 ? Math.max(s1.y, e1.y) : Math.min(s1.y, e1.y);
+      raw.push({ x: s.x, y: outerY }, { x: e.x, y: outerY });
+    } else {
+      const midX = Math.abs(e.x - s.x) < 36 ? s.x + 44 : (s.x + e.x) / 2;
+      raw.push(s1, { x: midX, y: s1.y }, { x: midX, y: e1.y }, e1);
+    }
+  } else if (n1Horiz) {
+    const corner = { x: e.x, y: s.y };
+    const okStart = (corner.x - s.x) * n1.x >= stub * 0.5;
+    const okEnd = (corner.y - e.y) * n2.y >= stub * 0.5;
+    if (okStart && okEnd) {
+      raw.push(corner);
+    } else {
+      raw.push(s1, { x: s1.x, y: e1.y }, e1);
+    }
+  } else {
+    const corner = { x: s.x, y: e.y };
+    const okStart = (corner.y - s.y) * n1.y >= stub * 0.5;
+    const okEnd = (corner.x - e.x) * n2.x >= stub * 0.5;
+    if (okStart && okEnd) {
+      raw.push(corner);
+    } else {
+      raw.push(s1, { x: e1.x, y: s1.y }, e1);
+    }
+  }
+  raw.push(e);
+
+  const cleaned: Point[] = [];
+  for (const pt of raw) {
+    const last = cleaned[cleaned.length - 1];
+    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.5) continue;
+    cleaned.push(pt);
+  }
+  return cleaned.length >= 2 ? cleaned : [s, e];
+}
+
+export function connectorSampledPoints(shape: CanvasShape): Point[] {
+  const style = shape.connectorStyle ?? 'straight';
+  if (style === 'straight') return [shape.start, shape.end];
+  if (style === 'elbow') return connectorElbowPoints(shape);
+  const p0 = shape.start;
+  const p3 = shape.end;
+  const [p1, p2] = connectorCubicControlPoints(shape);
+  const steps = 24;
+  const pts: Point[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    pts.push({
+      x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+      y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y,
+    });
+  }
+  return pts;
+}
+
+export function shapeContainsInteriorPoint(
+  shape: CanvasShape,
+  point: Point,
+  padding = 0
+): boolean {
+  if (isLineLikeShape(shape.kind)) return false;
+  const c = shapeCenter(shape);
+  const localPt = shape.rotation ? rotatePoint(point, c, -shape.rotation) : point;
+  const r = rectInset(shapeRect(shape), -padding, -padding);
+  if (r.width < 1 || r.height < 1) return false;
+  const midX = r.x + r.width / 2;
+  const midY = r.y + r.height / 2;
+  if (shape.kind === 'rectangle') {
+    return rectContainsPoint(r, localPt);
+  }
+  if (shape.kind === 'ellipse') {
+    const rx = Math.max(r.width / 2, 1);
+    const ry = Math.max(r.height / 2, 1);
+    const nx = (localPt.x - midX) / rx;
+    const ny = (localPt.y - midY) / ry;
+    return nx * nx + ny * ny <= 1;
+  }
+  const poly: Point[] =
+    shape.kind === 'triangle'
+      ? [
+          { x: midX, y: r.y },
+          { x: r.x + r.width, y: r.y + r.height },
+          { x: r.x, y: r.y + r.height },
+        ]
+      : [
+          { x: midX, y: r.y },
+          { x: r.x + r.width, y: midY },
+          { x: midX, y: r.y + r.height },
+          { x: r.x, y: midY },
+        ];
+  return pointInPolygon(localPt, poly);
+}
+
 export function shapeRotatedBoundingBox(shape: CanvasShape): Rect {
   const pad = shape.lineWidth / 2 + (shape.kind === 'arrow' ? Math.max(10, shape.lineWidth * 3.5) : 2);
   if (isLineLikeShape(shape.kind)) {
-    const minX = Math.min(shape.start.x, shape.end.x) - pad;
-    const maxX = Math.max(shape.start.x, shape.end.x) + pad;
-    const minY = Math.min(shape.start.y, shape.end.y) - pad;
-    const maxY = Math.max(shape.start.y, shape.end.y) + pad;
-    return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+    const pts = connectorSampledPoints(shape);
+    let minX = pts[0].x;
+    let maxX = pts[0].x;
+    let minY = pts[0].y;
+    let maxY = pts[0].y;
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return {
+      x: minX - pad,
+      y: minY - pad,
+      width: Math.max(1, maxX - minX + pad * 2),
+      height: Math.max(1, maxY - minY + pad * 2),
+    };
   }
   const corners = shapeRotatedCorners(shape);
   let minX = corners[0].x;
@@ -541,7 +797,13 @@ export function shapeContainsPoint(shape: CanvasShape, point: Point, tolerance =
   const tol = Math.max(tolerance, shape.lineWidth / 2 + 6);
   const tolSq = tol * tol;
   if (isLineLikeShape(shape.kind)) {
-    return pointSegmentDistanceSquared(point, shape.start, shape.end) <= tolSq;
+    const pts = connectorSampledPoints(shape);
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (pointSegmentDistanceSquared(point, pts[i], pts[i + 1]) <= tolSq) {
+        return true;
+      }
+    }
+    return false;
   }
   const c = shapeCenter(shape);
   const localPt = shape.rotation ? rotatePoint(point, c, -shape.rotation) : point;

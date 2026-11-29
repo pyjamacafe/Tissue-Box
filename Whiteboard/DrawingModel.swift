@@ -313,6 +313,70 @@ nonisolated enum ShapeKind: String, CaseIterable, Codable, Identifiable, Sendabl
     var isLineLike: Bool { self == .line || self == .arrow }
 }
 
+nonisolated enum ConnectorAnchor: String, CaseIterable, Codable, Identifiable, Sendable {
+    case top
+    case right
+    case bottom
+    case left
+    case center
+
+    var id: String { rawValue }
+
+    static let edgeAnchors: [ConnectorAnchor] = [.top, .right, .bottom, .left]
+
+    var outwardNormal: CGPoint {
+        switch self {
+        case .top: return CGPoint(x: 0, y: -1)
+        case .right: return CGPoint(x: 1, y: 0)
+        case .bottom: return CGPoint(x: 0, y: 1)
+        case .left: return CGPoint(x: -1, y: 0)
+        case .center: return .zero
+        }
+    }
+}
+
+nonisolated struct ConnectorBinding: Codable, Equatable, Sendable {
+    var shapeId: UUID
+    var anchor: ConnectorAnchor
+}
+
+nonisolated enum ConnectorStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case straight
+    case curved
+    case elbow
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .straight: return "Straight"
+        case .curved: return "Curved"
+        case .elbow: return "Elbow"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .straight: return "line.diagonal"
+        case .curved: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .elbow: return "arrow.turn.down.right"
+        }
+    }
+}
+
+nonisolated struct ConnectorSnapTarget: Equatable, Sendable {
+    var shapeId: UUID
+    var anchor: ConnectorAnchor
+    var point: CGPoint
+}
+
+nonisolated struct QuickConnectHandle: Equatable, Sendable {
+    var shapeId: UUID
+    var anchor: ConnectorAnchor
+    var anchorPoint: CGPoint
+    var handlePoint: CGPoint
+}
+
 nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
     var kind: ShapeKind
@@ -323,9 +387,13 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     var lineWidth: CGFloat
     var isFilled: Bool
     var rotation: Double // radians, clockwise in canvas (y-down) coordinates (for 2D shapes)
+    var connectorStyle: ConnectorStyle
+    var startBinding: ConnectorBinding?
+    var endBinding: ConnectorBinding?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, start, end, color, presetIndex, lineWidth, isFilled, rotation
+        case connectorStyle, startBinding, endBinding
     }
 
     init(
@@ -337,7 +405,10 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         presetIndex: Int = -1,
         lineWidth: CGFloat = 2.5,
         isFilled: Bool = false,
-        rotation: Double = 0
+        rotation: Double = 0,
+        connectorStyle: ConnectorStyle = .straight,
+        startBinding: ConnectorBinding? = nil,
+        endBinding: ConnectorBinding? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -348,6 +419,9 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.lineWidth = lineWidth
         self.isFilled = isFilled
         self.rotation = rotation
+        self.connectorStyle = connectorStyle
+        self.startBinding = startBinding
+        self.endBinding = endBinding
     }
 
     init(
@@ -359,7 +433,10 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         presetIndex: Int = -1,
         lineWidth: CGFloat = 2.5,
         isFilled: Bool = false,
-        rotation: Double = 0
+        rotation: Double = 0,
+        connectorStyle: ConnectorStyle = .straight,
+        startBinding: ConnectorBinding? = nil,
+        endBinding: ConnectorBinding? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -370,6 +447,9 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.lineWidth = lineWidth
         self.isFilled = isFilled
         self.rotation = rotation
+        self.connectorStyle = connectorStyle
+        self.startBinding = startBinding
+        self.endBinding = endBinding
     }
 
     init(from decoder: Decoder) throws {
@@ -383,6 +463,27 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         lineWidth = try c.decodeIfPresent(CGFloat.self, forKey: .lineWidth) ?? 2.5
         isFilled = try c.decodeIfPresent(Bool.self, forKey: .isFilled) ?? false
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        connectorStyle = try c.decodeIfPresent(ConnectorStyle.self, forKey: .connectorStyle) ?? .straight
+        startBinding = try c.decodeIfPresent(ConnectorBinding.self, forKey: .startBinding)
+        endBinding = try c.decodeIfPresent(ConnectorBinding.self, forKey: .endBinding)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(start, forKey: .start)
+        try c.encode(end, forKey: .end)
+        try c.encode(color, forKey: .color)
+        try c.encode(presetIndex, forKey: .presetIndex)
+        try c.encode(lineWidth, forKey: .lineWidth)
+        try c.encode(isFilled, forKey: .isFilled)
+        try c.encode(rotation, forKey: .rotation)
+        if connectorStyle != .straight {
+            try c.encode(connectorStyle, forKey: .connectorStyle)
+        }
+        try c.encodeIfPresent(startBinding, forKey: .startBinding)
+        try c.encodeIfPresent(endBinding, forKey: .endBinding)
     }
 
     var uiColor: Color { color.color }
@@ -410,6 +511,213 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
     }
 
+    /// World-space anchor position on a 2D shape (respecting rotation and shape geometry).
+    func anchorPoint(for anchor: ConnectorAnchor) -> CGPoint {
+        let r = rect
+        let local: CGPoint
+        switch anchor {
+        case .top:
+            local = CGPoint(x: r.midX, y: r.minY)
+        case .right:
+            if kind == .triangle {
+                local = CGPoint(x: r.midX + r.width * 0.25, y: r.midY)
+            } else {
+                local = CGPoint(x: r.maxX, y: r.midY)
+            }
+        case .bottom:
+            local = CGPoint(x: r.midX, y: r.maxY)
+        case .left:
+            if kind == .triangle {
+                local = CGPoint(x: r.midX - r.width * 0.25, y: r.midY)
+            } else {
+                local = CGPoint(x: r.minX, y: r.midY)
+            }
+        case .center:
+            local = CGPoint(x: r.midX, y: r.midY)
+        }
+        guard rotation != 0 else { return local }
+        return GeometryEngine.rotatePoint(local, around: cgCenter, by: cgRotation)
+    }
+
+    /// Outward unit normal vector for an edge anchor, rotated by the shape's rotation.
+    func anchorOutwardNormal(for anchor: ConnectorAnchor) -> CGPoint {
+        let base = anchor.outwardNormal
+        guard rotation != 0, base != .zero else { return base }
+        let c = cos(cgRotation)
+        let s = sin(cgRotation)
+        return CGPoint(x: base.x * c - base.y * s, y: base.x * s + base.y * c)
+    }
+
+    /// Four quick-connect handle positions offset slightly outside the 4 edge anchors.
+    func quickConnectHandles(scale: CGFloat) -> [QuickConnectHandle] {
+        guard !kind.isLineLike else { return [] }
+        let offsetDist = 18 / max(scale, 0.25)
+        return ConnectorAnchor.edgeAnchors.map { anchor in
+            let ap = anchorPoint(for: anchor)
+            let n = anchorOutwardNormal(for: anchor)
+            let hp = CGPoint(x: ap.x + n.x * offsetDist, y: ap.y + n.y * offsetDist)
+            return QuickConnectHandle(shapeId: id, anchor: anchor, anchorPoint: ap, handlePoint: hp)
+        }
+    }
+
+    /// Resolves start and end outward cardinal normals for curved/elbow connector routing.
+    private func resolvedConnectorNormals() -> (startNormal: CGPoint, endNormal: CGPoint) {
+        let dx = cgEnd.x - cgStart.x
+        let dy = cgEnd.y - cgStart.y
+        let defaultStart: CGPoint = abs(dx) >= abs(dy)
+            ? CGPoint(x: dx >= 0 ? 1 : -1, y: 0)
+            : CGPoint(x: 0, y: dy >= 0 ? 1 : -1)
+        let defaultEnd = CGPoint(x: -defaultStart.x, y: -defaultStart.y)
+
+        let n1: CGPoint
+        if let sb = startBinding, sb.anchor != .center {
+            n1 = sb.anchor.outwardNormal
+        } else {
+            n1 = defaultStart
+        }
+
+        let n2: CGPoint
+        if let eb = endBinding, eb.anchor != .center {
+            n2 = eb.anchor.outwardNormal
+        } else {
+            n2 = defaultEnd
+        }
+        return (n1, n2)
+    }
+
+    /// Cubic Bézier control points (cp1, cp2) for `.curved` connector style.
+    func connectorCubicControlPoints() -> (CGPoint, CGPoint) {
+        let p0 = cgStart
+        let p3 = cgEnd
+        let dist = hypot(p3.x - p0.x, p3.y - p0.y)
+        let handle = dist < 24 ? dist * 0.45 : min(max(dist * 0.42, 36), 220)
+        let (n1, n2) = resolvedConnectorNormals()
+        let cp1 = CGPoint(x: p0.x + n1.x * handle, y: p0.y + n1.y * handle)
+        let cp2 = CGPoint(x: p3.x + n2.x * handle, y: p3.y + n2.y * handle)
+        return (cp1, cp2)
+    }
+
+    /// Orthogonal polyline waypoints for `.elbow` connector style.
+    func connectorElbowPoints() -> [CGPoint] {
+        let s = cgStart
+        let e = cgEnd
+        let dx = e.x - s.x
+        let dy = e.y - s.y
+        let dist = hypot(dx, dy)
+        guard dist > 2 else { return [s, e] }
+
+        let (n1, n2) = resolvedConnectorNormals()
+        let stub = min(28, max(12, dist * 0.22))
+        let s1 = CGPoint(x: s.x + n1.x * stub, y: s.y + n1.y * stub)
+        let e1 = CGPoint(x: e.x + n2.x * stub, y: e.y + n2.y * stub)
+
+        let n1Horiz = abs(n1.x) > 0.5
+        let n2Horiz = abs(n2.x) > 0.5
+
+        var raw: [CGPoint] = [s]
+        if n1Horiz && n2Horiz {
+            // Both horizontal
+            let sameDir = (n1.x * n2.x) > 0
+            if !sameDir && (e1.x - s1.x) * n1.x >= 0 {
+                // Clean 3-segment Z-bend
+                let midX = (s1.x + e1.x) / 2
+                raw.append(CGPoint(x: midX, y: s.y))
+                raw.append(CGPoint(x: midX, y: e.y))
+            } else {
+                // U-bend or wrap-around
+                let outerX = n1.x > 0 ? max(s1.x, e1.x) : min(s1.x, e1.x)
+                if sameDir {
+                    raw.append(CGPoint(x: outerX, y: s.y))
+                    raw.append(CGPoint(x: outerX, y: e.y))
+                } else {
+                    let midY = abs(e.y - s.y) < 36 ? (s.y - 44) : (s.y + e.y) / 2
+                    raw.append(s1)
+                    raw.append(CGPoint(x: s1.x, y: midY))
+                    raw.append(CGPoint(x: e1.x, y: midY))
+                    raw.append(e1)
+                }
+            }
+        } else if !n1Horiz && !n2Horiz {
+            // Both vertical
+            let sameDir = (n1.y * n2.y) > 0
+            if !sameDir && (e1.y - s1.y) * n1.y >= 0 {
+                let midY = (s1.y + e1.y) / 2
+                raw.append(CGPoint(x: s.x, y: midY))
+                raw.append(CGPoint(x: e.x, y: midY))
+            } else {
+                let outerY = n1.y > 0 ? max(s1.y, e1.y) : min(s1.y, e1.y)
+                if sameDir {
+                    raw.append(CGPoint(x: s.x, y: outerY))
+                    raw.append(CGPoint(x: e.x, y: outerY))
+                } else {
+                    let midX = abs(e.x - s.x) < 36 ? (s.x + 44) : (s.x + e.x) / 2
+                    raw.append(s1)
+                    raw.append(CGPoint(x: midX, y: s1.y))
+                    raw.append(CGPoint(x: midX, y: e1.y))
+                    raw.append(e1)
+                }
+            }
+        } else if n1Horiz {
+            // n1 horizontal, n2 vertical
+            let corner = CGPoint(x: e.x, y: s.y)
+            let okStart = (corner.x - s.x) * n1.x >= stub * 0.5
+            let okEnd = (corner.y - e.y) * n2.y >= stub * 0.5
+            if okStart && okEnd {
+                raw.append(corner)
+            } else {
+                raw.append(s1)
+                raw.append(CGPoint(x: s1.x, y: e1.y))
+                raw.append(e1)
+            }
+        } else {
+            // n1 vertical, n2 horizontal
+            let corner = CGPoint(x: s.x, y: e.y)
+            let okStart = (corner.y - s.y) * n1.y >= stub * 0.5
+            let okEnd = (corner.x - e.x) * n2.x >= stub * 0.5
+            if okStart && okEnd {
+                raw.append(corner)
+            } else {
+                raw.append(s1)
+                raw.append(CGPoint(x: e1.x, y: s1.y))
+                raw.append(e1)
+            }
+        }
+        raw.append(e)
+
+        // Collapse duplicate / zero-length consecutive points
+        var cleaned: [CGPoint] = []
+        for pt in raw {
+            if let last = cleaned.last, hypot(pt.x - last.x, pt.y - last.y) < 0.5 { continue }
+            cleaned.append(pt)
+        }
+        return cleaned.count >= 2 ? cleaned : [s, e]
+    }
+
+    /// Sampled polyline approximation of any line/arrow connector (used for hit-testing & bounds).
+    func connectorSampledPoints() -> [CGPoint] {
+        switch connectorStyle {
+        case .straight:
+            return [cgStart, cgEnd]
+        case .elbow:
+            return connectorElbowPoints()
+        case .curved:
+            let p0 = cgStart
+            let p3 = cgEnd
+            let (p1, p2) = connectorCubicControlPoints()
+            let steps = 24
+            var pts: [CGPoint] = []
+            pts.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let mt = 1 - t
+                let x = mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x
+                let y = mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y
+                pts.append(CGPoint(x: x, y: y))
+            }
+            return pts
+        }
+    }
+
     /// Four corners [TL, TR, BR, BL] for 2D shapes, or [start, end] for line/arrow.
     func rotatedCorners() -> [CGPoint] {
         if kind.isLineLike {
@@ -430,11 +738,14 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     func rotatedBoundingBox() -> CGRect {
         let pad = lineWidth / 2 + (kind == .arrow ? max(10, lineWidth * 3.5) : 2)
         if kind.isLineLike {
-            let minX = min(cgStart.x, cgEnd.x) - pad
-            let maxX = max(cgStart.x, cgEnd.x) + pad
-            let minY = min(cgStart.y, cgEnd.y) - pad
-            let maxY = max(cgStart.y, cgEnd.y) + pad
-            return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+            let pts = connectorSampledPoints()
+            guard let first = pts.first else { return rect }
+            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+            for p in pts.dropFirst() {
+                minX = min(minX, p.x); maxX = max(maxX, p.x)
+                minY = min(minY, p.y); maxY = max(maxY, p.y)
+            }
+            return CGRect(x: minX - pad, y: minY - pad, width: max(1, (maxX - minX) + pad * 2), height: max(1, (maxY - minY) + pad * 2))
         }
         let corners = rotatedCorners()
         guard let first = corners.first else { return rect }
@@ -446,24 +757,62 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         return CGRect(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
     }
 
-    /// Builds a `CGPath` in canvas coordinates (including rotation for 2D shapes).
+    /// Builds a `CGPath` in canvas coordinates (including rotation for 2D shapes and straight/curved/elbow connectors).
     func makeCGPath() -> CGPath {
         let path = CGMutablePath()
         if kind.isLineLike {
-            path.move(to: cgStart)
-            path.addLine(to: cgEnd)
+            var arrowFrom = cgStart
+            let arrowTip = cgEnd
+
+            switch connectorStyle {
+            case .straight:
+                path.move(to: cgStart)
+                path.addLine(to: cgEnd)
+                arrowFrom = cgStart
+            case .curved:
+                let (cp1, cp2) = connectorCubicControlPoints()
+                path.move(to: cgStart)
+                path.addCurve(to: cgEnd, control1: cp1, control2: cp2)
+                arrowFrom = hypot(cgEnd.x - cp2.x, cgEnd.y - cp2.y) > 0.5 ? cp2 : cgStart
+            case .elbow:
+                let pts = connectorElbowPoints()
+                if pts.count >= 2 {
+                    path.move(to: pts[0])
+                    if pts.count == 2 {
+                        path.addLine(to: pts[1])
+                    } else {
+                        for i in 1..<(pts.count - 1) {
+                            let prev = pts[i - 1]
+                            let curr = pts[i]
+                            let next = pts[i + 1]
+                            let d1 = hypot(curr.x - prev.x, curr.y - prev.y)
+                            let d2 = hypot(next.x - curr.x, next.y - curr.y)
+                            let radius = min(10, d1 * 0.45, d2 * 0.45)
+                            if radius > 1 {
+                                path.addArc(tangent1End: curr, tangent2End: next, radius: radius)
+                            } else {
+                                path.addLine(to: curr)
+                            }
+                        }
+                        path.addLine(to: pts[pts.count - 1])
+                    }
+                    arrowFrom = pts[pts.count - 2]
+                }
+            }
+
             if kind == .arrow {
-                let dx = cgEnd.x - cgStart.x
-                let dy = cgEnd.y - cgStart.y
-                let len = hypot(dx, dy)
-                if len > 1 {
-                    let headLen = min(max(12, lineWidth * 4.5), len * 0.45)
+                let dx = arrowTip.x - arrowFrom.x
+                let dy = arrowTip.y - arrowFrom.y
+                let totalLen = hypot(cgEnd.x - cgStart.x, cgEnd.y - cgStart.y)
+                let segLen = hypot(dx, dy)
+                if segLen > 0.5 && totalLen > 1 {
+                    let headLen = min(max(12, lineWidth * 4.5), totalLen * 0.45)
                     let angle = atan2(dy, dx)
                     let spread: CGFloat = .pi / 6
-                    let left = CGPoint(x: cgEnd.x - headLen * cos(angle - spread), y: cgEnd.y - headLen * sin(angle - spread))
-                    let right = CGPoint(x: cgEnd.x - headLen * cos(angle + spread), y: cgEnd.y - headLen * sin(angle + spread))
+                    let left = CGPoint(x: arrowTip.x - headLen * cos(angle - spread), y: arrowTip.y - headLen * sin(angle - spread))
+                    let right = CGPoint(x: arrowTip.x - headLen * cos(angle + spread), y: arrowTip.y - headLen * sin(angle + spread))
                     path.move(to: left)
-                    path.addLine(to: cgEnd)
+                    path.addLine(to: arrowTip)
                     path.addLine(to: right)
                 }
             }
@@ -505,7 +854,15 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     func containsPoint(_ point: CGPoint, tolerance: CGFloat = 10) -> Bool {
         let tol = max(tolerance, lineWidth / 2 + 6)
         if kind.isLineLike {
-            return GeometryEngine.pointSegmentDistanceSquared(point, cgStart, cgEnd) <= tol * tol
+            let tolSq = tol * tol
+            let pts = connectorSampledPoints()
+            guard pts.count >= 2 else { return false }
+            for i in 0..<(pts.count - 1) {
+                if GeometryEngine.pointSegmentDistanceSquared(point, pts[i], pts[i + 1]) <= tolSq {
+                    return true
+                }
+            }
+            return false
         }
         let localPt = rotation != 0 ? GeometryEngine.rotatePoint(point, around: cgCenter, by: -cgRotation) : point
         let r = rect
@@ -548,6 +905,41 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
             ]
             if isFilled && GeometryEngine.pointInPolygon(localPt, poly) { return true }
             return Self.pointNearPolygonEdges(localPt, poly, tolSq: tol * tol)
+        case .line, .arrow:
+            return false
+        }
+    }
+
+    /// Returns whether `point` lies inside the 2D shape's interior (regardless of fill).
+    func containsInteriorPoint(_ point: CGPoint, padding: CGFloat = 0) -> Bool {
+        guard !kind.isLineLike else { return false }
+        let localPt = rotation != 0 ? GeometryEngine.rotatePoint(point, around: cgCenter, by: -cgRotation) : point
+        let r = rect.insetBy(dx: -padding, dy: -padding)
+        guard r.width >= 1, r.height >= 1 else { return false }
+        switch kind {
+        case .rectangle:
+            return r.contains(localPt)
+        case .ellipse:
+            let rx = max(r.width / 2, 1)
+            let ry = max(r.height / 2, 1)
+            let nx = (localPt.x - r.midX) / rx
+            let ny = (localPt.y - r.midY) / ry
+            return nx * nx + ny * ny <= 1
+        case .triangle:
+            let poly = [
+                CGPoint(x: r.midX, y: r.minY),
+                CGPoint(x: r.maxX, y: r.maxY),
+                CGPoint(x: r.minX, y: r.maxY),
+            ]
+            return GeometryEngine.pointInPolygon(localPt, poly)
+        case .diamond:
+            let poly = [
+                CGPoint(x: r.midX, y: r.minY),
+                CGPoint(x: r.maxX, y: r.midY),
+                CGPoint(x: r.midX, y: r.maxY),
+                CGPoint(x: r.minX, y: r.midY),
+            ]
+            return GeometryEngine.pointInPolygon(localPt, poly)
         case .line, .arrow:
             return false
         }
@@ -1046,6 +1438,7 @@ struct ShapeSettings {
     var lineWidth: CGFloat = 2.5
     let widthOptions: [CGFloat] = [2, 2.5, 3, 3.5, 4]
     var isFilled: Bool = false
+    var connectorStyle: ConnectorStyle = .straight
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
         Color(red: 1.0, green: 0.1491, blue: 0.0),
@@ -1193,6 +1586,8 @@ final class DrawingModel {
     var editingTextScreenRect: CGRect = .zero
 
     var currentShape: CanvasShape?
+    var activeSnapTarget: ConnectorSnapTarget?
+    var isQuickConnecting: Bool = false
 
     var pendingAction: PendingAction?
     var showDeleteMenu: Bool = false
@@ -1531,6 +1926,7 @@ final class DrawingModel {
         var darkColor: CodableColor?
         var lineWidth: CGFloat?
         var isFilled: Bool?
+        var connectorStyle: String?
         var presetIndex: Int?
         var lightPresets: [CodableColor]?
         var darkPresets: [CodableColor]?
@@ -1687,6 +2083,7 @@ final class DrawingModel {
                 darkColor: CodableColor(shapeSettings.darkColor),
                 lineWidth: shapeSettings.lineWidth,
                 isFilled: shapeSettings.isFilled,
+                connectorStyle: shapeSettings.connectorStyle.rawValue,
                 presetIndex: shapePresetIndex,
                 lightPresets: shapeSettings.lightPresets.map { CodableColor($0) },
                 darkPresets: shapeSettings.darkPresets.map { CodableColor($0) }
@@ -1840,6 +2237,9 @@ final class DrawingModel {
             if let dc = shape.darkColor { shapeSettings.darkColor = clampColor(dc).color }
             if let lw = shape.lineWidth, lw > 0 { shapeSettings.lineWidth = min(max(lw, 1), 24) }
             if let filled = shape.isFilled { shapeSettings.isFilled = filled }
+            if let styleRaw = shape.connectorStyle?.lowercased(), let style = ConnectorStyle(rawValue: styleRaw) {
+                shapeSettings.connectorStyle = style
+            }
             if let idx = shape.presetIndex, shapeSettings.lightPresets.indices.contains(idx) {
                 shapePresetIndex = idx
             }
@@ -2755,6 +3155,8 @@ final class DrawingModel {
         spatialGrid.invalidate()
         currentStroke = nil
         currentShape = nil
+        activeSnapTarget = nil
+        isQuickConnecting = false
         cancelTextEditing()
         selectedStrokeIds.removeAll()
         selectedImageIds.removeAll()
@@ -2772,29 +3174,241 @@ final class DrawingModel {
         updateUndoRedo()
     }
 
-    // MARK: - Shapes
+    // MARK: - Shapes & Smart Connectors
 
-    func beginShape(at point: CGPoint) {
+    /// Finds the nearest magnetic anchor point on any 2D shape for line/arrow snapping.
+    func findConnectorSnapTarget(
+        near point: CGPoint,
+        scale: CGFloat = 1.0,
+        excludingShapeId: UUID? = nil,
+        otherEndpoint: CGPoint? = nil
+    ) -> ConnectorSnapTarget? {
+        let snapRadius = 18 / max(scale, 0.25)
+        let snapRadiusSq = snapRadius * snapRadius
+        var bestTarget: ConnectorSnapTarget?
+        var bestDistSq = snapRadiusSq
+
+        for sh in shapes where !sh.kind.isLineLike {
+            if let excludingShapeId, sh.id == excludingShapeId { continue }
+            let expandedBox = sh.rotatedBoundingBox().insetBy(dx: -snapRadius, dy: -snapRadius)
+            guard expandedBox.contains(point) else { continue }
+
+            for anchor in ConnectorAnchor.edgeAnchors {
+                let ap = sh.anchorPoint(for: anchor)
+                let dSq = GeometryEngine.distanceSquared(point, ap)
+                if dSq <= bestDistSq {
+                    bestDistSq = dSq
+                    bestTarget = ConnectorSnapTarget(shapeId: sh.id, anchor: anchor, point: ap)
+                }
+            }
+        }
+        if let bestTarget { return bestTarget }
+
+        // If cursor is directly inside a 2D shape, snap to the nearest edge anchor facing the other endpoint (or cursor)
+        let reference = otherEndpoint ?? point
+        for sh in shapes.reversed() where !sh.kind.isLineLike {
+            if let excludingShapeId, sh.id == excludingShapeId { continue }
+            guard sh.containsInteriorPoint(point, padding: 4) else { continue }
+            var closestAnchor: ConnectorAnchor = .top
+            var closestPoint = sh.anchorPoint(for: .top)
+            var minDistSq = CGFloat.infinity
+            for anchor in ConnectorAnchor.edgeAnchors {
+                let ap = sh.anchorPoint(for: anchor)
+                let dSq = GeometryEngine.distanceSquared(reference, ap)
+                if dSq < minDistSq {
+                    minDistSq = dSq
+                    closestAnchor = anchor
+                    closestPoint = ap
+                }
+            }
+            return ConnectorSnapTarget(shapeId: sh.id, anchor: closestAnchor, point: closestPoint)
+        }
+        return nil
+    }
+
+    /// Returns the 4 quick-connect handles for the currently selected single 2D shape (if any).
+    func activeQuickConnectHandles(scale: CGFloat = 1.0) -> [QuickConnectHandle] {
+        guard currentTool == .select,
+              !isMoving,
+              !isResizing,
+              !isRotating,
+              !isQuickConnecting,
+              selectedShapeIds.count == 1,
+              selectedStrokeIds.isEmpty,
+              selectedFillIds.isEmpty,
+              selectedImageIds.isEmpty,
+              selectedTextIds.isEmpty,
+              let id = selectedShapeIds.first,
+              let sh = shapes.first(where: { $0.id == id && !$0.kind.isLineLike })
+        else { return [] }
+        return sh.quickConnectHandles(scale: scale)
+    }
+
+    /// Hit-tests the 4 quick-connect handles around a selected 2D shape.
+    func hitTestQuickConnectHandle(_ point: CGPoint, scale: CGFloat = 1.0) -> QuickConnectHandle? {
+        let handles = activeQuickConnectHandles(scale: scale)
+        guard !handles.isEmpty else { return nil }
+        let hitRadius = max(11, 13 / max(scale, 0.25))
+        let hitRadiusSq = hitRadius * hitRadius
+        for handle in handles {
+            if GeometryEngine.distanceSquared(point, handle.handlePoint) <= hitRadiusSq {
+                return handle
+            }
+        }
+        return nil
+    }
+
+    /// Starts dragging a new bound connector directly from a 2D shape's quick-connect handle.
+    func beginQuickConnect(from handle: QuickConnectHandle, at point: CGPoint, scale: CGFloat = 1.0) {
+        isQuickConnecting = true
+        let connectorKind: ShapeKind = shapeSettings.kind == .line ? .line : .arrow
+        let snapEnd = findConnectorSnapTarget(
+            near: point,
+            scale: scale,
+            excludingShapeId: handle.shapeId,
+            otherEndpoint: handle.anchorPoint
+        )
+        activeSnapTarget = snapEnd
         currentShape = CanvasShape(
-            kind: shapeSettings.kind,
-            start: point,
-            end: point,
+            kind: connectorKind,
+            start: handle.anchorPoint,
+            end: snapEnd?.point ?? point,
             color: shapeColor,
             presetIndex: shapePresetIndex,
             lineWidth: shapeSettings.lineWidth,
-            isFilled: shapeSettings.kind.isLineLike ? false : shapeSettings.isFilled,
-            rotation: 0
+            isFilled: false,
+            rotation: 0,
+            connectorStyle: shapeSettings.connectorStyle,
+            startBinding: ConnectorBinding(shapeId: handle.shapeId, anchor: handle.anchor),
+            endBinding: snapEnd.map { ConnectorBinding(shapeId: $0.shapeId, anchor: $0.anchor) }
         )
     }
 
-    func updateShape(to point: CGPoint, constrain: Bool = false) {
+    /// Recomputes bound endpoints for all attached connectors after 2D shapes move, resize, rotate, or get deleted.
+    func refreshBoundConnectors() {
+        var hasAnyBinding = false
+        for sh in shapes where sh.kind.isLineLike {
+            if sh.startBinding != nil || sh.endBinding != nil {
+                hasAnyBinding = true
+                break
+            }
+        }
+        guard hasAnyBinding else { return }
+
+        var targetsById: [UUID: CanvasShape] = [:]
+        for sh in shapes where !sh.kind.isLineLike {
+            targetsById[sh.id] = sh
+        }
+
+        var changed = false
+        let updated = shapes.map { sh -> CanvasShape in
+            guard sh.kind.isLineLike, (sh.startBinding != nil || sh.endBinding != nil) else { return sh }
+            var copy = sh
+            if let sb = sh.startBinding {
+                if let target = targetsById[sb.shapeId] {
+                    let newStart = target.anchorPoint(for: sb.anchor)
+                    if abs(newStart.x - copy.start.x) > 0.01 || abs(newStart.y - copy.start.y) > 0.01 {
+                        copy.start = CodablePoint(newStart)
+                        changed = true
+                    }
+                } else {
+                    copy.startBinding = nil
+                    changed = true
+                }
+            }
+            if let eb = sh.endBinding {
+                if let target = targetsById[eb.shapeId] {
+                    let newEnd = target.anchorPoint(for: eb.anchor)
+                    if abs(newEnd.x - copy.end.x) > 0.01 || abs(newEnd.y - copy.end.y) > 0.01 {
+                        copy.end = CodablePoint(newEnd)
+                        changed = true
+                    }
+                } else {
+                    copy.endBinding = nil
+                    changed = true
+                }
+            }
+            return copy
+        }
+        if changed {
+            shapes = updated
+        }
+    }
+
+    var hasSelectedConnectors: Bool {
+        shapes.contains { selectedShapeIds.contains($0.id) && $0.kind.isLineLike }
+    }
+
+    var activeSelectedConnectorStyle: ConnectorStyle? {
+        let styles = Set(shapes.filter { selectedShapeIds.contains($0.id) && $0.kind.isLineLike }.map(\.connectorStyle))
+        return styles.count == 1 ? styles.first : nil
+    }
+
+    func setSelectedConnectorsStyle(_ style: ConnectorStyle) {
+        guard hasSelectedConnectors else { return }
+        saveState()
+        shapeSettings.connectorStyle = style
+        shapes = shapes.map { sh in
+            guard selectedShapeIds.contains(sh.id), sh.kind.isLineLike else { return sh }
+            var copy = sh
+            copy.connectorStyle = style
+            return copy
+        }
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func beginShape(at point: CGPoint, scale: CGFloat = 1.0) {
+        let isLine = shapeSettings.kind.isLineLike
+        let startSnap = isLine ? findConnectorSnapTarget(near: point, scale: scale) : nil
+        activeSnapTarget = startSnap
+        let startPt = startSnap?.point ?? point
+        currentShape = CanvasShape(
+            kind: shapeSettings.kind,
+            start: startPt,
+            end: startPt,
+            color: shapeColor,
+            presetIndex: shapePresetIndex,
+            lineWidth: shapeSettings.lineWidth,
+            isFilled: isLine ? false : shapeSettings.isFilled,
+            rotation: 0,
+            connectorStyle: isLine ? shapeSettings.connectorStyle : .straight,
+            startBinding: startSnap.map { ConnectorBinding(shapeId: $0.shapeId, anchor: $0.anchor) },
+            endBinding: nil
+        )
+    }
+
+    func updateShape(to point: CGPoint, constrain: Bool = false, scale: CGFloat = 1.0) {
         guard var shape = currentShape else { return }
-        let targetEnd = constrain ? GeometryEngine.constrainShapeEnd(start: shape.cgStart, end: point, kind: shape.kind) : point
-        shape.end = CodablePoint(targetEnd)
+        if shape.kind.isLineLike {
+            let excludeId = shape.startBinding?.shapeId
+            let endSnap = findConnectorSnapTarget(
+                near: point,
+                scale: scale,
+                excludingShapeId: excludeId,
+                otherEndpoint: shape.cgStart
+            )
+            activeSnapTarget = endSnap
+            if let endSnap {
+                shape.end = CodablePoint(endSnap.point)
+                shape.endBinding = ConnectorBinding(shapeId: endSnap.shapeId, anchor: endSnap.anchor)
+            } else {
+                let targetEnd = constrain ? GeometryEngine.constrainShapeEnd(start: shape.cgStart, end: point, kind: shape.kind) : point
+                shape.end = CodablePoint(targetEnd)
+                shape.endBinding = nil
+            }
+        } else {
+            activeSnapTarget = nil
+            let targetEnd = constrain ? GeometryEngine.constrainShapeEnd(start: shape.cgStart, end: point, kind: shape.kind) : point
+            shape.end = CodablePoint(targetEnd)
+        }
         currentShape = shape
     }
 
     func endShape() {
+        let wasQuickConnecting = isQuickConnecting
+        isQuickConnecting = false
+        activeSnapTarget = nil
         guard let shape = currentShape else { return }
         currentShape = nil
         let dx = shape.cgEnd.x - shape.cgStart.x
@@ -2820,6 +3434,10 @@ final class DrawingModel {
         }
         saveState()
         shapes.append(finalShape)
+        if wasQuickConnecting {
+            clearSelection()
+            selectedShapeIds = [finalShape.id]
+        }
         updateUndoRedo()
         scheduleAutoSave()
     }
@@ -3611,6 +4229,8 @@ final class DrawingModel {
             shapes = shapes.map { sh in
                 guard let orig = rotateSnapshotShapes[sh.id] else { return sh }
                 if orig.kind.isLineLike {
+                    let keepStart = orig.startBinding.flatMap { rotateSnapshotShapes[$0.shapeId] != nil ? $0 : nil }
+                    let keepEnd = orig.endBinding.flatMap { rotateSnapshotShapes[$0.shapeId] != nil ? $0 : nil }
                     return CanvasShape(
                         id: sh.id,
                         kind: orig.kind,
@@ -3620,7 +4240,10 @@ final class DrawingModel {
                         presetIndex: orig.presetIndex,
                         lineWidth: orig.lineWidth,
                         isFilled: orig.isFilled,
-                        rotation: 0
+                        rotation: 0,
+                        connectorStyle: orig.connectorStyle,
+                        startBinding: keepStart,
+                        endBinding: keepEnd
                     )
                 } else {
                     let origCenter = orig.cgCenter
@@ -3641,6 +4264,7 @@ final class DrawingModel {
                     )
                 }
             }
+            refreshBoundConnectors()
         }
         if !rotateSnapshotTexts.isEmpty {
             textLabels = textLabels.map { lbl in
@@ -3780,7 +4404,9 @@ final class DrawingModel {
                 shapes = shapes.map { sh in
                     guard selectedShapeIds.contains(sh.id) else { return sh }
                     if sh.kind.isLineLike {
-                        return CanvasShape(id: sh.id, kind: sh.kind, start: rotatePt(sh.cgStart), end: rotatePt(sh.cgEnd), codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0)
+                        let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                        let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                        return CanvasShape(id: sh.id, kind: sh.kind, start: rotatePt(sh.cgStart), end: rotatePt(sh.cgEnd), codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0, connectorStyle: sh.connectorStyle, startBinding: keepStart, endBinding: keepEnd)
                     } else {
                         let c = sh.cgCenter
                         let nc = rotatePt(c)
@@ -3789,6 +4415,7 @@ final class DrawingModel {
                         return CanvasShape(id: sh.id, kind: sh.kind, start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy), end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy), codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: newRot)
                     }
                 }
+                refreshBoundConnectors()
             }
             if !selectedTextIds.isEmpty {
                 textLabels = textLabels.map { lbl in
@@ -3815,6 +4442,7 @@ final class DrawingModel {
                     guard selectedShapeIds.contains(sh.id), !sh.kind.isLineLike else { return sh }
                     return CanvasShape(id: sh.id, kind: sh.kind, start: sh.cgStart, end: sh.cgEnd, codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0)
                 }
+                refreshBoundConnectors()
             }
             if !selectedTextIds.isEmpty {
                 textLabels = textLabels.map { lbl in
@@ -3902,6 +4530,10 @@ final class DrawingModel {
     }
 
     func beginMove(at point: CGPoint, scale: CGFloat = 1.0) {
+        if let qh = hitTestQuickConnectHandle(point, scale: scale) {
+            beginQuickConnect(from: qh, at: point, scale: scale)
+            return
+        }
         if let hit = hitTestResizeHandle(point, scale: scale) {
             isResizing = true
             resizeCorner = hit.corner
@@ -3943,6 +4575,11 @@ final class DrawingModel {
     }
 
     func commitMove() {
+        if isQuickConnecting {
+            endShape()
+            return
+        }
+        activeSnapTarget = nil
         let didMutate = moveSnapshotTaken
         isResizing = false
         isMoving = false
@@ -3956,7 +4593,7 @@ final class DrawingModel {
         }
     }
 
-    func moveSelected(by offset: CGSize, lockAspect: Bool = false) {
+    func moveSelected(by offset: CGSize, lockAspect: Bool = false, scale: CGFloat = 1.0) {
         guard offset != .zero else { return }
 
         if isResizing {
@@ -3965,12 +4602,40 @@ final class DrawingModel {
                 if existing.kind.isLineLike {
                     var newStart = existing.cgStart
                     var newEnd = existing.cgEnd
+                    var newStartBinding = existing.startBinding
+                    var newEndBinding = existing.endBinding
                     if resizeCorner == 0 {
                         let raw = CGPoint(x: newStart.x + offset.width, y: newStart.y + offset.height)
-                        newStart = lockAspect ? GeometryEngine.constrainShapeEnd(start: newEnd, end: raw, kind: existing.kind) : raw
+                        let snap = findConnectorSnapTarget(
+                            near: raw,
+                            scale: scale,
+                            excludingShapeId: existing.endBinding?.shapeId,
+                            otherEndpoint: newEnd
+                        )
+                        activeSnapTarget = snap
+                        if let snap {
+                            newStart = snap.point
+                            newStartBinding = ConnectorBinding(shapeId: snap.shapeId, anchor: snap.anchor)
+                        } else {
+                            newStart = lockAspect ? GeometryEngine.constrainShapeEnd(start: newEnd, end: raw, kind: existing.kind) : raw
+                            newStartBinding = nil
+                        }
                     } else {
                         let raw = CGPoint(x: newEnd.x + offset.width, y: newEnd.y + offset.height)
-                        newEnd = lockAspect ? GeometryEngine.constrainShapeEnd(start: newStart, end: raw, kind: existing.kind) : raw
+                        let snap = findConnectorSnapTarget(
+                            near: raw,
+                            scale: scale,
+                            excludingShapeId: existing.startBinding?.shapeId,
+                            otherEndpoint: newStart
+                        )
+                        activeSnapTarget = snap
+                        if let snap {
+                            newEnd = snap.point
+                            newEndBinding = ConnectorBinding(shapeId: snap.shapeId, anchor: snap.anchor)
+                        } else {
+                            newEnd = lockAspect ? GeometryEngine.constrainShapeEnd(start: newStart, end: raw, kind: existing.kind) : raw
+                            newEndBinding = nil
+                        }
                     }
                     if !moveSnapshotTaken {
                         saveState()
@@ -3978,7 +4643,20 @@ final class DrawingModel {
                     }
                     shapes = shapes.map { sh in
                         guard sh.id == shapeId else { return sh }
-                        return CanvasShape(id: sh.id, kind: sh.kind, start: newStart, end: newEnd, codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0)
+                        return CanvasShape(
+                            id: sh.id,
+                            kind: sh.kind,
+                            start: newStart,
+                            end: newEnd,
+                            codableColor: sh.color,
+                            presetIndex: sh.presetIndex,
+                            lineWidth: sh.lineWidth,
+                            isFilled: sh.isFilled,
+                            rotation: 0,
+                            connectorStyle: sh.connectorStyle,
+                            startBinding: newStartBinding,
+                            endBinding: newEndBinding
+                        )
                     }
                     return
                 }
@@ -4035,6 +4713,7 @@ final class DrawingModel {
                     )
                 }
                 resizeStartRect = finalRect
+                refreshBoundConnectors()
                 return
             }
 
@@ -4125,6 +4804,8 @@ final class DrawingModel {
         if !selectedShapeIds.isEmpty {
             shapes = shapes.map { sh in
                 guard selectedShapeIds.contains(sh.id) else { return sh }
+                let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
                 return CanvasShape(
                     id: sh.id,
                     kind: sh.kind,
@@ -4134,9 +4815,13 @@ final class DrawingModel {
                     presetIndex: sh.presetIndex,
                     lineWidth: sh.lineWidth,
                     isFilled: sh.isFilled,
-                    rotation: sh.rotation
+                    rotation: sh.rotation,
+                    connectorStyle: sh.connectorStyle,
+                    startBinding: keepStart,
+                    endBinding: keepEnd
                 )
             }
+            refreshBoundConnectors()
         }
         if !selectedTextIds.isEmpty {
             textLabels = textLabels.map { lbl in
@@ -4174,6 +4859,7 @@ final class DrawingModel {
             placedImages = placedImages.filter { !selectedImageIds.contains($0.id) }
             fills = fills.filter { !selectedFillIds.contains($0.id) }
             shapes = shapes.filter { !selectedShapeIds.contains($0.id) }
+            refreshBoundConnectors()
             textLabels = textLabels.filter { !selectedTextIds.contains($0.id) }
             selectedStrokeIds.removeAll()
             selectedImageIds.removeAll()
@@ -4225,8 +4911,21 @@ final class DrawingModel {
             newFillIds.insert(copy.id)
             fills.append(copy)
         }
-        for sh in shapes where selectedShapeIds.contains(sh.id) {
+        let selectedShapes = shapes.filter { selectedShapeIds.contains($0.id) }
+        var shapeIdMap: [UUID: UUID] = [:]
+        for sh in selectedShapes {
+            shapeIdMap[sh.id] = UUID()
+        }
+        for sh in selectedShapes {
+            let newId = shapeIdMap[sh.id] ?? UUID()
+            let remappedStart = sh.startBinding.flatMap { b in
+                shapeIdMap[b.shapeId].map { ConnectorBinding(shapeId: $0, anchor: b.anchor) }
+            }
+            let remappedEnd = sh.endBinding.flatMap { b in
+                shapeIdMap[b.shapeId].map { ConnectorBinding(shapeId: $0, anchor: b.anchor) }
+            }
             let copy = CanvasShape(
+                id: newId,
                 kind: sh.kind,
                 start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy),
                 end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy),
@@ -4234,7 +4933,10 @@ final class DrawingModel {
                 presetIndex: sh.presetIndex,
                 lineWidth: sh.lineWidth,
                 isFilled: sh.isFilled,
-                rotation: sh.rotation
+                rotation: sh.rotation,
+                connectorStyle: sh.connectorStyle,
+                startBinding: remappedStart,
+                endBinding: remappedEnd
             )
             newShapeIds.insert(copy.id)
             shapes.append(copy)
@@ -4306,7 +5008,10 @@ final class DrawingModel {
                     presetIndex: presetIndex,
                     lineWidth: sh.lineWidth,
                     isFilled: sh.isFilled,
-                    rotation: sh.rotation
+                    rotation: sh.rotation,
+                    connectorStyle: sh.connectorStyle,
+                    startBinding: sh.startBinding,
+                    endBinding: sh.endBinding
                 )
             }
         }
@@ -4396,6 +5101,8 @@ final class DrawingModel {
                 guard selectedShapeIds.contains(sh.id) else { return sh }
                 let newLW = max(0.5, sh.lineWidth * scale)
                 if sh.kind.isLineLike {
+                    let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                    let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
                     return CanvasShape(
                         id: sh.id,
                         kind: sh.kind,
@@ -4405,7 +5112,10 @@ final class DrawingModel {
                         presetIndex: sh.presetIndex,
                         lineWidth: newLW,
                         isFilled: sh.isFilled,
-                        rotation: 0
+                        rotation: 0,
+                        connectorStyle: sh.connectorStyle,
+                        startBinding: keepStart,
+                        endBinding: keepEnd
                     )
                 } else {
                     let newCenter = xform(sh.cgCenter)
@@ -4425,6 +5135,7 @@ final class DrawingModel {
                     )
                 }
             }
+            refreshBoundConnectors()
         }
         if !selectedTextIds.isEmpty && (scale != 1.0 || rotation != 0.0) {
             textLabels = textLabels.map { lbl in
@@ -4616,8 +5327,20 @@ final class DrawingModel {
             pastedFillIds.insert(newFill.id)
             fills.append(newFill)
         }
+        var pasteShapeIdMap: [UUID: UUID] = [:]
         for sh in decodedShapes {
+            pasteShapeIdMap[sh.id] = UUID()
+        }
+        for sh in decodedShapes {
+            let newId = pasteShapeIdMap[sh.id] ?? UUID()
+            let remappedStart = sh.startBinding.flatMap { b in
+                pasteShapeIdMap[b.shapeId].map { ConnectorBinding(shapeId: $0, anchor: b.anchor) }
+            }
+            let remappedEnd = sh.endBinding.flatMap { b in
+                pasteShapeIdMap[b.shapeId].map { ConnectorBinding(shapeId: $0, anchor: b.anchor) }
+            }
             let newShape = CanvasShape(
+                id: newId,
                 kind: sh.kind,
                 start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy),
                 end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy),
@@ -4625,7 +5348,10 @@ final class DrawingModel {
                 presetIndex: sh.presetIndex,
                 lineWidth: sh.lineWidth,
                 isFilled: sh.isFilled,
-                rotation: sh.rotation
+                rotation: sh.rotation,
+                connectorStyle: sh.connectorStyle,
+                startBinding: remappedStart,
+                endBinding: remappedEnd
             )
             pastedShapeIds.insert(newShape.id)
             shapes.append(newShape)

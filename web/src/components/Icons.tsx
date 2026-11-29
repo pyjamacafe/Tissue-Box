@@ -14,6 +14,9 @@ export type IconName =
   | 'diamondShape'
   | 'lineShape'
   | 'arrowShape'
+  | 'connectorStraight'
+  | 'connectorCurved'
+  | 'connectorElbow'
   | 'bold'
   | 'italic'
   | 'underline'
@@ -190,6 +193,27 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <path d="M5 19L19 5" />
           <path d="M11 5H19V13" />
+        </svg>
+      );
+    case 'connectorStraight':
+      return (
+        <svg {...common}>
+          <path d="M5 19L19 5" />
+        </svg>
+      );
+    case 'connectorCurved':
+      return (
+        <svg {...common}>
+          <path d="M5 18C12 18 12 6 19 6" />
+          <circle cx="5" cy="18" r="1.5" fill="currentColor" stroke="none" />
+          <circle cx="19" cy="6" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'connectorElbow':
+      return (
+        <svg {...common}>
+          <path d="M5 18H11A1.5 1.5 0 0 0 12.5 16.5V7.5A1.5 1.5 0 0 1 14 6H19" />
+          <path d="M16.5 3.8L19 6L16.5 8.2" />
         </svg>
       );
     case 'bold':

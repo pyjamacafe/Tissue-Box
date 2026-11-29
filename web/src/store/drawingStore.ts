@@ -5,6 +5,9 @@ import type {
   CanvasScene,
   CanvasShape,
   CodableColor,
+  ConnectorAnchor,
+  ConnectorSnapTarget,
+  ConnectorStyle,
   EraserMode,
   EraserSettings,
   EraseTarget,
@@ -14,6 +17,7 @@ import type {
   PenSettings,
   PlacedImage,
   Point,
+  QuickConnectHandle,
   Rect,
   SaveData,
   ShapeKind,
@@ -40,6 +44,7 @@ import {
 } from '../types/model';
 import {
   boundingBox,
+  CONNECTOR_EDGE_ANCHORS,
   constrainShapeEnd,
   distanceSquared,
   eraseFills,
@@ -58,9 +63,13 @@ import {
   resizedFreeRect,
   resizedRect,
   rotatePoint,
+  shapeAnchorPoint,
   shapeCenter,
+  shapeContainsInteriorPoint,
   shapeContainsPoint,
+  shapeQuickConnectHandles,
   shapeRect,
+  shapeRotatedBoundingBox,
   shapeRotatedCorners,
   snapRotationAngle,
   SpatialHashGrid,
@@ -109,6 +118,8 @@ export interface DrawingState {
 
   currentStroke: Stroke | null;
   currentShape: CanvasShape | null;
+  activeSnapTarget: ConnectorSnapTarget | null;
+  isQuickConnecting: boolean;
   currentTool: Tool;
   previousTool: Tool;
 
@@ -222,6 +233,8 @@ export class DrawingStore {
       needsResetZoom: false,
       currentStroke: null,
       currentShape: null,
+      activeSnapTarget: null,
+      isQuickConnecting: false,
       currentTool: 'pen',
       previousTool: 'pen',
       isEditingText: false,
@@ -1208,40 +1221,285 @@ export class DrawingStore {
     });
   }
 
-  // MARK: - Shapes & Text Creation
+  // MARK: - Shapes, Smart Connectors & Text Creation
 
-  beginShape(point: Point): void {
+  findConnectorSnapTarget(
+    point: Point,
+    scale = 1,
+    excludingShapeId?: string,
+    otherEndpoint?: Point
+  ): ConnectorSnapTarget | null {
+    const snapRadius = 18 / Math.max(scale, 0.25);
+    const snapRadiusSq = snapRadius * snapRadius;
+    let bestTarget: ConnectorSnapTarget | null = null;
+    let bestDistSq = snapRadiusSq;
+
+    for (const sh of this.state.shapes) {
+      if (isLineLikeShape(sh.kind)) continue;
+      if (excludingShapeId && sh.id === excludingShapeId) continue;
+      const box = shapeRotatedBoundingBox(sh);
+      if (
+        point.x < box.x - snapRadius ||
+        point.x > box.x + box.width + snapRadius ||
+        point.y < box.y - snapRadius ||
+        point.y > box.y + box.height + snapRadius
+      ) {
+        continue;
+      }
+      for (const anchor of CONNECTOR_EDGE_ANCHORS) {
+        const ap = shapeAnchorPoint(sh, anchor);
+        const dSq = distanceSquared(point, ap);
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          bestTarget = { shapeId: sh.id, anchor, point: ap };
+        }
+      }
+    }
+    if (bestTarget) return bestTarget;
+
+    const reference = otherEndpoint ?? point;
+    for (let i = this.state.shapes.length - 1; i >= 0; i--) {
+      const sh = this.state.shapes[i];
+      if (isLineLikeShape(sh.kind)) continue;
+      if (excludingShapeId && sh.id === excludingShapeId) continue;
+      if (!shapeContainsInteriorPoint(sh, point, 4)) continue;
+      let closestAnchor: ConnectorAnchor = 'top';
+      let closestPoint = shapeAnchorPoint(sh, 'top');
+      let minDistSq = Infinity;
+      for (const anchor of CONNECTOR_EDGE_ANCHORS) {
+        const ap = shapeAnchorPoint(sh, anchor);
+        const dSq = distanceSquared(reference, ap);
+        if (dSq < minDistSq) {
+          minDistSq = dSq;
+          closestAnchor = anchor;
+          closestPoint = ap;
+        }
+      }
+      return { shapeId: sh.id, anchor: closestAnchor, point: closestPoint };
+    }
+    return null;
+  }
+
+  activeQuickConnectHandles(scale = 1): QuickConnectHandle[] {
+    if (
+      this.state.currentTool !== 'select' ||
+      this.isMoving ||
+      this.isResizing ||
+      this.state.isRotating ||
+      this.state.isQuickConnecting ||
+      this.state.selectedShapeIds.length !== 1 ||
+      this.state.selectedStrokeIds.length > 0 ||
+      this.state.selectedFillIds.length > 0 ||
+      this.state.selectedImageIds.length > 0 ||
+      this.state.selectedTextIds.length > 0
+    ) {
+      return [];
+    }
+    const id = this.state.selectedShapeIds[0];
+    const sh = this.state.shapes.find((x) => x.id === id && !isLineLikeShape(x.kind));
+    if (!sh) return [];
+    return shapeQuickConnectHandles(sh, scale);
+  }
+
+  hitTestQuickConnectHandle(point: Point, scale = 1): QuickConnectHandle | null {
+    const handles = this.activeQuickConnectHandles(scale);
+    if (handles.length === 0) return null;
+    const hitRadius = Math.max(11, 13 / Math.max(scale, 0.25));
+    const hitRadiusSq = hitRadius * hitRadius;
+    for (const h of handles) {
+      if (distanceSquared(point, h.handlePoint) <= hitRadiusSq) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  beginQuickConnect(handle: QuickConnectHandle, point: Point, scale = 1): void {
     const ss = this.state.shapeSettings;
+    const connectorKind: ShapeKind = ss.kind === 'line' ? 'line' : 'arrow';
+    const snapEnd = this.findConnectorSnapTarget(point, scale, handle.shapeId, handle.anchorPoint);
     this.emit({
+      isQuickConnecting: true,
+      activeSnapTarget: snapEnd,
       currentShape: {
         id: generateId(),
-        kind: ss.kind,
-        start: { ...point },
-        end: { ...point },
+        kind: connectorKind,
+        start: { ...handle.anchorPoint },
+        end: snapEnd ? { ...snapEnd.point } : { ...point },
         color: { ...this.activeShapeColor },
         presetIndex: this.state.shapePresetIndex,
         lineWidth: ss.lineWidth,
-        isFilled: isLineLikeShape(ss.kind) ? false : ss.isFilled,
+        isFilled: false,
         rotation: 0,
+        connectorStyle: ss.connectorStyle ?? 'straight',
+        startBinding: { shapeId: handle.shapeId, anchor: handle.anchor },
+        endBinding: snapEnd ? { shapeId: snapEnd.shapeId, anchor: snapEnd.anchor } : null,
       },
       showQuickMenu: false,
     });
   }
 
-  updateShape(point: Point, constrain = false): void {
+  private resolveBoundConnectors(shapes: CanvasShape[]): CanvasShape[] {
+    let hasAnyBinding = false;
+    for (const sh of shapes) {
+      if (isLineLikeShape(sh.kind) && (sh.startBinding || sh.endBinding)) {
+        hasAnyBinding = true;
+        break;
+      }
+    }
+    if (!hasAnyBinding) return shapes;
+
+    const targets = new Map<string, CanvasShape>();
+    for (const sh of shapes) {
+      if (!isLineLikeShape(sh.kind)) targets.set(sh.id, sh);
+    }
+
+    let changed = false;
+    const updated = shapes.map((sh) => {
+      if (!isLineLikeShape(sh.kind) || (!sh.startBinding && !sh.endBinding)) return sh;
+      let start = sh.start;
+      let end = sh.end;
+      let startBinding = sh.startBinding ?? null;
+      let endBinding = sh.endBinding ?? null;
+      let localChanged = false;
+
+      if (startBinding) {
+        const target = targets.get(startBinding.shapeId);
+        if (target) {
+          const nextStart = shapeAnchorPoint(target, startBinding.anchor);
+          if (Math.abs(nextStart.x - start.x) > 0.01 || Math.abs(nextStart.y - start.y) > 0.01) {
+            start = nextStart;
+            localChanged = true;
+          }
+        } else {
+          startBinding = null;
+          localChanged = true;
+        }
+      }
+      if (endBinding) {
+        const target = targets.get(endBinding.shapeId);
+        if (target) {
+          const nextEnd = shapeAnchorPoint(target, endBinding.anchor);
+          if (Math.abs(nextEnd.x - end.x) > 0.01 || Math.abs(nextEnd.y - end.y) > 0.01) {
+            end = nextEnd;
+            localChanged = true;
+          }
+        } else {
+          endBinding = null;
+          localChanged = true;
+        }
+      }
+      if (!localChanged) return sh;
+      changed = true;
+      return { ...sh, start, end, startBinding, endBinding };
+    });
+    return changed ? updated : shapes;
+  }
+
+  get hasSelectedConnectors(): boolean {
+    const sel = new Set(this.state.selectedShapeIds);
+    return this.state.shapes.some((sh) => sel.has(sh.id) && isLineLikeShape(sh.kind));
+  }
+
+  get activeSelectedConnectorStyle(): ConnectorStyle | null {
+    const sel = new Set(this.state.selectedShapeIds);
+    const styles = new Set<ConnectorStyle>();
+    for (const sh of this.state.shapes) {
+      if (sel.has(sh.id) && isLineLikeShape(sh.kind)) {
+        styles.add(sh.connectorStyle ?? 'straight');
+      }
+    }
+    return styles.size === 1 ? Array.from(styles)[0] : null;
+  }
+
+  setSelectedConnectorsStyle(style: ConnectorStyle): void {
+    if (!this.hasSelectedConnectors) return;
+    this.recordUndo();
+    const sel = new Set(this.state.selectedShapeIds);
+    const nextShapes = this.state.shapes.map((sh) =>
+      sel.has(sh.id) && isLineLikeShape(sh.kind) ? { ...sh, connectorStyle: style } : sh
+    );
+    this.emit(
+      {
+        shapes: nextShapes,
+        shapeSettings: { ...this.state.shapeSettings, connectorStyle: style },
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  beginShape(point: Point, scale = 1): void {
+    const ss = this.state.shapeSettings;
+    const isLine = isLineLikeShape(ss.kind);
+    const startSnap = isLine ? this.findConnectorSnapTarget(point, scale) : null;
+    const startPt = startSnap ? { ...startSnap.point } : { ...point };
+    this.emit({
+      activeSnapTarget: startSnap,
+      currentShape: {
+        id: generateId(),
+        kind: ss.kind,
+        start: startPt,
+        end: { ...startPt },
+        color: { ...this.activeShapeColor },
+        presetIndex: this.state.shapePresetIndex,
+        lineWidth: ss.lineWidth,
+        isFilled: isLine ? false : ss.isFilled,
+        rotation: 0,
+        connectorStyle: isLine ? (ss.connectorStyle ?? 'straight') : 'straight',
+        startBinding: startSnap ? { shapeId: startSnap.shapeId, anchor: startSnap.anchor } : null,
+        endBinding: null,
+      },
+      showQuickMenu: false,
+    });
+  }
+
+  updateShape(point: Point, constrain = false, scale = 1): void {
     const cur = this.state.currentShape;
     if (!cur) return;
+    if (isLineLikeShape(cur.kind)) {
+      const endSnap = this.findConnectorSnapTarget(
+        point,
+        scale,
+        cur.startBinding?.shapeId,
+        cur.start
+      );
+      if (endSnap) {
+        this.emit({
+          activeSnapTarget: endSnap,
+          currentShape: {
+            ...cur,
+            end: { ...endSnap.point },
+            endBinding: { shapeId: endSnap.shapeId, anchor: endSnap.anchor },
+          },
+        });
+      } else {
+        const end = constrain ? constrainShapeEnd(cur.start, point, cur.kind) : { ...point };
+        this.emit({
+          activeSnapTarget: null,
+          currentShape: { ...cur, end, endBinding: null },
+        });
+      }
+      return;
+    }
     const end = constrain ? constrainShapeEnd(cur.start, point, cur.kind) : { ...point };
-    this.emit({ currentShape: { ...cur, end } });
+    this.emit({ activeSnapTarget: null, currentShape: { ...cur, end } });
   }
 
   endShape(): void {
+    const wasQuickConnecting = this.state.isQuickConnecting;
     const cur = this.state.currentShape;
-    if (!cur) return;
+    if (!cur) {
+      if (wasQuickConnecting || this.state.activeSnapTarget) {
+        this.emit({ isQuickConnecting: false, activeSnapTarget: null });
+      }
+      return;
+    }
     const dx = cur.end.x - cur.start.x;
     const dy = cur.end.y - cur.start.y;
     if (Math.hypot(dx, dy) < 4) {
-      this.emit({ currentShape: null });
+      this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null });
       return;
     }
     let finalShape: CanvasShape;
@@ -1250,7 +1508,7 @@ export class DrawingStore {
     } else {
       const r = shapeRect(cur);
       if (r.width < 4 && r.height < 4) {
-        this.emit({ currentShape: null });
+        this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null });
         return;
       }
       finalShape = {
@@ -1261,14 +1519,22 @@ export class DrawingStore {
       };
     }
     this.recordUndo();
-    this.emit(
-      {
-        shapes: [...this.state.shapes, finalShape],
-        currentShape: null,
-        ...this.syncUndoFlags(),
-      },
-      true
-    );
+    const nextPatch: Partial<DrawingState> = {
+      shapes: [...this.state.shapes, finalShape],
+      currentShape: null,
+      isQuickConnecting: false,
+      activeSnapTarget: null,
+      ...this.syncUndoFlags(),
+    };
+    if (wasQuickConnecting) {
+      nextPatch.selectedStrokeIds = [];
+      nextPatch.selectedImageIds = [];
+      nextPatch.selectedFillIds = [];
+      nextPatch.selectedTextIds = [];
+      nextPatch.selectionBoundary = [];
+      nextPatch.selectedShapeIds = [finalShape.id];
+    }
+    this.emit(nextPatch, true);
     this.scheduleAutoSave();
   }
 
@@ -1434,12 +1700,16 @@ export class DrawingStore {
     const hasActive =
       this.state.currentStroke !== null ||
       this.state.currentShape !== null ||
+      this.state.activeSnapTarget !== null ||
+      this.state.isQuickConnecting ||
       this.state.selectionLasso.length > 0 ||
       this.state.isRotating;
     if (!hasActive) return;
     this.emit({
       currentStroke: null,
       currentShape: null,
+      activeSnapTarget: null,
+      isQuickConnecting: false,
       selectionLasso: [],
       isRotating: false,
       selectionRotationAngle: 0,
@@ -3014,23 +3284,40 @@ export class DrawingStore {
 
     const nextShapes =
       this.rotateSnapshotShapes.size > 0
-        ? this.state.shapes.map((sh) => {
-            const orig = this.rotateSnapshotShapes.get(sh.id);
-            if (!orig) return sh;
-            if (isLineLikeShape(orig.kind)) {
-              return { ...sh, start: rot(orig.start), end: rot(orig.end), rotation: 0 };
-            }
-            const oc = shapeCenter(orig);
-            const nc = rot(oc);
-            const dx = nc.x - oc.x;
-            const dy = nc.y - oc.y;
-            return {
-              ...sh,
-              start: { x: orig.start.x + dx, y: orig.start.y + dy },
-              end: { x: orig.end.x + dx, y: orig.end.y + dy },
-              rotation: normalizeAngle(orig.rotation + appliedDelta),
-            };
-          })
+        ? this.resolveBoundConnectors(
+            this.state.shapes.map((sh) => {
+              const orig = this.rotateSnapshotShapes.get(sh.id);
+              if (!orig) return sh;
+              if (isLineLikeShape(orig.kind)) {
+                const keepStart =
+                  orig.startBinding && this.rotateSnapshotShapes.has(orig.startBinding.shapeId)
+                    ? orig.startBinding
+                    : null;
+                const keepEnd =
+                  orig.endBinding && this.rotateSnapshotShapes.has(orig.endBinding.shapeId)
+                    ? orig.endBinding
+                    : null;
+                return {
+                  ...sh,
+                  start: rot(orig.start),
+                  end: rot(orig.end),
+                  rotation: 0,
+                  startBinding: keepStart,
+                  endBinding: keepEnd,
+                };
+              }
+              const oc = shapeCenter(orig);
+              const nc = rot(oc);
+              const dx = nc.x - oc.x;
+              const dy = nc.y - oc.y;
+              return {
+                ...sh,
+                start: { x: orig.start.x + dx, y: orig.start.y + dy },
+                end: { x: orig.end.x + dx, y: orig.end.y + dy },
+                rotation: normalizeAngle(orig.rotation + appliedDelta),
+              };
+            })
+          )
         : this.state.shapes;
 
     const nextTexts =
@@ -3098,8 +3385,8 @@ export class DrawingStore {
       const nextImages = this.state.placedImages.map((img) =>
         selI.has(img.id) ? { ...img, rotation: 0 } : img
       );
-      const nextShapes = this.state.shapes.map((sh) =>
-        selSh.has(sh.id) ? { ...sh, rotation: 0 } : sh
+      const nextShapes = this.resolveBoundConnectors(
+        this.state.shapes.map((sh) => (selSh.has(sh.id) ? { ...sh, rotation: 0 } : sh))
       );
       const nextTexts = this.state.textLabels.map((lbl) =>
         selT.has(lbl.id) ? { ...lbl, rotation: 0 } : lbl
@@ -3224,6 +3511,11 @@ export class DrawingStore {
   // MARK: - Move & Resize
 
   beginMove(point: Point, scale = 1): void {
+    const qh = this.hitTestQuickConnectHandle(point, scale);
+    if (qh) {
+      this.beginQuickConnect(qh, point, scale);
+      return;
+    }
     const hit = this.hitTestResizeHandle(point, scale);
     if (hit) {
       this.isResizing = true;
@@ -3270,7 +3562,7 @@ export class DrawingStore {
     this.emit({ showQuickMenu: false });
   }
 
-  moveSelected(offset: { width: number; height: number }, lockAspect = false): void {
+  moveSelected(offset: { width: number; height: number }, lockAspect = false, scale = 1): void {
     if (offset.width === 0 && offset.height === 0) return;
 
     if (this.isResizing) {
@@ -3281,21 +3573,59 @@ export class DrawingStore {
         if (isLineLikeShape(existing.kind)) {
           let newStart = { ...existing.start };
           let newEnd = { ...existing.end };
+          let newStartBinding = existing.startBinding ?? null;
+          let newEndBinding = existing.endBinding ?? null;
+          let snapTarget: ConnectorSnapTarget | null = null;
           if (this.resizeCorner === 0) {
             const raw = { x: newStart.x + offset.width, y: newStart.y + offset.height };
-            newStart = lockAspect ? constrainShapeEnd(newEnd, raw, existing.kind) : raw;
+            const snap = this.findConnectorSnapTarget(
+              raw,
+              scale,
+              existing.endBinding?.shapeId,
+              newEnd
+            );
+            snapTarget = snap;
+            if (snap) {
+              newStart = { ...snap.point };
+              newStartBinding = { shapeId: snap.shapeId, anchor: snap.anchor };
+            } else {
+              newStart = lockAspect ? constrainShapeEnd(newEnd, raw, existing.kind) : raw;
+              newStartBinding = null;
+            }
           } else {
             const raw = { x: newEnd.x + offset.width, y: newEnd.y + offset.height };
-            newEnd = lockAspect ? constrainShapeEnd(newStart, raw, existing.kind) : raw;
+            const snap = this.findConnectorSnapTarget(
+              raw,
+              scale,
+              existing.startBinding?.shapeId,
+              newStart
+            );
+            snapTarget = snap;
+            if (snap) {
+              newEnd = { ...snap.point };
+              newEndBinding = { shapeId: snap.shapeId, anchor: snap.anchor };
+            } else {
+              newEnd = lockAspect ? constrainShapeEnd(newStart, raw, existing.kind) : raw;
+              newEndBinding = null;
+            }
           }
           if (!this.moveSnapshotTaken) {
             this.recordUndo();
             this.moveSnapshotTaken = true;
           }
           const nextShapes = this.state.shapes.map((sh) =>
-            sh.id === this.resizeShapeId ? { ...sh, start: newStart, end: newEnd, rotation: 0 } : sh
+            sh.id === this.resizeShapeId
+              ? {
+                  ...sh,
+                  start: newStart,
+                  end: newEnd,
+                  rotation: 0,
+                  startBinding: newStartBinding,
+                  endBinding: newEndBinding,
+                }
+              : sh
           );
-          this.emit({ shapes: nextShapes }, true);
+          this.emit({ shapes: nextShapes, activeSnapTarget: snapTarget }, true);
           return;
         }
 
@@ -3334,14 +3664,16 @@ export class DrawingStore {
           this.recordUndo();
           this.moveSnapshotTaken = true;
         }
-        const nextShapes = this.state.shapes.map((sh) =>
-          sh.id === this.resizeShapeId
-            ? {
-                ...sh,
-                start: { x: finalRect.x, y: finalRect.y },
-                end: { x: finalRect.x + finalRect.width, y: finalRect.y + finalRect.height },
-              }
-            : sh
+        const nextShapes = this.resolveBoundConnectors(
+          this.state.shapes.map((sh) =>
+            sh.id === this.resizeShapeId
+              ? {
+                  ...sh,
+                  start: { x: finalRect.x, y: finalRect.y },
+                  end: { x: finalRect.x + finalRect.width, y: finalRect.y + finalRect.height },
+                }
+              : sh
+          )
         );
         this.resizeStartRect = finalRect;
         this.emit({ shapes: nextShapes }, true);
@@ -3449,14 +3781,20 @@ export class DrawingStore {
 
     const nextShapes =
       selSh.size > 0
-        ? this.state.shapes.map((sh) =>
-            selSh.has(sh.id)
-              ? {
-                  ...sh,
-                  start: { x: sh.start.x + offset.width, y: sh.start.y + offset.height },
-                  end: { x: sh.end.x + offset.width, y: sh.end.y + offset.height },
-                }
-              : sh
+        ? this.resolveBoundConnectors(
+            this.state.shapes.map((sh) => {
+              if (!selSh.has(sh.id)) return sh;
+              const keepStart =
+                sh.startBinding && selSh.has(sh.startBinding.shapeId) ? sh.startBinding : null;
+              const keepEnd =
+                sh.endBinding && selSh.has(sh.endBinding.shapeId) ? sh.endBinding : null;
+              return {
+                ...sh,
+                start: { x: sh.start.x + offset.width, y: sh.start.y + offset.height },
+                end: { x: sh.end.x + offset.width, y: sh.end.y + offset.height },
+                ...(isLineLikeShape(sh.kind) ? { startBinding: keepStart, endBinding: keepEnd } : {}),
+              };
+            })
           )
         : this.state.shapes;
 
@@ -3498,7 +3836,12 @@ export class DrawingStore {
   }
 
   commitMove(): void {
+    if (this.state.isQuickConnecting) {
+      this.endShape();
+      return;
+    }
     const didMutate = this.moveSnapshotTaken;
+    const hadSnap = this.state.activeSnapTarget !== null;
     this.isMoving = false;
     this.isResizing = false;
     this.resizeImageId = null;
@@ -3506,8 +3849,10 @@ export class DrawingStore {
     this.moveSnapshotTaken = false;
     if (didMutate) {
       this.spatialGrid.rebuild(this.state.strokes);
-      this.emit({ ...this.syncUndoFlags() });
+      this.emit({ activeSnapTarget: null, ...this.syncUndoFlags() });
       this.scheduleAutoSave();
+    } else if (hadSnap) {
+      this.emit({ activeSnapTarget: null });
     }
   }
 
@@ -3524,7 +3869,7 @@ export class DrawingStore {
     const nextStrokes = this.state.strokes.filter((s) => !selS.has(s.id));
     const nextImages = this.state.placedImages.filter((im) => !selI.has(im.id));
     const nextFills = this.state.fills.filter((f) => !selF.has(f.id));
-    const nextShapes = this.state.shapes.filter((sh) => !selSh.has(sh.id));
+    const nextShapes = this.resolveBoundConnectors(this.state.shapes.filter((sh) => !selSh.has(sh.id)));
     const nextTexts = this.state.textLabels.filter((lbl) => !selT.has(lbl.id));
     this.spatialGrid.rebuild(nextStrokes);
     this.resetSelectionRotationTracking();
@@ -3603,14 +3948,28 @@ export class DrawingStore {
 
     const newShapes: CanvasShape[] = [];
     const newShapeIds: string[] = [];
+    const dupShapeMap = new Map<string, string>();
+    for (const sh of this.state.shapes) {
+      if (selSh.has(sh.id)) dupShapeMap.set(sh.id, generateId());
+    }
     for (const sh of this.state.shapes) {
       if (!selSh.has(sh.id)) continue;
+      const newId = dupShapeMap.get(sh.id) ?? generateId();
+      const remappedStart =
+        sh.startBinding && dupShapeMap.has(sh.startBinding.shapeId)
+          ? { shapeId: dupShapeMap.get(sh.startBinding.shapeId)!, anchor: sh.startBinding.anchor }
+          : null;
+      const remappedEnd =
+        sh.endBinding && dupShapeMap.has(sh.endBinding.shapeId)
+          ? { shapeId: dupShapeMap.get(sh.endBinding.shapeId)!, anchor: sh.endBinding.anchor }
+          : null;
       const copy: CanvasShape = {
         ...sh,
-        id: generateId(),
+        id: newId,
         start: { x: sh.start.x + dx, y: sh.start.y + dy },
         end: { x: sh.end.x + dx, y: sh.end.y + dy },
         color: { ...sh.color },
+        ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
       };
       newShapes.push(copy);
       newShapeIds.push(copy.id);
@@ -3753,24 +4112,38 @@ export class DrawingStore {
 
     const nextShapes =
       selSh.size > 0
-        ? this.state.shapes.map((sh) => {
-            if (!selSh.has(sh.id)) return sh;
-            const newLW = Math.max(0.5, sh.lineWidth * scale);
-            if (isLineLikeShape(sh.kind)) {
-              return { ...sh, start: xform(sh.start), end: xform(sh.end), lineWidth: newLW, rotation: 0 };
-            }
-            const r = shapeRect(sh);
-            const nc = xform(shapeCenter(sh));
-            const nw = Math.max(12, r.width * scale);
-            const nh = Math.max(12, r.height * scale);
-            return {
-              ...sh,
-              start: { x: nc.x - nw / 2, y: nc.y - nh / 2 },
-              end: { x: nc.x + nw / 2, y: nc.y + nh / 2 },
-              lineWidth: newLW,
-              rotation: normalizeAngle(sh.rotation + rotation),
-            };
-          })
+        ? this.resolveBoundConnectors(
+            this.state.shapes.map((sh) => {
+              if (!selSh.has(sh.id)) return sh;
+              const newLW = Math.max(0.5, sh.lineWidth * scale);
+              if (isLineLikeShape(sh.kind)) {
+                const keepStart =
+                  sh.startBinding && selSh.has(sh.startBinding.shapeId) ? sh.startBinding : null;
+                const keepEnd =
+                  sh.endBinding && selSh.has(sh.endBinding.shapeId) ? sh.endBinding : null;
+                return {
+                  ...sh,
+                  start: xform(sh.start),
+                  end: xform(sh.end),
+                  lineWidth: newLW,
+                  rotation: 0,
+                  startBinding: keepStart,
+                  endBinding: keepEnd,
+                };
+              }
+              const r = shapeRect(sh);
+              const nc = xform(shapeCenter(sh));
+              const nw = Math.max(12, r.width * scale);
+              const nh = Math.max(12, r.height * scale);
+              return {
+                ...sh,
+                start: { x: nc.x - nw / 2, y: nc.y - nh / 2 },
+                end: { x: nc.x + nw / 2, y: nc.y + nh / 2 },
+                lineWidth: newLW,
+                rotation: normalizeAngle(sh.rotation + rotation),
+              };
+            })
+          )
         : this.state.shapes;
 
     const nextTexts =
@@ -3891,13 +4264,28 @@ export class DrawingStore {
       position: { x: img.position.x + dx, y: img.position.y + dy },
       size: { ...img.size },
     }));
-    const newShapes = clip.shapes.map((sh) => ({
-      ...sh,
-      id: generateId(),
-      start: { x: sh.start.x + dx, y: sh.start.y + dy },
-      end: { x: sh.end.x + dx, y: sh.end.y + dy },
-      color: { ...sh.color },
-    }));
+    const pasteShapeMap = new Map<string, string>();
+    for (const sh of clip.shapes) {
+      pasteShapeMap.set(sh.id, generateId());
+    }
+    const newShapes = clip.shapes.map((sh) => {
+      const remappedStart =
+        sh.startBinding && pasteShapeMap.has(sh.startBinding.shapeId)
+          ? { shapeId: pasteShapeMap.get(sh.startBinding.shapeId)!, anchor: sh.startBinding.anchor }
+          : null;
+      const remappedEnd =
+        sh.endBinding && pasteShapeMap.has(sh.endBinding.shapeId)
+          ? { shapeId: pasteShapeMap.get(sh.endBinding.shapeId)!, anchor: sh.endBinding.anchor }
+          : null;
+      return {
+        ...sh,
+        id: pasteShapeMap.get(sh.id) ?? generateId(),
+        start: { x: sh.start.x + dx, y: sh.start.y + dy },
+        end: { x: sh.end.x + dx, y: sh.end.y + dy },
+        color: { ...sh.color },
+        ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
+      };
+    });
     const newTexts = clip.textLabels.map((lbl) => ({
       ...lbl,
       id: generateId(),

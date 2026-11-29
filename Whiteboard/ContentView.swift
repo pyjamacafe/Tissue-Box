@@ -756,6 +756,28 @@ struct ContentView: View {
                 }
             }
 
+            if model.hasSelectedConnectors {
+                Divider().frame(height: 18)
+                HStack(spacing: 3) {
+                    ForEach(ConnectorStyle.allCases) { style in
+                        let isActive = model.activeSelectedConnectorStyle == style
+                        Button(action: { model.setSelectedConnectorsStyle(style) }) {
+                            Image(systemName: style.systemImage)
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 26, height: 26)
+                                .background(isActive ? Color.accentColor : .clear)
+                                .foregroundColor(isActive ? .white : .primary)
+                                .clipShape(Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .fastTooltip("\(style.title) Connector", edge: toolbarTooltipEdge)
+                        .pointingHand()
+                        .pencilHoverEffect()
+                    }
+                }
+            }
+
             if !model.selectedImageIds.isEmpty {
                 Divider().frame(height: 18)
 

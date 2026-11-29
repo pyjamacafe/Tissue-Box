@@ -1898,4 +1898,117 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertTrue(existingModel.hasCompletedWelcomeWalkthrough)
         XCTAssertTrue(existingModel.hasCompletedCanvasWalkthrough)
     }
+
+    func testSmartShapeConnectorsSnapBindRouteAndRoundTrip() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        // 1. Create Rectangle A (0,0 -> 100,80) and Ellipse B (260,100 -> 360,180)
+        model.shapeSettings.kind = .rectangle
+        model.beginShape(at: CGPoint(x: 0, y: 0))
+        model.updateShape(to: CGPoint(x: 100, y: 80))
+        model.endShape()
+
+        model.shapeSettings.kind = .ellipse
+        model.beginShape(at: CGPoint(x: 260, y: 100))
+        model.updateShape(to: CGPoint(x: 360, y: 180))
+        model.endShape()
+
+        XCTAssertEqual(model.shapes.count, 2)
+        let boxA = model.shapes[0]
+        let boxB = model.shapes[1]
+
+        // 2. Draw a curved arrow near A's right anchor (100, 40) -> B's left anchor (260, 140)
+        model.shapeSettings.kind = .arrow
+        model.shapeSettings.connectorStyle = .curved
+        model.beginShape(at: CGPoint(x: 105, y: 42), scale: 1.0)
+        model.updateShape(to: CGPoint(x: 256, y: 138), constrain: false, scale: 1.0)
+        model.endShape()
+
+        XCTAssertEqual(model.shapes.count, 3)
+        let conn = model.shapes[2]
+        XCTAssertEqual(conn.kind, .arrow)
+        XCTAssertEqual(conn.connectorStyle, .curved)
+        XCTAssertEqual(conn.startBinding, ConnectorBinding(shapeId: boxA.id, anchor: .right))
+        XCTAssertEqual(conn.endBinding, ConnectorBinding(shapeId: boxB.id, anchor: .left))
+        XCTAssertEqual(conn.cgStart.x, 100, accuracy: 0.5)
+        XCTAssertEqual(conn.cgStart.y, 40, accuracy: 0.5)
+        XCTAssertEqual(conn.cgEnd.x, 260, accuracy: 0.5)
+        XCTAssertEqual(conn.cgEnd.y, 140, accuracy: 0.5)
+
+        // 3. Moving Rectangle A automatically drags the bound connector's start point along with it
+        model.currentTool = .select
+        model.selectedShapeIds = [boxA.id]
+        model.beginMove(at: CGPoint(x: 50, y: 40), scale: 1.0)
+        model.moveSelected(by: CGSize(width: 20, height: 30))
+        model.commitMove()
+
+        let movedConn = try XCTUnwrap(model.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertEqual(movedConn.cgStart.x, 120, accuracy: 0.5)
+        XCTAssertEqual(movedConn.cgStart.y, 70, accuracy: 0.5)
+        XCTAssertEqual(movedConn.cgEnd.x, 260, accuracy: 0.5)
+        XCTAssertEqual(movedConn.cgEnd.y, 140, accuracy: 0.5)
+
+        // 4. Quick-connect handle drag from Box B creates a new bound connector
+        model.selectedShapeIds = [boxB.id]
+        let qcHandles = model.activeQuickConnectHandles(scale: 1.0)
+        XCTAssertEqual(qcHandles.count, 4)
+        let topHandle = try XCTUnwrap(qcHandles.first(where: { $0.anchor == .top }))
+        model.beginQuickConnect(from: topHandle, at: topHandle.handlePoint, scale: 1.0)
+        model.updateShape(to: CGPoint(x: 70, y: 29), constrain: false, scale: 1.0) // near A's top anchor (70, 30)
+        model.endShape()
+
+        XCTAssertEqual(model.shapes.count, 4)
+        let qcConn = model.shapes[3]
+        XCTAssertEqual(qcConn.startBinding, ConnectorBinding(shapeId: boxB.id, anchor: .top))
+        XCTAssertEqual(qcConn.endBinding, ConnectorBinding(shapeId: boxA.id, anchor: .top))
+
+        // 5. Switch connector style to elbow, verify path/hit-test & PDF export
+        model.selectedShapeIds = [conn.id]
+        XCTAssertTrue(model.hasSelectedConnectors)
+        model.setSelectedConnectorsStyle(.elbow)
+        let elbowConn = try XCTUnwrap(model.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertEqual(elbowConn.connectorStyle, .elbow)
+        let elbowPts = elbowConn.connectorElbowPoints()
+        XCTAssertGreaterThanOrEqual(elbowPts.count, 4)
+        XCTAssertTrue(elbowConn.containsPoint(elbowPts[1], tolerance: 10))
+        XCTAssertFalse(elbowConn.makeCGPath().isEmpty)
+
+        let scene = model.addScene(name: "Connectors")
+        let pdf = model.scenePDFData(for: scene)
+        XCTAssertNotNil(pdf)
+        XCTAssertGreaterThan(pdf?.count ?? 0, 200)
+
+        // 6. Duplicating a connected group remaps bindings to the newly duplicated shapes
+        model.selectedShapeIds = [boxA.id, boxB.id, conn.id]
+        model.duplicateSelected()
+        XCTAssertEqual(model.shapes.count, 7)
+        let dupConn = try XCTUnwrap(model.shapes.first(where: { model.selectedShapeIds.contains($0.id) && $0.kind == .arrow }))
+        XCTAssertNotNil(dupConn.startBinding)
+        XCTAssertNotNil(dupConn.endBinding)
+        XCTAssertNotEqual(dupConn.startBinding?.shapeId, boxA.id)
+        XCTAssertNotEqual(dupConn.endBinding?.shapeId, boxB.id)
+        XCTAssertTrue(model.selectedShapeIds.contains(dupConn.startBinding!.shapeId))
+        XCTAssertTrue(model.selectedShapeIds.contains(dupConn.endBinding!.shapeId))
+
+        // 7. TBWB v2 binary + JSON round-trip preserves connectorStyle and bindings losslessly
+        let save = SaveData(strokes: [], placedImages: [], fills: [], scenes: [], shapes: model.shapes, textLabels: [])
+        let binary = try WBBinaryCodec.encode(save)
+        let decodedBin = try WBBinaryCodec.decode(binary)
+        let decodedConn = try XCTUnwrap(decodedBin.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertEqual(decodedConn.connectorStyle, .elbow)
+        XCTAssertEqual(decodedConn.startBinding, ConnectorBinding(shapeId: boxA.id, anchor: .right))
+        XCTAssertEqual(decodedConn.endBinding, ConnectorBinding(shapeId: boxB.id, anchor: .left))
+
+        let json = try JSONEncoder().encode(save)
+        let decodedJson = try JSONDecoder().decode(SaveData.self, from: json)
+        let decodedJsonConn = try XCTUnwrap(decodedJson.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertEqual(decodedJsonConn.connectorStyle, .elbow)
+        XCTAssertEqual(decodedJsonConn.startBinding, ConnectorBinding(shapeId: boxA.id, anchor: .right))
+
+        // 8. Deleting target shape cleanly detaches attached connector without removing it
+        model.selectedShapeIds = [boxA.id]
+        model.deleteSelected()
+        let detached = try XCTUnwrap(model.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertNil(detached.startBinding)
+        XCTAssertEqual(detached.endBinding, ConnectorBinding(shapeId: boxB.id, anchor: .left))
+    }
 }

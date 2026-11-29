@@ -170,8 +170,20 @@ nonisolated enum WBBinaryCodec {
             writer.writeColor(shape.color)
             writer.writeInt32(Int32(clamping: shape.presetIndex))
             writer.writeFloat64(Double(shape.lineWidth))
-            writer.writeUInt8(shape.isFilled ? 1 : 0)
+            var flags: UInt8 = shape.isFilled ? 1 : 0
+            if shape.startBinding != nil { flags |= (1 << 1) }
+            if shape.endBinding != nil { flags |= (1 << 2) }
+            flags |= (connectorStyleCode(shape.connectorStyle) & 0x03) << 3
+            writer.writeUInt8(flags)
             writer.writeFloat64(shape.rotation)
+            if let sb = shape.startBinding {
+                writer.writeString(sb.shapeId.uuidString)
+                writer.writeUInt8(connectorAnchorCode(sb.anchor))
+            }
+            if let eb = shape.endBinding {
+                writer.writeString(eb.shapeId.uuidString)
+                writer.writeUInt8(connectorAnchorCode(eb.anchor))
+            }
         }
 
         // TextLabels
@@ -430,7 +442,26 @@ nonisolated enum WBBinaryCodec {
             let lineWidth = CGFloat(try reader.readFloat64())
             let flags = try reader.readUInt8()
             let isFilled = (flags & 1) != 0
+            let hasStartBinding = (flags & (1 << 1)) != 0
+            let hasEndBinding = (flags & (1 << 2)) != 0
+            let connectorStyle = decodeConnectorStyle((flags >> 3) & 0x03)
             let rotation = try reader.readFloat64()
+            var startBinding: ConnectorBinding? = nil
+            if hasStartBinding {
+                let targetStr = try reader.readString()
+                let anchor = decodeConnectorAnchor(try reader.readUInt8())
+                if let targetId = UUID(uuidString: targetStr) {
+                    startBinding = ConnectorBinding(shapeId: targetId, anchor: anchor)
+                }
+            }
+            var endBinding: ConnectorBinding? = nil
+            if hasEndBinding {
+                let targetStr = try reader.readString()
+                let anchor = decodeConnectorAnchor(try reader.readUInt8())
+                if let targetId = UUID(uuidString: targetStr) {
+                    endBinding = ConnectorBinding(shapeId: targetId, anchor: anchor)
+                }
+            }
             shapes.append(CanvasShape(
                 id: id,
                 kind: kind,
@@ -440,7 +471,10 @@ nonisolated enum WBBinaryCodec {
                 presetIndex: presetIndex,
                 lineWidth: lineWidth,
                 isFilled: isFilled,
-                rotation: rotation
+                rotation: rotation,
+                connectorStyle: connectorStyle,
+                startBinding: startBinding,
+                endBinding: endBinding
             ))
         }
 
@@ -516,6 +550,43 @@ nonisolated enum WBBinaryCodec {
         case 4: return .line
         case 5: return .arrow
         default: return .rectangle
+        }
+    }
+
+    private static func connectorStyleCode(_ style: ConnectorStyle) -> UInt8 {
+        switch style {
+        case .straight: return 0
+        case .curved: return 1
+        case .elbow: return 2
+        }
+    }
+
+    private static func decodeConnectorStyle(_ code: UInt8) -> ConnectorStyle {
+        switch code {
+        case 1: return .curved
+        case 2: return .elbow
+        default: return .straight
+        }
+    }
+
+    private static func connectorAnchorCode(_ anchor: ConnectorAnchor) -> UInt8 {
+        switch anchor {
+        case .top: return 0
+        case .right: return 1
+        case .bottom: return 2
+        case .left: return 3
+        case .center: return 4
+        }
+    }
+
+    private static func decodeConnectorAnchor(_ code: UInt8) -> ConnectorAnchor {
+        switch code {
+        case 0: return .top
+        case 1: return .right
+        case 2: return .bottom
+        case 3: return .left
+        case 4: return .center
+        default: return .top
         }
     }
 

@@ -1251,4 +1251,120 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(existingStore.getSnapshot().showWelcomeWalkthrough).toBe(false);
     expect(existingStore.hasCompletedCanvasWalkthrough).toBe(true);
   });
+
+  it('snaps, binds, live-follows, routes (curved/elbow), quick-connects, and round-trips smart connectors', async () => {
+    const store = new DrawingStore(false);
+
+    // 1. Create Rectangle A (0,0 -> 100,80) and Ellipse B (260,100 -> 360,180)
+    store.setShapeKind('rectangle');
+    store.beginShape({ x: 0, y: 0 }, 1);
+    store.updateShape({ x: 100, y: 80 }, false, 1);
+    store.endShape();
+
+    store.setShapeKind('ellipse');
+    store.beginShape({ x: 260, y: 100 }, 1);
+    store.updateShape({ x: 360, y: 180 }, false, 1);
+    store.endShape();
+
+    const [boxA, boxB] = store.getSnapshot().shapes;
+    expect(boxA).toBeDefined();
+    expect(boxB).toBeDefined();
+
+    // 2. Draw curved arrow snapping A.right -> B.left
+    store.setShapeKind('arrow');
+    store.setShapeSettings({ connectorStyle: 'curved' });
+    store.beginShape({ x: 104, y: 41 }, 1);
+    store.updateShape({ x: 256, y: 139 }, false, 1);
+    store.endShape();
+
+    const conn = store.getSnapshot().shapes[2];
+    expect(conn.kind).toBe('arrow');
+    expect(conn.connectorStyle).toBe('curved');
+    expect(conn.startBinding).toEqual({ shapeId: boxA.id, anchor: 'right' });
+    expect(conn.endBinding).toEqual({ shapeId: boxB.id, anchor: 'left' });
+    expect(conn.start.x).toBeCloseTo(100, 1);
+    expect(conn.start.y).toBeCloseTo(40, 1);
+    expect(conn.end.x).toBeCloseTo(260, 1);
+    expect(conn.end.y).toBeCloseTo(140, 1);
+
+    // 3. Move Box A -> bound connector start follows automatically
+    store.selectTool('select');
+    store.selectElement({ x: 0, y: 40 }, 1);
+    expect(store.getSnapshot().selectedShapeIds).toEqual([boxA.id]);
+    store.beginMove({ x: 50, y: 40 }, 1);
+    store.moveSelected({ width: 20, height: 30 }, false, 1);
+    store.commitMove();
+
+    const movedConn = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
+    expect(movedConn.start.x).toBeCloseTo(120, 1);
+    expect(movedConn.start.y).toBeCloseTo(70, 1);
+    expect(movedConn.end.x).toBeCloseTo(260, 1);
+    expect(movedConn.end.y).toBeCloseTo(140, 1);
+
+    // 4. Quick-connect from Box B top handle -> Box A top anchor
+    store.selectElement({ x: 360, y: 140 }, 1);
+    const qcHandles = store.activeQuickConnectHandles(1);
+    expect(qcHandles.length).toBe(4);
+    const topHandle = qcHandles.find((h) => h.anchor === 'top')!;
+    store.beginQuickConnect(topHandle, topHandle.handlePoint, 1);
+    store.updateShape({ x: 70, y: 29 }, false, 1);
+    store.endShape();
+
+    expect(store.getSnapshot().shapes.length).toBe(4);
+    const qcConn = store.getSnapshot().shapes[3];
+    expect(qcConn.startBinding).toEqual({ shapeId: boxB.id, anchor: 'top' });
+    expect(qcConn.endBinding).toEqual({ shapeId: boxA.id, anchor: 'top' });
+
+    // 5. Switch style to elbow, verify routing, hit-testing, and vector PDF export
+    store.selectElement(movedConn.start, 1);
+    // Explicitly select conn by toggling style on conn directly via selection
+    const snapBefore = store.getSnapshot();
+    const connMid = { x: (movedConn.start.x + movedConn.end.x) / 2, y: (movedConn.start.y + movedConn.end.y) / 2 };
+    store.selectElement(connMid, 1);
+    expect(snapBefore.shapes.length).toBe(4);
+    expect(store.hasSelectedConnectors).toBe(true);
+    store.setSelectedConnectorsStyle('elbow');
+    const elbowConn = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
+    expect(elbowConn.connectorStyle).toBe('elbow');
+    expect(shapeContainsPoint(elbowConn, { x: 190, y: 70 }, 12)).toBe(true);
+
+    const pdfBytes = await exportCanvasPDFBytes({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      shapes: store.getSnapshot().shapes,
+      textLabels: [],
+      isDarkMode: false,
+      isWarmPaper: false,
+      penPresets: store.penPresets,
+      sharpiePresets: store.sharpiePresets,
+      fillPresets: store.fillPresets,
+      shapePresets: store.shapePresets,
+      textPresets: store.textPresets,
+    });
+    expect(pdfBytes).not.toBeNull();
+    expect(pdfBytes!.byteLength).toBeGreaterThan(200);
+
+    // 6. TBWB v2 binary + JSON round-trip preserves connectorStyle and bindings
+    const saveData = store.exportSaveData();
+    const bin = await encodeWBBinary(saveData);
+    const decodedBin = await decodeWBBinary(bin);
+    const binConn = decodedBin.shapes?.find((s) => s.id === conn.id);
+    expect(binConn?.connectorStyle).toBe('elbow');
+    expect(binConn?.startBinding).toEqual({ shapeId: boxA.id, anchor: 'right' });
+    expect(binConn?.endBinding).toEqual({ shapeId: boxB.id, anchor: 'left' });
+
+    const json = encodeWBJson(saveData);
+    const decodedJson = decodeWBJson(json);
+    const jsonConn = decodedJson.shapes?.find((s) => s.id === conn.id);
+    expect(jsonConn?.connectorStyle).toBe('elbow');
+    expect(jsonConn?.startBinding).toEqual({ shapeId: boxA.id, anchor: 'right' });
+
+    // 7. Deleting Box A detaches connector startBinding cleanly
+    store.selectElement({ x: 20, y: 70 }, 1);
+    store.deleteSelected();
+    const detached = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
+    expect(detached.startBinding).toBeNull();
+    expect(detached.endBinding).toEqual({ shapeId: boxB.id, anchor: 'left' });
+  });
 });

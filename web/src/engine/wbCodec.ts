@@ -2,6 +2,9 @@ import type {
   CanvasScene,
   CanvasShape,
   CodableColor,
+  ConnectorAnchor,
+  ConnectorBinding,
+  ConnectorStyle,
   FillShape,
   PlacedImage,
   Point,
@@ -98,6 +101,11 @@ export function encodeWBJson(data: SaveData): string {
       lineWidth: sh.lineWidth,
       isFilled: sh.isFilled,
       rotation: sh.rotation || 0,
+      ...(sh.connectorStyle && sh.connectorStyle !== 'straight'
+        ? { connectorStyle: sh.connectorStyle }
+        : {}),
+      ...(sh.startBinding ? { startBinding: sh.startBinding } : {}),
+      ...(sh.endBinding ? { endBinding: sh.endBinding } : {}),
     })),
     textLabels: (data.textLabels ?? []).map((t) => ({
       id: t.id,
@@ -190,12 +198,30 @@ export function decodeWBJson(jsonText: string): SaveData {
     'line',
     'arrow',
   ]);
+  const validAnchors = new Set<ConnectorAnchor>(['top', 'right', 'bottom', 'left', 'center']);
+  const validStyles = new Set<ConnectorStyle>(['straight', 'curved', 'elbow']);
+  const decodeBinding = (rawBinding: unknown): ConnectorBinding | undefined => {
+    if (!rawBinding || typeof rawBinding !== 'object') return undefined;
+    const b = rawBinding as Record<string, unknown>;
+    if (typeof b.shapeId !== 'string' || !b.shapeId) return undefined;
+    const anchor =
+      typeof b.anchor === 'string' && validAnchors.has(b.anchor as ConnectorAnchor)
+        ? (b.anchor as ConnectorAnchor)
+        : 'top';
+    return { shapeId: b.shapeId, anchor };
+  };
   const rawShapes = Array.isArray(raw.shapes) ? raw.shapes : [];
   const shapes: CanvasShape[] = rawShapes.map((item) => {
     const o = item as Record<string, unknown>;
     const rawKind = typeof o.kind === 'string' && validShapeKinds.has(o.kind as ShapeKind)
       ? (o.kind as ShapeKind)
       : 'rectangle';
+    const style =
+      typeof o.connectorStyle === 'string' && validStyles.has(o.connectorStyle as ConnectorStyle)
+        ? (o.connectorStyle as ConnectorStyle)
+        : 'straight';
+    const startBinding = decodeBinding(o.startBinding);
+    const endBinding = decodeBinding(o.endBinding);
     return {
       id: typeof o.id === 'string' ? o.id : generateId(),
       kind: rawKind,
@@ -206,6 +232,9 @@ export function decodeWBJson(jsonText: string): SaveData {
       lineWidth: typeof o.lineWidth === 'number' ? o.lineWidth : 2.5,
       isFilled: Boolean(o.isFilled),
       rotation: typeof o.rotation === 'number' && Number.isFinite(o.rotation) ? o.rotation : 0,
+      ...(style !== 'straight' ? { connectorStyle: style } : {}),
+      ...(startBinding ? { startBinding } : {}),
+      ...(endBinding ? { endBinding } : {}),
     };
   });
 
@@ -283,6 +312,60 @@ function shapeKindToCode(kind: ShapeKind): number {
       return 4;
     case 'arrow':
       return 5;
+  }
+}
+
+function connectorStyleToCode(style?: ConnectorStyle): number {
+  switch (style) {
+    case 'curved':
+      return 1;
+    case 'elbow':
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+function codeToConnectorStyle(code: number): ConnectorStyle {
+  switch (code) {
+    case 1:
+      return 'curved';
+    case 2:
+      return 'elbow';
+    default:
+      return 'straight';
+  }
+}
+
+function connectorAnchorToCode(anchor: ConnectorAnchor): number {
+  switch (anchor) {
+    case 'top':
+      return 0;
+    case 'right':
+      return 1;
+    case 'bottom':
+      return 2;
+    case 'left':
+      return 3;
+    case 'center':
+      return 4;
+  }
+}
+
+function codeToConnectorAnchor(code: number): ConnectorAnchor {
+  switch (code) {
+    case 0:
+      return 'top';
+    case 1:
+      return 'right';
+    case 2:
+      return 'bottom';
+    case 3:
+      return 'left';
+    case 4:
+      return 'center';
+    default:
+      return 'top';
   }
 }
 
@@ -659,8 +742,20 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeColor(sh.color);
     writer.writeInt32(sh.presetIndex);
     writer.writeFloat64(sh.lineWidth);
-    writer.writeUInt8(sh.isFilled ? 1 : 0);
+    let flags = sh.isFilled ? 1 : 0;
+    if (sh.startBinding) flags |= 1 << 1;
+    if (sh.endBinding) flags |= 1 << 2;
+    flags |= (connectorStyleToCode(sh.connectorStyle) & 0x03) << 3;
+    writer.writeUInt8(flags);
     writer.writeFloat64(sh.rotation || 0);
+    if (sh.startBinding) {
+      writer.writeString(sh.startBinding.shapeId);
+      writer.writeUInt8(connectorAnchorToCode(sh.startBinding.anchor));
+    }
+    if (sh.endBinding) {
+      writer.writeString(sh.endBinding.shapeId);
+      writer.writeUInt8(connectorAnchorToCode(sh.endBinding.anchor));
+    }
   }
 
   for (const t of textLabels) {
@@ -873,7 +968,22 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     const presetIndex = reader.readInt32();
     const lineWidth = reader.readFloat64();
     const flags = reader.readUInt8();
+    const hasStartBinding = (flags & (1 << 1)) !== 0;
+    const hasEndBinding = (flags & (1 << 2)) !== 0;
+    const connectorStyle = codeToConnectorStyle((flags >> 3) & 0x03);
     const rotation = reader.readFloat64();
+    let startBinding: ConnectorBinding | undefined;
+    if (hasStartBinding) {
+      const targetId = reader.readString();
+      const anchor = codeToConnectorAnchor(reader.readUInt8());
+      if (targetId) startBinding = { shapeId: targetId, anchor };
+    }
+    let endBinding: ConnectorBinding | undefined;
+    if (hasEndBinding) {
+      const targetId = reader.readString();
+      const anchor = codeToConnectorAnchor(reader.readUInt8());
+      if (targetId) endBinding = { shapeId: targetId, anchor };
+    }
     shapes[i] = {
       id,
       kind,
@@ -884,6 +994,9 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       lineWidth,
       isFilled: (flags & 1) !== 0,
       rotation: Number.isFinite(rotation) ? rotation : 0,
+      ...(connectorStyle !== 'straight' ? { connectorStyle } : {}),
+      ...(startBinding ? { startBinding } : {}),
+      ...(endBinding ? { endBinding } : {}),
     };
   }
 

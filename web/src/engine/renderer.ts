@@ -11,6 +11,8 @@ import type {
 import { colorToCss } from '../types/model';
 import {
   boundingBox,
+  connectorCubicControlPoints,
+  connectorElbowPoints,
   isLineLikeShape,
   shapeCenter,
   shapeRect,
@@ -87,25 +89,62 @@ export function drawCanvasShape(
   ctx.strokeStyle = colorToCss(resolved);
 
   if (isLineLikeShape(shape.kind)) {
+    const style = shape.connectorStyle ?? 'straight';
+    let arrowFrom = shape.start;
+    const arrowTip = shape.end;
+
     ctx.beginPath();
-    ctx.moveTo(shape.start.x, shape.start.y);
-    ctx.lineTo(shape.end.x, shape.end.y);
+    if (style === 'curved') {
+      const [cp1, cp2] = connectorCubicControlPoints(shape);
+      ctx.moveTo(shape.start.x, shape.start.y);
+      ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, shape.end.x, shape.end.y);
+      arrowFrom = Math.hypot(shape.end.x - cp2.x, shape.end.y - cp2.y) > 0.5 ? cp2 : shape.start;
+    } else if (style === 'elbow') {
+      const pts = connectorElbowPoints(shape);
+      if (pts.length >= 2) {
+        ctx.moveTo(pts[0].x, pts[0].y);
+        if (pts.length === 2) {
+          ctx.lineTo(pts[1].x, pts[1].y);
+        } else {
+          for (let i = 1; i < pts.length - 1; i++) {
+            const prev = pts[i - 1];
+            const curr = pts[i];
+            const next = pts[i + 1];
+            const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+            const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+            const radius = Math.min(10, d1 * 0.45, d2 * 0.45);
+            if (radius > 1) {
+              ctx.arcTo(curr.x, curr.y, next.x, next.y, radius);
+            } else {
+              ctx.lineTo(curr.x, curr.y);
+            }
+          }
+          ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+        }
+        arrowFrom = pts[pts.length - 2];
+      }
+    } else {
+      ctx.moveTo(shape.start.x, shape.start.y);
+      ctx.lineTo(shape.end.x, shape.end.y);
+    }
+
     if (shape.kind === 'arrow') {
-      const dx = shape.end.x - shape.start.x;
-      const dy = shape.end.y - shape.start.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 1) {
-        const headLen = Math.min(Math.max(12, shape.lineWidth * 4.5), len * 0.45);
+      const dx = arrowTip.x - arrowFrom.x;
+      const dy = arrowTip.y - arrowFrom.y;
+      const totalLen = Math.hypot(shape.end.x - shape.start.x, shape.end.y - shape.start.y);
+      const segLen = Math.hypot(dx, dy);
+      if (segLen > 0.5 && totalLen > 1) {
+        const headLen = Math.min(Math.max(12, shape.lineWidth * 4.5), totalLen * 0.45);
         const angle = Math.atan2(dy, dx);
         const spread = Math.PI / 6;
         ctx.moveTo(
-          shape.end.x - headLen * Math.cos(angle - spread),
-          shape.end.y - headLen * Math.sin(angle - spread)
+          arrowTip.x - headLen * Math.cos(angle - spread),
+          arrowTip.y - headLen * Math.sin(angle - spread)
         );
-        ctx.lineTo(shape.end.x, shape.end.y);
+        ctx.lineTo(arrowTip.x, arrowTip.y);
         ctx.lineTo(
-          shape.end.x - headLen * Math.cos(angle + spread),
-          shape.end.y - headLen * Math.sin(angle + spread)
+          arrowTip.x - headLen * Math.cos(angle + spread),
+          arrowTip.y - headLen * Math.sin(angle + spread)
         );
       }
     }

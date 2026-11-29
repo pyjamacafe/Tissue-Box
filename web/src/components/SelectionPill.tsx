@@ -73,6 +73,32 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
         </>
       )}
 
+      {drawingStore.hasSelectedConnectors && (
+        <>
+          <div className="pill-divider short" />
+          {(
+            [
+              { style: 'straight', label: 'Straight Connector', icon: 'connectorStraight' },
+              { style: 'curved', label: 'Curved Connector', icon: 'connectorCurved' },
+              { style: 'elbow', label: 'Elbow Connector', icon: 'connectorElbow' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.style}
+              type="button"
+              className={`sel-btn ${
+                drawingStore.activeSelectedConnectorStyle === opt.style ? 'active' : ''
+              }`}
+              data-tooltip={opt.label}
+              title={opt.label}
+              onClick={() => drawingStore.setSelectedConnectorsStyle(opt.style)}
+            >
+              <Icon name={opt.icon} size={14} />
+            </button>
+          ))}
+        </>
+      )}
+
       {state.selectedImageIds.length > 0 && (
         <>
           <div className="pill-divider short" />

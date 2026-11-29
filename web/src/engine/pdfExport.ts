@@ -33,6 +33,8 @@ import type {
 } from '../types/model';
 import {
   boundingBox,
+  connectorCubicControlPoints,
+  connectorElbowPoints,
   isLineLikeShape,
   rotatePoint,
   shapeCenter,
@@ -278,25 +280,89 @@ async function drawPageContent(
     );
 
     if (isLineLikeShape(sh.kind)) {
-      const pathOps = [
-        moveTo(mapX(sh.start.x), mapY(sh.start.y)),
-        lineTo(mapX(sh.end.x), mapY(sh.end.y)),
-      ];
+      const style = sh.connectorStyle ?? 'straight';
+      let arrowFrom = sh.start;
+      const arrowTip = sh.end;
+      const pathOps: PDFOperator[] = [];
+
+      if (style === 'curved') {
+        const [cp1, cp2] = connectorCubicControlPoints(sh);
+        pathOps.push(
+          moveTo(mapX(sh.start.x), mapY(sh.start.y)),
+          appendBezierCurve(
+            mapX(cp1.x),
+            mapY(cp1.y),
+            mapX(cp2.x),
+            mapY(cp2.y),
+            mapX(sh.end.x),
+            mapY(sh.end.y)
+          )
+        );
+        arrowFrom = Math.hypot(sh.end.x - cp2.x, sh.end.y - cp2.y) > 0.5 ? cp2 : sh.start;
+      } else if (style === 'elbow') {
+        const pts = connectorElbowPoints(sh);
+        if (pts.length >= 2) {
+          pathOps.push(moveTo(mapX(pts[0].x), mapY(pts[0].y)));
+          for (let i = 1; i < pts.length - 1; i++) {
+            const prev = pts[i - 1];
+            const curr = pts[i];
+            const next = pts[i + 1];
+            const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+            const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+            const radius = Math.min(10, d1 * 0.45, d2 * 0.45);
+            if (radius > 1 && d1 > 0 && d2 > 0) {
+              const pIn = {
+                x: curr.x - ((curr.x - prev.x) / d1) * radius,
+                y: curr.y - ((curr.y - prev.y) / d1) * radius,
+              };
+              const pOut = {
+                x: curr.x + ((next.x - curr.x) / d2) * radius,
+                y: curr.y + ((next.y - curr.y) / d2) * radius,
+              };
+              const k = 0.5522847498;
+              const c1 = { x: pIn.x + (curr.x - pIn.x) * k, y: pIn.y + (curr.y - pIn.y) * k };
+              const c2 = { x: pOut.x + (curr.x - pOut.x) * k, y: pOut.y + (curr.y - pOut.y) * k };
+              pathOps.push(
+                lineTo(mapX(pIn.x), mapY(pIn.y)),
+                appendBezierCurve(
+                  mapX(c1.x),
+                  mapY(c1.y),
+                  mapX(c2.x),
+                  mapY(c2.y),
+                  mapX(pOut.x),
+                  mapY(pOut.y)
+                )
+              );
+            } else {
+              pathOps.push(lineTo(mapX(curr.x), mapY(curr.y)));
+            }
+          }
+          pathOps.push(lineTo(mapX(pts[pts.length - 1].x), mapY(pts[pts.length - 1].y)));
+          arrowFrom = pts[pts.length - 2];
+        }
+      } else {
+        pathOps.push(
+          moveTo(mapX(sh.start.x), mapY(sh.start.y)),
+          lineTo(mapX(sh.end.x), mapY(sh.end.y))
+        );
+      }
+
       if (sh.kind === 'arrow') {
-        const dx = sh.end.x - sh.start.x;
-        const dy = sh.end.y - sh.start.y;
-        const len = Math.hypot(dx, dy);
-        if (len > 1) {
-          const headLen = Math.min(Math.max(12, sh.lineWidth * 4.5), len * 0.45);
+        const dx = arrowTip.x - arrowFrom.x;
+        const dy = arrowTip.y - arrowFrom.y;
+        const totalLen = Math.hypot(sh.end.x - sh.start.x, sh.end.y - sh.start.y);
+        const segLen = Math.hypot(dx, dy);
+        if (segLen > 0.5 && totalLen > 1) {
+          const headLen = Math.min(Math.max(12, sh.lineWidth * 4.5), totalLen * 0.45);
           const angle = Math.atan2(dy, dx);
           const spread = Math.PI / 6;
-          const lx = sh.end.x - headLen * Math.cos(angle - spread);
-          const ly = sh.end.y - headLen * Math.sin(angle - spread);
-          const rx = sh.end.x - headLen * Math.cos(angle + spread);
-          const ry = sh.end.y - headLen * Math.sin(angle + spread);
+          const lx = arrowTip.x - headLen * Math.cos(angle - spread);
+          const ly = arrowTip.y - headLen * Math.sin(angle - spread);
+          const rx = arrowTip.x - headLen * Math.cos(angle + spread);
+          const ry = arrowTip.y - headLen * Math.sin(angle + spread);
           pathOps.push(
             moveTo(mapX(lx), mapY(ly)),
-            lineTo(mapX(sh.end.x), mapY(sh.end.y)),
+            lineTo(mapX(arrowTip.x), mapY(arrowTip.y)),
             lineTo(mapX(rx), mapY(ry))
           );
         }

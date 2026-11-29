@@ -354,7 +354,27 @@ struct ToolSettingsView: View {
                 }
             }
 
-            if !model.shapeSettings.kind.isLineLike {
+            if model.shapeSettings.kind.isLineLike {
+                Divider().frame(height: 24)
+
+                HStack(spacing: 3) {
+                    ForEach(ConnectorStyle.allCases) { style in
+                        Button(action: { model.shapeSettings.connectorStyle = style }) {
+                            Image(systemName: style.systemImage)
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 26, height: 26)
+                                .background(model.shapeSettings.connectorStyle == style ? Color.accentColor : Color.primary.opacity(0.08))
+                                .foregroundColor(model.shapeSettings.connectorStyle == style ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
+                                .pencilHoverEffect()
+                        }
+                        .buttonStyle(.plain)
+                        .help("\(style.title) Connector")
+                        .pointingHand()
+                    }
+                }
+            } else {
                 Divider().frame(height: 24)
 
                 Button(action: { model.shapeSettings.isFilled.toggle() }) {
