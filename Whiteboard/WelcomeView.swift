@@ -57,6 +57,8 @@ struct WelcomeView: View {
     @State private var hoveredBoard: String?
     @State private var hoveredSidebar: SidebarSelection?
     @State private var isHoveringSettings = false
+    @State private var isHoveringHelp = false
+    @State private var isHoveringAbout = false
     @State private var dropTargetedFolder: SidebarSelection?
 
     @State private var showEmptyTrashAlert = false
@@ -352,13 +354,78 @@ struct WelcomeView: View {
 
             Divider()
                 .padding(.horizontal, 12)
-            sidebarSettingsButton
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+            VStack(spacing: 4) {
+                sidebarSettingsButton
+                Divider()
+                    .padding(.horizontal, 2)
+                HStack(spacing: 6) {
+                    sidebarFooterActionButton(
+                        icon: "questionmark.circle",
+                        title: "Help",
+                        tooltip: "Help & Shortcuts",
+                        isHovered: isHoveringHelp,
+                        onHover: { isHoveringHelp = $0 },
+                        action: { model.showHelp = true }
+                    )
+                    sidebarFooterActionButton(
+                        icon: "info.circle",
+                        title: "About",
+                        tooltip: "About Tissue Box",
+                        isHovered: isHoveringAbout,
+                        onHover: { isHoveringAbout = $0 },
+                        action: { model.showAbout = true }
+                    )
+                }
+                Text("v\(appShortVersion)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundColor(.secondary.opacity(0.65))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 2)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
         }
         #if os(macOS)
         .animation(.easeOut(duration: 0.2), value: updater.availableUpdate?.version)
         #endif
+    }
+
+    private var appShortVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
+
+    private func sidebarFooterActionButton(
+        icon: String,
+        title: String,
+        tooltip: String,
+        isHovered: Bool,
+        onHover: @escaping (Bool) -> Void,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 13))
+                    .foregroundColor(isHovered ? .primary : .secondary)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(isHovered ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover(perform: onHover)
+        .pointingHand()
+        .help(tooltip)
     }
 
     private var sidebarSettingsButton: some View {

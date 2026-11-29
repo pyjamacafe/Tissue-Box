@@ -1146,6 +1146,7 @@ final class DrawingModel {
     var showDeleteMenu: Bool = false
     var deleteMenuLocation: CGPoint = .zero
     var showClearConfirmation: Bool = false
+    var showHelp: Bool = false
     var showAbout: Bool = false
     var showSettingsSheet: Bool = false
     var isToolbarVisible: Bool = true

@@ -28,7 +28,6 @@ struct ContentView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     #endif
     @State private var showingExporter = false
-    @State private var showHelp = false
     @State private var showSettingsSidebar = false
     @State private var windowHeight: CGFloat = 700
     @State private var showRenameTissue = false
@@ -252,7 +251,7 @@ struct ContentView: View {
                 }
             }
             #endif
-            .sheet(isPresented: $showHelp) {
+            .sheet(isPresented: $model.showHelp) {
                 HelpView()
                     .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
@@ -358,7 +357,7 @@ struct ContentView: View {
             Button("") { model.closeBoard() }
                 .keyboardShortcut("w", modifiers: .command)
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.closeBoard()
                 }
             }
@@ -1127,7 +1126,7 @@ struct ContentView: View {
             showImporter = true
         case .help:
             if closePopover { showSettings = false }
-            showHelp = true
+            model.showHelp = true
         case .about:
             if closePopover { showSettings = false }
             model.showAbout = true
@@ -1226,7 +1225,7 @@ struct ContentView: View {
                     Divider().padding(.horizontal)
 
                     settingsGroup(title: nil, items: [
-                        ("questionmark.circle", "Help", { showHelp = true }, false),
+                        ("questionmark.circle", "Help", { model.showHelp = true }, false),
                         ("info.circle", "About Tissue Box", { model.showAbout = true }, false),
                     ])
                 }

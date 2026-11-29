@@ -369,6 +369,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <span>About</span>
             </button>
           </div>
+          <div className="sidebar-version">v{__APP_VERSION__}</div>
         </div>
       </aside>
 
