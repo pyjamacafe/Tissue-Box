@@ -19,7 +19,7 @@ import {
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
-import { isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
+import { applyColorTag, isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
 import { decodeWBJson, encodeWBJson } from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
 import { BoardStore } from '../store/boardStore';
@@ -945,5 +945,40 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(dest.getSnapshot().shapeSettings.darkPresets[1]).toEqual(customSwatch);
     dest.resetToolPresets('shape', true);
     expect(dest.getSnapshot().shapeSettings.darkPresets[1]).not.toEqual(customSwatch);
+
+    // Default toolbar layout and 3-way theme cycle (light -> dark -> system -> light)
+    expect(dest.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'sharpie', 'fill', 'eraser', 'select', 'scenes']);
+    expect(dest.getSnapshot().appSettings.themeMode).toBe('light');
+    dest.cycleThemeMode();
+    expect(dest.getSnapshot().appSettings.themeMode).toBe('dark');
+    expect(dest.getSnapshot().appSettings.isDarkMode).toBe(true);
+    dest.cycleThemeMode();
+    expect(dest.getSnapshot().appSettings.themeMode).toBe('system');
+    dest.cycleThemeMode();
+    expect(dest.getSnapshot().appSettings.themeMode).toBe('light');
+    expect(dest.getSnapshot().appSettings.isDarkMode).toBe(false);
+
+    // Substring text coloring via <c:N>...</c> without overriding entire text box
+    const wrapped = applyColorTag('Hello world!', 6, 11, 1);
+    expect(wrapped.text).toBe('Hello <c:2>world</c>!');
+    const switched = applyColorTag(wrapped.text, wrapped.selectionStart, wrapped.selectionEnd, 5);
+    expect(switched.text).toBe('Hello <c:6>world</c>!');
+    const unwrapped = applyColorTag(switched.text, switched.selectionStart, switched.selectionEnd, 5);
+    expect(unwrapped.text).toBe('Hello world!');
+
+    const colorParsed = parseMarkdown('Hello <c:2>**world**</c>!');
+    expect(colorParsed[0].spans.length).toBe(3);
+    expect(colorParsed[0].spans[0].colorPresetIndex).toBeNull();
+    expect(colorParsed[0].spans[1].text).toBe('world');
+    expect(colorParsed[0].spans[1].isBold).toBe(true);
+    expect(colorParsed[0].spans[1].colorPresetIndex).toBe(1);
+    expect(colorParsed[0].spans[2].colorPresetIndex).toBeNull();
+
+    dest.beginTextEditing({ x: 0, y: 0 });
+    dest.setEditingTextDraft('Alpha Beta');
+    dest.setEditingTextSelection(6, 10);
+    dest.selectTextPreset(2);
+    expect(dest.getSnapshot().editingTextDraft).toBe('Alpha <c:3>Beta</c>');
+    expect(dest.getSnapshot().editingTextPresetIndex).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardFolder, BoardMeta, TrashEntry } from '../types/model';
+import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
 import { ConfirmModal, PromptModal } from './Modals';
 
@@ -17,8 +17,8 @@ interface WelcomeScreenProps {
   folders: BoardFolder[];
   trashedBoards: TrashEntry[];
   thumbnails: Record<string, string>;
-  isDarkMode: boolean;
-  onToggleDarkMode: () => void;
+  themeMode: ThemeMode;
+  onCycleThemeMode: () => void;
   onCreateBoard: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
   onOpenWBFile: () => void;
@@ -426,10 +426,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             <button
               type="button"
               className="titlebar-icon-btn"
-              title={props.isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              onClick={props.onToggleDarkMode}
+              title={
+                props.themeMode === 'light'
+                  ? 'Theme: Light (Click for Dark)'
+                  : props.themeMode === 'dark'
+                  ? 'Theme: Dark (Click for System)'
+                  : 'Theme: System (Click for Light)'
+              }
+              onClick={props.onCycleThemeMode}
             >
-              <Icon name={props.isDarkMode ? 'sun' : 'moon'} size={17} />
+              <Icon
+                name={
+                  props.themeMode === 'light'
+                    ? 'sun'
+                    : props.themeMode === 'dark'
+                    ? 'moon'
+                    : 'themeSystem'
+                }
+                size={17}
+              />
             </button>
           </div>
         </header>

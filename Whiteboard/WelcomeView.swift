@@ -546,10 +546,10 @@ struct WelcomeView: View {
             }
 
             ToolbarItem(placement: .automatic) {
-                Button(action: { model.appSettings.isDarkMode.toggle() }) {
-                    Image(systemName: isDark ? "sun.max.fill" : "moon.fill")
+                Button(action: { model.cycleThemeMode() }) {
+                    Image(systemName: model.appSettings.themeMode.systemImage)
                 }
-                .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
+                .help(model.appSettings.themeMode.toggleTooltip)
                 .pointingHand()
             }
         } else {
@@ -577,10 +577,10 @@ struct WelcomeView: View {
             #endif
 
             ToolbarItem(placement: .automatic) {
-                Button(action: { model.appSettings.isDarkMode.toggle() }) {
-                    Image(systemName: isDark ? "sun.max.fill" : "moon.fill")
+                Button(action: { model.cycleThemeMode() }) {
+                    Image(systemName: model.appSettings.themeMode.systemImage)
                 }
-                .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
+                .help(model.appSettings.themeMode.toggleTooltip)
                 .pointingHand()
             }
 

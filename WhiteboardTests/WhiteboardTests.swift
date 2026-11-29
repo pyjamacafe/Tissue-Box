@@ -745,13 +745,13 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.pinnedToolbarItems, ToolbarItemID.defaultPinned)
         XCTAssertTrue(model.unpinnedToolbarItems.contains(.undo))
 
-        // Pin Undo before Home
-        model.pinToolbarItem(.undo, before: .home)
+        // Pin Undo before Scenes
+        model.pinToolbarItem(.undo, before: .scenes)
         XCTAssertTrue(model.pinnedToolbarItems.contains(.undo))
         XCTAssertFalse(model.unpinnedToolbarItems.contains(.undo))
         let undoIdx = model.pinnedToolbarItems.firstIndex(of: .undo)!
-        let homeIdx = model.pinnedToolbarItems.firstIndex(of: .home)!
-        XCTAssertLessThan(undoIdx, homeIdx)
+        let scenesIdx = model.pinnedToolbarItems.firstIndex(of: .scenes)!
+        XCTAssertLessThan(undoIdx, scenesIdx)
 
         // Unpin Sharpie -> moves to unpinned list
         model.unpinToolbarItem(.sharpie)
@@ -1440,5 +1440,63 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(customColor))
         fresh.resetPresets(for: .shape, dark: true)
         XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(ShapeSettings().darkPresets[1]))
+
+        // Default toolbar layout and 3-way theme cycle (Light -> Dark -> System -> Light)
+        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .fill, .eraser, .select, .scenes])
+        XCTAssertEqual(fresh.appSettings.themeMode, .light)
+        fresh.cycleThemeMode()
+        XCTAssertEqual(fresh.appSettings.themeMode, .dark)
+        XCTAssertTrue(fresh.appSettings.isDarkMode)
+        fresh.cycleThemeMode()
+        XCTAssertEqual(fresh.appSettings.themeMode, .system)
+        fresh.updateSystemDarkMode(true)
+        XCTAssertTrue(fresh.appSettings.isDarkMode)
+        fresh.updateSystemDarkMode(false)
+        XCTAssertFalse(fresh.appSettings.isDarkMode)
+        fresh.cycleThemeMode()
+        XCTAssertEqual(fresh.appSettings.themeMode, .light)
+
+        // Substring text coloring via <c:N>...</c> without overriding entire text box
+        let wrapped = MarkdownTextEngine.applyColorTag(
+            in: "Hello world!",
+            selection: NSRange(location: 6, length: 5),
+            presetIndex: 1
+        )
+        XCTAssertEqual(wrapped.text, "Hello <c:2>world</c>!")
+        XCTAssertEqual(wrapped.selectionLocation, 11)
+        XCTAssertEqual(wrapped.selectionLength, 5)
+
+        // Switching color on same selection replaces tag instead of double-wrapping
+        let switched = MarkdownTextEngine.applyColorTag(
+            in: wrapped.text,
+            selection: NSRange(location: wrapped.selectionLocation, length: wrapped.selectionLength),
+            presetIndex: 5
+        )
+        XCTAssertEqual(switched.text, "Hello <c:6>world</c>!")
+
+        // Clicking the same color again unwraps it
+        let unwrapped = MarkdownTextEngine.applyColorTag(
+            in: switched.text,
+            selection: NSRange(location: switched.selectionLocation, length: switched.selectionLength),
+            presetIndex: 5
+        )
+        XCTAssertEqual(unwrapped.text, "Hello world!")
+
+        // Parsing preserves per-span colorPresetIndex and composes with bold/italic
+        let colorLines = MarkdownTextEngine.parse("Hello <c:2>**world**</c>!")
+        XCTAssertEqual(colorLines[0].spans.count, 3)
+        XCTAssertNil(colorLines[0].spans[0].colorPresetIndex)
+        XCTAssertEqual(colorLines[0].spans[1].text, "world")
+        XCTAssertTrue(colorLines[0].spans[1].isBold)
+        XCTAssertEqual(colorLines[0].spans[1].colorPresetIndex, 1)
+        XCTAssertNil(colorLines[0].spans[2].colorPresetIndex)
+
+        // While editing text with a substring selected, selectTextPreset colors ONLY that substring
+        fresh.beginTextEditing(at: .zero)
+        fresh.editingTextDraft = "Alpha Beta"
+        fresh.editingTextSelection = NSRange(location: 6, length: 4)
+        fresh.selectTextPreset(2)
+        XCTAssertEqual(fresh.editingTextDraft, "Alpha <c:3>Beta</c>")
+        XCTAssertEqual(fresh.editingTextPresetIndex, 0) // base text box color unchanged
     }
 }

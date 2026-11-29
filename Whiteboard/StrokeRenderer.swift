@@ -85,7 +85,7 @@ enum StrokeRenderer {
     static func drawTextLabel(_ label: TextLabel, in ctx: CGContext, textPresets: [Color], isDarkMode: Bool = false) {
         guard !label.text.isEmpty else { return }
         let color = resolveTextColor(for: label, textPresets: textPresets)
-        MarkdownTextEngine.drawTextLabel(label, in: ctx, color: color, isDarkMode: isDarkMode)
+        MarkdownTextEngine.drawTextLabel(label, in: ctx, color: color, textPresets: textPresets, isDarkMode: isDarkMode)
     }
 
     static func drawFill(_ fill: FillShape, in ctx: CGContext, fillPresets: [Color], cachedPath: CGPath? = nil) {

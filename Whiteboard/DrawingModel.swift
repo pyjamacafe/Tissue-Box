@@ -638,7 +638,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     var id: String { rawValue }
 
     static let defaultPinned: [ToolbarItemID] = [
-        .pen, .sharpie, .fill, .shape, .text, .select, .eraser, .scenes, .home
+        .pen, .sharpie, .fill, .eraser, .select, .scenes
     ]
 
     static var platformCases: [ToolbarItemID] {
@@ -735,6 +735,38 @@ enum CanvasBackground: String, CaseIterable {
     case none, grid, dots, ruled
 }
 
+enum ThemeMode: String, CaseIterable, Codable {
+    case light, dark, system
+
+    var title: String {
+        switch self {
+        case .light: return "Light"
+        case .dark: return "Dark"
+        case .system: return "System"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        case .system: return "circle.lefthalf.filled"
+        }
+    }
+
+    var next: ThemeMode {
+        switch self {
+        case .light: return .dark
+        case .dark: return .system
+        case .system: return .light
+        }
+    }
+
+    var toggleTooltip: String {
+        "Theme: \(title) (Click for \(next.title))"
+    }
+}
+
 struct AppSettings {
     var canvasBackground: CanvasBackground = .grid
     var revealSettingsOnSingleTap: Bool = false
@@ -745,12 +777,53 @@ struct AppSettings {
     #endif
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
-    var isDarkMode: Bool = false {
+    var systemIsDark: Bool = AppSettings.detectSystemIsDark()
+    var themeMode: ThemeMode = .light {
         didSet {
-            #if os(macOS)
-            NSApp?.appearance = isDarkMode ? NSAppearance(named: .darkAqua) : nil
-            #endif
+            applyAppearance()
         }
+    }
+
+    var isDarkMode: Bool {
+        get {
+            switch themeMode {
+            case .light: return false
+            case .dark: return true
+            case .system: return systemIsDark
+            }
+        }
+        set {
+            themeMode = newValue ? .dark : .light
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch themeMode {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return nil
+        }
+    }
+
+    func applyAppearance() {
+        #if os(macOS)
+        switch themeMode {
+        case .light:
+            NSApp?.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp?.appearance = NSAppearance(named: .darkAqua)
+        case .system:
+            NSApp?.appearance = nil
+        }
+        #endif
+    }
+
+    static func detectSystemIsDark() -> Bool {
+        #if os(macOS)
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        #else
+        return UITraitCollection.current.userInterfaceStyle == .dark
+        #endif
     }
 }
 
@@ -761,13 +834,13 @@ struct PenSettings {
     let widthOptions: [CGFloat] = [2, 2.5, 3, 3.5, 4]
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
-        Color(red: 0.95, green: 0.0, blue: 0.1),
-        Color(red: 1.0, green: 0.45, blue: 0.0),
+        Color(red: 1.0, green: 0.1491, blue: 0.0),
+        Color(red: 1.0, green: 0.4863, blue: 0.0),
         Color(red: 1.0, green: 0.8, blue: 0.0),
-        Color(red: 0.0, green: 0.7, blue: 0.15),
-        Color(red: 0.0, green: 0.35, blue: 1.0),
-        Color(red: 0.55, green: 0.15, blue: 1.0),
-        Color(red: 0.6, green: 0.35, blue: 0.1),
+        Color(red: 0.1907, green: 0.9801, blue: 0.4746),
+        Color(red: 0.2547, green: 0.5019, blue: 1.0),
+        Color(red: 0.6716, green: 0.3365, blue: 1.0),
+        Color(red: 0.8439, green: 0.4791, blue: 0.0),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -788,13 +861,13 @@ struct SharpieSettings {
     let widthOptions: [CGFloat] = [2, 2.5, 3, 3.5, 4]
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
-        Color(red: 0.95, green: 0.0, blue: 0.1),
+        Color(red: 1.0, green: 0.1491, blue: 0.0),
         Color(red: 1.0, green: 0.45, blue: 0.0),
         Color(red: 1.0, green: 0.8, blue: 0.0),
-        Color(red: 0.0, green: 0.7, blue: 0.15),
-        Color(red: 0.0, green: 0.35, blue: 1.0),
-        Color(red: 0.55, green: 0.15, blue: 1.0),
-        Color(red: 0.6, green: 0.35, blue: 0.1),
+        Color(red: 0.1907, green: 0.9801, blue: 0.4746),
+        Color(red: 0.2547, green: 0.5019, blue: 1.0),
+        Color(red: 0.6716, green: 0.3365, blue: 1.0),
+        Color(red: 0.8439, green: 0.4791, blue: 0.0),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -814,7 +887,7 @@ enum FillOverlapMode: String, CaseIterable {
 }
 
 struct FillSettings {
-    var lightColor: Color = Color(red: 0.0, green: 0.35, blue: 1.0)
+    var lightColor: Color = Color(red: 0.2547, green: 0.5019, blue: 1.0)
     var darkColor: Color = Color(red: 0.3, green: 0.6, blue: 1.0)
     var opacity: Double = 0.25
     let opacityOptions: [Double] = [0.25, 0.5, 0.75, 1.0]
@@ -822,13 +895,13 @@ struct FillSettings {
     var overlapMode: FillOverlapMode = .replace
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
-        Color(red: 0.95, green: 0.0, blue: 0.1),
+        Color(red: 1.0, green: 0.1491, blue: 0.0),
         Color(red: 1.0, green: 0.45, blue: 0.0),
         Color(red: 1.0, green: 0.8, blue: 0.0),
-        Color(red: 0.0, green: 0.7, blue: 0.15),
-        Color(red: 0.0, green: 0.35, blue: 1.0),
-        Color(red: 0.55, green: 0.15, blue: 1.0),
-        Color(red: 0.6, green: 0.35, blue: 0.1),
+        Color(red: 0.1907, green: 0.9801, blue: 0.4746),
+        Color(red: 0.2547, green: 0.5019, blue: 1.0),
+        Color(red: 0.6716, green: 0.3365, blue: 1.0),
+        Color(red: 0.8439, green: 0.4791, blue: 0.0),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -869,13 +942,13 @@ struct ShapeSettings {
     var isFilled: Bool = false
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
-        Color(red: 0.95, green: 0.0, blue: 0.1),
+        Color(red: 1.0, green: 0.1491, blue: 0.0),
         Color(red: 1.0, green: 0.45, blue: 0.0),
         Color(red: 1.0, green: 0.8, blue: 0.0),
-        Color(red: 0.0, green: 0.7, blue: 0.15),
-        Color(red: 0.0, green: 0.35, blue: 1.0),
-        Color(red: 0.55, green: 0.15, blue: 1.0),
-        Color(red: 0.6, green: 0.35, blue: 0.1),
+        Color(red: 0.1907, green: 0.9801, blue: 0.4746),
+        Color(red: 0.2547, green: 0.5019, blue: 1.0),
+        Color(red: 0.6716, green: 0.3365, blue: 1.0),
+        Color(red: 0.8439, green: 0.4791, blue: 0.0),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -954,10 +1027,6 @@ final class DrawingModel {
     }
     var textPresetIndex: Int = 0 {
         didSet {
-            if isEditingText {
-                editingTextPresetIndex = textPresetIndex
-                editingTextColor = CodableColor(textColor)
-            }
             scheduleSettingsSave()
         }
     }
@@ -1013,6 +1082,8 @@ final class DrawingModel {
     var editingTextPresetIndex: Int = 0
     var editingTextColor: CodableColor = CodableColor(.black)
     var editingTextRotation: Double = 0
+    var editingTextSelection: NSRange = NSRange(location: 0, length: 0)
+    var editingTextSelectionRevision: Int = 0
 
     var currentShape: CanvasShape?
 
@@ -1068,6 +1139,9 @@ final class DrawingModel {
     @ObservationIgnored private var settingsSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var pendingAutoSaveBoardId: String?
+    #if os(macOS)
+    @ObservationIgnored private var systemThemeObserver: NSObjectProtocol?
+    #endif
 
     // Async thumbnail cache + in-flight deduplication
     @ObservationIgnored private let thumbnailCache = NSCache<NSString, PlatformImage>()
@@ -1119,7 +1193,50 @@ final class DrawingModel {
         loadToolbarLayout()
         loadRecents()
         loadBoards()
+        appSettings.applyAppearance()
         isInitializing = false
+
+        #if os(macOS)
+        systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.updateSystemDarkMode(AppSettings.detectSystemIsDark())
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    deinit {
+        if let observer = systemThemeObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+    }
+    #endif
+
+    func setThemeMode(_ mode: ThemeMode) {
+        appSettings.themeMode = mode
+        if appSettings.isDarkMode {
+            appSettings.isWarmPaper = false
+        }
+        committedRevision &+= 1
+    }
+
+    func cycleThemeMode() {
+        setThemeMode(appSettings.themeMode.next)
+    }
+
+    func updateSystemDarkMode(_ isDark: Bool) {
+        guard appSettings.systemIsDark != isDark else { return }
+        let prevInitializing = isInitializing
+        isInitializing = true
+        appSettings.systemIsDark = isDark
+        isInitializing = prevInitializing
+        if appSettings.themeMode == .system {
+            committedRevision &+= 1
+        }
     }
 
     // MARK: - Configurable Toolbar Layout
@@ -1246,6 +1363,7 @@ final class DrawingModel {
     struct PortableAppSettings: Codable, Equatable {
         var canvasBackground: String?
         var isDarkMode: Bool?
+        var themeMode: String?
         var isWarmPaper: Bool?
         var toolbarDockEdge: String?
         var revealSettingsOnSingleTap: Bool?
@@ -1394,6 +1512,7 @@ final class DrawingModel {
             appSettings: PortableAppSettings(
                 canvasBackground: appSettings.canvasBackground.rawValue,
                 isDarkMode: appSettings.isDarkMode,
+                themeMode: appSettings.themeMode.rawValue,
                 isWarmPaper: appSettings.isWarmPaper,
                 toolbarDockEdge: dockStr,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
@@ -1500,8 +1619,10 @@ final class DrawingModel {
             if let bgRaw = app.canvasBackground?.lowercased(), let bg = CanvasBackground(rawValue: bgRaw) {
                 appSettings.canvasBackground = bg
             }
-            if let dark = app.isDarkMode {
-                appSettings.isDarkMode = dark
+            if let modeRaw = app.themeMode?.lowercased(), let mode = ThemeMode(rawValue: modeRaw) {
+                appSettings.themeMode = mode
+            } else if let dark = app.isDarkMode {
+                appSettings.themeMode = dark ? .dark : .light
             }
             if let warm = app.isWarmPaper {
                 appSettings.isWarmPaper = warm
@@ -2114,9 +2235,51 @@ final class DrawingModel {
         textSettings.lightColor = textSettings.lightPresets[index]
         textSettings.darkColor = textSettings.darkPresets[index]
         if isEditingText {
-            editingTextPresetIndex = index
-            editingTextColor = CodableColor(textColor)
+            if editingTextSelection.length > 0 || !editingTextDraft.isEmpty {
+                let res = MarkdownTextEngine.applyColorTag(
+                    in: editingTextDraft,
+                    selection: editingTextSelection,
+                    presetIndex: index
+                )
+                editingTextDraft = res.text
+                editingTextSelection = NSRange(location: res.selectionLocation, length: res.selectionLength)
+                editingTextSelectionRevision &+= 1
+            } else {
+                editingTextPresetIndex = index
+                editingTextColor = CodableColor(textColor)
+            }
+        } else if !selectedTextIds.isEmpty {
+            let newColor = CodableColor(textColor)
+            var changed = false
+            saveState()
+            for i in textLabels.indices where selectedTextIds.contains(textLabels[i].id) {
+                textLabels[i].color = newColor
+                textLabels[i].presetIndex = index
+                changed = true
+            }
+            if changed {
+                updateUndoRedo()
+                scheduleAutoSave()
+            }
         }
+    }
+
+    var activeTextFontSize: CGFloat {
+        if isEditingText { return editingTextFontSize }
+        if let firstId = selectedTextIds.first,
+           let lbl = textLabels.first(where: { $0.id == firstId }) {
+            return lbl.fontSize
+        }
+        return textSettings.fontSize
+    }
+
+    var activeTextIsBold: Bool {
+        if isEditingText { return editingTextIsBold }
+        if let firstId = selectedTextIds.first,
+           let lbl = textLabels.first(where: { $0.id == firstId }) {
+            return lbl.isBold
+        }
+        return textSettings.isBold
     }
 
     func presetColors(for tool: Tool, dark: Bool) -> [Color] {
@@ -2268,13 +2431,28 @@ final class DrawingModel {
         textSettings.fontSize = size
         if isEditingText {
             editingTextFontSize = size
+        } else if !selectedTextIds.isEmpty {
+            saveState()
+            for i in textLabels.indices where selectedTextIds.contains(textLabels[i].id) {
+                textLabels[i].fontSize = size
+            }
+            updateUndoRedo()
+            scheduleAutoSave()
         }
     }
 
     func toggleTextBold() {
-        textSettings.isBold.toggle()
+        let nextBold = !activeTextIsBold
+        textSettings.isBold = nextBold
         if isEditingText {
-            editingTextIsBold = textSettings.isBold
+            editingTextIsBold = nextBold
+        } else if !selectedTextIds.isEmpty {
+            saveState()
+            for i in textLabels.indices where selectedTextIds.contains(textLabels[i].id) {
+                textLabels[i].isBold = nextBold
+            }
+            updateUndoRedo()
+            scheduleAutoSave()
         }
     }
 
@@ -2455,6 +2633,8 @@ final class DrawingModel {
             if existing.presetIndex >= 0, textSettings.lightPresets.indices.contains(existing.presetIndex) {
                 textPresetIndex = existing.presetIndex
             }
+            editingTextSelection = NSRange(location: (existing.text as NSString).length, length: 0)
+            editingTextSelectionRevision &+= 1
             isEditingText = true
         } else {
             editingTextId = nil
@@ -2465,6 +2645,8 @@ final class DrawingModel {
             editingTextPresetIndex = textPresetIndex
             editingTextColor = CodableColor(textColor)
             editingTextRotation = 0
+            editingTextSelection = NSRange(location: 0, length: 0)
+            editingTextSelectionRevision &+= 1
             isEditingText = true
         }
     }

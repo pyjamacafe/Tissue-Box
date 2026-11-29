@@ -78,7 +78,8 @@ export type IconName =
   | 'externalLink'
   | 'settings'
   | 'upload'
-  | 'download';
+  | 'download'
+  | 'themeSystem';
 
 interface IconProps {
   name: IconName;
@@ -677,6 +678,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M12 4V15" />
           <path d="M7.5 10.5L12 15L16.5 10.5" />
           <path d="M4 15V18.5C4 19.3 4.7 20 5.5 20H18.5C19.3 20 20 19.3 20 18.5V15" />
+        </svg>
+      );
+    case 'themeSystem':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 3.5A8.5 8.5 0 0 1 12 20.5Z" fill="currentColor" stroke="none" />
         </svg>
       );
   }

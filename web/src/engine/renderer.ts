@@ -416,7 +416,20 @@ export function drawTextLabel(
         cursorX += MARKDOWN_CODE_PADDING_X;
       }
 
-      const ink = isMuted ? mutedColor : fullColor;
+      let spanColor = resolved;
+      if (
+        typeof span.colorPresetIndex === 'number' &&
+        span.colorPresetIndex >= 0 &&
+        span.colorPresetIndex < textPresets.length
+      ) {
+        spanColor = textPresets[span.colorPresetIndex];
+      }
+      const ink =
+        spanColor === resolved
+          ? isMuted
+            ? mutedColor
+            : fullColor
+          : colorToCss(spanColor, isMuted ? 0.75 : 1);
       ctx.fillStyle = ink;
       ctx.fillText(span.text, cursorX, cursorY);
 

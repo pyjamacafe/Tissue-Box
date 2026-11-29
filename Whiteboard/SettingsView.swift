@@ -56,19 +56,22 @@ struct SettingsView: View {
 
                 // MARK: Appearance & Canvas
                 Section("Appearance & Canvas") {
-                    Toggle("Dark Mode", isOn: Binding(
-                        get: { model.appSettings.isDarkMode },
-                        set: { newVal in
-                            model.appSettings.isDarkMode = newVal
-                            if newVal { model.appSettings.isWarmPaper = false }
+                    Picker("Theme", selection: Binding(
+                        get: { model.appSettings.themeMode },
+                        set: { model.setThemeMode($0) }
+                    )) {
+                        ForEach(ThemeMode.allCases, id: \.self) { mode in
+                            Label(mode.title, systemImage: mode.systemImage).tag(mode)
                         }
-                    ))
+                    }
 
                     Toggle("Warm Paper", isOn: Binding(
                         get: { model.appSettings.isWarmPaper && !model.appSettings.isDarkMode },
                         set: { newVal in
                             model.appSettings.isWarmPaper = newVal
-                            if newVal { model.appSettings.isDarkMode = false }
+                            if newVal && model.appSettings.isDarkMode {
+                                model.setThemeMode(.light)
+                            }
                         }
                     ))
 

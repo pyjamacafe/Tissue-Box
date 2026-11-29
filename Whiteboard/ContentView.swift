@@ -11,6 +11,7 @@ struct ContentView: View {
     @Environment(UpdateManager.self) var updater
     #endif
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var hoveredTool: String?
     @State private var settingsTool: Tool?
     @State private var showSettings: Bool = false
@@ -175,7 +176,15 @@ struct ContentView: View {
         }
 
         return content
-            .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+            .preferredColorScheme(model.appSettings.preferredColorScheme)
+            .onChange(of: systemColorScheme) { _, newScheme in
+                if model.appSettings.themeMode == .system {
+                    model.updateSystemDarkMode(newScheme == .dark)
+                }
+            }
+            .onAppear {
+                model.updateSystemDarkMode(AppSettings.detectSystemIsDark())
+            }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             .statusBarHidden()
             #endif
@@ -254,15 +263,15 @@ struct ContentView: View {
             #endif
             .sheet(isPresented: $showHelp) {
                 HelpView()
-                    .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             .sheet(isPresented: $model.showAbout) {
                 AboutView()
-                    .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             .sheet(isPresented: $model.showSettingsSheet) {
                 SettingsView()
-                    .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             #if os(macOS)
             .sheet(isPresented: Binding(
@@ -273,7 +282,7 @@ struct ContentView: View {
                     updater: updater,
                     onBeforeQuit: { model.flushAutoSave(drainBackgroundQueue: true) }
                 )
-                .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+                .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             #endif
             .animation(.easeOut(duration: 0.15), value: model.showDeleteMenu)
@@ -494,12 +503,23 @@ struct ContentView: View {
     @ViewBuilder
     private var dockedToolbarOverlay: some View {
         let edge = model.appSettings.toolbarDockEdge
+        let showTextOptions = model.isToolbarVisible && !isCustomizingToolbar && (model.isEditingText || !model.selectedTextIds.isEmpty)
         let secondaryPanel: some View = Group {
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection {
-                selectionActionPill
+                VStack(spacing: 6) {
+                    selectionActionPill
+                    if showTextOptions {
+                        ToolSettingsView(model: model, tool: .text)
+                            .onTapGesture { }
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if showTextOptions {
+                ToolSettingsView(model: model, tool: .text)
+                    .onTapGesture { }
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible, let tool = settingsTool, tool != .select {
                 ToolSettingsView(model: model, tool: tool)
@@ -978,7 +998,7 @@ struct ContentView: View {
     private func dynamicIcon(for item: ToolbarItemID) -> String {
         switch item {
         case .darkMode:
-            return model.appSettings.isDarkMode ? "sun.max.fill" : "moon.fill"
+            return model.appSettings.themeMode.systemImage
         case .warmPaper:
             return model.appSettings.isWarmPaper ? "cup.and.saucer.fill" : "cup.and.saucer"
         case .singleTapOptions:
@@ -992,7 +1012,7 @@ struct ContentView: View {
         let hasSelection = model.hasSelectedItems
         switch item {
         case .clear: return hasSelection ? "Delete Selected" : "Clear Tissue"
-        case .darkMode: return model.appSettings.isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
+        case .darkMode: return model.appSettings.themeMode.toggleTooltip
         case .warmPaper: return model.appSettings.isWarmPaper ? "Switch to Crisp White Paper" : "Switch to Warm Café Napkin Paper"
         case .renameTissue: return "Rename Tissue"
         case .fitContent: return "Fit All Content"
@@ -1087,7 +1107,7 @@ struct ContentView: View {
             model.needsFitToContent = true
             if closePopover { showSettings = false }
         case .darkMode:
-            model.appSettings.isDarkMode.toggle()
+            model.cycleThemeMode()
         case .warmPaper:
             if model.appSettings.isDarkMode { model.appSettings.isDarkMode = false }
             model.appSettings.isWarmPaper.toggle()

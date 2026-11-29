@@ -21,6 +21,7 @@ import type {
   Stroke,
   TextLabel,
   TextSettings,
+  ThemeMode,
   Tool,
   ToolbarDockEdge,
   ToolbarItemID,
@@ -32,6 +33,7 @@ import {
   defaultEraserSettings,
   defaultFillSettings,
   defaultPenSettings,
+  defaultSharpieSettings,
   defaultShapeSettings,
   defaultTextSettings,
   generateId,
@@ -68,6 +70,7 @@ import {
   textLabelSize,
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
+import { applyColorTag } from '../engine/markdown';
 import { CanvasHistory, type CanvasSnapshot } from '../engine/history';
 import { stripDataUrlPrefix } from '../engine/wbCodec';
 
@@ -118,6 +121,8 @@ export interface DrawingState {
   editingTextPresetIndex: number;
   editingTextColor: CodableColor;
   editingTextRotation: number;
+  editingTextSelection: { start: number; end: number };
+  editingTextSelectionRevision: number;
 
   selectionLasso: Point[];
   selectionBoundary: Point[];
@@ -223,6 +228,8 @@ export class DrawingStore {
       editingTextPresetIndex: 0,
       editingTextColor: { r: 0.05, g: 0.05, b: 0.05, a: 1 },
       editingTextRotation: 0,
+      editingTextSelection: { start: 0, end: 0 },
+      editingTextSelectionRevision: 0,
       selectionLasso: [],
       selectionBoundary: [],
       selectedStrokeIds: [],
@@ -241,7 +248,7 @@ export class DrawingStore {
       shapePresetIndex: 0,
       textPresetIndex: 0,
       penSettings: defaultPenSettings(),
-      sharpieSettings: defaultPenSettings(),
+      sharpieSettings: defaultSharpieSettings(),
       fillSettings: defaultFillSettings(),
       shapeSettings: defaultShapeSettings(),
       textSettings: defaultTextSettings(),
@@ -258,8 +265,47 @@ export class DrawingStore {
       currentViewportCenter: { x: 0, y: 0 },
       currentViewportScale: 1,
     };
+    this.initSystemThemeListener();
     if (loadPersisted) {
       this.loadPersistedSettings();
+    }
+  }
+
+  private systemIsDark = false;
+
+  private detectSystemDark(): boolean {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  }
+
+  private resolveDarkMode(mode: ThemeMode): boolean {
+    if (mode === 'dark') return true;
+    if (mode === 'light') return false;
+    return this.systemIsDark;
+  }
+
+  private initSystemThemeListener(): void {
+    this.systemIsDark = this.detectSystemDark();
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      this.systemIsDark = e.matches;
+      if (this.state.appSettings.themeMode === 'system') {
+        this.emit(
+          {
+            appSettings: {
+              ...this.state.appSettings,
+              isDarkMode: e.matches,
+            },
+          },
+          true
+        );
+      }
+    };
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
     }
   }
 
@@ -403,7 +449,20 @@ export class DrawingStore {
         if (parsed.shapeSettings) this.state.shapeSettings = { ...this.state.shapeSettings, ...parsed.shapeSettings };
         if (parsed.textSettings) this.state.textSettings = { ...this.state.textSettings, ...parsed.textSettings };
         if (parsed.eraserSettings) this.state.eraserSettings = { ...this.state.eraserSettings, ...parsed.eraserSettings };
-        if (parsed.appSettings) this.state.appSettings = { ...this.state.appSettings, ...parsed.appSettings };
+        if (parsed.appSettings) {
+          const merged = { ...this.state.appSettings, ...parsed.appSettings };
+          const mode: ThemeMode =
+            parsed.appSettings.themeMode === 'light' ||
+            parsed.appSettings.themeMode === 'dark' ||
+            parsed.appSettings.themeMode === 'system'
+              ? parsed.appSettings.themeMode
+              : merged.isDarkMode
+              ? 'dark'
+              : 'light';
+          merged.themeMode = mode;
+          merged.isDarkMode = this.resolveDarkMode(mode);
+          this.state.appSettings = merged;
+        }
         if (typeof parsed.penPresetIndex === 'number') this.state.penPresetIndex = parsed.penPresetIndex;
         if (typeof parsed.sharpiePresetIndex === 'number') this.state.sharpiePresetIndex = parsed.sharpiePresetIndex;
         if (typeof parsed.fillPresetIndex === 'number') this.state.fillPresetIndex = parsed.fillPresetIndex;
@@ -866,18 +925,81 @@ export class DrawingStore {
     this.setShapeSettings({ kind });
   }
 
+  setEditingTextSelection(start: number, end: number): void {
+    this.state.editingTextSelection = { start, end };
+  }
+
+  get activeTextFontSize(): number {
+    if (this.state.isEditingText) return this.state.editingTextFontSize;
+    if (this.state.selectedTextIds.length > 0) {
+      const lbl = this.state.textLabels.find((l) => l.id === this.state.selectedTextIds[0]);
+      if (lbl) return lbl.fontSize;
+    }
+    return this.state.textSettings.fontSize;
+  }
+
+  get activeTextIsBold(): boolean {
+    if (this.state.isEditingText) return this.state.editingTextIsBold;
+    if (this.state.selectedTextIds.length > 0) {
+      const lbl = this.state.textLabels.find((l) => l.id === this.state.selectedTextIds[0]);
+      if (lbl) return lbl.isBold;
+    }
+    return this.state.textSettings.isBold;
+  }
+
   selectTextPreset(index: number): void {
     if (index < 0 || index >= this.textPresets.length) return;
     const color = this.textPresets[index];
+    const nextSettings: TextSettings = {
+      ...this.state.textSettings,
+      ...(this.state.appSettings.isDarkMode ? { darkColor: color } : { lightColor: color }),
+    };
+
+    if (this.state.isEditingText) {
+      const sel = this.state.editingTextSelection;
+      if (sel.end > sel.start || this.state.editingTextDraft.length > 0) {
+        const res = applyColorTag(this.state.editingTextDraft, sel.start, sel.end, index);
+        this.emit({
+          textPresetIndex: index,
+          textSettings: nextSettings,
+          editingTextDraft: res.text,
+          editingTextSelection: { start: res.selectionStart, end: res.selectionEnd },
+          editingTextSelectionRevision: this.state.editingTextSelectionRevision + 1,
+        });
+      } else {
+        this.emit({
+          textPresetIndex: index,
+          textSettings: nextSettings,
+          editingTextPresetIndex: index,
+          editingTextColor: { ...color },
+        });
+      }
+      this.persistSettings();
+      return;
+    }
+
+    if (this.state.selectedTextIds.length > 0) {
+      const selSet = new Set(this.state.selectedTextIds);
+      this.recordUndo();
+      this.emit(
+        {
+          textPresetIndex: index,
+          textSettings: nextSettings,
+          textLabels: this.state.textLabels.map((l) =>
+            selSet.has(l.id) ? { ...l, color: { ...color }, presetIndex: index } : l
+          ),
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+      this.scheduleAutoSave();
+      this.persistSettings();
+      return;
+    }
+
     this.emit({
       textPresetIndex: index,
-      textSettings: {
-        ...this.state.textSettings,
-        ...(this.state.appSettings.isDarkMode ? { darkColor: color } : { lightColor: color }),
-      },
-      ...(this.state.isEditingText
-        ? { editingTextPresetIndex: index, editingTextColor: { ...color } }
-        : {}),
+      textSettings: nextSettings,
     });
     this.persistSettings();
   }
@@ -908,6 +1030,23 @@ export class DrawingStore {
   }
 
   setTextFontSize(fontSize: number): void {
+    if (!this.state.isEditingText && this.state.selectedTextIds.length > 0) {
+      const selSet = new Set(this.state.selectedTextIds);
+      this.recordUndo();
+      this.emit(
+        {
+          textSettings: { ...this.state.textSettings, fontSize },
+          textLabels: this.state.textLabels.map((l) =>
+            selSet.has(l.id) ? { ...l, fontSize } : l
+          ),
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+      this.scheduleAutoSave();
+      this.persistSettings();
+      return;
+    }
     this.emit({
       textSettings: { ...this.state.textSettings, fontSize },
       ...(this.state.isEditingText ? { editingTextFontSize: fontSize } : {}),
@@ -916,7 +1055,24 @@ export class DrawingStore {
   }
 
   toggleTextBold(): void {
-    const nextBold = !this.state.textSettings.isBold;
+    const nextBold = !this.activeTextIsBold;
+    if (!this.state.isEditingText && this.state.selectedTextIds.length > 0) {
+      const selSet = new Set(this.state.selectedTextIds);
+      this.recordUndo();
+      this.emit(
+        {
+          textSettings: { ...this.state.textSettings, isBold: nextBold },
+          textLabels: this.state.textLabels.map((l) =>
+            selSet.has(l.id) ? { ...l, isBold: nextBold } : l
+          ),
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+      this.scheduleAutoSave();
+      this.persistSettings();
+      return;
+    }
     this.emit({
       textSettings: { ...this.state.textSettings, isBold: nextBold },
       ...(this.state.isEditingText ? { editingTextIsBold: nextBold } : {}),
@@ -1010,6 +1166,8 @@ export class DrawingStore {
           editingTextPresetIndex: existing.presetIndex,
           editingTextColor: { ...existing.color },
           editingTextRotation: existing.rotation,
+          editingTextSelection: { start: existing.text.length, end: existing.text.length },
+          editingTextSelectionRevision: this.state.editingTextSelectionRevision + 1,
           textPresetIndex: nextPresetIdx,
           textSettings: {
             ...this.state.textSettings,
@@ -1031,6 +1189,8 @@ export class DrawingStore {
       editingTextPresetIndex: this.state.textPresetIndex,
       editingTextColor: { ...this.activeTextColor },
       editingTextRotation: 0,
+      editingTextSelection: { start: 0, end: 0 },
+      editingTextSelectionRevision: this.state.editingTextSelectionRevision + 1,
       showQuickMenu: false,
     });
   }
@@ -1160,8 +1320,31 @@ export class DrawingStore {
   }
 
   setAppSettings(patch: Partial<AppSettings>): void {
-    this.emit({ appSettings: { ...this.state.appSettings, ...patch } }, true);
+    const next: AppSettings = { ...this.state.appSettings, ...patch };
+    if (patch.themeMode !== undefined) {
+      next.themeMode = patch.themeMode;
+      next.isDarkMode = this.resolveDarkMode(patch.themeMode);
+    } else if (patch.isDarkMode !== undefined) {
+      next.themeMode = patch.isDarkMode ? 'dark' : 'light';
+      next.isDarkMode = patch.isDarkMode;
+    }
+    this.emit({ appSettings: next }, true);
     this.persistSettings();
+  }
+
+  setThemeMode(mode: ThemeMode): void {
+    const resolvedDark = this.resolveDarkMode(mode);
+    this.setAppSettings({
+      themeMode: mode,
+      isDarkMode: resolvedDark,
+      ...(resolvedDark ? { isWarmPaper: false } : {}),
+    });
+  }
+
+  cycleThemeMode(): void {
+    const cur = this.state.appSettings.themeMode;
+    const next: ThemeMode = cur === 'light' ? 'dark' : cur === 'dark' ? 'system' : 'light';
+    this.setThemeMode(next);
   }
 
   get isStylusModeActive(): boolean {
@@ -1190,14 +1373,14 @@ export class DrawingStore {
   }
 
   toggleDarkMode(): void {
-    this.setAppSettings({ isDarkMode: !this.state.appSettings.isDarkMode });
+    this.cycleThemeMode();
   }
 
   toggleWarmPaper(): void {
     const next = !this.state.appSettings.isWarmPaper;
     this.setAppSettings({
       isWarmPaper: next,
-      isDarkMode: next ? false : this.state.appSettings.isDarkMode,
+      ...(next && this.state.appSettings.isDarkMode ? { themeMode: 'light', isDarkMode: false } : {}),
     });
   }
 
@@ -1306,8 +1489,20 @@ export class DrawingStore {
     tool: 'pen' | 'sharpie' | 'fill' | 'shape' | 'text',
     dark: boolean
   ): void {
-    const freshList = () =>
-      (dark ? defaultPenSettings().darkPresets : defaultPenSettings().lightPresets).map((c) => ({ ...c }));
+    const freshList = () => {
+      switch (tool) {
+        case 'pen':
+          return (dark ? defaultPenSettings().darkPresets : defaultPenSettings().lightPresets).map((c) => ({ ...c }));
+        case 'sharpie':
+          return (dark ? defaultSharpieSettings().darkPresets : defaultSharpieSettings().lightPresets).map((c) => ({ ...c }));
+        case 'fill':
+          return (dark ? defaultFillSettings().darkPresets : defaultFillSettings().lightPresets).map((c) => ({ ...c }));
+        case 'shape':
+          return (dark ? defaultShapeSettings().darkPresets : defaultShapeSettings().lightPresets).map((c) => ({ ...c }));
+        case 'text':
+          return (dark ? defaultTextSettings().darkPresets : defaultTextSettings().lightPresets).map((c) => ({ ...c }));
+      }
+    };
     const presets = freshList();
 
     switch (tool) {
@@ -1396,6 +1591,7 @@ export class DrawingStore {
       appSettings: {
         canvasBackground: s.appSettings.canvasBackground,
         isDarkMode: s.appSettings.isDarkMode,
+        themeMode: s.appSettings.themeMode,
         isWarmPaper: s.appSettings.isWarmPaper,
         toolbarDockEdge: s.appSettings.toolbarDockEdge,
         revealSettingsOnSingleTap: s.appSettings.revealSettingsOnSingleTap,
@@ -1529,7 +1725,16 @@ export class DrawingStore {
           nextApp.canvasBackground = bg;
         }
       }
-      if (typeof a.isDarkMode === 'boolean') nextApp.isDarkMode = a.isDarkMode;
+      if (typeof a.themeMode === 'string') {
+        const tm = a.themeMode.toLowerCase();
+        if (tm === 'light' || tm === 'dark' || tm === 'system') {
+          nextApp.themeMode = tm;
+          nextApp.isDarkMode = this.resolveDarkMode(tm);
+        }
+      } else if (typeof a.isDarkMode === 'boolean') {
+        nextApp.themeMode = a.isDarkMode ? 'dark' : 'light';
+        nextApp.isDarkMode = a.isDarkMode;
+      }
       if (typeof a.isWarmPaper === 'boolean') nextApp.isWarmPaper = a.isWarmPaper;
       if (typeof a.toolbarDockEdge === 'string') {
         const edge = a.toolbarDockEdge.toLowerCase();
@@ -1723,7 +1928,7 @@ export class DrawingStore {
       {
         appSettings: defaultAppSettings(),
         penSettings: defaultPenSettings(),
-        sharpieSettings: defaultPenSettings(),
+        sharpieSettings: defaultSharpieSettings(),
         fillSettings: defaultFillSettings(),
         shapeSettings: defaultShapeSettings(),
         textSettings: defaultTextSettings(),

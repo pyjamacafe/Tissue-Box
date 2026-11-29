@@ -23,7 +23,13 @@ struct ToolSettingsView: View {
         .fixedSize()
     }
 
-    private func squarePresetRow(presets: Binding<[Color]>, selected: Binding<Color>, selectedIndex: Binding<Int>, lastTapIndex: Binding<Int?>) -> some View {
+    private func squarePresetRow(
+        presets: Binding<[Color]>,
+        selected: Binding<Color>,
+        selectedIndex: Binding<Int>,
+        lastTapIndex: Binding<Int?>,
+        onSingleSelect: ((Int) -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 4) {
             ForEach(presets.wrappedValue.indices, id: \.self) { i in
                 let color = presets.wrappedValue[i]
@@ -43,8 +49,12 @@ struct ToolSettingsView: View {
                                 showColorPicker = true
                             } else {
                                 lastTapIndex.wrappedValue = i
-                                selected.wrappedValue = color
-                                selectedIndex.wrappedValue = i
+                                if let onSingleSelect {
+                                    onSingleSelect(i)
+                                } else {
+                                    selected.wrappedValue = color
+                                    selectedIndex.wrappedValue = i
+                                }
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                                     if lastTapIndex.wrappedValue == i {
                                         lastTapIndex.wrappedValue = nil
@@ -364,14 +374,17 @@ struct ToolSettingsView: View {
                 presets: model.appSettings.isDarkMode ? $model.textSettings.darkPresets : $model.textSettings.lightPresets,
                 selected: model.appSettings.isDarkMode ? $model.textSettings.darkColor : $model.textSettings.lightColor,
                 selectedIndex: $model.textPresetIndex,
-                lastTapIndex: $lastTextTapIndex
+                lastTapIndex: $lastTextTapIndex,
+                onSingleSelect: { idx in
+                    model.selectTextPreset(idx)
+                }
             )
 
             Divider().frame(height: 24)
 
             HStack(spacing: 4) {
                 ForEach(Array(model.textSettings.sizeOptions.enumerated()), id: \.offset) { idx, sz in
-                    let isSelected = abs(model.textSettings.fontSize - sz) < 0.5
+                    let isSelected = abs(model.activeTextFontSize - sz) < 0.5
                     Button(action: { model.setTextFontSize(sz) }) {
                         Text(idx < labels.count ? labels[idx] : "\(Int(sz))")
                             .font(.system(size: 11, weight: .semibold))
@@ -394,8 +407,8 @@ struct ToolSettingsView: View {
                 Image(systemName: "bold")
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 26, height: 24)
-                    .background(model.textSettings.isBold ? Color.accentColor : Color.primary.opacity(0.08))
-                    .foregroundColor(model.textSettings.isBold ? .white : .primary)
+                    .background(model.activeTextIsBold ? Color.accentColor : Color.primary.opacity(0.08))
+                    .foregroundColor(model.activeTextIsBold ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
                     .pencilHoverEffect()

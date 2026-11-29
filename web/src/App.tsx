@@ -718,8 +718,8 @@ export const App: React.FC = () => {
           folders={folders}
           trashedBoards={trashedBoards}
           thumbnails={thumbnails}
-          isDarkMode={state.appSettings.isDarkMode}
-          onToggleDarkMode={() => drawingStore.toggleDarkMode()}
+          themeMode={state.appSettings.themeMode}
+          onCycleThemeMode={() => drawingStore.cycleThemeMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
           onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => wbInputRef.current?.click()}
@@ -779,8 +779,13 @@ export const App: React.FC = () => {
                 onShowSettings={() => setShowSettings(true)}
               />
 
-              {settingsTool && !isCustomizing && <ToolSettingsPill tool={settingsTool} />}
               {!isCustomizing && <SelectionPill />}
+              {!isCustomizing &&
+                (() => {
+                  const effectiveTool: Tool | null =
+                    state.isEditingText || state.selectedTextIds.length > 0 ? 'text' : settingsTool;
+                  return effectiveTool ? <ToolSettingsPill tool={effectiveTool} /> : null;
+                })()}
               {showScenes && !isCustomizing && (
                 <ScenesPopover
                   onClose={() => setShowScenes(false)}

@@ -205,8 +205,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       el.focus();
       const len = el.value.length;
       el.setSelectionRange(len, len);
+      drawingStore.setEditingTextSelection(len, len);
     }
   }, [state.isEditingText, state.editingTextId]);
+
+  // Restore focus & selection after programmatic formatting (e.g. clicking a text color swatch)
+  useEffect(() => {
+    if (!state.isEditingText || !inlineTextRef.current) return;
+    const sel = state.editingTextSelection;
+    requestAnimationFrame(() => {
+      if (!inlineTextRef.current) return;
+      inlineTextRef.current.focus();
+      const maxLen = inlineTextRef.current.value.length;
+      const start = Math.max(0, Math.min(sel.start, maxLen));
+      const end = Math.max(start, Math.min(sel.end, maxLen));
+      inlineTextRef.current.setSelectionRange(start, end);
+    });
+  }, [state.editingTextSelectionRevision]);
 
   useEffect(() => {
     if (!hasMeasuredSize || !state.needsRecenter) return;
@@ -1440,7 +1455,34 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
                 : undefined,
             }}
             onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => drawingStore.setEditingTextDraft(e.target.value)}
+            onChange={(e) => {
+              drawingStore.setEditingTextDraft(e.target.value);
+              drawingStore.setEditingTextSelection(
+                e.target.selectionStart ?? e.target.value.length,
+                e.target.selectionEnd ?? e.target.value.length
+              );
+            }}
+            onSelect={(e) => {
+              const el = e.currentTarget;
+              drawingStore.setEditingTextSelection(
+                el.selectionStart ?? el.value.length,
+                el.selectionEnd ?? el.value.length
+              );
+            }}
+            onKeyUp={(e) => {
+              const el = e.currentTarget;
+              drawingStore.setEditingTextSelection(
+                el.selectionStart ?? el.value.length,
+                el.selectionEnd ?? el.value.length
+              );
+            }}
+            onMouseUp={(e) => {
+              const el = e.currentTarget;
+              drawingStore.setEditingTextSelection(
+                el.selectionStart ?? el.value.length,
+                el.selectionEnd ?? el.value.length
+              );
+            }}
             onKeyDown={(e) => {
               e.stopPropagation();
               const mod = e.metaKey || e.ctrlKey;

@@ -98,7 +98,13 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
       : 'fill';
 
   return (
-    <div className="glass-capsule tool-settings-pill" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="glass-capsule tool-settings-pill"
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        if (tool === 'text') e.preventDefault();
+      }}
+    >
       <input
         ref={colorInputRef}
         type="color"
@@ -268,7 +274,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                 key={sz}
                 type="button"
                 className={`mini-icon-btn text-size-btn ${
-                  Math.abs(state.textSettings.fontSize - sz) < 0.5 ? 'active' : ''
+                  Math.abs(drawingStore.activeTextFontSize - sz) < 0.5 ? 'active' : ''
                 }`}
                 title={`Font Size ${sz}pt`}
                 onClick={() => drawingStore.setTextFontSize(sz)}
@@ -280,7 +286,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
           <div className="pill-divider" />
           <button
             type="button"
-            className={`mini-icon-btn ${state.textSettings.isBold ? 'active' : ''}`}
+            className={`mini-icon-btn ${drawingStore.activeTextIsBold ? 'active' : ''}`}
             title="Toggle Bold"
             onClick={() => drawingStore.toggleTextBold()}
           >

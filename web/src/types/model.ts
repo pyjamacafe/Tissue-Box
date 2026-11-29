@@ -188,13 +188,12 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'pen',
   'sharpie',
   'fill',
-  'shape',
-  'text',
-  'select',
   'eraser',
+  'select',
   'scenes',
-  'home',
 ];
+
+export type ThemeMode = 'light' | 'dark' | 'system';
 
 export interface AppSettings {
   canvasBackground: CanvasBackground;
@@ -203,6 +202,7 @@ export interface AppSettings {
   isWarmPaper: boolean;
   toolbarDockEdge: ToolbarDockEdge;
   isDarkMode: boolean;
+  themeMode: ThemeMode;
 }
 
 export interface PenSettings {
@@ -253,6 +253,28 @@ export interface TextSettings {
 }
 
 export const DEFAULT_LIGHT_PRESETS: CodableColor[] = [
+  { r: 0.05, g: 0.05, b: 0.05, a: 1 },
+  { r: 1.0, g: 0.1491, b: 0.0, a: 1 },
+  { r: 1.0, g: 0.45, b: 0.0, a: 1 },
+  { r: 1.0, g: 0.8, b: 0.0, a: 1 },
+  { r: 0.1907, g: 0.9801, b: 0.4746, a: 1 },
+  { r: 0.2547, g: 0.5019, b: 1.0, a: 1 },
+  { r: 0.6716, g: 0.3365, b: 1.0, a: 1 },
+  { r: 0.8439, g: 0.4791, b: 0.0, a: 1 },
+];
+
+export const DEFAULT_PEN_LIGHT_PRESETS: CodableColor[] = [
+  { r: 0.05, g: 0.05, b: 0.05, a: 1 },
+  { r: 1.0, g: 0.1491, b: 0.0, a: 1 },
+  { r: 1.0, g: 0.4863, b: 0.0, a: 1 },
+  { r: 1.0, g: 0.8, b: 0.0, a: 1 },
+  { r: 0.1907, g: 0.9801, b: 0.4746, a: 1 },
+  { r: 0.2547, g: 0.5019, b: 1.0, a: 1 },
+  { r: 0.6716, g: 0.3365, b: 1.0, a: 1 },
+  { r: 0.8439, g: 0.4791, b: 0.0, a: 1 },
+];
+
+export const DEFAULT_TEXT_LIGHT_PRESETS: CodableColor[] = [
   { r: 0.05, g: 0.05, b: 0.05, a: 1 },
   { r: 0.95, g: 0.0, b: 0.1, a: 1 },
   { r: 1.0, g: 0.45, b: 0.0, a: 1 },
@@ -318,7 +340,18 @@ export function generateId(): string {
 
 export function defaultPenSettings(): PenSettings {
   return {
-    lightColor: { ...DEFAULT_LIGHT_PRESETS[0] },
+    lightColor: { r: 0, g: 0, b: 0, a: 1 },
+    darkColor: { ...DEFAULT_DARK_PRESETS[0] },
+    thickness: 2,
+    widthOptions: [2, 2.5, 3, 3.5, 4],
+    lightPresets: DEFAULT_PEN_LIGHT_PRESETS.map((c) => ({ ...c })),
+    darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
+  };
+}
+
+export function defaultSharpieSettings(): PenSettings {
+  return {
+    lightColor: { r: 0, g: 0, b: 0, a: 1 },
     darkColor: { ...DEFAULT_DARK_PRESETS[0] },
     thickness: 2,
     widthOptions: [2, 2.5, 3, 3.5, 4],
@@ -351,7 +384,7 @@ export function defaultEraserSettings(): EraserSettings {
 export function defaultShapeSettings(): ShapeSettings {
   return {
     kind: 'rectangle',
-    lightColor: { ...DEFAULT_LIGHT_PRESETS[0] },
+    lightColor: { r: 0, g: 0, b: 0, a: 1 },
     darkColor: { ...DEFAULT_DARK_PRESETS[0] },
     lineWidth: 2.5,
     widthOptions: [2, 2.5, 3, 3.5, 4],
@@ -363,12 +396,12 @@ export function defaultShapeSettings(): ShapeSettings {
 
 export function defaultTextSettings(): TextSettings {
   return {
-    lightColor: { ...DEFAULT_LIGHT_PRESETS[0] },
+    lightColor: { r: 0, g: 0, b: 0, a: 1 },
     darkColor: { ...DEFAULT_DARK_PRESETS[0] },
     fontSize: 16,
     sizeOptions: [16, 22, 30, 42],
     isBold: false,
-    lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
+    lightPresets: DEFAULT_TEXT_LIGHT_PRESETS.map((c) => ({ ...c })),
     darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
   };
 }
@@ -381,5 +414,6 @@ export function defaultAppSettings(): AppSettings {
     isWarmPaper: false,
     toolbarDockEdge: 'top',
     isDarkMode: false,
+    themeMode: 'light',
   };
 }

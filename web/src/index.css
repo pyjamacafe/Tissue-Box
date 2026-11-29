@@ -1416,6 +1416,8 @@ kbd {
 .sidebar-footer-row {
   display: flex;
   gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--surface-border);
 }
 
 .sidebar-footer-btn {

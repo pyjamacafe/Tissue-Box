@@ -10,6 +10,7 @@ import {
   type EraseTarget,
   type FillOverlapMode,
   type ShapeKind,
+  type ThemeMode,
   type Tool,
   type ToolbarDockEdge,
 } from '../types/model';
@@ -127,18 +128,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
             <h3>Appearance &amp; Canvas</h3>
             <div className="help-card settings-card">
               <label className="settings-row">
-                <span>Dark Mode</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={state.appSettings.isDarkMode}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      isDarkMode: e.target.checked,
-                      ...(e.target.checked ? { isWarmPaper: false } : {}),
-                    })
-                  }
-                />
+                <span>Theme</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.themeMode}
+                  onChange={(e) => drawingStore.setThemeMode(e.target.value as ThemeMode)}
+                >
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                  <option value="system">System</option>
+                </select>
               </label>
 
               <label className="settings-row">
@@ -150,7 +149,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   onChange={(e) =>
                     drawingStore.setAppSettings({
                       isWarmPaper: e.target.checked,
-                      ...(e.target.checked ? { isDarkMode: false } : {}),
+                      ...(e.target.checked && state.appSettings.isDarkMode
+                        ? { themeMode: 'light', isDarkMode: false }
+                        : {}),
                     })
                   }
                 />

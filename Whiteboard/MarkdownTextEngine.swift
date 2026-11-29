@@ -24,6 +24,7 @@ struct MarkdownSpan: Equatable, Sendable {
     var isUnderline: Bool = false
     var isStrikethrough: Bool = false
     var isCode: Bool = false
+    var colorPresetIndex: Int? = nil
 }
 
 struct MarkdownLine: Equatable, Sendable {
@@ -496,7 +497,8 @@ enum MarkdownTextEngine {
         bold: Bool = false,
         italic: Bool = false,
         underline: Bool = false,
-        strikethrough: Bool = false
+        strikethrough: Bool = false,
+        colorPresetIndex: Int? = nil
     ) -> [MarkdownSpan] {
         var result: [MarkdownSpan] = []
         var buffer = ""
@@ -509,7 +511,8 @@ enum MarkdownTextEngine {
                     isItalic: italic,
                     isUnderline: underline,
                     isStrikethrough: strikethrough,
-                    isCode: false
+                    isCode: false,
+                    colorPresetIndex: colorPresetIndex
                 ))
                 buffer = ""
             }
@@ -552,9 +555,45 @@ enum MarkdownTextEngine {
 
         let uOpen: [Character] = ["<", "u", ">"]
         let uClose: [Character] = ["<", "/", "u", ">"]
+        let cClose: [Character] = ["<", "/", "c", ">"]
         let tripleStar: [Character] = ["*", "*", "*"]
         let doubleStar: [Character] = ["*", "*"]
         let doubleTilde: [Character] = ["~", "~"]
+
+        func matchColorOpen(at index: Int) -> Int? {
+            guard index + 4 < n,
+                  chars[index] == "<",
+                  (chars[index + 1] == "c" || chars[index + 1] == "C"),
+                  chars[index + 2] == ":",
+                  let digit = chars[index + 3].wholeNumberValue,
+                  (1...8).contains(digit),
+                  chars[index + 4] == ">" else { return nil }
+            return digit - 1
+        }
+
+        func findClosingColorTag(from start: Int) -> Int? {
+            var j = start
+            var depth = 1
+            while j < n {
+                if chars[j] == "\\" {
+                    j += 2
+                    continue
+                }
+                if matchColorOpen(at: j) != nil {
+                    depth += 1
+                    j += 5
+                    continue
+                }
+                if matchesCaseInsensitive(cClose, at: j) {
+                    depth -= 1
+                    if depth == 0 { return j }
+                    j += 4
+                    continue
+                }
+                j += 1
+            }
+            return nil
+        }
 
         while i < n {
             let ch = chars[i]
@@ -569,6 +608,25 @@ enum MarkdownTextEngine {
                 }
             }
 
+            // Inline color tag: <c:1>...</c> .. <c:8>...</c>
+            if let presetIdx = matchColorOpen(at: i),
+               let closeIdx = findClosingColorTag(from: i + 5) {
+                flushBuffer()
+                if closeIdx > i + 5 {
+                    let inner = String(chars[(i + 5)..<closeIdx])
+                    result.append(contentsOf: parseInline(
+                        inner,
+                        bold: bold,
+                        italic: italic,
+                        underline: underline,
+                        strikethrough: strikethrough,
+                        colorPresetIndex: presetIdx
+                    ))
+                }
+                i = closeIdx + 4
+                continue
+            }
+
             // Inline code: `...`
             if ch == "`" {
                 if let closeIdx = findClosing(["`"], from: i + 1), closeIdx > i + 1 {
@@ -580,7 +638,8 @@ enum MarkdownTextEngine {
                         isItalic: italic,
                         isUnderline: underline,
                         isStrikethrough: strikethrough,
-                        isCode: true
+                        isCode: true,
+                        colorPresetIndex: colorPresetIndex
                     ))
                     i = closeIdx + 1
                     continue
@@ -598,7 +657,8 @@ enum MarkdownTextEngine {
                     bold: bold,
                     italic: italic,
                     underline: true,
-                    strikethrough: strikethrough
+                    strikethrough: strikethrough,
+                    colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 4
                 continue
@@ -615,7 +675,8 @@ enum MarkdownTextEngine {
                     bold: true,
                     italic: true,
                     underline: underline,
-                    strikethrough: strikethrough
+                    strikethrough: strikethrough,
+                    colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 3
                 continue
@@ -632,7 +693,8 @@ enum MarkdownTextEngine {
                     bold: true,
                     italic: italic,
                     underline: underline,
-                    strikethrough: strikethrough
+                    strikethrough: strikethrough,
+                    colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 2
                 continue
@@ -649,7 +711,8 @@ enum MarkdownTextEngine {
                     bold: bold,
                     italic: italic,
                     underline: underline,
-                    strikethrough: true
+                    strikethrough: true,
+                    colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 2
                 continue
@@ -684,7 +747,8 @@ enum MarkdownTextEngine {
                         bold: bold,
                         italic: true,
                         underline: underline,
-                        strikethrough: strikethrough
+                        strikethrough: strikethrough,
+                        colorPresetIndex: colorPresetIndex
                     ))
                     i = closeIdx + 1
                     continue
@@ -719,7 +783,8 @@ enum MarkdownTextEngine {
                             bold: bold,
                             italic: true,
                             underline: underline,
-                            strikethrough: strikethrough
+                            strikethrough: strikethrough,
+                            colorPresetIndex: colorPresetIndex
                         ))
                         i = closeIdx + 1
                         continue
@@ -785,6 +850,74 @@ enum MarkdownTextEngine {
             let newText = before + open + close + after
             return MarkdownFormatResult(text: newText, selectionLocation: loc + openLen, selectionLength: 0)
         }
+    }
+
+    /// Applies or switches an inline `<c:1>...</c>`..`<c:8>...</c>` color tag on the selected substring
+    /// (or inserts `<c:N>|</c>` at the caret when no substring is selected).
+    static func applyColorTag(
+        in text: String,
+        selection: NSRange,
+        presetIndex: Int
+    ) -> MarkdownFormatResult {
+        let clampedIdx = max(0, min(presetIndex, 7))
+        let targetOpen = "<c:\(clampedIdx + 1)>"
+        let closeTag = "</c>"
+        let openLen = 5
+        let closeLen = 4
+
+        let ns = text as NSString
+        let len = ns.length
+        let loc = max(0, min(selection.location, len))
+        let selLen = max(0, min(selection.length, len - loc))
+
+        func isAnyColorOpen(_ s: String) -> Bool {
+            guard s.count == 5, s.hasPrefix("<c:") || s.hasPrefix("<C:"), s.hasSuffix(">") else { return false }
+            let d = s[s.index(s.startIndex, offsetBy: 3)]
+            return d >= "1" && d <= "8"
+        }
+
+        let before = ns.substring(to: loc)
+        let selected = ns.substring(with: NSRange(location: loc, length: selLen))
+        let after = ns.substring(from: loc + selLen)
+
+        // Case 1: Selection is directly surrounded by <c:M>...</c>
+        if loc >= openLen, loc + selLen + closeLen <= len {
+            let surroundingOpen = ns.substring(with: NSRange(location: loc - openLen, length: openLen))
+            let surroundingClose = ns.substring(with: NSRange(location: loc + selLen, length: closeLen))
+            if isAnyColorOpen(surroundingOpen), surroundingClose.lowercased() == closeTag {
+                if surroundingOpen.lowercased() == targetOpen {
+                    // Clicking the same color again removes the color tag
+                    let newText = ns.substring(to: loc - openLen) + selected + ns.substring(from: loc + selLen + closeLen)
+                    return MarkdownFormatResult(text: newText, selectionLocation: loc - openLen, selectionLength: selLen)
+                } else {
+                    // Replace existing color tag with new color
+                    let newText = ns.substring(to: loc - openLen) + targetOpen + selected + closeTag + ns.substring(from: loc + selLen + closeLen)
+                    return MarkdownFormatResult(text: newText, selectionLocation: loc, selectionLength: selLen)
+                }
+            }
+        }
+
+        // Case 2: Selection itself starts with <c:M> and ends with </c>
+        if selLen >= openLen + closeLen {
+            let selNS = selected as NSString
+            let leadingOpen = selNS.substring(to: openLen)
+            let trailingClose = selNS.substring(from: selLen - closeLen)
+            if isAnyColorOpen(leadingOpen), trailingClose.lowercased() == closeTag {
+                let innerLen = selLen - openLen - closeLen
+                let inner = selNS.substring(with: NSRange(location: openLen, length: innerLen))
+                if leadingOpen.lowercased() == targetOpen {
+                    let newText = before + inner + after
+                    return MarkdownFormatResult(text: newText, selectionLocation: loc, selectionLength: innerLen)
+                } else {
+                    let newText = before + targetOpen + inner + closeTag + after
+                    return MarkdownFormatResult(text: newText, selectionLocation: loc + openLen, selectionLength: innerLen)
+                }
+            }
+        }
+
+        // Case 3: Wrap selection (or insert empty tag pair at caret)
+        let newText = before + targetOpen + selected + closeTag + after
+        return MarkdownFormatResult(text: newText, selectionLocation: loc + openLen, selectionLength: selLen)
     }
 
     // MARK: - Measurement & Drawing
@@ -882,6 +1015,7 @@ enum MarkdownTextEngine {
         _ label: TextLabel,
         in ctx: CGContext,
         color: Color,
+        textPresets: [Color] = [],
         isDarkMode: Bool = false
     ) {
         guard !label.text.isEmpty else { return }
@@ -1133,7 +1267,19 @@ enum MarkdownTextEngine {
                     cursorX += codePaddingX
                 }
 
-                let fgColor = (line.kind == .blockquote || isCheckedChecklist) ? mutedColor : platformColor
+                let isMuted = (line.kind == .blockquote || isCheckedChecklist)
+                let fgColor: Any = {
+                    if let cIdx = span.colorPresetIndex, textPresets.indices.contains(cIdx) {
+                        #if os(iOS)
+                        let base = UIColor(textPresets[cIdx])
+                        return isMuted ? base.withAlphaComponent(0.75) : base
+                        #else
+                        let base = NSColor(textPresets[cIdx])
+                        return isMuted ? base.withAlphaComponent(0.75) : base
+                        #endif
+                    }
+                    return isMuted ? mutedColor : platformColor
+                }()
                 var attrs: [NSAttributedString.Key: Any] = [
                     .font: font,
                     .foregroundColor: fgColor,

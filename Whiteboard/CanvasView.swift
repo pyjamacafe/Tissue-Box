@@ -79,6 +79,7 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.currentShape
         let _ = model.isEditingText
         let _ = model.editingTextDraft
+        let _ = model.editingTextSelectionRevision
         let _ = model.editingTextFontSize
         let _ = model.editingTextIsBold
         let _ = model.editingTextPresetIndex
@@ -658,6 +659,7 @@ class DrawingCanvasView: UIView {
         }
         return tv
     }()
+    private var lastTextSelectionRevision: Int = -1
     private var dashPhase: CGFloat = 0
     private var displayLink: CADisplayLink?
 
@@ -924,6 +926,16 @@ class DrawingCanvasView: UIView {
             inlineTextView.isHidden = false
             if inlineTextView.text != model.editingTextDraft {
                 inlineTextView.text = model.editingTextDraft
+            }
+            if lastTextSelectionRevision != model.editingTextSelectionRevision {
+                lastTextSelectionRevision = model.editingTextSelectionRevision
+                let maxLen = (inlineTextView.text as NSString?)?.length ?? 0
+                let loc = max(0, min(model.editingTextSelection.location, maxLen))
+                let len = max(0, min(model.editingTextSelection.length, maxLen - loc))
+                inlineTextView.selectedRange = NSRange(location: loc, length: len)
+                if !inlineTextView.isFirstResponder {
+                    inlineTextView.becomeFirstResponder()
+                }
             }
             inlineTextView.font = MarkdownTextEngine.monospaceFont(
                 size: max(10, model.editingTextFontSize * scale),
@@ -1656,7 +1668,13 @@ final class InlineCanvasUITextView: UITextView {
 extension DrawingCanvasView: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         model?.editingTextDraft = textView.text ?? ""
+        model?.editingTextSelection = textView.selectedRange
         positionInlineTextEditor()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        guard let model, model.isEditingText else { return }
+        model.editingTextSelection = textView.selectedRange
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
@@ -2274,6 +2292,11 @@ struct CanvasView: View {
                         get: { model.editingTextDraft },
                         set: { model.editingTextDraft = $0 }
                     ),
+                    selection: Binding(
+                        get: { model.editingTextSelection },
+                        set: { model.editingTextSelection = $0 }
+                    ),
+                    selectionRevision: model.editingTextSelectionRevision,
                     fontSize: scaledFont,
                     isBold: model.editingTextIsBold,
                     color: NSColor(model.editingTextDisplayColor),
@@ -3171,6 +3194,8 @@ struct CanvasPointerHandler {
 
 private struct MacInlineTextEditor: NSViewRepresentable {
     @Binding var text: String
+    @Binding var selection: NSRange
+    let selectionRevision: Int
     let fontSize: CGFloat
     let isBold: Bool
     let color: NSColor
@@ -3222,6 +3247,17 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         if tv.string != text {
             tv.string = text
         }
+        if context.coordinator.lastSelectionRevision != selectionRevision {
+            context.coordinator.lastSelectionRevision = selectionRevision
+            let maxLen = (tv.string as NSString).length
+            let loc = max(0, min(selection.location, maxLen))
+            let len = max(0, min(selection.length, maxLen - loc))
+            let targetRange = NSRange(location: loc, length: len)
+            DispatchQueue.main.async {
+                tv.window?.makeFirstResponder(tv)
+                tv.setSelectedRange(targetRange)
+            }
+        }
         let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
         if tv.font != targetFont {
             tv.font = targetFont
@@ -3240,11 +3276,21 @@ private struct MacInlineTextEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacInlineTextEditor
+        var lastSelectionRevision: Int = -1
         init(_ parent: MacInlineTextEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             parent.text = tv.string
+            parent.selection = tv.selectedRange()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            let range = tv.selectedRange()
+            if parent.selection != range {
+                parent.selection = range
+            }
         }
     }
 

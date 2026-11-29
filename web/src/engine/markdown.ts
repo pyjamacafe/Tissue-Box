@@ -284,6 +284,7 @@ export interface MarkdownSpan {
   isUnderline: boolean;
   isStrikethrough: boolean;
   isCode: boolean;
+  colorPresetIndex?: number | null;
 }
 
 export interface MarkdownLine {
@@ -348,7 +349,8 @@ function parseInline(
   bold = false,
   italic = false,
   underline = false,
-  strikethrough = false
+  strikethrough = false,
+  colorPresetIndex: number | null = null
 ): MarkdownSpan[] {
   const input = rawInput.replace(/\t/g, '    ');
   const result: MarkdownSpan[] = [];
@@ -363,6 +365,7 @@ function parseInline(
         isUnderline: underline,
         isStrikethrough: strikethrough,
         isCode: false,
+        colorPresetIndex,
       });
       buffer = '';
     }
@@ -388,6 +391,42 @@ function parseInline(
     return -1;
   };
 
+  const matchColorOpen = (idx: number): number | null => {
+    if (idx + 4 >= n) return null;
+    if (input[idx] !== '<') return null;
+    const c = input[idx + 1];
+    if (c !== 'c' && c !== 'C') return null;
+    if (input[idx + 2] !== ':') return null;
+    const d = input.charCodeAt(idx + 3) - 48;
+    if (d < 1 || d > 8) return null;
+    if (input[idx + 4] !== '>') return null;
+    return d - 1;
+  };
+
+  const findClosingColorTag = (from: number): number => {
+    let j = from;
+    let depth = 1;
+    while (j < n) {
+      if (input[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (matchColorOpen(j) !== null) {
+        depth += 1;
+        j += 5;
+        continue;
+      }
+      if (input.slice(j, j + 4).toLowerCase() === '</c>') {
+        depth -= 1;
+        if (depth === 0) return j;
+        j += 4;
+        continue;
+      }
+      j += 1;
+    }
+    return -1;
+  };
+
   while (i < n) {
     const ch = input[i];
 
@@ -397,6 +436,29 @@ function parseInline(
       if ('*_~`#<>\\[]-+'.includes(next)) {
         buffer += next;
         i += 2;
+        continue;
+      }
+    }
+
+    // Inline color tag: <c:1>...</c> .. <c:8>...</c>
+    const colorOpenIdx = matchColorOpen(i);
+    if (colorOpenIdx !== null) {
+      const closeIdx = findClosingColorTag(i + 5);
+      if (closeIdx >= i + 5) {
+        flush();
+        if (closeIdx > i + 5) {
+          result.push(
+            ...parseInline(
+              input.slice(i + 5, closeIdx),
+              bold,
+              italic,
+              underline,
+              strikethrough,
+              colorOpenIdx
+            )
+          );
+        }
+        i = closeIdx + 4;
         continue;
       }
     }
@@ -413,6 +475,7 @@ function parseInline(
           isUnderline: underline,
           isStrikethrough: strikethrough,
           isCode: true,
+          colorPresetIndex,
         });
         i = closeIdx + 1;
         continue;
@@ -425,7 +488,7 @@ function parseInline(
       if (closeIdx > i + 3) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 3, closeIdx), bold, italic, true, strikethrough)
+          ...parseInline(input.slice(i + 3, closeIdx), bold, italic, true, strikethrough, colorPresetIndex)
         );
         i = closeIdx + 4;
         continue;
@@ -438,7 +501,7 @@ function parseInline(
       if (closeIdx > i + 3) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 3, closeIdx), true, true, underline, strikethrough)
+          ...parseInline(input.slice(i + 3, closeIdx), true, true, underline, strikethrough, colorPresetIndex)
         );
         i = closeIdx + 3;
         continue;
@@ -451,7 +514,7 @@ function parseInline(
       if (closeIdx > i + 2) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 2, closeIdx), true, italic, underline, strikethrough)
+          ...parseInline(input.slice(i + 2, closeIdx), true, italic, underline, strikethrough, colorPresetIndex)
         );
         i = closeIdx + 2;
         continue;
@@ -464,7 +527,7 @@ function parseInline(
       if (closeIdx > i + 2) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 2, closeIdx), bold, italic, underline, true)
+          ...parseInline(input.slice(i + 2, closeIdx), bold, italic, underline, true, colorPresetIndex)
         );
         i = closeIdx + 2;
         continue;
@@ -495,7 +558,7 @@ function parseInline(
       if (closeIdx > i + 1) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough)
+          ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough, colorPresetIndex)
         );
         i = closeIdx + 1;
         continue;
@@ -525,7 +588,7 @@ function parseInline(
         if (closeIdx > i + 1) {
           flush();
           result.push(
-            ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough)
+            ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough, colorPresetIndex)
           );
           i = closeIdx + 1;
           continue;
@@ -728,6 +791,86 @@ export function toggleMarkdownWrap(
     text: before + open + close + after,
     selectionStart: start + openLen,
     selectionEnd: start + openLen,
+  };
+}
+
+/**
+ * Applies, switches, or removes an inline `<c:1>...</c>`..`<c:8>...</c>` color tag
+ * around the selected substring (or inserts `<c:N>|</c>` at the caret when empty).
+ */
+export function applyColorTag(
+  text: string,
+  selStart: number,
+  selEnd: number,
+  presetIndex: number
+): MarkdownFormatResult {
+  const clampedIdx = Math.max(0, Math.min(Math.floor(presetIndex), 7));
+  const targetOpen = `<c:${clampedIdx + 1}>`;
+  const closeTag = '</c>';
+  const openLen = 5;
+  const closeLen = 4;
+
+  const len = text.length;
+  const start = Math.max(0, Math.min(selStart, len));
+  const end = Math.max(start, Math.min(selEnd, len));
+
+  const isAnyColorOpen = (s: string) => /^<[cC]:[1-8]>$/.test(s);
+
+  const before = text.slice(0, start);
+  const selected = text.slice(start, end);
+  const after = text.slice(end);
+
+  // Case 1: Selection directly surrounded by <c:M>...</c>
+  if (start >= openLen && end + closeLen <= len) {
+    const surroundingOpen = text.slice(start - openLen, start);
+    const surroundingClose = text.slice(end, end + closeLen);
+    if (isAnyColorOpen(surroundingOpen) && surroundingClose.toLowerCase() === closeTag) {
+      if (surroundingOpen.toLowerCase() === targetOpen) {
+        return {
+          text: text.slice(0, start - openLen) + selected + text.slice(end + closeLen),
+          selectionStart: start - openLen,
+          selectionEnd: end - openLen,
+        };
+      }
+      return {
+        text:
+          text.slice(0, start - openLen) +
+          targetOpen +
+          selected +
+          closeTag +
+          text.slice(end + closeLen),
+        selectionStart: start,
+        selectionEnd: end,
+      };
+    }
+  }
+
+  // Case 2: Selection itself starts with <c:M> and ends with </c>
+  if (selected.length >= openLen + closeLen) {
+    const leadingOpen = selected.slice(0, openLen);
+    const trailingClose = selected.slice(selected.length - closeLen);
+    if (isAnyColorOpen(leadingOpen) && trailingClose.toLowerCase() === closeTag) {
+      const inner = selected.slice(openLen, selected.length - closeLen);
+      if (leadingOpen.toLowerCase() === targetOpen) {
+        return {
+          text: before + inner + after,
+          selectionStart: start,
+          selectionEnd: start + inner.length,
+        };
+      }
+      return {
+        text: before + targetOpen + inner + closeTag + after,
+        selectionStart: start + openLen,
+        selectionEnd: start + openLen + inner.length,
+      };
+    }
+  }
+
+  // Case 3: Wrap selection (or insert empty tag pair at caret)
+  return {
+    text: before + targetOpen + selected + closeTag + after,
+    selectionStart: start + openLen,
+    selectionEnd: end + openLen,
   };
 }
 

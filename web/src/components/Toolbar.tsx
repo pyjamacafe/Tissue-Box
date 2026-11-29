@@ -83,13 +83,23 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     state.textLabels.length === 0;
 
   const getIcon = (id: ToolbarItemID): IconName => {
-    if (id === 'darkMode') return state.appSettings.isDarkMode ? 'sun' : 'moon';
+    if (id === 'darkMode') {
+      const m = state.appSettings.themeMode;
+      return m === 'light' ? 'sun' : m === 'dark' ? 'moon' : 'themeSystem';
+    }
     return ITEM_META[id].icon;
   };
 
   const getTooltip = (id: ToolbarItemID): string => {
     if (id === 'clear') return hasSelection ? 'Delete Selected' : 'Clear Tissue';
-    if (id === 'darkMode') return state.appSettings.isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+    if (id === 'darkMode') {
+      const m = state.appSettings.themeMode;
+      return m === 'light'
+        ? 'Theme: Light (Click for Dark)'
+        : m === 'dark'
+        ? 'Theme: Dark (Click for System)'
+        : 'Theme: System (Click for Light)';
+    }
     if (id === 'warmPaper')
       return state.appSettings.isWarmPaper
         ? 'Switch to Crisp White Paper'
