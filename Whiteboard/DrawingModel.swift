@@ -364,6 +364,129 @@ nonisolated enum ConnectorStyle: String, CaseIterable, Codable, Identifiable, Se
     }
 }
 
+nonisolated enum ConnectorArrowhead: String, CaseIterable, Codable, Identifiable, Sendable {
+    case none
+    case arrow
+    case filledArrow
+    case dot
+    case diamond
+
+    var id: String { rawValue }
+
+    var code: UInt8 {
+        switch self {
+        case .none: return 0
+        case .arrow: return 1
+        case .filledArrow: return 2
+        case .dot: return 3
+        case .diamond: return 4
+        }
+    }
+
+    static func fromCode(_ code: UInt8) -> ConnectorArrowhead {
+        switch code {
+        case 1: return .arrow
+        case 2: return .filledArrow
+        case 3: return .dot
+        case 4: return .diamond
+        default: return .none
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .none: return "None"
+        case .arrow: return "Open Arrow"
+        case .filledArrow: return "Filled Arrow"
+        case .dot: return "Dot"
+        case .diamond: return "Diamond"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .none: return "minus"
+        case .arrow: return "chevron.right"
+        case .filledArrow: return "arrowtriangle.right.fill"
+        case .dot: return "circle.fill"
+        case .diamond: return "diamond.fill"
+        }
+    }
+
+    var startSystemImage: String {
+        switch self {
+        case .none: return "minus"
+        case .arrow: return "chevron.left"
+        case .filledArrow: return "arrowtriangle.left.fill"
+        case .dot: return "circle.fill"
+        case .diamond: return "diamond.fill"
+        }
+    }
+
+    var next: ConnectorArrowhead {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .none }
+        return all[(idx + 1) % all.count]
+    }
+}
+
+nonisolated enum StrokeDashStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case solid
+    case dashed
+    case dotted
+
+    var id: String { rawValue }
+
+    var code: UInt8 {
+        switch self {
+        case .solid: return 0
+        case .dashed: return 1
+        case .dotted: return 2
+        }
+    }
+
+    static func fromCode(_ code: UInt8) -> StrokeDashStyle {
+        switch code {
+        case 1: return .dashed
+        case 2: return .dotted
+        default: return .solid
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .solid: return "Solid"
+        case .dashed: return "Dashed"
+        case .dotted: return "Dotted"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .solid: return "minus"
+        case .dashed: return "rectangle.dashed"
+        case .dotted: return "ellipsis"
+        }
+    }
+
+    var next: StrokeDashStyle {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .solid }
+        return all[(idx + 1) % all.count]
+    }
+
+    func dashLengths(lineWidth: CGFloat) -> [CGFloat] {
+        switch self {
+        case .solid:
+            return []
+        case .dashed:
+            return [max(8, lineWidth * 3.2), max(6, lineWidth * 2.4)]
+        case .dotted:
+            return [max(1.5, lineWidth * 0.5), max(6, lineWidth * 2.5)]
+        }
+    }
+}
+
 nonisolated struct ConnectorSnapTarget: Equatable, Sendable {
     var shapeId: UUID
     var anchor: ConnectorAnchor
@@ -390,10 +513,15 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     var connectorStyle: ConnectorStyle
     var startBinding: ConnectorBinding?
     var endBinding: ConnectorBinding?
+    var startArrowhead: ConnectorArrowhead
+    var endArrowhead: ConnectorArrowhead
+    var strokeDash: StrokeDashStyle
+    var label: String?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, start, end, color, presetIndex, lineWidth, isFilled, rotation
         case connectorStyle, startBinding, endBinding
+        case startArrowhead, endArrowhead, strokeDash, label
     }
 
     init(
@@ -408,7 +536,11 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         rotation: Double = 0,
         connectorStyle: ConnectorStyle = .straight,
         startBinding: ConnectorBinding? = nil,
-        endBinding: ConnectorBinding? = nil
+        endBinding: ConnectorBinding? = nil,
+        startArrowhead: ConnectorArrowhead = .none,
+        endArrowhead: ConnectorArrowhead? = nil,
+        strokeDash: StrokeDashStyle = .solid,
+        label: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -422,6 +554,11 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.connectorStyle = connectorStyle
         self.startBinding = startBinding
         self.endBinding = endBinding
+        self.startArrowhead = startArrowhead
+        self.endArrowhead = endArrowhead ?? (kind == .arrow ? .arrow : .none)
+        self.strokeDash = strokeDash
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
     }
 
     init(
@@ -436,7 +573,11 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         rotation: Double = 0,
         connectorStyle: ConnectorStyle = .straight,
         startBinding: ConnectorBinding? = nil,
-        endBinding: ConnectorBinding? = nil
+        endBinding: ConnectorBinding? = nil,
+        startArrowhead: ConnectorArrowhead = .none,
+        endArrowhead: ConnectorArrowhead? = nil,
+        strokeDash: StrokeDashStyle = .solid,
+        label: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -450,6 +591,11 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.connectorStyle = connectorStyle
         self.startBinding = startBinding
         self.endBinding = endBinding
+        self.startArrowhead = startArrowhead
+        self.endArrowhead = endArrowhead ?? (kind == .arrow ? .arrow : .none)
+        self.strokeDash = strokeDash
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -466,6 +612,11 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         connectorStyle = try c.decodeIfPresent(ConnectorStyle.self, forKey: .connectorStyle) ?? .straight
         startBinding = try c.decodeIfPresent(ConnectorBinding.self, forKey: .startBinding)
         endBinding = try c.decodeIfPresent(ConnectorBinding.self, forKey: .endBinding)
+        startArrowhead = try c.decodeIfPresent(ConnectorArrowhead.self, forKey: .startArrowhead) ?? .none
+        endArrowhead = try c.decodeIfPresent(ConnectorArrowhead.self, forKey: .endArrowhead) ?? (kind == .arrow ? .arrow : .none)
+        strokeDash = try c.decodeIfPresent(StrokeDashStyle.self, forKey: .strokeDash) ?? .solid
+        let rawLabel = try c.decodeIfPresent(String.self, forKey: .label)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        label = (rawLabel?.isEmpty == false) ? rawLabel : nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -484,6 +635,19 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         }
         try c.encodeIfPresent(startBinding, forKey: .startBinding)
         try c.encodeIfPresent(endBinding, forKey: .endBinding)
+        if startArrowhead != .none {
+            try c.encode(startArrowhead, forKey: .startArrowhead)
+        }
+        let defaultEnd: ConnectorArrowhead = kind == .arrow ? .arrow : .none
+        if endArrowhead != defaultEnd {
+            try c.encode(endArrowhead, forKey: .endArrowhead)
+        }
+        if strokeDash != .solid {
+            try c.encode(strokeDash, forKey: .strokeDash)
+        }
+        if let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedLabel.isEmpty {
+            try c.encode(trimmedLabel, forKey: .label)
+        }
     }
 
     var uiColor: Color { color.color }
@@ -718,6 +882,55 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
+    /// Midpoint along a line/arrow connector path (straight midpoint, Bézier t=0.5, or exact elbow arc-length midpoint).
+    func connectorMidpoint() -> CGPoint {
+        switch connectorStyle {
+        case .straight:
+            return CGPoint(x: (cgStart.x + cgEnd.x) / 2, y: (cgStart.y + cgEnd.y) / 2)
+        case .curved:
+            let p0 = cgStart
+            let p3 = cgEnd
+            let (p1, p2) = connectorCubicControlPoints()
+            return CGPoint(
+                x: 0.125 * p0.x + 0.375 * p1.x + 0.375 * p2.x + 0.125 * p3.x,
+                y: 0.125 * p0.y + 0.375 * p1.y + 0.375 * p2.y + 0.125 * p3.y
+            )
+        case .elbow:
+            let pts = connectorElbowPoints()
+            guard pts.count >= 2 else {
+                return CGPoint(x: (cgStart.x + cgEnd.x) / 2, y: (cgStart.y + cgEnd.y) / 2)
+            }
+            var totalLen: CGFloat = 0
+            var segLens: [CGFloat] = []
+            segLens.reserveCapacity(pts.count - 1)
+            for i in 0..<(pts.count - 1) {
+                let d = hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+                segLens.append(d)
+                totalLen += d
+            }
+            guard totalLen > 0.001 else { return pts[0] }
+            let half = totalLen * 0.5
+            var acc: CGFloat = 0
+            for i in 0..<segLens.count {
+                let d = segLens[i]
+                if acc + d >= half {
+                    let frac = d > 0.001 ? (half - acc) / d : 0
+                    return CGPoint(
+                        x: pts[i].x + (pts[i + 1].x - pts[i].x) * frac,
+                        y: pts[i].y + (pts[i + 1].y - pts[i].y) * frac
+                    )
+                }
+                acc += d
+            }
+            return pts[pts.count / 2]
+        }
+    }
+
+    /// Anchor point where the shape's optional label is centered.
+    func labelAnchorPoint() -> CGPoint {
+        kind.isLineLike ? connectorMidpoint() : cgCenter
+    }
+
     /// Four corners [TL, TR, BR, BL] for 2D shapes, or [start, end] for line/arrow.
     func rotatedCorners() -> [CGPoint] {
         if kind.isLineLike {
@@ -736,7 +949,8 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     }
 
     func rotatedBoundingBox() -> CGRect {
-        let pad = lineWidth / 2 + (kind == .arrow ? max(10, lineWidth * 3.5) : 2)
+        let hasAnyArrow = kind.isLineLike && (startArrowhead != .none || endArrowhead != .none)
+        let pad = lineWidth / 2 + (hasAnyArrow ? max(10, lineWidth * 3.5) : 2)
         if kind.isLineLike {
             let pts = connectorSampledPoints()
             guard let first = pts.first else { return rect }
@@ -745,7 +959,14 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
                 minX = min(minX, p.x); maxX = max(maxX, p.x)
                 minY = min(minY, p.y); maxY = max(maxY, p.y)
             }
-            return CGRect(x: minX - pad, y: minY - pad, width: max(1, (maxX - minX) + pad * 2), height: max(1, (maxY - minY) + pad * 2))
+            var box = CGRect(x: minX - pad, y: minY - pad, width: max(1, (maxX - minX) + pad * 2), height: max(1, (maxY - minY) + pad * 2))
+            if let lbl = label, !lbl.isEmpty {
+                let mid = connectorMidpoint()
+                let estW = min(240, max(48, CGFloat(lbl.count) * 8.5 + 16))
+                let lblBox = CGRect(x: mid.x - estW / 2, y: mid.y - 18, width: estW, height: 36)
+                box = box.union(lblBox)
+            }
+            return box
         }
         let corners = rotatedCorners()
         guard let first = corners.first else { return rect }
@@ -757,23 +978,37 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         return CGRect(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
     }
 
-    /// Builds a `CGPath` in canvas coordinates (including rotation for 2D shapes and straight/curved/elbow connectors).
-    func makeCGPath() -> CGPath {
-        let path = CGMutablePath()
-        if kind.isLineLike {
-            var arrowFrom = cgStart
-            let arrowTip = cgEnd
+    /// Returns tangent reference points `(startFrom, endFrom)` so start/end arrowheads align with the shaft.
+    func connectorEndTangents() -> (startFrom: CGPoint, endFrom: CGPoint) {
+        switch connectorStyle {
+        case .straight:
+            return (cgEnd, cgStart)
+        case .curved:
+            let (cp1, cp2) = connectorCubicControlPoints()
+            let startFrom = hypot(cgStart.x - cp1.x, cgStart.y - cp1.y) > 0.5 ? cp1 : cgEnd
+            let endFrom = hypot(cgEnd.x - cp2.x, cgEnd.y - cp2.y) > 0.5 ? cp2 : cgStart
+            return (startFrom, endFrom)
+        case .elbow:
+            let pts = connectorElbowPoints()
+            if pts.count >= 2 {
+                return (pts[1], pts[pts.count - 2])
+            }
+            return (cgEnd, cgStart)
+        }
+    }
 
+    /// Builds just the connector shaft (without arrowheads) or the rotated 2D shape outline.
+    func makeShaftCGPath() -> CGPath {
+        if kind.isLineLike {
+            let path = CGMutablePath()
             switch connectorStyle {
             case .straight:
                 path.move(to: cgStart)
                 path.addLine(to: cgEnd)
-                arrowFrom = cgStart
             case .curved:
                 let (cp1, cp2) = connectorCubicControlPoints()
                 path.move(to: cgStart)
                 path.addCurve(to: cgEnd, control1: cp1, control2: cp2)
-                arrowFrom = hypot(cgEnd.x - cp2.x, cgEnd.y - cp2.y) > 0.5 ? cp2 : cgStart
             case .elbow:
                 let pts = connectorElbowPoints()
                 if pts.count >= 2 {
@@ -796,24 +1031,6 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
                         }
                         path.addLine(to: pts[pts.count - 1])
                     }
-                    arrowFrom = pts[pts.count - 2]
-                }
-            }
-
-            if kind == .arrow {
-                let dx = arrowTip.x - arrowFrom.x
-                let dy = arrowTip.y - arrowFrom.y
-                let totalLen = hypot(cgEnd.x - cgStart.x, cgEnd.y - cgStart.y)
-                let segLen = hypot(dx, dy)
-                if segLen > 0.5 && totalLen > 1 {
-                    let headLen = min(max(12, lineWidth * 4.5), totalLen * 0.45)
-                    let angle = atan2(dy, dx)
-                    let spread: CGFloat = .pi / 6
-                    let left = CGPoint(x: arrowTip.x - headLen * cos(angle - spread), y: arrowTip.y - headLen * sin(angle - spread))
-                    let right = CGPoint(x: arrowTip.x - headLen * cos(angle + spread), y: arrowTip.y - headLen * sin(angle + spread))
-                    path.move(to: left)
-                    path.addLine(to: arrowTip)
-                    path.addLine(to: right)
                 }
             }
             return path
@@ -849,6 +1066,85 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
             return local.copy(using: &t) ?? local
         }
         return local
+    }
+
+    /// Builds separate stroked (open `.arrow`) and filled (`.filledArrow`, `.dot`, `.diamond`) arrowhead paths for both endpoints.
+    func makeArrowheadPaths() -> (stroked: CGPath, filled: CGPath) {
+        let stroked = CGMutablePath()
+        let filled = CGMutablePath()
+        guard kind.isLineLike else { return (stroked, filled) }
+        guard startArrowhead != .none || endArrowhead != .none else { return (stroked, filled) }
+
+        let totalLen = hypot(cgEnd.x - cgStart.x, cgEnd.y - cgStart.y)
+        guard totalLen > 1 else { return (stroked, filled) }
+        let (startFrom, endFrom) = connectorEndTangents()
+
+        func appendHead(_ head: ConnectorArrowhead, tip: CGPoint, from: CGPoint) {
+            guard head != .none else { return }
+            let dx = tip.x - from.x
+            let dy = tip.y - from.y
+            let segLen = hypot(dx, dy)
+            guard segLen > 0.5 else { return }
+            let headLen = min(max(12, lineWidth * 4.5), totalLen * 0.45)
+            let angle = atan2(dy, dx)
+            let spread: CGFloat = .pi / 6
+            switch head {
+            case .none:
+                break
+            case .arrow:
+                let left = CGPoint(x: tip.x - headLen * cos(angle - spread), y: tip.y - headLen * sin(angle - spread))
+                let right = CGPoint(x: tip.x - headLen * cos(angle + spread), y: tip.y - headLen * sin(angle + spread))
+                stroked.move(to: left)
+                stroked.addLine(to: tip)
+                stroked.addLine(to: right)
+            case .filledArrow:
+                let left = CGPoint(x: tip.x - headLen * cos(angle - spread), y: tip.y - headLen * sin(angle - spread))
+                let right = CGPoint(x: tip.x - headLen * cos(angle + spread), y: tip.y - headLen * sin(angle + spread))
+                filled.move(to: tip)
+                filled.addLine(to: left)
+                filled.addLine(to: right)
+                filled.closeSubpath()
+            case .dot:
+                let r = min(max(4.0, lineWidth * 1.6), totalLen * 0.25)
+                filled.addEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
+            case .diamond:
+                let dLen = headLen * 1.05
+                let dHalfW = headLen * 0.36
+                let ux = cos(angle)
+                let uy = sin(angle)
+                let px = -uy
+                let py = ux
+                let v0 = tip
+                let v1 = CGPoint(x: tip.x - ux * (dLen * 0.5) + px * dHalfW, y: tip.y - uy * (dLen * 0.5) + py * dHalfW)
+                let v2 = CGPoint(x: tip.x - ux * dLen, y: tip.y - uy * dLen)
+                let v3 = CGPoint(x: tip.x - ux * (dLen * 0.5) - px * dHalfW, y: tip.y - uy * (dLen * 0.5) - py * dHalfW)
+                filled.move(to: v0)
+                filled.addLine(to: v1)
+                filled.addLine(to: v2)
+                filled.addLine(to: v3)
+                filled.closeSubpath()
+            }
+        }
+
+        appendHead(startArrowhead, tip: cgStart, from: startFrom)
+        appendHead(endArrowhead, tip: cgEnd, from: endFrom)
+        return (stroked, filled)
+    }
+
+    /// Builds a combined `CGPath` in canvas coordinates (including rotation for 2D shapes and shaft + arrowheads for connectors).
+    func makeCGPath() -> CGPath {
+        let shaft = makeShaftCGPath()
+        guard kind.isLineLike else { return shaft }
+        let heads = makeArrowheadPaths()
+        guard !heads.stroked.isEmpty || !heads.filled.isEmpty else { return shaft }
+        let combined = shaft.mutableCopy() ?? CGMutablePath()
+        if !heads.stroked.isEmpty {
+            combined.addPath(heads.stroked)
+        }
+        if !heads.filled.isEmpty {
+            combined.addPath(heads.filled)
+        }
+        return combined
     }
 
     func containsPoint(_ point: CGPoint, tolerance: CGFloat = 10) -> Bool {
@@ -1439,6 +1735,9 @@ struct ShapeSettings {
     let widthOptions: [CGFloat] = [2, 2.5, 3, 3.5, 4]
     var isFilled: Bool = false
     var connectorStyle: ConnectorStyle = .straight
+    var startArrowhead: ConnectorArrowhead = .none
+    var endArrowhead: ConnectorArrowhead = .arrow
+    var strokeDash: StrokeDashStyle = .solid
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
         Color(red: 1.0, green: 0.1491, blue: 0.0),
@@ -1586,6 +1885,7 @@ final class DrawingModel {
     var editingTextScreenRect: CGRect = .zero
 
     var currentShape: CanvasShape?
+    var editingShapeLabelId: UUID? = nil
     var activeSnapTarget: ConnectorSnapTarget?
     var isQuickConnecting: Bool = false
 
@@ -1927,6 +2227,9 @@ final class DrawingModel {
         var lineWidth: CGFloat?
         var isFilled: Bool?
         var connectorStyle: String?
+        var startArrowhead: String?
+        var endArrowhead: String?
+        var strokeDash: String?
         var presetIndex: Int?
         var lightPresets: [CodableColor]?
         var darkPresets: [CodableColor]?
@@ -2084,6 +2387,9 @@ final class DrawingModel {
                 lineWidth: shapeSettings.lineWidth,
                 isFilled: shapeSettings.isFilled,
                 connectorStyle: shapeSettings.connectorStyle.rawValue,
+                startArrowhead: shapeSettings.startArrowhead.rawValue,
+                endArrowhead: shapeSettings.endArrowhead.rawValue,
+                strokeDash: shapeSettings.strokeDash.rawValue,
                 presetIndex: shapePresetIndex,
                 lightPresets: shapeSettings.lightPresets.map { CodableColor($0) },
                 darkPresets: shapeSettings.darkPresets.map { CodableColor($0) }
@@ -2239,6 +2545,17 @@ final class DrawingModel {
             if let filled = shape.isFilled { shapeSettings.isFilled = filled }
             if let styleRaw = shape.connectorStyle?.lowercased(), let style = ConnectorStyle(rawValue: styleRaw) {
                 shapeSettings.connectorStyle = style
+            }
+            if let startRaw = shape.startArrowhead,
+               let head = ConnectorArrowhead(rawValue: startRaw) ?? ConnectorArrowhead.allCases.first(where: { $0.rawValue.lowercased() == startRaw.lowercased() }) {
+                shapeSettings.startArrowhead = head
+            }
+            if let endRaw = shape.endArrowhead,
+               let head = ConnectorArrowhead(rawValue: endRaw) ?? ConnectorArrowhead.allCases.first(where: { $0.rawValue.lowercased() == endRaw.lowercased() }) {
+                shapeSettings.endArrowhead = head
+            }
+            if let dashRaw = shape.strokeDash?.lowercased(), let dash = StrokeDashStyle(rawValue: dashRaw) {
+                shapeSettings.strokeDash = dash
             }
             if let idx = shape.presetIndex, shapeSettings.lightPresets.indices.contains(idx) {
                 shapePresetIndex = idx
@@ -3155,6 +3472,7 @@ final class DrawingModel {
         spatialGrid.invalidate()
         currentStroke = nil
         currentShape = nil
+        editingShapeLabelId = nil
         activeSnapTarget = nil
         isQuickConnecting = false
         cancelTextEditing()
@@ -3269,6 +3587,9 @@ final class DrawingModel {
             otherEndpoint: handle.anchorPoint
         )
         activeSnapTarget = snapEnd
+        let endCap: ConnectorArrowhead = connectorKind == .arrow
+            ? (shapeSettings.startArrowhead == .none && shapeSettings.endArrowhead == .none ? .arrow : shapeSettings.endArrowhead)
+            : shapeSettings.endArrowhead
         currentShape = CanvasShape(
             kind: connectorKind,
             start: handle.anchorPoint,
@@ -3280,7 +3601,10 @@ final class DrawingModel {
             rotation: 0,
             connectorStyle: shapeSettings.connectorStyle,
             startBinding: ConnectorBinding(shapeId: handle.shapeId, anchor: handle.anchor),
-            endBinding: snapEnd.map { ConnectorBinding(shapeId: $0.shapeId, anchor: $0.anchor) }
+            endBinding: snapEnd.map { ConnectorBinding(shapeId: $0.shapeId, anchor: $0.anchor) },
+            startArrowhead: shapeSettings.startArrowhead,
+            endArrowhead: endCap,
+            strokeDash: shapeSettings.strokeDash
         )
     }
 
@@ -3344,6 +3668,21 @@ final class DrawingModel {
         return styles.count == 1 ? styles.first : nil
     }
 
+    var activeSelectedStartArrowhead: ConnectorArrowhead? {
+        let caps = Set(shapes.filter { selectedShapeIds.contains($0.id) && $0.kind.isLineLike }.map(\.startArrowhead))
+        return caps.count == 1 ? caps.first : nil
+    }
+
+    var activeSelectedEndArrowhead: ConnectorArrowhead? {
+        let caps = Set(shapes.filter { selectedShapeIds.contains($0.id) && $0.kind.isLineLike }.map(\.endArrowhead))
+        return caps.count == 1 ? caps.first : nil
+    }
+
+    var activeSelectedStrokeDash: StrokeDashStyle? {
+        let dashes = Set(shapes.filter { selectedShapeIds.contains($0.id) && $0.kind.isLineLike }.map(\.strokeDash))
+        return dashes.count == 1 ? dashes.first : nil
+    }
+
     func setSelectedConnectorsStyle(_ style: ConnectorStyle) {
         guard hasSelectedConnectors else { return }
         saveState()
@@ -3356,6 +3695,107 @@ final class DrawingModel {
         }
         updateUndoRedo()
         scheduleAutoSave()
+    }
+
+    func setSelectedConnectorArrowheads(start: ConnectorArrowhead?, end: ConnectorArrowhead?) {
+        guard hasSelectedConnectors, (start != nil || end != nil) else { return }
+        saveState()
+        if let start { shapeSettings.startArrowhead = start }
+        if let end { shapeSettings.endArrowhead = end }
+        shapes = shapes.map { sh in
+            guard selectedShapeIds.contains(sh.id), sh.kind.isLineLike else { return sh }
+            var copy = sh
+            if let start { copy.startArrowhead = start }
+            if let end { copy.endArrowhead = end }
+            return copy
+        }
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func cycleSelectedStartArrowhead() {
+        guard hasSelectedConnectors else { return }
+        let next = (activeSelectedStartArrowhead ?? .none).next
+        setSelectedConnectorArrowheads(start: next, end: nil)
+    }
+
+    func cycleSelectedEndArrowhead() {
+        guard hasSelectedConnectors else { return }
+        let next = (activeSelectedEndArrowhead ?? .none).next
+        setSelectedConnectorArrowheads(start: nil, end: next)
+    }
+
+    func swapSelectedConnectorDirection() {
+        guard hasSelectedConnectors else { return }
+        saveState()
+        var firstSwapped: (ConnectorArrowhead, ConnectorArrowhead)?
+        shapes = shapes.map { sh in
+            guard selectedShapeIds.contains(sh.id), sh.kind.isLineLike else { return sh }
+            var copy = sh
+            let oldStart = copy.startArrowhead
+            copy.startArrowhead = copy.endArrowhead
+            copy.endArrowhead = oldStart
+            if firstSwapped == nil {
+                firstSwapped = (copy.startArrowhead, copy.endArrowhead)
+            }
+            return copy
+        }
+        if let (newStart, newEnd) = firstSwapped {
+            shapeSettings.startArrowhead = newStart
+            shapeSettings.endArrowhead = newEnd
+        }
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func setSelectedStrokeDash(_ dash: StrokeDashStyle) {
+        guard hasSelectedConnectors else { return }
+        saveState()
+        shapeSettings.strokeDash = dash
+        shapes = shapes.map { sh in
+            guard selectedShapeIds.contains(sh.id), sh.kind.isLineLike else { return sh }
+            var copy = sh
+            copy.strokeDash = dash
+            return copy
+        }
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func cycleSelectedStrokeDash() {
+        guard hasSelectedConnectors else { return }
+        let next = (activeSelectedStrokeDash ?? .solid).next
+        setSelectedStrokeDash(next)
+    }
+
+    var selectedSingleShape: CanvasShape? {
+        guard selectedShapeIds.count == 1,
+              selectedStrokeIds.isEmpty,
+              selectedImageIds.isEmpty,
+              selectedFillIds.isEmpty,
+              selectedTextIds.isEmpty,
+              let id = selectedShapeIds.first else { return nil }
+        return shapes.first(where: { $0.id == id })
+    }
+
+    var selectedShapeLabel: String {
+        selectedSingleShape?.label ?? ""
+    }
+
+    func setShapeLabel(_ text: String, for shapeId: UUID) {
+        guard let idx = shapes.firstIndex(where: { $0.id == shapeId }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newLabel: String? = trimmed.isEmpty ? nil : trimmed
+        guard shapes[idx].label != newLabel else { return }
+        saveState()
+        shapes[idx].label = newLabel
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func setSelectedShapeLabel(_ text: String) {
+        guard let shape = selectedSingleShape else { return }
+        setShapeLabel(text, for: shape.id)
     }
 
     func beginShape(at point: CGPoint, scale: CGFloat = 1.0) {
@@ -3374,7 +3814,10 @@ final class DrawingModel {
             rotation: 0,
             connectorStyle: isLine ? shapeSettings.connectorStyle : .straight,
             startBinding: startSnap.map { ConnectorBinding(shapeId: $0.shapeId, anchor: $0.anchor) },
-            endBinding: nil
+            endBinding: nil,
+            startArrowhead: isLine ? shapeSettings.startArrowhead : .none,
+            endArrowhead: isLine ? shapeSettings.endArrowhead : ConnectorArrowhead.none,
+            strokeDash: isLine ? shapeSettings.strokeDash : .solid
         )
     }
 
@@ -3429,7 +3872,11 @@ final class DrawingModel {
                 presetIndex: shape.presetIndex,
                 lineWidth: shape.lineWidth,
                 isFilled: shape.isFilled,
-                rotation: 0
+                rotation: 0,
+                startArrowhead: shape.startArrowhead,
+                endArrowhead: shape.endArrowhead,
+                strokeDash: shape.strokeDash,
+                label: shape.label
             )
         }
         saveState()
@@ -3819,6 +4266,25 @@ final class DrawingModel {
         for sh in shapes.reversed() {
             if sh.containsPoint(point, tolerance: tol) {
                 return sh
+            }
+        }
+        return nil
+    }
+
+    func hitTestSelectedShape(at point: CGPoint, scale: CGFloat = 1.0) -> CanvasShape? {
+        let tol = max(14, 14 / max(scale, 0.1))
+        for sh in shapes.reversed() where selectedShapeIds.contains(sh.id) {
+            if sh.containsPoint(point, tolerance: tol) {
+                return sh
+            }
+            if !sh.kind.isLineLike && sh.containsInteriorPoint(point, padding: 6) {
+                return sh
+            }
+            if sh.kind.isLineLike, let lbl = sh.label, !lbl.isEmpty {
+                let mid = sh.connectorMidpoint()
+                if abs(point.x - mid.x) <= 60 && abs(point.y - mid.y) <= 20 {
+                    return sh
+                }
             }
         }
         return nil
@@ -4243,7 +4709,11 @@ final class DrawingModel {
                         rotation: 0,
                         connectorStyle: orig.connectorStyle,
                         startBinding: keepStart,
-                        endBinding: keepEnd
+                        endBinding: keepEnd,
+                        startArrowhead: orig.startArrowhead,
+                        endArrowhead: orig.endArrowhead,
+                        strokeDash: orig.strokeDash,
+                        label: orig.label
                     )
                 } else {
                     let origCenter = orig.cgCenter
@@ -4260,7 +4730,11 @@ final class DrawingModel {
                         presetIndex: orig.presetIndex,
                         lineWidth: orig.lineWidth,
                         isFilled: orig.isFilled,
-                        rotation: newRot
+                        rotation: newRot,
+                        startArrowhead: orig.startArrowhead,
+                        endArrowhead: orig.endArrowhead,
+                        strokeDash: orig.strokeDash,
+                        label: orig.label
                     )
                 }
             }
@@ -4326,7 +4800,9 @@ final class DrawingModel {
             if !selectedShapeIds.isEmpty {
                 shapes = shapes.map { sh in
                     guard selectedShapeIds.contains(sh.id) else { return sh }
-                    return CanvasShape(id: sh.id, kind: sh.kind, start: sh.cgStart, end: sh.cgEnd, codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0)
+                    var copy = sh
+                    copy.rotation = 0
+                    return copy
                 }
             }
             if !selectedTextIds.isEmpty {
@@ -4406,13 +4882,44 @@ final class DrawingModel {
                     if sh.kind.isLineLike {
                         let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
                         let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
-                        return CanvasShape(id: sh.id, kind: sh.kind, start: rotatePt(sh.cgStart), end: rotatePt(sh.cgEnd), codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0, connectorStyle: sh.connectorStyle, startBinding: keepStart, endBinding: keepEnd)
+                        return CanvasShape(
+                            id: sh.id,
+                            kind: sh.kind,
+                            start: rotatePt(sh.cgStart),
+                            end: rotatePt(sh.cgEnd),
+                            codableColor: sh.color,
+                            presetIndex: sh.presetIndex,
+                            lineWidth: sh.lineWidth,
+                            isFilled: sh.isFilled,
+                            rotation: 0,
+                            connectorStyle: sh.connectorStyle,
+                            startBinding: keepStart,
+                            endBinding: keepEnd,
+                            startArrowhead: sh.startArrowhead,
+                            endArrowhead: sh.endArrowhead,
+                            strokeDash: sh.strokeDash,
+                            label: sh.label
+                        )
                     } else {
                         let c = sh.cgCenter
                         let nc = rotatePt(c)
                         let dx = nc.x - c.x, dy = nc.y - c.y
                         let newRot = Double(GeometryEngine.normalizeAngle(sh.cgRotation + delta))
-                        return CanvasShape(id: sh.id, kind: sh.kind, start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy), end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy), codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: newRot)
+                        return CanvasShape(
+                            id: sh.id,
+                            kind: sh.kind,
+                            start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy),
+                            end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy),
+                            codableColor: sh.color,
+                            presetIndex: sh.presetIndex,
+                            lineWidth: sh.lineWidth,
+                            isFilled: sh.isFilled,
+                            rotation: newRot,
+                            startArrowhead: sh.startArrowhead,
+                            endArrowhead: sh.endArrowhead,
+                            strokeDash: sh.strokeDash,
+                            label: sh.label
+                        )
                     }
                 }
                 refreshBoundConnectors()
@@ -4440,7 +4947,9 @@ final class DrawingModel {
             if !selectedShapeIds.isEmpty {
                 shapes = shapes.map { sh in
                     guard selectedShapeIds.contains(sh.id), !sh.kind.isLineLike else { return sh }
-                    return CanvasShape(id: sh.id, kind: sh.kind, start: sh.cgStart, end: sh.cgEnd, codableColor: sh.color, presetIndex: sh.presetIndex, lineWidth: sh.lineWidth, isFilled: sh.isFilled, rotation: 0)
+                    var copy = sh
+                    copy.rotation = 0
+                    return copy
                 }
                 refreshBoundConnectors()
             }
@@ -4655,7 +5164,11 @@ final class DrawingModel {
                             rotation: 0,
                             connectorStyle: sh.connectorStyle,
                             startBinding: newStartBinding,
-                            endBinding: newEndBinding
+                            endBinding: newEndBinding,
+                            startArrowhead: sh.startArrowhead,
+                            endArrowhead: sh.endArrowhead,
+                            strokeDash: sh.strokeDash,
+                            label: sh.label
                         )
                     }
                     return
@@ -4709,7 +5222,11 @@ final class DrawingModel {
                         presetIndex: sh.presetIndex,
                         lineWidth: sh.lineWidth,
                         isFilled: sh.isFilled,
-                        rotation: sh.rotation
+                        rotation: sh.rotation,
+                        startArrowhead: sh.startArrowhead,
+                        endArrowhead: sh.endArrowhead,
+                        strokeDash: sh.strokeDash,
+                        label: sh.label
                     )
                 }
                 resizeStartRect = finalRect
@@ -4818,7 +5335,11 @@ final class DrawingModel {
                     rotation: sh.rotation,
                     connectorStyle: sh.connectorStyle,
                     startBinding: keepStart,
-                    endBinding: keepEnd
+                    endBinding: keepEnd,
+                    startArrowhead: sh.startArrowhead,
+                    endArrowhead: sh.endArrowhead,
+                    strokeDash: sh.strokeDash,
+                    label: sh.label
                 )
             }
             refreshBoundConnectors()
@@ -4936,7 +5457,11 @@ final class DrawingModel {
                 rotation: sh.rotation,
                 connectorStyle: sh.connectorStyle,
                 startBinding: remappedStart,
-                endBinding: remappedEnd
+                endBinding: remappedEnd,
+                startArrowhead: sh.startArrowhead,
+                endArrowhead: sh.endArrowhead,
+                strokeDash: sh.strokeDash,
+                label: sh.label
             )
             newShapeIds.insert(copy.id)
             shapes.append(copy)
@@ -5011,7 +5536,11 @@ final class DrawingModel {
                     rotation: sh.rotation,
                     connectorStyle: sh.connectorStyle,
                     startBinding: sh.startBinding,
-                    endBinding: sh.endBinding
+                    endBinding: sh.endBinding,
+                    startArrowhead: sh.startArrowhead,
+                    endArrowhead: sh.endArrowhead,
+                    strokeDash: sh.strokeDash,
+                    label: sh.label
                 )
             }
         }
@@ -5115,7 +5644,11 @@ final class DrawingModel {
                         rotation: 0,
                         connectorStyle: sh.connectorStyle,
                         startBinding: keepStart,
-                        endBinding: keepEnd
+                        endBinding: keepEnd,
+                        startArrowhead: sh.startArrowhead,
+                        endArrowhead: sh.endArrowhead,
+                        strokeDash: sh.strokeDash,
+                        label: sh.label
                     )
                 } else {
                     let newCenter = xform(sh.cgCenter)
@@ -5131,7 +5664,11 @@ final class DrawingModel {
                         presetIndex: sh.presetIndex,
                         lineWidth: newLW,
                         isFilled: sh.isFilled,
-                        rotation: newRot
+                        rotation: newRot,
+                        startArrowhead: sh.startArrowhead,
+                        endArrowhead: sh.endArrowhead,
+                        strokeDash: sh.strokeDash,
+                        label: sh.label
                     )
                 }
             }
@@ -5351,7 +5888,11 @@ final class DrawingModel {
                 rotation: sh.rotation,
                 connectorStyle: sh.connectorStyle,
                 startBinding: remappedStart,
-                endBinding: remappedEnd
+                endBinding: remappedEnd,
+                startArrowhead: sh.startArrowhead,
+                endArrowhead: sh.endArrowhead,
+                strokeDash: sh.strokeDash,
+                label: sh.label
             )
             pastedShapeIds.insert(newShape.id)
             shapes.append(newShape)

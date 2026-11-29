@@ -3,8 +3,10 @@ import type {
   CanvasScene,
   CanvasShape,
   CodableColor,
+  ConnectorArrowhead,
   FillShape,
   PlacedImage,
+  Point,
   Stroke,
   TextLabel,
 } from '../types/model';
@@ -13,10 +15,16 @@ import {
   boundingBox,
   connectorCubicControlPoints,
   connectorElbowPoints,
+  connectorEndTangents,
+  connectorMidpoint,
+  effectiveEndArrowhead,
+  effectiveStartArrowhead,
   isLineLikeShape,
+  SHAPE_LABEL_FONT_FAMILY,
   shapeCenter,
   shapeRect,
   textLabelCenter,
+  wrapShapeLabelLines,
 } from './geometry';
 import { traceStrokeToContext } from './floodFill';
 import {
@@ -79,26 +87,26 @@ export function resolveTextColor(label: TextLabel, textPresets: CodableColor[]):
 export function drawCanvasShape(
   ctx: CanvasRenderingContext2D,
   shape: CanvasShape,
-  shapePresets: CodableColor[]
+  shapePresets: CodableColor[],
+  canvasBgCss?: string
 ): void {
   const resolved = resolveShapeColor(shape, shapePresets);
+  const strokeCss = colorToCss(resolved);
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.lineWidth = shape.lineWidth;
-  ctx.strokeStyle = colorToCss(resolved);
+  ctx.strokeStyle = strokeCss;
 
   if (isLineLikeShape(shape.kind)) {
     const style = shape.connectorStyle ?? 'straight';
-    let arrowFrom = shape.start;
-    const arrowTip = shape.end;
+    const lw = shape.lineWidth;
 
     ctx.beginPath();
     if (style === 'curved') {
       const [cp1, cp2] = connectorCubicControlPoints(shape);
       ctx.moveTo(shape.start.x, shape.start.y);
       ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, shape.end.x, shape.end.y);
-      arrowFrom = Math.hypot(shape.end.x - cp2.x, shape.end.y - cp2.y) > 0.5 ? cp2 : shape.start;
     } else if (style === 'elbow') {
       const pts = connectorElbowPoints(shape);
       if (pts.length >= 2) {
@@ -121,34 +129,123 @@ export function drawCanvasShape(
           }
           ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
         }
-        arrowFrom = pts[pts.length - 2];
       }
     } else {
       ctx.moveTo(shape.start.x, shape.start.y);
       ctx.lineTo(shape.end.x, shape.end.y);
     }
 
-    if (shape.kind === 'arrow') {
-      const dx = arrowTip.x - arrowFrom.x;
-      const dy = arrowTip.y - arrowFrom.y;
-      const totalLen = Math.hypot(shape.end.x - shape.start.x, shape.end.y - shape.start.y);
-      const segLen = Math.hypot(dx, dy);
-      if (segLen > 0.5 && totalLen > 1) {
-        const headLen = Math.min(Math.max(12, shape.lineWidth * 4.5), totalLen * 0.45);
-        const angle = Math.atan2(dy, dx);
-        const spread = Math.PI / 6;
-        ctx.moveTo(
-          arrowTip.x - headLen * Math.cos(angle - spread),
-          arrowTip.y - headLen * Math.sin(angle - spread)
-        );
-        ctx.lineTo(arrowTip.x, arrowTip.y);
-        ctx.lineTo(
-          arrowTip.x - headLen * Math.cos(angle + spread),
-          arrowTip.y - headLen * Math.sin(angle + spread)
-        );
-      }
+    const dash = shape.strokeDash ?? 'solid';
+    if (dash === 'dashed') {
+      ctx.setLineDash([Math.max(8, lw * 3.2), Math.max(6, lw * 2.4)]);
+    } else if (dash === 'dotted') {
+      ctx.setLineDash([Math.max(1.5, lw * 0.5), Math.max(6, lw * 2.5)]);
+    } else {
+      ctx.setLineDash([]);
     }
     ctx.stroke();
+
+    // Reset line dash before drawing arrowheads/caps
+    ctx.setLineDash([]);
+    const totalLen = Math.hypot(shape.end.x - shape.start.x, shape.end.y - shape.start.y);
+    const { startFrom, endFrom } = connectorEndTangents(shape);
+
+    const drawCap = (tip: Point, from: Point, cap: ConnectorArrowhead) => {
+      if (cap === 'none') return;
+      const dx = tip.x - from.x;
+      const dy = tip.y - from.y;
+      const segLen = Math.hypot(dx, dy);
+      if (segLen <= 0.5 || totalLen <= 1) return;
+      const angle = Math.atan2(dy, dx);
+      const headLen = Math.min(Math.max(12, lw * 4.5), totalLen * 0.45);
+      const spread = Math.PI / 6;
+      ctx.fillStyle = strokeCss;
+
+      if (cap === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(
+          tip.x - headLen * Math.cos(angle - spread),
+          tip.y - headLen * Math.sin(angle - spread)
+        );
+        ctx.lineTo(tip.x, tip.y);
+        ctx.lineTo(
+          tip.x - headLen * Math.cos(angle + spread),
+          tip.y - headLen * Math.sin(angle + spread)
+        );
+        ctx.stroke();
+      } else if (cap === 'filledArrow') {
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(
+          tip.x - headLen * Math.cos(angle - spread),
+          tip.y - headLen * Math.sin(angle - spread)
+        );
+        ctx.lineTo(
+          tip.x - headLen * Math.cos(angle + spread),
+          tip.y - headLen * Math.sin(angle + spread)
+        );
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (cap === 'dot') {
+        const radius = Math.max(4.5, lw * 1.8);
+        ctx.beginPath();
+        ctx.arc(tip.x, tip.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (cap === 'diamond') {
+        const len = headLen * 1.1;
+        const halfW = headLen * 0.45;
+        const ux = Math.cos(angle);
+        const uy = Math.sin(angle);
+        const px = -uy;
+        const py = ux;
+        const midX = tip.x - ux * (len * 0.5);
+        const midY = tip.y - uy * (len * 0.5);
+        const tailX = tip.x - ux * len;
+        const tailY = tip.y - uy * len;
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(midX + px * halfW, midY + py * halfW);
+        ctx.lineTo(tailX, tailY);
+        ctx.lineTo(midX - px * halfW, midY - py * halfW);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    };
+
+    drawCap(shape.start, startFrom, effectiveStartArrowhead(shape));
+    drawCap(shape.end, endFrom, effectiveEndArrowhead(shape));
+
+    const label = shape.label?.trim();
+    if (label) {
+      const mid = connectorMidpoint(shape);
+      const fontSize = 14;
+      const lineH = fontSize * 1.28;
+      ctx.font = `500 ${fontSize}px ${SHAPE_LABEL_FONT_FAMILY}`;
+      const lines = label.split('\n');
+      let maxW = 0;
+      for (const l of lines) {
+        const w = ctx.measureText(l).width;
+        if (w > maxW) maxW = w;
+      }
+      const paddingX = 6;
+      const paddingY = 3;
+      const pillW = Math.max(18, maxW + paddingX * 2);
+      const pillH = lines.length * lineH + paddingY * 2;
+      traceRoundedRect(ctx, mid.x - pillW / 2, mid.y - pillH / 2, pillW, pillH, 5);
+      ctx.fillStyle = canvasBgCss ?? '#ffffff';
+      ctx.fill();
+
+      ctx.fillStyle = strokeCss;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const firstY = mid.y - ((lines.length - 1) * lineH) / 2;
+      for (let i = 0; i < lines.length; i++) {
+        ctx.fillText(lines[i], mid.x, firstY + i * lineH);
+      }
+    }
+
     ctx.restore();
     return;
   }
@@ -158,8 +255,8 @@ export function drawCanvasShape(
     ctx.restore();
     return;
   }
+  const c = shapeCenter(shape);
   if (shape.rotation) {
-    const c = shapeCenter(shape);
     ctx.translate(c.x, c.y);
     ctx.rotate(shape.rotation);
     ctx.translate(-c.x, -c.y);
@@ -196,6 +293,28 @@ export function drawCanvasShape(
     ctx.fill();
   }
   ctx.stroke();
+
+  const label = shape.label?.trim();
+  if (label) {
+    const maxW = Math.max(36, r.width * (shape.kind === 'rectangle' ? 0.86 : 0.68));
+    let fontSize = r.width < 70 || r.height < 42 ? 11 : 14;
+    ctx.font = `500 ${fontSize}px ${SHAPE_LABEL_FONT_FAMILY}`;
+    let lines = wrapShapeLabelLines(label, maxW, (s) => ctx.measureText(s).width);
+    if (fontSize > 11 && lines.length * fontSize * 1.28 > r.height * 0.82) {
+      fontSize = 11;
+      ctx.font = `500 ${fontSize}px ${SHAPE_LABEL_FONT_FAMILY}`;
+      lines = wrapShapeLabelLines(label, maxW, (s) => ctx.measureText(s).width);
+    }
+    const lineH = fontSize * 1.28;
+    ctx.fillStyle = strokeCss;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const firstY = c.y - ((lines.length - 1) * lineH) / 2;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], c.x, firstY + i * lineH);
+    }
+  }
+
   ctx.restore();
 }
 
@@ -791,6 +910,7 @@ export async function renderPNGBlob(params: {
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
   isDarkMode: boolean;
+  isWarmPaper?: boolean;
   scale?: number;
 }): Promise<Blob | null> {
   const shapes = params.shapes ?? [];
@@ -824,8 +944,9 @@ export async function renderPNGBlob(params: {
   }
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
   for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets);
+    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
   }
   for (const s of params.strokes) {
     if (!s.isEraser) {
@@ -896,8 +1017,9 @@ export async function renderBoardThumbnailDataUrl(params: {
   }
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
   for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets);
+    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
   }
   for (const s of params.strokes) {
     if (!s.isEraser) {
@@ -971,8 +1093,9 @@ export async function renderSceneThumbnailDataUrl(params: {
   }
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
   for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets);
+    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
   }
   for (const s of params.strokes) {
     if (!s.isEraser) {

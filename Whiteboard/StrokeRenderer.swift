@@ -62,23 +62,188 @@ enum StrokeRenderer {
         return label.color.color
     }
 
-    static func drawShape(_ shape: CanvasShape, in ctx: CGContext, shapePresets: [Color]) {
-        let path = shape.makeCGPath()
-        guard !path.isEmpty else { return }
+    static func canvasBackgroundCGColor(isDarkMode: Bool, isWarmPaper: Bool = false) -> CGColor {
+        if isDarkMode {
+            return CGColor(gray: 0, alpha: 1)
+        } else if isWarmPaper {
+            return CGColor(red: 250.0 / 255.0, green: 245.0 / 255.0, blue: 235.0 / 255.0, alpha: 1)
+        } else {
+            return CGColor(gray: 1, alpha: 1)
+        }
+    }
+
+    static func drawShape(
+        _ shape: CanvasShape,
+        in ctx: CGContext,
+        shapePresets: [Color],
+        canvasBackgroundColor: CGColor? = nil
+    ) {
         let color = resolveShapeColor(for: shape, shapePresets: shapePresets)
+        let strokeCG = cgColor(from: color)
+
+        if shape.kind.isLineLike {
+            let shaft = shape.makeShaftCGPath()
+            guard !shaft.isEmpty else { return }
+            ctx.saveGState()
+            ctx.setBlendMode(.normal)
+            ctx.setStrokeColor(strokeCG)
+            ctx.setFillColor(strokeCG)
+            ctx.setLineWidth(shape.lineWidth)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+
+            let dash = shape.strokeDash.dashLengths(lineWidth: shape.lineWidth)
+            if !dash.isEmpty {
+                ctx.setLineDash(phase: 0, lengths: dash)
+            }
+            ctx.addPath(shaft)
+            ctx.strokePath()
+
+            if !dash.isEmpty {
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
+            let heads = shape.makeArrowheadPaths()
+            if !heads.filled.isEmpty {
+                ctx.addPath(heads.filled)
+                ctx.fillPath()
+                ctx.setLineWidth(max(1, shape.lineWidth * 0.5))
+                ctx.addPath(heads.filled)
+                ctx.strokePath()
+                ctx.setLineWidth(shape.lineWidth)
+            }
+            if !heads.stroked.isEmpty {
+                ctx.addPath(heads.stroked)
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        } else {
+            let path = shape.makeShaftCGPath()
+            guard !path.isEmpty else { return }
+            ctx.saveGState()
+            ctx.setBlendMode(.normal)
+            if shape.isFilled {
+                ctx.setFillColor(cgColor(from: color.opacity(0.20)))
+                ctx.addPath(path)
+                ctx.fillPath()
+            }
+            ctx.setStrokeColor(strokeCG)
+            ctx.setLineWidth(shape.lineWidth)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.addPath(path)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        if let rawLabel = shape.label?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLabel.isEmpty {
+            drawShapeLabel(rawLabel, for: shape, color: color, in: ctx, canvasBackgroundColor: canvasBackgroundColor)
+        }
+    }
+
+    private static func drawShapeLabel(
+        _ text: String,
+        for shape: CanvasShape,
+        color: Color,
+        in ctx: CGContext,
+        canvasBackgroundColor: CGColor?
+    ) {
+        let anchor = shape.labelAnchorPoint()
+        let fontSize: CGFloat = 14
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+
+        #if os(iOS)
+        let baseFont = UIFont.systemFont(ofSize: fontSize, weight: .medium)
+        let font: UIFont = {
+            if let desc = baseFont.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: desc, size: fontSize)
+            }
+            return baseFont
+        }()
+        let fgColor = UIColor(color)
+        #else
+        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        let font: NSFont = {
+            if let desc = baseFont.fontDescriptor.withDesign(.rounded) {
+                return NSFont(descriptor: desc, size: fontSize) ?? baseFont
+            }
+            return baseFont
+        }()
+        let fgColor = NSColor(color)
+        #endif
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fgColor,
+            .paragraphStyle: paragraph,
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+
         ctx.saveGState()
         ctx.setBlendMode(.normal)
-        if shape.isFilled && !shape.kind.isLineLike {
-            ctx.setFillColor(cgColor(from: color.opacity(0.20)))
-            ctx.addPath(path)
-            ctx.fillPath()
+        ctx.translateBy(x: anchor.x, y: anchor.y)
+        if !shape.kind.isLineLike && shape.rotation != 0 {
+            ctx.rotate(by: shape.cgRotation)
         }
-        ctx.setStrokeColor(cgColor(from: color))
-        ctx.setLineWidth(shape.lineWidth)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.addPath(path)
-        ctx.strokePath()
+
+        if shape.kind.isLineLike {
+            let maxW: CGFloat = 220
+            let bounds = attrStr.boundingRect(
+                with: CGSize(width: maxW, height: 1000),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            let textW = ceil(bounds.width)
+            let textH = ceil(bounds.height)
+            let padX: CGFloat = 6
+            let padY: CGFloat = 3
+            let pillRect = CGRect(
+                x: -textW / 2 - padX,
+                y: -textH / 2 - padY,
+                width: textW + padX * 2,
+                height: textH + padY * 2
+            )
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+            ctx.setFillColor(canvasBackgroundColor ?? CGColor(gray: 1, alpha: 1))
+            ctx.addPath(pillPath)
+            ctx.fillPath()
+
+            let drawRect = CGRect(x: -textW / 2 - 1, y: -textH / 2, width: textW + 2, height: textH + 2)
+            #if os(iOS)
+            UIGraphicsPushContext(ctx)
+            attrStr.draw(in: drawRect)
+            UIGraphicsPopContext()
+            #else
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            attrStr.draw(in: drawRect)
+            NSGraphicsContext.restoreGraphicsState()
+            #endif
+        } else {
+            let r = shape.rect
+            let widthFactor: CGFloat = shape.kind == .rectangle ? 0.86 : 0.68
+            let maxW = max(36, r.width * widthFactor)
+            let bounds = attrStr.boundingRect(
+                with: CGSize(width: maxW, height: 1000),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            let textH = ceil(bounds.height)
+            let yOffset: CGFloat = shape.kind == .triangle ? r.height * 0.12 : 0
+            let drawRect = CGRect(x: -maxW / 2, y: -textH / 2 + yOffset, width: maxW, height: textH + 2)
+            #if os(iOS)
+            UIGraphicsPushContext(ctx)
+            attrStr.draw(in: drawRect)
+            UIGraphicsPopContext()
+            #else
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            attrStr.draw(in: drawRect)
+            NSGraphicsContext.restoreGraphicsState()
+            #endif
+        }
+
         ctx.restoreGState()
     }
 
@@ -335,8 +500,9 @@ enum StrokeRenderer {
         for f in fills {
             drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
         }
+        let pngBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: false)
         for sh in shapes {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets)
+            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: pngBg)
         }
         for s in strokes {
             drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
@@ -402,8 +568,9 @@ enum StrokeRenderer {
         for f in fills {
             drawFill(f, in: pdf, fillPresets: resolvedFillPresets)
         }
+        let pdfBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
         for sh in shapes {
-            drawShape(sh, in: pdf, shapePresets: resolvedShapePresets)
+            drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: pdfBg)
         }
         for s in strokes {
             drawStroke(s, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
@@ -467,7 +634,8 @@ enum StrokeRenderer {
 
             for img in placedImages { drawPlacedImage(img, in: pdf, isDarkMode: isDarkMode) }
             for f in fills { drawFill(f, in: pdf, fillPresets: resolvedFillPresets) }
-            for sh in shapes { drawShape(sh, in: pdf, shapePresets: resolvedShapePresets) }
+            let sceneBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
+            for sh in shapes { drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: sceneBg) }
             for st in strokes {
                 drawStroke(st, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
             }
@@ -533,7 +701,10 @@ enum StrokeRenderer {
         let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
         for img in placedImages { drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode) }
         for f in fills { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
-        for sh in shapes { drawShape(sh, in: ctx, shapePresets: resolvedShapePresets) }
+        let thumbSceneBg = isDarkMode
+            ? CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1)
+            : canvasBackgroundCGColor(isDarkMode: false, isWarmPaper: isWarmPaper)
+        for sh in shapes { drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: thumbSceneBg) }
         for st in strokes {
             drawStroke(st, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
         }
@@ -596,8 +767,9 @@ enum StrokeRenderer {
         for f in fills {
             drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
         }
+        let pngBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: false)
         for sh in shapes {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets)
+            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: pngBg)
         }
         for s in strokes where !s.isEraser {
             drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)

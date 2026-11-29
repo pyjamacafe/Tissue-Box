@@ -3,9 +3,13 @@ import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   colorToCss,
   colorToHex,
+  CONNECTOR_ARROWHEADS,
   hexToColor,
+  STROKE_DASH_STYLES,
   type CodableColor,
+  type ConnectorArrowhead,
   type ShapeKind,
+  type StrokeDashStyle,
   type Tool,
 } from '../types/model';
 import { isLineLikeShape } from '../engine/geometry';
@@ -27,6 +31,20 @@ const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
 ];
 
 const TEXT_SIZE_LABELS = ['S', 'M', 'L', 'XL'];
+
+const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
+  none: { label: 'None', icon: 'capNone' },
+  arrow: { label: 'Arrow', icon: 'capArrow' },
+  filledArrow: { label: 'Filled Arrow', icon: 'capFilledArrow' },
+  dot: { label: 'Dot', icon: 'capDot' },
+  diamond: { label: 'Diamond', icon: 'capDiamond' },
+};
+
+const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
+  solid: { label: 'Solid', icon: 'dashSolid' },
+  dashed: { label: 'Dashed', icon: 'dashDashed' },
+  dotted: { label: 'Dotted', icon: 'dashDotted' },
+};
 
 export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
   const state = useDrawingState();
@@ -268,6 +286,71 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                     <Icon name={opt.icon} size={15} />
                   </button>
                 ))}
+              </div>
+              <div className="pill-divider" />
+              <div className="eraser-mode-row">
+                {(() => {
+                  const startCap = state.shapeSettings.startArrowhead ?? 'none';
+                  const endCap = state.shapeSettings.endArrowhead ?? 'arrow';
+                  const dash = state.shapeSettings.strokeDash ?? 'solid';
+                  const nextStart =
+                    CONNECTOR_ARROWHEADS[
+                      (CONNECTOR_ARROWHEADS.indexOf(startCap) + 1) % CONNECTOR_ARROWHEADS.length
+                    ];
+                  const nextEnd =
+                    CONNECTOR_ARROWHEADS[
+                      (CONNECTOR_ARROWHEADS.indexOf(endCap) + 1) % CONNECTOR_ARROWHEADS.length
+                    ];
+                  const nextDash =
+                    STROKE_DASH_STYLES[
+                      (STROKE_DASH_STYLES.indexOf(dash) + 1) % STROKE_DASH_STYLES.length
+                    ];
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className={`mini-icon-btn ${startCap !== 'none' ? 'active' : ''}`}
+                        title={`Start Cap: ${ARROWHEAD_META[startCap].label} (click to cycle)`}
+                        onClick={() =>
+                          drawingStore.setShapeSettings({ startArrowhead: nextStart })
+                        }
+                      >
+                        <span style={{ display: 'inline-flex', transform: 'scaleX(-1)' }}>
+                          <Icon name={ARROWHEAD_META[startCap].icon} size={15} />
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        title="Swap Direction"
+                        onClick={() =>
+                          drawingStore.setShapeSettings({
+                            startArrowhead: endCap,
+                            endArrowhead: startCap,
+                          })
+                        }
+                      >
+                        <Icon name="swapDirection" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`mini-icon-btn ${endCap !== 'none' ? 'active' : ''}`}
+                        title={`End Cap: ${ARROWHEAD_META[endCap].label} (click to cycle)`}
+                        onClick={() => drawingStore.setShapeSettings({ endArrowhead: nextEnd })}
+                      >
+                        <Icon name={ARROWHEAD_META[endCap].icon} size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`mini-icon-btn ${dash !== 'solid' ? 'active' : ''}`}
+                        title={`Line Style: ${DASH_META[dash].label} (click to cycle)`}
+                        onClick={() => drawingStore.setShapeSettings({ strokeDash: nextDash })}
+                      >
+                        <Icon name={DASH_META[dash].icon} size={15} />
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             </>
           ) : (

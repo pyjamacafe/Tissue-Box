@@ -2011,4 +2011,275 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertNil(detached.startBinding)
         XCTAssertEqual(detached.endBinding, ConnectorBinding(shapeId: boxB.id, anchor: .left))
     }
+
+    func testEditableConnectorEdgesArrowheadsDirectionFlipDashAndUndo() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.shapeSettings.kind = .arrow
+        model.shapeSettings.startArrowhead = .none
+        model.shapeSettings.endArrowhead = .arrow
+        model.shapeSettings.strokeDash = .solid
+        model.beginShape(at: CGPoint(x: 20, y: 40))
+        model.updateShape(to: CGPoint(x: 220, y: 120))
+        model.endShape()
+
+        let conn = try XCTUnwrap(model.shapes.first)
+        XCTAssertEqual(conn.startArrowhead, .none)
+        XCTAssertEqual(conn.endArrowhead, .arrow)
+        XCTAssertEqual(conn.strokeDash, .solid)
+
+        // Select connector and cycle start cap, end cap, dash style, and swap direction
+        model.currentTool = .select
+        model.selectedShapeIds = [conn.id]
+        XCTAssertEqual(model.activeSelectedStartArrowhead, ConnectorArrowhead.none)
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .arrow)
+        XCTAssertEqual(model.activeSelectedStrokeDash, .solid)
+
+        model.cycleSelectedStartArrowhead()
+        XCTAssertEqual(model.activeSelectedStartArrowhead, .arrow)
+        model.cycleSelectedStartArrowhead()
+        XCTAssertEqual(model.activeSelectedStartArrowhead, .filledArrow)
+
+        model.cycleSelectedEndArrowhead()
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .filledArrow)
+        model.cycleSelectedEndArrowhead()
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .dot)
+
+        // Swap direction: start (.filledArrow) <-> end (.dot)
+        model.swapSelectedConnectorDirection()
+        XCTAssertEqual(model.activeSelectedStartArrowhead, .dot)
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .filledArrow)
+
+        // Undo swap restores (.filledArrow, .dot)
+        model.undo()
+        XCTAssertEqual(model.activeSelectedStartArrowhead, .filledArrow)
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .dot)
+
+        // Direct setter + dash cycling
+        model.setSelectedConnectorArrowheads(start: .diamond, end: .filledArrow)
+        XCTAssertEqual(model.activeSelectedStartArrowhead, .diamond)
+        XCTAssertEqual(model.activeSelectedEndArrowhead, .filledArrow)
+
+        model.cycleSelectedStrokeDash()
+        XCTAssertEqual(model.activeSelectedStrokeDash, .dashed)
+        model.cycleSelectedStrokeDash()
+        XCTAssertEqual(model.activeSelectedStrokeDash, .dotted)
+        model.cycleSelectedStrokeDash()
+        XCTAssertEqual(model.activeSelectedStrokeDash, .solid)
+
+        model.setSelectedStrokeDash(.dashed)
+        XCTAssertEqual(model.activeSelectedStrokeDash, .dashed)
+
+        // Undo dash change restores .solid
+        model.undo()
+        XCTAssertEqual(model.activeSelectedStrokeDash, .solid)
+
+        // Verify arrowhead path builders for all arrowhead types
+        for head in ConnectorArrowhead.allCases {
+            let probe = CanvasShape(
+                kind: .arrow,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 150, y: 0),
+                color: .black,
+                startArrowhead: head,
+                endArrowhead: head
+            )
+            let heads = probe.makeArrowheadPaths()
+            switch head {
+            case .none:
+                XCTAssertTrue(heads.stroked.isEmpty)
+                XCTAssertTrue(heads.filled.isEmpty)
+            case .arrow:
+                XCTAssertFalse(heads.stroked.isEmpty)
+                XCTAssertTrue(heads.filled.isEmpty)
+            case .filledArrow, .dot, .diamond:
+                XCTAssertTrue(heads.stroked.isEmpty)
+                XCTAssertFalse(heads.filled.isEmpty)
+            }
+            XCTAssertFalse(probe.makeShaftCGPath().isEmpty)
+            XCTAssertFalse(probe.makeCGPath().isEmpty)
+        }
+
+        // Portable settings export/import preserves connector arrowhead & dash defaults
+        model.shapeSettings.startArrowhead = .dot
+        model.shapeSettings.endArrowhead = .diamond
+        model.shapeSettings.strokeDash = .dotted
+        let exportedSettings = try model.exportSettingsData()
+        model.resetToFactory()
+        XCTAssertEqual(model.shapeSettings.startArrowhead, .none)
+        XCTAssertEqual(model.shapeSettings.endArrowhead, .arrow)
+        XCTAssertEqual(model.shapeSettings.strokeDash, .solid)
+        try model.importSettingsData(exportedSettings)
+        XCTAssertEqual(model.shapeSettings.startArrowhead, .dot)
+        XCTAssertEqual(model.shapeSettings.endArrowhead, .diamond)
+        XCTAssertEqual(model.shapeSettings.strokeDash, .dotted)
+    }
+
+    func testShapeAndConnectorLabelsPreservationRoundTripAndPDFExport() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+
+        // 1. Create a 2D rectangle and a curved connector
+        model.shapeSettings.kind = .rectangle
+        model.beginShape(at: CGPoint(x: 40, y: 40))
+        model.updateShape(to: CGPoint(x: 200, y: 120))
+        model.endShape()
+
+        model.shapeSettings.kind = .arrow
+        model.shapeSettings.connectorStyle = .curved
+        model.shapeSettings.startArrowhead = .dot
+        model.shapeSettings.endArrowhead = .filledArrow
+        model.shapeSettings.strokeDash = .dashed
+        model.beginShape(at: CGPoint(x: 200, y: 80))
+        model.updateShape(to: CGPoint(x: 380, y: 180))
+        model.endShape()
+
+        XCTAssertEqual(model.shapes.count, 2)
+        let rectId = model.shapes[0].id
+        let connId = model.shapes[1].id
+
+        // 2. Add labels via selectedSingleShape / setShapeLabel (verifying whitespace trimming)
+        model.currentTool = .select
+        model.selectedShapeIds = [rectId]
+        XCTAssertEqual(model.selectedSingleShape?.id, rectId)
+        model.setSelectedShapeLabel("  API Gateway  ")
+        XCTAssertEqual(model.selectedShapeLabel, "API Gateway")
+
+        model.selectedShapeIds = [connId]
+        XCTAssertEqual(model.selectedSingleShape?.id, connId)
+        model.setSelectedShapeLabel("HTTPS / gRPC")
+        XCTAssertEqual(model.selectedShapeLabel, "HTTPS / gRPC")
+
+        // Verify labelAnchorPoint & connectorMidpoint on straight, curved, and elbow connectors
+        let rectShape = try XCTUnwrap(model.shapes.first(where: { $0.id == rectId }))
+        XCTAssertEqual(rectShape.labelAnchorPoint().x, 120, accuracy: 0.5)
+        XCTAssertEqual(rectShape.labelAnchorPoint().y, 80, accuracy: 0.5)
+
+        let straightProbe = CanvasShape(kind: .line, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 100, y: 40), color: .black, connectorStyle: .straight)
+        XCTAssertEqual(straightProbe.connectorMidpoint().x, 50, accuracy: 0.5)
+        XCTAssertEqual(straightProbe.connectorMidpoint().y, 20, accuracy: 0.5)
+
+        let elbowProbe = CanvasShape(kind: .arrow, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 200, y: 100), color: .black, connectorStyle: .elbow)
+        let elbowMid = elbowProbe.connectorMidpoint()
+        XCTAssertTrue(elbowMid.x >= 0 && elbowMid.x <= 200)
+        XCTAssertTrue(elbowMid.y >= 0 && elbowMid.y <= 100)
+
+        // 3. Verify preservation across move, resize, rotate, recolor, and duplicate
+        // Move both
+        model.selectedShapeIds = [rectId, connId]
+        model.beginMove(at: CGPoint(x: 100, y: 80), scale: 1.0)
+        model.moveSelected(by: CGSize(width: 15, height: 25))
+        model.commitMove()
+        XCTAssertEqual(model.shapes.first(where: { $0.id == rectId })?.label, "API Gateway")
+        let movedConn = try XCTUnwrap(model.shapes.first(where: { $0.id == connId }))
+        XCTAssertEqual(movedConn.label, "HTTPS / gRPC")
+        XCTAssertEqual(movedConn.startArrowhead, .dot)
+        XCTAssertEqual(movedConn.endArrowhead, .filledArrow)
+        XCTAssertEqual(movedConn.strokeDash, .dashed)
+
+        // Resize rectangle
+        model.selectedShapeIds = [rectId]
+        let rectBeforeResize = try XCTUnwrap(model.shapes.first(where: { $0.id == rectId }))
+        let brCorner = rectBeforeResize.rotatedCorners()[2]
+        model.beginMove(at: brCorner, scale: 1.0)
+        model.moveSelected(by: CGSize(width: 20, height: 10))
+        model.commitMove()
+        XCTAssertEqual(model.shapes.first(where: { $0.id == rectId })?.label, "API Gateway")
+
+        // Rotate + transform + recolor both
+        model.selectedShapeIds = [rectId, connId]
+        model.transformSelected(scale: 1.05, rotation: 0.25)
+        model.recolorSelected(to: .blue, presetIndex: 5)
+        let afterTransformRect = try XCTUnwrap(model.shapes.first(where: { $0.id == rectId }))
+        let afterTransformConn = try XCTUnwrap(model.shapes.first(where: { $0.id == connId }))
+        XCTAssertEqual(afterTransformRect.label, "API Gateway")
+        XCTAssertEqual(afterTransformConn.label, "HTTPS / gRPC")
+        XCTAssertEqual(afterTransformConn.startArrowhead, .dot)
+        XCTAssertEqual(afterTransformConn.endArrowhead, .filledArrow)
+        XCTAssertEqual(afterTransformConn.strokeDash, .dashed)
+
+        // Duplicate both
+        model.duplicateSelected()
+        XCTAssertEqual(model.shapes.count, 4)
+        let dupRect = try XCTUnwrap(model.shapes.first(where: { model.selectedShapeIds.contains($0.id) && $0.kind == .rectangle }))
+        let dupConn = try XCTUnwrap(model.shapes.first(where: { model.selectedShapeIds.contains($0.id) && $0.kind == .arrow }))
+        XCTAssertEqual(dupRect.label, "API Gateway")
+        XCTAssertEqual(dupConn.label, "HTTPS / gRPC")
+        XCTAssertEqual(dupConn.startArrowhead, .dot)
+        XCTAssertEqual(dupConn.endArrowhead, .filledArrow)
+        XCTAssertEqual(dupConn.strokeDash, .dashed)
+
+        // 4. TBWB v2 binary + JSON round-trip (including legacy default shape without extras)
+        let legacyLine = CanvasShape(kind: .line, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 80, y: 0), color: .black)
+        let legacyArrow = CanvasShape(kind: .arrow, start: CGPoint(x: 0, y: 20), end: CGPoint(x: 80, y: 20), color: .black)
+        let allShapes = [afterTransformRect, afterTransformConn, legacyLine, legacyArrow]
+        let save = SaveData(strokes: [], placedImages: [], fills: [], scenes: [], shapes: allShapes, textLabels: [])
+
+        let binary = try WBBinaryCodec.encode(save)
+        let decodedBin = try WBBinaryCodec.decode(binary)
+        XCTAssertEqual(decodedBin.shapes.count, 4)
+
+        let binRect = try XCTUnwrap(decodedBin.shapes.first(where: { $0.id == rectId }))
+        XCTAssertEqual(binRect.label, "API Gateway")
+
+        let binConn = try XCTUnwrap(decodedBin.shapes.first(where: { $0.id == connId }))
+        XCTAssertEqual(binConn.label, "HTTPS / gRPC")
+        XCTAssertEqual(binConn.startArrowhead, .dot)
+        XCTAssertEqual(binConn.endArrowhead, .filledArrow)
+        XCTAssertEqual(binConn.strokeDash, .dashed)
+
+        let binLegacyLine = try XCTUnwrap(decodedBin.shapes.first(where: { $0.id == legacyLine.id }))
+        XCTAssertEqual(binLegacyLine.startArrowhead, .none)
+        XCTAssertEqual(binLegacyLine.endArrowhead, .none)
+        XCTAssertEqual(binLegacyLine.strokeDash, .solid)
+        XCTAssertNil(binLegacyLine.label)
+
+        let binLegacyArrow = try XCTUnwrap(decodedBin.shapes.first(where: { $0.id == legacyArrow.id }))
+        XCTAssertEqual(binLegacyArrow.startArrowhead, .none)
+        XCTAssertEqual(binLegacyArrow.endArrowhead, .arrow)
+        XCTAssertEqual(binLegacyArrow.strokeDash, .solid)
+        XCTAssertNil(binLegacyArrow.label)
+
+        // JSON round-trip + legacy JSON without new keys
+        let jsonData = try JSONEncoder().encode(save)
+        let decodedJson = try JSONDecoder().decode(SaveData.self, from: jsonData)
+        let jsonConn = try XCTUnwrap(decodedJson.shapes.first(where: { $0.id == connId }))
+        XCTAssertEqual(jsonConn.label, "HTTPS / gRPC")
+        XCTAssertEqual(jsonConn.startArrowhead, .dot)
+        XCTAssertEqual(jsonConn.endArrowhead, .filledArrow)
+        XCTAssertEqual(jsonConn.strokeDash, .dashed)
+
+        let legacyJSON = """
+        {"id":"11111111-1111-1111-1111-111111111111","kind":"arrow","start":{"x":0,"y":0},"end":{"x":100,"y":0},"color":{"r":0,"g":0,"b":0,"a":1},"presetIndex":0,"lineWidth":2.5,"isFilled":false,"rotation":0}
+        """.data(using: .utf8)!
+        let decodedLegacyShape = try JSONDecoder().decode(CanvasShape.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacyShape.startArrowhead, .none)
+        XCTAssertEqual(decodedLegacyShape.endArrowhead, .arrow)
+        XCTAssertEqual(decodedLegacyShape.strokeDash, .solid)
+        XCTAssertNil(decodedLegacyShape.label)
+
+        // 5. Clearing label with whitespace/empty string sets nil and is undoable
+        model.setShapeLabel("   ", for: rectId)
+        XCTAssertNil(model.shapes.first(where: { $0.id == rectId })?.label)
+        model.undo()
+        XCTAssertEqual(model.shapes.first(where: { $0.id == rectId })?.label, "API Gateway")
+
+        // 6. Vector PDF export with arrowheads, dashed connectors, and shape/connector labels
+        let pdfData = StrokeRenderer.pdfData(
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            shapes: allShapes,
+            textLabels: [],
+            penPresets: model.penPresets,
+            sharpiePresets: model.sharpiePresets,
+            fillPresets: model.fillPresets,
+            shapePresets: model.shapePresets,
+            textPresets: model.textPresets,
+            isDarkMode: false,
+            isWarmPaper: true,
+            size: CGSize(width: 600, height: 400),
+            offset: .zero
+        )
+        XCTAssertNotNil(pdfData)
+        XCTAssertGreaterThan(pdfData?.count ?? 0, 500)
+    }
 }

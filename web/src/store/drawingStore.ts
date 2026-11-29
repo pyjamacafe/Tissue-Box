@@ -6,6 +6,7 @@ import type {
   CanvasShape,
   CodableColor,
   ConnectorAnchor,
+  ConnectorArrowhead,
   ConnectorSnapTarget,
   ConnectorStyle,
   EraserMode,
@@ -23,6 +24,7 @@ import type {
   ShapeKind,
   ShapeSettings,
   Stroke,
+  StrokeDashStyle,
   TextLabel,
   TextSettings,
   ThemeMode,
@@ -32,7 +34,9 @@ import type {
 } from '../types/model';
 import {
   ALL_TOOLBAR_ITEMS,
+  CONNECTOR_ARROWHEADS,
   DEFAULT_PINNED_TOOLBAR_ITEMS,
+  STROKE_DASH_STYLES,
   defaultAppSettings,
   defaultEraserSettings,
   defaultFillSettings,
@@ -47,6 +51,8 @@ import {
   CONNECTOR_EDGE_ANCHORS,
   constrainShapeEnd,
   distanceSquared,
+  effectiveEndArrowhead,
+  effectiveStartArrowhead,
   eraseFills,
   eraseStrokes,
   fillBoundingBox,
@@ -134,6 +140,7 @@ export interface DrawingState {
   editingTextRotation: number;
   editingTextSelection: { start: number; end: number };
   editingTextSelectionRevision: number;
+  editingShapeLabelId: string | null;
 
   selectionLasso: Point[];
   selectionBoundary: Point[];
@@ -248,6 +255,7 @@ export class DrawingStore {
       editingTextRotation: 0,
       editingTextSelection: { start: 0, end: 0 },
       editingTextSelectionRevision: 0,
+      editingShapeLabelId: null,
       selectionLasso: [],
       selectionBoundary: [],
       selectedStrokeIds: [],
@@ -391,6 +399,7 @@ export class DrawingStore {
         isEditingText: false,
         editingTextId: null,
         editingTextDraft: '',
+        editingShapeLabelId: null,
         selectionLasso: [],
         selectionBoundary: [],
         selectedStrokeIds: [],
@@ -718,6 +727,7 @@ export class DrawingStore {
       this.emit({
         currentTool: tool,
         previousTool: prev,
+        editingShapeLabelId: null,
         selectedStrokeIds: [],
         selectedImageIds: [],
         selectedFillIds: [],
@@ -728,7 +738,7 @@ export class DrawingStore {
         showQuickMenu: false,
       });
     } else {
-      this.emit({ currentTool: tool, previousTool: prev, showQuickMenu: false });
+      this.emit({ currentTool: tool, previousTool: prev, editingShapeLabelId: null, showQuickMenu: false });
     }
     this.persistSettings();
   }
@@ -945,6 +955,19 @@ export class DrawingStore {
   }
 
   setShapeKind(kind: ShapeKind): void {
+    if (kind === 'line') {
+      this.setShapeSettings({ kind, startArrowhead: 'none', endArrowhead: 'none' });
+      return;
+    }
+    if (kind === 'arrow') {
+      const ss = this.state.shapeSettings;
+      const curStart = ss.startArrowhead ?? 'none';
+      const curEnd = ss.endArrowhead ?? 'none';
+      if (curStart === 'none' && curEnd === 'none') {
+        this.setShapeSettings({ kind, endArrowhead: 'arrow' });
+        return;
+      }
+    }
     this.setShapeSettings({ kind });
   }
 
@@ -1317,6 +1340,12 @@ export class DrawingStore {
   beginQuickConnect(handle: QuickConnectHandle, point: Point, scale = 1): void {
     const ss = this.state.shapeSettings;
     const connectorKind: ShapeKind = ss.kind === 'line' ? 'line' : 'arrow';
+    const startArrow: ConnectorArrowhead = ss.startArrowhead ?? 'none';
+    let endArrow: ConnectorArrowhead =
+      ss.endArrowhead ?? (connectorKind === 'arrow' ? 'arrow' : 'none');
+    if (connectorKind === 'arrow' && startArrow === 'none' && endArrow === 'none') {
+      endArrow = 'arrow';
+    }
     const snapEnd = this.findConnectorSnapTarget(point, scale, handle.shapeId, handle.anchorPoint);
     this.emit({
       isQuickConnecting: true,
@@ -1334,6 +1363,9 @@ export class DrawingStore {
         connectorStyle: ss.connectorStyle ?? 'straight',
         startBinding: { shapeId: handle.shapeId, anchor: handle.anchor },
         endBinding: snapEnd ? { shapeId: snapEnd.shapeId, anchor: snapEnd.anchor } : null,
+        startArrowhead: startArrow,
+        endArrowhead: endArrow,
+        strokeDash: ss.strokeDash ?? 'solid',
       },
       showQuickMenu: false,
     });
@@ -1427,7 +1459,220 @@ export class DrawingStore {
       },
       true
     );
+    this.persistSettings();
     this.scheduleAutoSave();
+  }
+
+  get activeSelectedStartArrowhead(): ConnectorArrowhead | null {
+    const sel = new Set(this.state.selectedShapeIds);
+    const caps = new Set<ConnectorArrowhead>();
+    for (const sh of this.state.shapes) {
+      if (sel.has(sh.id) && isLineLikeShape(sh.kind)) {
+        caps.add(effectiveStartArrowhead(sh));
+      }
+    }
+    return caps.size === 1 ? Array.from(caps)[0] : null;
+  }
+
+  get activeSelectedEndArrowhead(): ConnectorArrowhead | null {
+    const sel = new Set(this.state.selectedShapeIds);
+    const caps = new Set<ConnectorArrowhead>();
+    for (const sh of this.state.shapes) {
+      if (sel.has(sh.id) && isLineLikeShape(sh.kind)) {
+        caps.add(effectiveEndArrowhead(sh));
+      }
+    }
+    return caps.size === 1 ? Array.from(caps)[0] : null;
+  }
+
+  get activeSelectedStrokeDash(): StrokeDashStyle | null {
+    const sel = new Set(this.state.selectedShapeIds);
+    const dashes = new Set<StrokeDashStyle>();
+    for (const sh of this.state.shapes) {
+      if (sel.has(sh.id) && isLineLikeShape(sh.kind)) {
+        dashes.add(sh.strokeDash ?? 'solid');
+      }
+    }
+    return dashes.size === 1 ? Array.from(dashes)[0] : null;
+  }
+
+  setSelectedConnectorArrowheads(
+    start?: ConnectorArrowhead,
+    end?: ConnectorArrowhead
+  ): void {
+    if (!this.hasSelectedConnectors) return;
+    if (start === undefined && end === undefined) return;
+    this.recordUndo();
+    const sel = new Set(this.state.selectedShapeIds);
+    const nextShapes = this.state.shapes.map((sh) => {
+      if (!sel.has(sh.id) || !isLineLikeShape(sh.kind)) return sh;
+      return {
+        ...sh,
+        startArrowhead: start !== undefined ? start : effectiveStartArrowhead(sh),
+        endArrowhead: end !== undefined ? end : effectiveEndArrowhead(sh),
+      };
+    });
+    this.emit(
+      {
+        shapes: nextShapes,
+        shapeSettings: {
+          ...this.state.shapeSettings,
+          ...(start !== undefined ? { startArrowhead: start } : {}),
+          ...(end !== undefined ? { endArrowhead: end } : {}),
+        },
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.persistSettings();
+    this.scheduleAutoSave();
+  }
+
+  cycleSelectedStartArrowhead(): void {
+    if (!this.hasSelectedConnectors) return;
+    const cur = this.activeSelectedStartArrowhead ?? 'none';
+    const idx = CONNECTOR_ARROWHEADS.indexOf(cur);
+    const next = CONNECTOR_ARROWHEADS[(idx + 1) % CONNECTOR_ARROWHEADS.length];
+    this.setSelectedConnectorArrowheads(next, undefined);
+  }
+
+  cycleSelectedEndArrowhead(): void {
+    if (!this.hasSelectedConnectors) return;
+    const cur = this.activeSelectedEndArrowhead ?? 'none';
+    const idx = CONNECTOR_ARROWHEADS.indexOf(cur);
+    const next = CONNECTOR_ARROWHEADS[(idx + 1) % CONNECTOR_ARROWHEADS.length];
+    this.setSelectedConnectorArrowheads(undefined, next);
+  }
+
+  swapSelectedConnectorDirection(): void {
+    if (!this.hasSelectedConnectors) return;
+    this.recordUndo();
+    const sel = new Set(this.state.selectedShapeIds);
+    const nextShapes = this.state.shapes.map((sh) => {
+      if (!sel.has(sh.id) || !isLineLikeShape(sh.kind)) return sh;
+      const curStart = effectiveStartArrowhead(sh);
+      const curEnd = effectiveEndArrowhead(sh);
+      return {
+        ...sh,
+        startArrowhead: curEnd,
+        endArrowhead: curStart,
+      };
+    });
+    const firstSwapped = nextShapes.find((sh) => sel.has(sh.id) && isLineLikeShape(sh.kind));
+    this.emit(
+      {
+        shapes: nextShapes,
+        ...(firstSwapped
+          ? {
+              shapeSettings: {
+                ...this.state.shapeSettings,
+                startArrowhead: effectiveStartArrowhead(firstSwapped),
+                endArrowhead: effectiveEndArrowhead(firstSwapped),
+              },
+            }
+          : {}),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.persistSettings();
+    this.scheduleAutoSave();
+  }
+
+  setSelectedStrokeDash(dash: StrokeDashStyle): void {
+    if (!this.hasSelectedConnectors) return;
+    this.recordUndo();
+    const sel = new Set(this.state.selectedShapeIds);
+    const nextShapes = this.state.shapes.map((sh) =>
+      sel.has(sh.id) && isLineLikeShape(sh.kind) ? { ...sh, strokeDash: dash } : sh
+    );
+    this.emit(
+      {
+        shapes: nextShapes,
+        shapeSettings: { ...this.state.shapeSettings, strokeDash: dash },
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.persistSettings();
+    this.scheduleAutoSave();
+  }
+
+  cycleSelectedStrokeDash(): void {
+    if (!this.hasSelectedConnectors) return;
+    const cur = this.activeSelectedStrokeDash ?? 'solid';
+    const idx = STROKE_DASH_STYLES.indexOf(cur);
+    const next = STROKE_DASH_STYLES[(idx + 1) % STROKE_DASH_STYLES.length];
+    this.setSelectedStrokeDash(next);
+  }
+
+  get selectedSingleShape(): CanvasShape | null {
+    const s = this.state;
+    if (
+      s.selectedShapeIds.length !== 1 ||
+      s.selectedStrokeIds.length > 0 ||
+      s.selectedImageIds.length > 0 ||
+      s.selectedFillIds.length > 0 ||
+      s.selectedTextIds.length > 0
+    ) {
+      return null;
+    }
+    return s.shapes.find((sh) => sh.id === s.selectedShapeIds[0]) ?? null;
+  }
+
+  get selectedShapeLabel(): string {
+    if (this.state.editingShapeLabelId) {
+      return (
+        this.state.shapes.find((sh) => sh.id === this.state.editingShapeLabelId)?.label ?? ''
+      );
+    }
+    return this.selectedSingleShape?.label ?? '';
+  }
+
+  openShapeLabelEditor(shapeId?: string): void {
+    const targetId = shapeId ?? this.selectedSingleShape?.id ?? null;
+    if (!targetId) return;
+    if (!this.state.shapes.some((sh) => sh.id === targetId)) return;
+    this.emit({ editingShapeLabelId: targetId, showQuickMenu: false });
+  }
+
+  closeShapeLabelEditor(): void {
+    if (this.state.editingShapeLabelId !== null) {
+      this.emit({ editingShapeLabelId: null });
+    }
+  }
+
+  setShapeLabel(shapeId: string, text: string): void {
+    const existing = this.state.shapes.find((sh) => sh.id === shapeId);
+    if (!existing) return;
+    const trimmed = text.trim();
+    const nextLabel = trimmed.length > 0 ? trimmed : undefined;
+    const curLabel = existing.label?.trim() || undefined;
+    if (curLabel === nextLabel) {
+      if (this.state.editingShapeLabelId === shapeId) {
+        this.emit({ editingShapeLabelId: null });
+      }
+      return;
+    }
+    this.recordUndo();
+    const nextShapes = this.state.shapes.map((sh) =>
+      sh.id === shapeId ? { ...sh, label: nextLabel } : sh
+    );
+    this.emit(
+      {
+        shapes: nextShapes,
+        ...(this.state.editingShapeLabelId === shapeId ? { editingShapeLabelId: null } : {}),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  setSelectedShapeLabel(text: string): void {
+    const targetId = this.state.editingShapeLabelId ?? this.selectedSingleShape?.id ?? null;
+    if (!targetId) return;
+    this.setShapeLabel(targetId, text);
   }
 
   beginShape(point: Point, scale = 1): void {
@@ -1450,6 +1695,13 @@ export class DrawingStore {
         connectorStyle: isLine ? (ss.connectorStyle ?? 'straight') : 'straight',
         startBinding: startSnap ? { shapeId: startSnap.shapeId, anchor: startSnap.anchor } : null,
         endBinding: null,
+        ...(isLine
+          ? {
+              startArrowhead: ss.startArrowhead ?? 'none',
+              endArrowhead: ss.endArrowhead ?? (ss.kind === 'arrow' ? 'arrow' : 'none'),
+              strokeDash: ss.strokeDash ?? 'solid',
+            }
+          : {}),
       },
       showQuickMenu: false,
     });
@@ -2029,6 +2281,10 @@ export class DrawingStore {
         darkColor: s.shapeSettings.darkColor,
         lineWidth: s.shapeSettings.lineWidth,
         isFilled: s.shapeSettings.isFilled,
+        connectorStyle: s.shapeSettings.connectorStyle,
+        startArrowhead: s.shapeSettings.startArrowhead,
+        endArrowhead: s.shapeSettings.endArrowhead,
+        strokeDash: s.shapeSettings.strokeDash,
         presetIndex: s.shapePresetIndex,
         lightPresets: s.shapeSettings.lightPresets,
         darkPresets: s.shapeSettings.darkPresets,
@@ -2235,6 +2491,27 @@ export class DrawingStore {
         nextShape.lineWidth = clamp(sh.lineWidth, 1, 24);
       }
       if (typeof sh.isFilled === 'boolean') nextShape.isFilled = sh.isFilled;
+      if (sh.connectorStyle === 'straight' || sh.connectorStyle === 'curved' || sh.connectorStyle === 'elbow') {
+        nextShape.connectorStyle = sh.connectorStyle;
+      }
+      if (
+        typeof sh.startArrowhead === 'string' &&
+        (CONNECTOR_ARROWHEADS as readonly string[]).includes(sh.startArrowhead)
+      ) {
+        nextShape.startArrowhead = sh.startArrowhead as ConnectorArrowhead;
+      }
+      if (
+        typeof sh.endArrowhead === 'string' &&
+        (CONNECTOR_ARROWHEADS as readonly string[]).includes(sh.endArrowhead)
+      ) {
+        nextShape.endArrowhead = sh.endArrowhead as ConnectorArrowhead;
+      }
+      if (
+        typeof sh.strokeDash === 'string' &&
+        (STROKE_DASH_STYLES as readonly string[]).includes(sh.strokeDash)
+      ) {
+        nextShape.strokeDash = sh.strokeDash as StrokeDashStyle;
+      }
       if (typeof sh.presetIndex === 'number' && sh.presetIndex >= 0 && sh.presetIndex < nextShape.lightPresets.length) {
         nextShapeIdx = Math.floor(sh.presetIndex);
       }
@@ -3886,6 +4163,10 @@ export class DrawingStore {
         selectedShapeIds: [],
         selectedTextIds: [],
         selectionBoundary: [],
+        editingShapeLabelId:
+          this.state.editingShapeLabelId && selSh.has(this.state.editingShapeLabelId)
+            ? null
+            : this.state.editingShapeLabelId,
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       },
@@ -4359,6 +4640,7 @@ export class DrawingStore {
         selectedShapeIds: [],
         selectedTextIds: [],
         selectionBoundary: [],
+        editingShapeLabelId: null,
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       },
@@ -4509,6 +4791,7 @@ export class DrawingStore {
         selectionBoundary: prev.selectionBoundary,
         currentStroke: null,
         currentShape: null,
+        editingShapeLabelId: null,
         selectionLasso: [],
         showQuickMenu: false,
         ...this.syncUndoFlags(),
@@ -4539,6 +4822,7 @@ export class DrawingStore {
         selectionBoundary: next.selectionBoundary,
         currentStroke: null,
         currentShape: null,
+        editingShapeLabelId: null,
         selectionLasso: [],
         showQuickMenu: false,
         ...this.syncUndoFlags(),
@@ -4571,6 +4855,7 @@ export class DrawingStore {
         textLabels: [],
         currentStroke: null,
         currentShape: null,
+        editingShapeLabelId: null,
         selectedStrokeIds: [],
         selectedImageIds: [],
         selectedFillIds: [],

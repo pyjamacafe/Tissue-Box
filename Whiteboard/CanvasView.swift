@@ -259,9 +259,13 @@ class CommittedLayerView: UIView {
         }
 
         let shapePresets = model.shapePresets
+        let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper
+        )
         for sh in model.shapes {
             guard sh.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-            StrokeRenderer.drawShape(sh, in: ctx, shapePresets: shapePresets)
+            StrokeRenderer.drawShape(sh, in: ctx, shapePresets: shapePresets, canvasBackgroundColor: shapeBg)
         }
 
         model.spatialGrid.sync(with: model.strokes)
@@ -338,7 +342,11 @@ class LiveOverlayView: UIView {
         }
 
         if let currentShape = model.currentShape {
-            StrokeRenderer.drawShape(currentShape, in: ctx, shapePresets: model.shapePresets)
+            let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+                isDarkMode: model.appSettings.isDarkMode,
+                isWarmPaper: model.appSettings.isWarmPaper
+            )
+            StrokeRenderer.drawShape(currentShape, in: ctx, shapePresets: model.shapePresets, canvasBackgroundColor: shapeBg)
         }
 
         // Magnetic connector snap target highlight + anchor dots (iOS)
@@ -1266,6 +1274,11 @@ class DrawingCanvasView: UIView {
                             liveOverlay.setNeedsDisplay()
                             return
                         }
+                        if let sh = model.hitTestSelectedShape(at: cp, scale: scale) {
+                            model.editingShapeLabelId = sh.id
+                            liveOverlay.setNeedsDisplay()
+                            return
+                        }
                         model.showDeleteMenu = true
                         let tapLoc = touch.location(in: self)
                         model.deleteMenuLocation = CGPoint(x: tapLoc.x + 60, y: tapLoc.y)
@@ -1907,6 +1920,7 @@ private struct CommittedStrokesCanvas: View {
     let pathCache: StrokePathCache
     let committedRevision: Int
     let isDarkMode: Bool
+    let isWarmPaper: Bool
     let editingTextId: UUID?
     let isEditingText: Bool
     let offset: CGSize
@@ -1958,19 +1972,14 @@ private struct CommittedStrokesCanvas: View {
                 )
             }
 
-            // Geometric shapes
+            // Geometric shapes & connectors (rendered via shared StrokeRenderer for arrowheads, dashes & labels)
+            let shapeBg = StrokeRenderer.canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
+            let shapePresets = model.shapePresets
             for sh in model.shapes {
                 guard sh.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-                let path = Path(sh.makeCGPath())
-                let color = sh.displayColor(for: model)
-                if sh.isFilled && !sh.kind.isLineLike {
-                    context.fill(path, with: .color(color.opacity(0.20)))
+                context.withCGContext { cgCtx in
+                    StrokeRenderer.drawShape(sh, in: cgCtx, shapePresets: shapePresets, canvasBackgroundColor: shapeBg)
                 }
-                context.stroke(
-                    path,
-                    with: .color(color),
-                    style: StrokeStyle(lineWidth: sh.lineWidth, lineCap: .round, lineJoin: .round)
-                )
             }
 
             // Spatial-indexed viewport query for committed strokes
@@ -2109,16 +2118,43 @@ private struct LiveInteractionCanvas: View {
                     context.drawLayer { layerCtx in
                         layerCtx.translateBy(x: offset.width, y: offset.height)
                         layerCtx.scaleBy(x: safeScale, y: safeScale)
-                        let path = Path(currentShape.makeCGPath())
                         let color = currentShape.displayColor(for: model)
-                        if currentShape.isFilled && !currentShape.kind.isLineLike {
-                            layerCtx.fill(path, with: .color(color.opacity(0.20)))
+                        if currentShape.kind.isLineLike {
+                            let shaft = Path(currentShape.makeShaftCGPath())
+                            let dash = currentShape.strokeDash.dashLengths(lineWidth: currentShape.lineWidth)
+                            layerCtx.stroke(
+                                shaft,
+                                with: .color(color),
+                                style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
+                            )
+                            let heads = currentShape.makeArrowheadPaths()
+                            if !heads.filled.isEmpty {
+                                let filledPath = Path(heads.filled)
+                                layerCtx.fill(filledPath, with: .color(color))
+                                layerCtx.stroke(
+                                    filledPath,
+                                    with: .color(color),
+                                    style: StrokeStyle(lineWidth: max(1, currentShape.lineWidth * 0.5), lineCap: .round, lineJoin: .round)
+                                )
+                            }
+                            if !heads.stroked.isEmpty {
+                                layerCtx.stroke(
+                                    Path(heads.stroked),
+                                    with: .color(color),
+                                    style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
+                                )
+                            }
+                        } else {
+                            let path = Path(currentShape.makeShaftCGPath())
+                            if currentShape.isFilled {
+                                layerCtx.fill(path, with: .color(color.opacity(0.20)))
+                            }
+                            layerCtx.stroke(
+                                path,
+                                with: .color(color),
+                                style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
+                            )
                         }
-                        layerCtx.stroke(
-                            path,
-                            with: .color(color),
-                            style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
-                        )
                     }
                 }
 
@@ -2414,6 +2450,7 @@ struct CanvasView: View {
                 pathCache: pathCache,
                 committedRevision: model.committedRevision,
                 isDarkMode: model.appSettings.isDarkMode,
+                isWarmPaper: model.appSettings.isWarmPaper,
                 editingTextId: model.editingTextId,
                 isEditingText: model.isEditingText,
                 offset: offset,
@@ -3341,6 +3378,10 @@ struct CanvasPointerHandler {
                         CanvasView.lastSelectTap = .distantPast
                         if let lbl = model.hitTestTextLabel(at: canvas), model.selectedTextIds.contains(lbl.id) {
                             model.beginTextEditing(at: lbl.cgPosition, existingId: lbl.id)
+                            return
+                        }
+                        if let sh = model.hitTestSelectedShape(at: canvas, scale: scale) {
+                            model.editingShapeLabelId = sh.id
                             return
                         }
                         model.showDeleteMenu = true

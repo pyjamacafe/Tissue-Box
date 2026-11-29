@@ -17,6 +17,16 @@ export type IconName =
   | 'connectorStraight'
   | 'connectorCurved'
   | 'connectorElbow'
+  | 'capNone'
+  | 'capArrow'
+  | 'capFilledArrow'
+  | 'capDot'
+  | 'capDiamond'
+  | 'swapDirection'
+  | 'dashSolid'
+  | 'dashDashed'
+  | 'dashDotted'
+  | 'shapeLabel'
   | 'bold'
   | 'italic'
   | 'underline'
@@ -214,6 +224,76 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <path d="M5 18H11A1.5 1.5 0 0 0 12.5 16.5V7.5A1.5 1.5 0 0 1 14 6H19" />
           <path d="M16.5 3.8L19 6L16.5 8.2" />
+        </svg>
+      );
+    case 'capNone':
+      return (
+        <svg {...common}>
+          <path d="M4 12H20" />
+        </svg>
+      );
+    case 'capArrow':
+      return (
+        <svg {...common}>
+          <path d="M4 12H19" />
+          <path d="M13.5 6.5L19.5 12L13.5 17.5" />
+        </svg>
+      );
+    case 'capFilledArrow':
+      return (
+        <svg {...common}>
+          <path d="M4 12H13.5" />
+          <path d="M13 6.5L20 12L13 17.5Z" fill="currentColor" />
+        </svg>
+      );
+    case 'capDot':
+      return (
+        <svg {...common}>
+          <path d="M4 12H14.5" />
+          <circle cx="17" cy="12" r="3.2" fill="currentColor" />
+        </svg>
+      );
+    case 'capDiamond':
+      return (
+        <svg {...common}>
+          <path d="M4 12H11.5" />
+          <path d="M11.5 12L15.75 7.5L20 12L15.75 16.5Z" fill="currentColor" />
+        </svg>
+      );
+    case 'swapDirection':
+      return (
+        <svg {...common}>
+          <path d="M4.5 8.5H19.5M15.8 5L19.5 8.5L15.8 12" />
+          <path d="M19.5 15.5H4.5M8.2 12L4.5 15.5L8.2 19" />
+        </svg>
+      );
+    case 'dashSolid':
+      return (
+        <svg {...common}>
+          <path d="M4 12H20" />
+        </svg>
+      );
+    case 'dashDashed':
+      return (
+        <svg {...common}>
+          <path d="M4 12H8M10.5 12H14.5M17 12H20" />
+        </svg>
+      );
+    case 'dashDotted':
+      return (
+        <svg {...common}>
+          <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="9.6" cy="12" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="14.3" cy="12" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'shapeLabel':
+      return (
+        <svg {...common} strokeWidth={1.8}>
+          <rect x="3.5" y="6" width="17" height="12" rx="3" />
+          <path d="M7.5 12H16.5" />
+          <path d="M10 15H14" />
         </svg>
       );
     case 'bold':

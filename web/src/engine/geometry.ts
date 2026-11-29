@@ -1,6 +1,7 @@
 import type {
   CanvasShape,
   ConnectorAnchor,
+  ConnectorArrowhead,
   EraserMode,
   EraseTarget,
   FillShape,
@@ -713,6 +714,159 @@ export function connectorSampledPoints(shape: CanvasShape): Point[] {
   return pts;
 }
 
+export function effectiveStartArrowhead(shape: CanvasShape): ConnectorArrowhead {
+  return shape.startArrowhead ?? 'none';
+}
+
+export function effectiveEndArrowhead(shape: CanvasShape): ConnectorArrowhead {
+  return shape.endArrowhead ?? (shape.kind === 'arrow' ? 'arrow' : 'none');
+}
+
+export function connectorEndTangents(shape: CanvasShape): { startFrom: Point; endFrom: Point } {
+  const style = shape.connectorStyle ?? 'straight';
+  if (style === 'curved') {
+    const [cp1, cp2] = connectorCubicControlPoints(shape);
+    const startFrom =
+      Math.hypot(cp1.x - shape.start.x, cp1.y - shape.start.y) > 0.5 ? cp1 : shape.end;
+    const endFrom =
+      Math.hypot(cp2.x - shape.end.x, cp2.y - shape.end.y) > 0.5 ? cp2 : shape.start;
+    return { startFrom, endFrom };
+  }
+  if (style === 'elbow') {
+    const pts = connectorElbowPoints(shape);
+    return {
+      startFrom: pts[1] ?? shape.end,
+      endFrom: pts[pts.length - 2] ?? shape.start,
+    };
+  }
+  return { startFrom: shape.end, endFrom: shape.start };
+}
+
+export function connectorMidpoint(shape: CanvasShape): Point {
+  const style = shape.connectorStyle ?? 'straight';
+  if (style === 'curved') {
+    const p0 = shape.start;
+    const p3 = shape.end;
+    const [p1, p2] = connectorCubicControlPoints(shape);
+    return {
+      x: 0.125 * p0.x + 0.375 * p1.x + 0.375 * p2.x + 0.125 * p3.x,
+      y: 0.125 * p0.y + 0.375 * p1.y + 0.375 * p2.y + 0.125 * p3.y,
+    };
+  }
+  if (style === 'elbow') {
+    const pts = connectorElbowPoints(shape);
+    if (pts.length < 2) {
+      return { x: (shape.start.x + shape.end.x) / 2, y: (shape.start.y + shape.end.y) / 2 };
+    }
+    let totalLen = 0;
+    const segLens: number[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+      segLens.push(len);
+      totalLen += len;
+    }
+    if (totalLen <= 1e-6) {
+      return { x: (shape.start.x + shape.end.x) / 2, y: (shape.start.y + shape.end.y) / 2 };
+    }
+    const target = totalLen / 2;
+    let accum = 0;
+    for (let i = 0; i < segLens.length; i++) {
+      const seg = segLens[i];
+      if (accum + seg >= target && seg > 1e-6) {
+        const t = (target - accum) / seg;
+        return {
+          x: pts[i].x + (pts[i + 1].x - pts[i].x) * t,
+          y: pts[i].y + (pts[i + 1].y - pts[i].y) * t,
+        };
+      }
+      accum += seg;
+    }
+    return { ...pts[pts.length - 1] };
+  }
+  return {
+    x: (shape.start.x + shape.end.x) / 2,
+    y: (shape.start.y + shape.end.y) / 2,
+  };
+}
+
+export function shapeLabelAnchor(shape: CanvasShape): Point {
+  return isLineLikeShape(shape.kind) ? connectorMidpoint(shape) : shapeCenter(shape);
+}
+
+let measureCanvasCtx: CanvasRenderingContext2D | null = null;
+
+export const SHAPE_LABEL_FONT_FAMILY =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
+
+export function measureShapeLabelWidth(text: string, fontSize = 14): number {
+  if (!text) return 0;
+  if (typeof document !== 'undefined') {
+    if (!measureCanvasCtx) {
+      const c = document.createElement('canvas');
+      measureCanvasCtx = c.getContext('2d');
+    }
+    if (measureCanvasCtx) {
+      measureCanvasCtx.font = `500 ${fontSize}px ${SHAPE_LABEL_FONT_FAMILY}`;
+      return measureCanvasCtx.measureText(text).width;
+    }
+  }
+  return text.length * fontSize * 0.58;
+}
+
+export function wrapShapeLabelLines(
+  text: string,
+  maxWidth: number,
+  measure: (s: string) => number
+): string[] {
+  const paragraphs = text.split('\n');
+  const lines: string[] = [];
+  const limit = Math.max(24, maxWidth);
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter((w) => w.length > 0);
+    if (words.length === 0) {
+      lines.push('');
+      continue;
+    }
+    let current = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const candidate = `${current} ${words[i]}`;
+      if (measure(candidate) <= limit) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = words[i];
+      }
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+export function connectorLabelPillRect(shape: CanvasShape): Rect | null {
+  if (!isLineLikeShape(shape.kind)) return null;
+  const trimmed = shape.label?.trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split('\n');
+  const fontSize = 14;
+  const lineH = fontSize * 1.28;
+  let maxW = 0;
+  for (const line of lines) {
+    const w = measureShapeLabelWidth(line, fontSize);
+    if (w > maxW) maxW = w;
+  }
+  const paddingX = 6;
+  const paddingY = 3;
+  const pillW = Math.max(18, maxW + paddingX * 2);
+  const pillH = lines.length * lineH + paddingY * 2;
+  const mid = connectorMidpoint(shape);
+  return {
+    x: mid.x - pillW / 2,
+    y: mid.y - pillH / 2,
+    width: pillW,
+    height: pillH,
+  };
+}
+
 export function shapeContainsInteriorPoint(
   shape: CanvasShape,
   point: Point,
@@ -752,7 +906,10 @@ export function shapeContainsInteriorPoint(
 }
 
 export function shapeRotatedBoundingBox(shape: CanvasShape): Rect {
-  const pad = shape.lineWidth / 2 + (shape.kind === 'arrow' ? Math.max(10, shape.lineWidth * 3.5) : 2);
+  const hasCap =
+    isLineLikeShape(shape.kind) &&
+    (effectiveStartArrowhead(shape) !== 'none' || effectiveEndArrowhead(shape) !== 'none');
+  const pad = shape.lineWidth / 2 + (hasCap ? Math.max(12, shape.lineWidth * 4.5) : 2);
   if (isLineLikeShape(shape.kind)) {
     const pts = connectorSampledPoints(shape);
     let minX = pts[0].x;
@@ -766,12 +923,14 @@ export function shapeRotatedBoundingBox(shape: CanvasShape): Rect {
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
-    return {
+    const baseRect: Rect = {
       x: minX - pad,
       y: minY - pad,
       width: Math.max(1, maxX - minX + pad * 2),
       height: Math.max(1, maxY - minY + pad * 2),
     };
+    const pill = connectorLabelPillRect(shape);
+    return pill ? rectUnion(baseRect, pill) : baseRect;
   }
   const corners = shapeRotatedCorners(shape);
   let minX = corners[0].x;
@@ -797,6 +956,10 @@ export function shapeContainsPoint(shape: CanvasShape, point: Point, tolerance =
   const tol = Math.max(tolerance, shape.lineWidth / 2 + 6);
   const tolSq = tol * tol;
   if (isLineLikeShape(shape.kind)) {
+    const pill = connectorLabelPillRect(shape);
+    if (pill && rectContainsPoint(rectInset(pill, -4, -4), point)) {
+      return true;
+    }
     const pts = connectorSampledPoints(shape);
     for (let i = 0; i < pts.length - 1; i++) {
       if (pointSegmentDistanceSquared(point, pts[i], pts[i + 1]) <= tolSq) {
@@ -910,8 +1073,6 @@ export function resizedFreeRect(
   }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
-
-let measureCanvasCtx: CanvasRenderingContext2D | null = null;
 
 export function textLabelSize(label: TextLabel): { width: number; height: number } {
   const parsed = parseMarkdown(label.text);

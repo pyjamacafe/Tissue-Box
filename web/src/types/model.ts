@@ -71,6 +71,24 @@ export interface ConnectorBinding {
 
 export type ConnectorStyle = 'straight' | 'curved' | 'elbow';
 
+export type ConnectorArrowhead = 'none' | 'arrow' | 'filledArrow' | 'dot' | 'diamond';
+
+export type StrokeDashStyle = 'solid' | 'dashed' | 'dotted';
+
+export const CONNECTOR_ARROWHEADS: readonly ConnectorArrowhead[] = [
+  'none',
+  'arrow',
+  'filledArrow',
+  'dot',
+  'diamond',
+];
+
+export const STROKE_DASH_STYLES: readonly StrokeDashStyle[] = [
+  'solid',
+  'dashed',
+  'dotted',
+];
+
 export interface ConnectorSnapTarget {
   shapeId: string;
   anchor: ConnectorAnchor;
@@ -98,6 +116,10 @@ export interface CanvasShape {
   connectorStyle?: ConnectorStyle;
   startBinding?: ConnectorBinding | null;
   endBinding?: ConnectorBinding | null;
+  startArrowhead?: ConnectorArrowhead;
+  endArrowhead?: ConnectorArrowhead;
+  strokeDash?: StrokeDashStyle;
+  label?: string;
 }
 
 export interface TextLabel {
@@ -272,6 +294,9 @@ export interface ShapeSettings {
   widthOptions: number[];
   isFilled: boolean;
   connectorStyle: ConnectorStyle;
+  startArrowhead: ConnectorArrowhead;
+  endArrowhead: ConnectorArrowhead;
+  strokeDash: StrokeDashStyle;
   lightPresets: CodableColor[];
   darkPresets: CodableColor[];
 }
@@ -424,6 +449,9 @@ export function defaultShapeSettings(): ShapeSettings {
     widthOptions: [2, 2.5, 3, 3.5, 4],
     isFilled: false,
     connectorStyle: 'straight',
+    startArrowhead: 'none',
+    endArrowhead: 'arrow',
+    strokeDash: 'solid',
     lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
     darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
   };

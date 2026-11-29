@@ -268,7 +268,17 @@ export const PromptModal: React.FC<PromptModalProps> = ({
 }) => {
   const [value, setValue] = React.useState(initialValue);
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <div
+      className="modal-backdrop"
+      onClick={onCancel}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
       <form
         className="glass-surface modal-card confirm-modal"
         onClick={(e) => e.stopPropagation()}

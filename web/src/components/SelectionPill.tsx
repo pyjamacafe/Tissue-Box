@@ -1,7 +1,21 @@
 import React from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
-import { colorToCss } from '../types/model';
-import { Icon } from './Icons';
+import { colorToCss, type ConnectorArrowhead, type StrokeDashStyle } from '../types/model';
+import { Icon, type IconName } from './Icons';
+
+const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
+  none: { label: 'None', icon: 'capNone' },
+  arrow: { label: 'Arrow', icon: 'capArrow' },
+  filledArrow: { label: 'Filled Arrow', icon: 'capFilledArrow' },
+  dot: { label: 'Dot', icon: 'capDot' },
+  diamond: { label: 'Diamond', icon: 'capDiamond' },
+};
+
+const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
+  solid: { label: 'Solid', icon: 'dashSolid' },
+  dashed: { label: 'Dashed', icon: 'dashDashed' },
+  dotted: { label: 'Dotted', icon: 'dashDotted' },
+};
 
 interface SelectionPillProps {
   mode?: 'docked' | 'floatingImage';
@@ -96,6 +110,73 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
               <Icon name={opt.icon} size={14} />
             </button>
           ))}
+          <div className="pill-divider short" />
+          {(() => {
+            const startCap = drawingStore.activeSelectedStartArrowhead ?? 'none';
+            const endCap = drawingStore.activeSelectedEndArrowhead ?? 'none';
+            const dash = drawingStore.activeSelectedStrokeDash ?? 'solid';
+            return (
+              <>
+                <button
+                  type="button"
+                  className={`sel-btn ${startCap !== 'none' ? 'active' : ''}`}
+                  data-tooltip={`Start Cap: ${ARROWHEAD_META[startCap].label}`}
+                  title={`Start Cap: ${ARROWHEAD_META[startCap].label} (click to cycle)`}
+                  onClick={() => drawingStore.cycleSelectedStartArrowhead()}
+                >
+                  <span style={{ display: 'inline-flex', transform: 'scaleX(-1)' }}>
+                    <Icon name={ARROWHEAD_META[startCap].icon} size={14} />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="sel-btn"
+                  data-tooltip="Swap Direction"
+                  title="Swap Direction"
+                  onClick={() => drawingStore.swapSelectedConnectorDirection()}
+                >
+                  <Icon name="swapDirection" size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`sel-btn ${endCap !== 'none' ? 'active' : ''}`}
+                  data-tooltip={`End Cap: ${ARROWHEAD_META[endCap].label}`}
+                  title={`End Cap: ${ARROWHEAD_META[endCap].label} (click to cycle)`}
+                  onClick={() => drawingStore.cycleSelectedEndArrowhead()}
+                >
+                  <Icon name={ARROWHEAD_META[endCap].icon} size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`sel-btn ${dash !== 'solid' ? 'active' : ''}`}
+                  data-tooltip={`Line Style: ${DASH_META[dash].label}`}
+                  title={`Line Style: ${DASH_META[dash].label} (click to cycle)`}
+                  onClick={() => drawingStore.cycleSelectedStrokeDash()}
+                >
+                  <Icon name={DASH_META[dash].icon} size={14} />
+                </button>
+              </>
+            );
+          })()}
+        </>
+      )}
+
+      {drawingStore.selectedSingleShape !== null && (
+        <>
+          <div className="pill-divider short" />
+          <button
+            type="button"
+            className={`sel-btn ${drawingStore.selectedSingleShape.label?.trim() ? 'active' : ''}`}
+            data-tooltip={
+              drawingStore.selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
+            }
+            title={
+              drawingStore.selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
+            }
+            onClick={() => drawingStore.openShapeLabelEditor()}
+          >
+            <Icon name="shapeLabel" size={14} />
+          </button>
         </>
       )}
 

@@ -16,6 +16,7 @@ import {
   setLineWidth,
   setLineCap,
   setLineJoin,
+  setDashPattern,
   LineCapStyle,
   LineJoinStyle,
   setStrokingColor,
@@ -25,6 +26,7 @@ import type {
   CanvasScene,
   CanvasShape,
   CodableColor,
+  ConnectorArrowhead,
   FillShape,
   PlacedImage,
   Point,
@@ -35,12 +37,17 @@ import {
   boundingBox,
   connectorCubicControlPoints,
   connectorElbowPoints,
+  connectorEndTangents,
+  connectorMidpoint,
+  effectiveEndArrowhead,
+  effectiveStartArrowhead,
   isLineLikeShape,
   rotatePoint,
   shapeCenter,
   shapeRect,
   smoothCatmullRom,
   textLabelCenter,
+  wrapShapeLabelLines,
 } from './geometry';
 import { resolveShapeColor, resolveStrokeColor, resolveTextColor } from './renderer';
 import {
@@ -269,6 +276,9 @@ async function drawPageContent(
   }
 
   // 3. Vector Shapes (Rectangle, Ellipse, Triangle, Diamond, Line, Arrow)
+  const hasAnyShapeLabel = shapes.some((sh) => Boolean(sh.label?.trim()));
+  const shapeLabelFont = hasAnyShapeLabel ? await doc.embedFont(StandardFonts.Helvetica) : null;
+
   for (const sh of shapes) {
     const resolved = resolveShapeColor(sh, shapePresets);
     const strokePdfColor = toPdfRgb(resolved);
@@ -281,8 +291,7 @@ async function drawPageContent(
 
     if (isLineLikeShape(sh.kind)) {
       const style = sh.connectorStyle ?? 'straight';
-      let arrowFrom = sh.start;
-      const arrowTip = sh.end;
+      const lw = sh.lineWidth;
       const pathOps: PDFOperator[] = [];
 
       if (style === 'curved') {
@@ -298,7 +307,6 @@ async function drawPageContent(
             mapY(sh.end.y)
           )
         );
-        arrowFrom = Math.hypot(sh.end.x - cp2.x, sh.end.y - cp2.y) > 0.5 ? cp2 : sh.start;
       } else if (style === 'elbow') {
         const pts = connectorElbowPoints(sh);
         if (pts.length >= 2) {
@@ -338,7 +346,6 @@ async function drawPageContent(
             }
           }
           pathOps.push(lineTo(mapX(pts[pts.length - 1].x), mapY(pts[pts.length - 1].y)));
-          arrowFrom = pts[pts.length - 2];
         }
       } else {
         pathOps.push(
@@ -347,36 +354,251 @@ async function drawPageContent(
         );
       }
 
-      if (sh.kind === 'arrow') {
-        const dx = arrowTip.x - arrowFrom.x;
-        const dy = arrowTip.y - arrowFrom.y;
-        const totalLen = Math.hypot(sh.end.x - sh.start.x, sh.end.y - sh.start.y);
-        const segLen = Math.hypot(dx, dy);
-        if (segLen > 0.5 && totalLen > 1) {
-          const headLen = Math.min(Math.max(12, sh.lineWidth * 4.5), totalLen * 0.45);
-          const angle = Math.atan2(dy, dx);
-          const spread = Math.PI / 6;
-          const lx = arrowTip.x - headLen * Math.cos(angle - spread);
-          const ly = arrowTip.y - headLen * Math.sin(angle - spread);
-          const rx = arrowTip.x - headLen * Math.cos(angle + spread);
-          const ry = arrowTip.y - headLen * Math.sin(angle + spread);
-          pathOps.push(
-            moveTo(mapX(lx), mapY(ly)),
-            lineTo(mapX(arrowTip.x), mapY(arrowTip.y)),
-            lineTo(mapX(rx), mapY(ry))
-          );
-        }
-      }
+      const dash = sh.strokeDash ?? 'solid';
+      const dashPattern =
+        dash === 'dashed'
+          ? [Math.max(8, lw * 3.2) * scale, Math.max(6, lw * 2.4) * scale]
+          : dash === 'dotted'
+            ? [Math.max(1.5, lw * 0.5) * scale, Math.max(6, lw * 2.5) * scale]
+            : [];
+
+      // Stroke connector shaft (with dash pattern if applicable)
       page.pushOperators(
         pushGraphicsState(),
         setLineCap(LineCapStyle.Round),
         setLineJoin(LineJoinStyle.Round),
         setStrokingColor(strokePdfColor),
-        setLineWidth(sh.lineWidth * scale),
+        setLineWidth(lw * scale),
+        ...(dashPattern.length > 0 ? [setDashPattern(dashPattern, 0)] : []),
         ...pathOps,
         stroke(),
         popGraphicsState()
       );
+
+      // Draw solid start and end arrowheads/caps
+      const totalLen = Math.hypot(sh.end.x - sh.start.x, sh.end.y - sh.start.y);
+      const { startFrom, endFrom } = connectorEndTangents(sh);
+
+      const drawPdfCap = (tip: Point, from: Point, cap: ConnectorArrowhead) => {
+        if (cap === 'none') return;
+        const dx = tip.x - from.x;
+        const dy = tip.y - from.y;
+        const segLen = Math.hypot(dx, dy);
+        if (segLen <= 0.5 || totalLen <= 1) return;
+        const headLen = Math.min(Math.max(12, lw * 4.5), totalLen * 0.45);
+        const angle = Math.atan2(dy, dx);
+        const spread = Math.PI / 6;
+
+        if (cap === 'arrow') {
+          const lx = tip.x - headLen * Math.cos(angle - spread);
+          const ly = tip.y - headLen * Math.sin(angle - spread);
+          const rx = tip.x - headLen * Math.cos(angle + spread);
+          const ry = tip.y - headLen * Math.sin(angle + spread);
+          page.pushOperators(
+            pushGraphicsState(),
+            setDashPattern([], 0),
+            setLineCap(LineCapStyle.Round),
+            setLineJoin(LineJoinStyle.Round),
+            setStrokingColor(strokePdfColor),
+            setLineWidth(lw * scale),
+            moveTo(mapX(lx), mapY(ly)),
+            lineTo(mapX(tip.x), mapY(tip.y)),
+            lineTo(mapX(rx), mapY(ry)),
+            stroke(),
+            popGraphicsState()
+          );
+        } else if (cap === 'filledArrow') {
+          const lx = tip.x - headLen * Math.cos(angle - spread);
+          const ly = tip.y - headLen * Math.sin(angle - spread);
+          const rx = tip.x - headLen * Math.cos(angle + spread);
+          const ry = tip.y - headLen * Math.sin(angle + spread);
+          const triOps: PDFOperator[] = [
+            moveTo(mapX(tip.x), mapY(tip.y)),
+            lineTo(mapX(lx), mapY(ly)),
+            lineTo(mapX(rx), mapY(ry)),
+            closePath(),
+          ];
+          page.pushOperators(
+            pushGraphicsState(),
+            setDashPattern([], 0),
+            setLineCap(LineCapStyle.Round),
+            setLineJoin(LineJoinStyle.Round),
+            setFillingColor(strokePdfColor),
+            setStrokingColor(strokePdfColor),
+            setLineWidth(lw * scale),
+            ...triOps,
+            PDFOperator.of(PDFOperatorNames.FillNonZeroAndStroke),
+            popGraphicsState()
+          );
+        } else if (cap === 'dot') {
+          const rad = Math.max(4.5, lw * 1.8);
+          const k = 0.5522847498;
+          const kr = rad * k;
+          const cx = tip.x;
+          const cy = tip.y;
+          page.pushOperators(
+            pushGraphicsState(),
+            setDashPattern([], 0),
+            setFillingColor(strokePdfColor),
+            moveTo(mapX(cx), mapY(cy - rad)),
+            appendBezierCurve(
+              mapX(cx + kr),
+              mapY(cy - rad),
+              mapX(cx + rad),
+              mapY(cy - kr),
+              mapX(cx + rad),
+              mapY(cy)
+            ),
+            appendBezierCurve(
+              mapX(cx + rad),
+              mapY(cy + kr),
+              mapX(cx + kr),
+              mapY(cy + rad),
+              mapX(cx),
+              mapY(cy + rad)
+            ),
+            appendBezierCurve(
+              mapX(cx - kr),
+              mapY(cy + rad),
+              mapX(cx - rad),
+              mapY(cy + kr),
+              mapX(cx - rad),
+              mapY(cy)
+            ),
+            appendBezierCurve(
+              mapX(cx - rad),
+              mapY(cy - kr),
+              mapX(cx - kr),
+              mapY(cy - rad),
+              mapX(cx),
+              mapY(cy - rad)
+            ),
+            closePath(),
+            PDFOperator.of(PDFOperatorNames.FillNonZero),
+            popGraphicsState()
+          );
+        } else if (cap === 'diamond') {
+          const len = headLen * 1.1;
+          const halfW = headLen * 0.45;
+          const ux = Math.cos(angle);
+          const uy = Math.sin(angle);
+          const px = -uy;
+          const py = ux;
+          const midX = tip.x - ux * (len * 0.5);
+          const midY = tip.y - uy * (len * 0.5);
+          const tailX = tip.x - ux * len;
+          const tailY = tip.y - uy * len;
+          const diaOps: PDFOperator[] = [
+            moveTo(mapX(tip.x), mapY(tip.y)),
+            lineTo(mapX(midX + px * halfW), mapY(midY + py * halfW)),
+            lineTo(mapX(tailX), mapY(tailY)),
+            lineTo(mapX(midX - px * halfW), mapY(midY - py * halfW)),
+            closePath(),
+          ];
+          page.pushOperators(
+            pushGraphicsState(),
+            setDashPattern([], 0),
+            setLineCap(LineCapStyle.Round),
+            setLineJoin(LineJoinStyle.Round),
+            setFillingColor(strokePdfColor),
+            setStrokingColor(strokePdfColor),
+            setLineWidth(lw * scale),
+            ...diaOps,
+            PDFOperator.of(PDFOperatorNames.FillNonZeroAndStroke),
+            popGraphicsState()
+          );
+        }
+      };
+
+      drawPdfCap(sh.start, startFrom, effectiveStartArrowhead(sh));
+      drawPdfCap(sh.end, endFrom, effectiveEndArrowhead(sh));
+
+      const labelText = sh.label?.trim();
+      if (labelText && shapeLabelFont) {
+        const mid = connectorMidpoint(sh);
+        const fontSize = 14;
+        const lineH = fontSize * 1.28;
+        const lines = labelText.split('\n').map(sanitizePdfText);
+        let maxW = 0;
+        for (const l of lines) {
+          const w = shapeLabelFont.widthOfTextAtSize(l || ' ', fontSize);
+          if (w > maxW) maxW = w;
+        }
+        const paddingX = 6;
+        const paddingY = 3;
+        const pillW = Math.max(18, maxW + paddingX * 2);
+        const pillH = lines.length * lineH + paddingY * 2;
+        const px = mid.x - pillW / 2;
+        const py = mid.y - pillH / 2;
+        const rad = Math.min(5, pillW / 2, pillH / 2);
+        const k = 0.5522847498;
+        const kr = rad * k;
+
+        // Rounded pill filled with canvas background color
+        page.pushOperators(
+          pushGraphicsState(),
+          setFillingColor(bgColor),
+          moveTo(mapX(px + rad), mapY(py)),
+          lineTo(mapX(px + pillW - rad), mapY(py)),
+          appendBezierCurve(
+            mapX(px + pillW - rad + kr),
+            mapY(py),
+            mapX(px + pillW),
+            mapY(py + rad - kr),
+            mapX(px + pillW),
+            mapY(py + rad)
+          ),
+          lineTo(mapX(px + pillW), mapY(py + pillH - rad)),
+          appendBezierCurve(
+            mapX(px + pillW),
+            mapY(py + pillH - rad + kr),
+            mapX(px + pillW - rad + kr),
+            mapY(py + pillH),
+            mapX(px + pillW - rad),
+            mapY(py + pillH)
+          ),
+          lineTo(mapX(px + rad), mapY(py + pillH)),
+          appendBezierCurve(
+            mapX(px + rad - kr),
+            mapY(py + pillH),
+            mapX(px),
+            mapY(py + pillH - rad + kr),
+            mapX(px),
+            mapY(py + pillH - rad)
+          ),
+          lineTo(mapX(px), mapY(py + rad)),
+          appendBezierCurve(
+            mapX(px),
+            mapY(py + rad - kr),
+            mapX(px + rad - kr),
+            mapY(py),
+            mapX(px + rad),
+            mapY(py)
+          ),
+          closePath(),
+          PDFOperator.of(PDFOperatorNames.FillNonZero),
+          popGraphicsState()
+        );
+
+        const firstY = mid.y - ((lines.length - 1) * lineH) / 2;
+        for (let i = 0; i < lines.length; i++) {
+          const safe = lines[i];
+          if (!safe) continue;
+          const tw = shapeLabelFont.widthOfTextAtSize(safe, fontSize);
+          const baselineY = firstY + i * lineH + fontSize * 0.35;
+          try {
+            page.drawText(safe, {
+              x: mapX(mid.x - tw / 2),
+              y: mapY(baselineY),
+              size: fontSize * scale,
+              font: shapeLabelFont,
+              color: strokePdfColor,
+            });
+          } catch {
+            // ignore unencodable glyphs
+          }
+        }
+      }
       continue;
     }
 
@@ -467,6 +689,46 @@ async function drawPageContent(
       stroke(),
       popGraphicsState()
     );
+
+    const labelText = sh.label?.trim();
+    if (labelText && shapeLabelFont) {
+      const maxW = Math.max(36, r.width * (sh.kind === 'rectangle' ? 0.86 : 0.68));
+      let fontSize = r.width < 70 || r.height < 42 ? 11 : 14;
+      const safeFull = sanitizePdfText(labelText);
+      let lines = wrapShapeLabelLines(safeFull, maxW, (s) =>
+        shapeLabelFont.widthOfTextAtSize(s, fontSize)
+      );
+      if (fontSize > 11 && lines.length * fontSize * 1.28 > r.height * 0.82) {
+        fontSize = 11;
+        lines = wrapShapeLabelLines(safeFull, maxW, (s) =>
+          shapeLabelFont.widthOfTextAtSize(s, fontSize)
+        );
+      }
+      const lineH = fontSize * 1.28;
+      const firstY = center.y - ((lines.length - 1) * lineH) / 2;
+      const pdfRotDeg = (-rot * 180) / Math.PI;
+      for (let i = 0; i < lines.length; i++) {
+        const lineStr = lines[i];
+        if (!lineStr) continue;
+        const tw = shapeLabelFont.widthOfTextAtSize(lineStr, fontSize);
+        const pt = xformPt({
+          x: center.x - tw / 2,
+          y: firstY + i * lineH + fontSize * 0.35,
+        });
+        try {
+          page.drawText(lineStr, {
+            x: mapX(pt.x),
+            y: mapY(pt.y),
+            size: fontSize * scale,
+            font: shapeLabelFont,
+            color: strokePdfColor,
+            rotate: degrees(pdfRotDeg),
+          });
+        } catch {
+          // ignore unencodable glyphs
+        }
+      }
+    }
   }
 
   // 4. Vector Strokes (Pen & two-pass Sharpie)

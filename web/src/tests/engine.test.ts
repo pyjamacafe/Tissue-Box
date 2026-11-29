@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   boundingBox,
+  connectorEndTangents,
+  connectorMidpoint,
   constrainShapeEnd,
+  effectiveEndArrowhead,
+  effectiveStartArrowhead,
   eraseStrokes,
   fillContainsPoint,
   imageRotatedCorners,
@@ -9,6 +13,7 @@ import {
   recognizeShape,
   resizedRect,
   shapeContainsPoint,
+  shapeLabelAnchor,
   simplifyRDP,
   smoothCatmullRom,
   snapRotationAngle,
@@ -1366,5 +1371,299 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     const detached = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
     expect(detached.startBinding).toBeNull();
     expect(detached.endBinding).toEqual({ shapeId: boxB.id, anchor: 'left' });
+  });
+
+  it('edits connector arrowheads, flips direction, cycles dash styles, and supports undo', () => {
+    const store = new DrawingStore(false);
+
+    // Selecting 'line' resets caps to none; selecting 'arrow' restores endArrowhead to 'arrow'
+    store.setShapeKind('line');
+    expect(store.getSnapshot().shapeSettings.startArrowhead).toBe('none');
+    expect(store.getSnapshot().shapeSettings.endArrowhead).toBe('none');
+
+    store.setShapeKind('arrow');
+    expect(store.getSnapshot().shapeSettings.startArrowhead).toBe('none');
+    expect(store.getSnapshot().shapeSettings.endArrowhead).toBe('arrow');
+
+    // Draw an arrow connector
+    store.beginShape({ x: 0, y: 0 }, 1);
+    store.updateShape({ x: 200, y: 0 }, false, 1);
+    store.endShape();
+
+    const connId = store.getSnapshot().shapes[0].id;
+    store.selectTool('select');
+    store.selectElement({ x: 100, y: 0 }, 1);
+    expect(store.hasSelectedConnectors).toBe(true);
+    expect(store.activeSelectedStartArrowhead).toBe('none');
+    expect(store.activeSelectedEndArrowhead).toBe('arrow');
+    expect(store.activeSelectedStrokeDash).toBe('solid');
+
+    // Cycle start arrowhead: none -> arrow -> filledArrow -> dot
+    store.cycleSelectedStartArrowhead();
+    expect(store.activeSelectedStartArrowhead).toBe('arrow');
+    store.cycleSelectedStartArrowhead();
+    expect(store.activeSelectedStartArrowhead).toBe('filledArrow');
+    store.cycleSelectedStartArrowhead();
+    expect(store.activeSelectedStartArrowhead).toBe('dot');
+
+    // Cycle end arrowhead: arrow -> filledArrow -> dot -> diamond
+    store.cycleSelectedEndArrowhead();
+    expect(store.activeSelectedEndArrowhead).toBe('filledArrow');
+    store.cycleSelectedEndArrowhead();
+    expect(store.activeSelectedEndArrowhead).toBe('dot');
+    store.cycleSelectedEndArrowhead();
+    expect(store.activeSelectedEndArrowhead).toBe('diamond');
+
+    // Swap direction: dot <-> diamond
+    store.swapSelectedConnectorDirection();
+    expect(store.activeSelectedStartArrowhead).toBe('diamond');
+    expect(store.activeSelectedEndArrowhead).toBe('dot');
+
+    // Undo restores pre-swap caps
+    store.undo();
+    expect(store.activeSelectedStartArrowhead).toBe('dot');
+    expect(store.activeSelectedEndArrowhead).toBe('diamond');
+
+    // Cycle stroke dash: solid -> dashed -> dotted -> solid
+    store.cycleSelectedStrokeDash();
+    expect(store.activeSelectedStrokeDash).toBe('dashed');
+    store.cycleSelectedStrokeDash();
+    expect(store.activeSelectedStrokeDash).toBe('dotted');
+    store.undo();
+    expect(store.activeSelectedStrokeDash).toBe('dashed');
+
+    const finalConn = store.getSnapshot().shapes.find((s) => s.id === connId)!;
+    expect(finalConn.startArrowhead).toBe('dot');
+    expect(finalConn.endArrowhead).toBe('diamond');
+    expect(finalConn.strokeDash).toBe('dashed');
+  });
+
+  it('adds, edits, clears, hit-tests, and preserves shape & connector labels across transforms', () => {
+    const store = new DrawingStore(false);
+
+    // 1. Draw a 2D rectangle and a curved connector
+    store.setShapeKind('rectangle');
+    store.beginShape({ x: 0, y: 0 }, 1);
+    store.updateShape({ x: 140, y: 80 }, false, 1);
+    store.endShape();
+
+    store.setShapeKind('arrow');
+    store.setShapeSettings({
+      connectorStyle: 'curved',
+      startArrowhead: 'dot',
+      endArrowhead: 'filledArrow',
+      strokeDash: 'dashed',
+    });
+    store.beginShape({ x: 140, y: 40 }, 1);
+    store.updateShape({ x: 340, y: 140 }, false, 1);
+    store.endShape();
+
+    const [rect, conn] = store.getSnapshot().shapes;
+
+    // 2. Label 2D shape via editor lifecycle
+    store.selectTool('select');
+    store.selectElement({ x: 0, y: 40 }, 1);
+    expect(store.selectedSingleShape?.id).toBe(rect.id);
+    expect(store.selectedShapeLabel).toBe('');
+
+    store.openShapeLabelEditor();
+    expect(store.getSnapshot().editingShapeLabelId).toBe(rect.id);
+    store.setSelectedShapeLabel('  API Gateway  ');
+    expect(store.getSnapshot().editingShapeLabelId).toBeNull();
+    expect(store.selectedShapeLabel).toBe('API Gateway');
+    expect(store.getSnapshot().shapes[0].label).toBe('API Gateway');
+
+    // Undo and redo label edit
+    store.undo();
+    expect(store.getSnapshot().shapes[0].label).toBeUndefined();
+    store.redo();
+    expect(store.getSnapshot().shapes[0].label).toBe('API Gateway');
+
+    // Clear label with whitespace
+    store.setShapeLabel(rect.id, '   ');
+    expect(store.getSnapshot().shapes[0].label).toBeUndefined();
+    store.undo();
+    expect(store.getSnapshot().shapes[0].label).toBe('API Gateway');
+
+    // 3. Label connector & verify midpoint, tangents, label anchor, and pill hit-testing
+    const mid = connectorMidpoint(conn);
+    expect(shapeLabelAnchor(conn)).toEqual(mid);
+    const tangents = connectorEndTangents(conn);
+    expect(tangents.startFrom).toBeDefined();
+    expect(tangents.endFrom).toBeDefined();
+
+    store.setShapeLabel(conn.id, 'HTTPS / JSON');
+    const labeledConn = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
+    expect(labeledConn.label).toBe('HTTPS / JSON');
+    // Clicking inside the label pill at the midpoint hits the connector
+    expect(shapeContainsPoint(labeledConn, { x: mid.x + 12, y: mid.y }, 6)).toBe(true);
+
+    // 4. Preserve label + arrowheads + dash across move and duplicate
+    store.selectElement(mid, 1);
+    expect(store.selectedSingleShape?.id).toBe(conn.id);
+    store.beginMove(mid, 1);
+    store.moveSelected({ width: 30, height: -20 }, false, 1);
+    store.commitMove();
+
+    const movedConn = store.getSnapshot().shapes.find((s) => s.id === conn.id)!;
+    expect(movedConn.label).toBe('HTTPS / JSON');
+    expect(movedConn.startArrowhead).toBe('dot');
+    expect(movedConn.endArrowhead).toBe('filledArrow');
+    expect(movedConn.strokeDash).toBe('dashed');
+
+    store.duplicateSelected();
+    expect(store.getSnapshot().shapes.length).toBe(3);
+    const dupConn = store.getSnapshot().shapes[2];
+    expect(dupConn.label).toBe('HTTPS / JSON');
+    expect(dupConn.startArrowhead).toBe('dot');
+    expect(dupConn.endArrowhead).toBe('filledArrow');
+    expect(dupConn.strokeDash).toBe('dashed');
+  });
+
+  it('round-trips arrowheads, strokeDash, and labels through JSON, TBWB v2 binary, portable settings, and vector PDF', async () => {
+    const rect: CanvasShape = {
+      id: 'RECT-1',
+      kind: 'rectangle',
+      start: { x: 0, y: 0 },
+      end: { x: 160, y: 90 },
+      color: { r: 0.1, g: 0.2, b: 0.8, a: 1 },
+      presetIndex: 5,
+      lineWidth: 2.5,
+      isFilled: true,
+      rotation: 0.2,
+      label: 'Auth Service',
+    };
+    const connCustom: CanvasShape = {
+      id: 'CONN-CUSTOM',
+      kind: 'arrow',
+      start: { x: 160, y: 45 },
+      end: { x: 380, y: 120 },
+      color: { r: 0.9, g: 0.2, b: 0.1, a: 1 },
+      presetIndex: 1,
+      lineWidth: 3,
+      isFilled: false,
+      rotation: 0,
+      connectorStyle: 'elbow',
+      startBinding: { shapeId: 'RECT-1', anchor: 'right' },
+      startArrowhead: 'diamond',
+      endArrowhead: 'filledArrow',
+      strokeDash: 'dashed',
+      label: 'gRPC',
+    };
+    const connArrowNoCap: CanvasShape = {
+      id: 'CONN-NOCAP',
+      kind: 'arrow',
+      start: { x: 10, y: 180 },
+      end: { x: 220, y: 240 },
+      color: { r: 0, g: 0, b: 0, a: 1 },
+      presetIndex: 0,
+      lineWidth: 2,
+      isFilled: false,
+      rotation: 0,
+      connectorStyle: 'curved',
+      startArrowhead: 'dot',
+      endArrowhead: 'none',
+      strokeDash: 'dotted',
+    };
+    const legacyArrow: CanvasShape = {
+      id: 'CONN-LEGACY',
+      kind: 'arrow',
+      start: { x: 0, y: 300 },
+      end: { x: 150, y: 300 },
+      color: { r: 0, g: 0, b: 0, a: 1 },
+      presetIndex: 0,
+      lineWidth: 2,
+      isFilled: false,
+      rotation: 0,
+    };
+
+    const data: SaveData = {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      shapes: [rect, connCustom, connArrowNoCap, legacyArrow],
+      textLabels: [],
+    };
+
+    // JSON round-trip & omission of defaults
+    const json = encodeWBJson(data);
+    const rawJson = JSON.parse(json) as { shapes: Record<string, unknown>[] };
+    const rawLegacy = rawJson.shapes.find((s) => s.id === 'CONN-LEGACY')!;
+    expect(rawLegacy.startArrowhead).toBeUndefined();
+    expect(rawLegacy.endArrowhead).toBeUndefined();
+    expect(rawLegacy.strokeDash).toBeUndefined();
+    expect(rawLegacy.label).toBeUndefined();
+
+    const decJson = decodeWBJson(json);
+    expect(decJson.shapes?.find((s) => s.id === 'RECT-1')?.label).toBe('Auth Service');
+    const jCustom = decJson.shapes?.find((s) => s.id === 'CONN-CUSTOM')!;
+    expect(jCustom.startArrowhead).toBe('diamond');
+    expect(jCustom.endArrowhead).toBe('filledArrow');
+    expect(jCustom.strokeDash).toBe('dashed');
+    expect(jCustom.label).toBe('gRPC');
+    const jNoCap = decJson.shapes?.find((s) => s.id === 'CONN-NOCAP')!;
+    expect(jNoCap.startArrowhead).toBe('dot');
+    expect(jNoCap.endArrowhead).toBe('none');
+    expect(jNoCap.strokeDash).toBe('dotted');
+    const jLegacy = decJson.shapes?.find((s) => s.id === 'CONN-LEGACY')!;
+    expect(effectiveStartArrowhead(jLegacy)).toBe('none');
+    expect(effectiveEndArrowhead(jLegacy)).toBe('arrow');
+
+    // TBWB v2 binary round-trip
+    const bin = await encodeWBBinary(data);
+    expect(isBinaryWB(bin)).toBe(true);
+    const decBin = await decodeWBBinary(bin);
+    expect(decBin.shapes?.find((s) => s.id === 'RECT-1')?.label).toBe('Auth Service');
+    const bCustom = decBin.shapes?.find((s) => s.id === 'CONN-CUSTOM')!;
+    expect(bCustom.connectorStyle).toBe('elbow');
+    expect(bCustom.startBinding).toEqual({ shapeId: 'RECT-1', anchor: 'right' });
+    expect(bCustom.startArrowhead).toBe('diamond');
+    expect(bCustom.endArrowhead).toBe('filledArrow');
+    expect(bCustom.strokeDash).toBe('dashed');
+    expect(bCustom.label).toBe('gRPC');
+    const bNoCap = decBin.shapes?.find((s) => s.id === 'CONN-NOCAP')!;
+    expect(bNoCap.startArrowhead).toBe('dot');
+    expect(bNoCap.endArrowhead).toBe('none');
+    expect(bNoCap.strokeDash).toBe('dotted');
+    const bLegacy = decBin.shapes?.find((s) => s.id === 'CONN-LEGACY')!;
+    expect(effectiveStartArrowhead(bLegacy)).toBe('none');
+    expect(effectiveEndArrowhead(bLegacy)).toBe('arrow');
+
+    // Portable settings export/import
+    const srcStore = new DrawingStore(false);
+    srcStore.setShapeSettings({
+      kind: 'arrow',
+      connectorStyle: 'elbow',
+      startArrowhead: 'diamond',
+      endArrowhead: 'filledArrow',
+      strokeDash: 'dotted',
+    });
+    const exportedSettings = srcStore.exportSettingsJson();
+    const dstStore = new DrawingStore(false);
+    dstStore.importSettingsJson(exportedSettings);
+    const dstSS = dstStore.getSnapshot().shapeSettings;
+    expect(dstSS.connectorStyle).toBe('elbow');
+    expect(dstSS.startArrowhead).toBe('diamond');
+    expect(dstSS.endArrowhead).toBe('filledArrow');
+    expect(dstSS.strokeDash).toBe('dotted');
+
+    // Vector PDF export with arrowheads, dashed/dotted connectors, and shape/connector labels
+    const pdfBytes = await exportCanvasPDFBytes({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      shapes: data.shapes,
+      textLabels: [],
+      isDarkMode: false,
+      isWarmPaper: true,
+      penPresets: DEFAULT_LIGHT_PRESETS,
+      sharpiePresets: DEFAULT_LIGHT_PRESETS,
+      fillPresets: DEFAULT_LIGHT_PRESETS,
+      shapePresets: DEFAULT_LIGHT_PRESETS,
+      textPresets: DEFAULT_LIGHT_PRESETS,
+    });
+    expect(pdfBytes).not.toBeNull();
+    expect(pdfBytes!.byteLength).toBeGreaterThan(400);
   });
 });

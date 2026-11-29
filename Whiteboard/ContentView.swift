@@ -35,6 +35,9 @@ struct ContentView: View {
     @State private var renameTissueText = ""
     @State private var showImageCaptionPrompt = false
     @State private var imageCaptionText = ""
+    @State private var showShapeLabelPrompt = false
+    @State private var shapeLabelText = ""
+    @State private var shapeLabelTargetId: UUID? = nil
     @State private var showZoomPill = false
     @State private var zoomHideWorkItem: DispatchWorkItem?
     @State private var exportFormat: ExportFormat = .wb
@@ -391,6 +394,42 @@ struct ContentView: View {
             } message: {
                 Text("Displayed in tiny monospace text below the image")
             }
+            .onChange(of: model.editingShapeLabelId) { _, newId in
+                guard let id = newId,
+                      let shape = model.shapes.first(where: { $0.id == id }) else { return }
+                shapeLabelTargetId = id
+                shapeLabelText = shape.label ?? ""
+                showShapeLabelPrompt = true
+            }
+            .alert("Shape Label", isPresented: $showShapeLabelPrompt) {
+                TextField("Label (leave empty to remove)", text: $shapeLabelText)
+                Button("Save") {
+                    if let id = shapeLabelTargetId {
+                        model.setShapeLabel(shapeLabelText, for: id)
+                    } else {
+                        model.setSelectedShapeLabel(shapeLabelText)
+                    }
+                    shapeLabelTargetId = nil
+                    model.editingShapeLabelId = nil
+                }
+                if !activeShapeLabelForPrompt.isEmpty {
+                    Button("Clear", role: .destructive) {
+                        if let id = shapeLabelTargetId {
+                            model.setShapeLabel("", for: id)
+                        } else {
+                            model.setSelectedShapeLabel("")
+                        }
+                        shapeLabelTargetId = nil
+                        model.editingShapeLabelId = nil
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    shapeLabelTargetId = nil
+                    model.editingShapeLabelId = nil
+                }
+            } message: {
+                Text("Centered inside shapes or along connector paths")
+            }
             .alert("Error", isPresented: Binding(
                 get: { model.lastErrorMessage != nil },
                 set: { if !$0 { model.lastErrorMessage = nil } }
@@ -399,6 +438,14 @@ struct ContentView: View {
             } message: {
                 Text(model.lastErrorMessage ?? "")
             }
+    }
+
+    private var activeShapeLabelForPrompt: String {
+        if let id = shapeLabelTargetId,
+           let shape = model.shapes.first(where: { $0.id == id }) {
+            return shape.label ?? ""
+        }
+        return model.selectedShapeLabel
     }
 
     private var shortcutButtons: some View {
@@ -438,13 +485,13 @@ struct ContentView: View {
             Button("") { model.closeBoard() }
                 .keyboardShortcut("w", modifiers: .command)
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.closeBoard()
                 }
             }
             .keyboardShortcut("h", modifiers: [])
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.cycleCanvasBackground()
                 }
             }
@@ -776,6 +823,89 @@ struct ContentView: View {
                         .pencilHoverEffect()
                     }
                 }
+
+                Divider().frame(height: 18)
+                HStack(spacing: 3) {
+                    let startCap = model.activeSelectedStartArrowhead ?? .none
+                    let endCap = model.activeSelectedEndArrowhead ?? .none
+                    let dashStyle = model.activeSelectedStrokeDash ?? .solid
+
+                    Button(action: { model.cycleSelectedStartArrowhead() }) {
+                        Image(systemName: startCap.startSystemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(startCap != .none ? Color.accentColor : .clear)
+                            .foregroundColor(startCap != .none ? .white : .primary)
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fastTooltip("Start Cap: \(startCap.title)", edge: toolbarTooltipEdge)
+                    .pointingHand()
+                    .pencilHoverEffect()
+
+                    Button(action: { model.swapSelectedConnectorDirection() }) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 26, height: 26)
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fastTooltip("Swap Direction", edge: toolbarTooltipEdge)
+                    .pointingHand()
+                    .pencilHoverEffect()
+
+                    Button(action: { model.cycleSelectedEndArrowhead() }) {
+                        Image(systemName: endCap.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(endCap != .none ? Color.accentColor : .clear)
+                            .foregroundColor(endCap != .none ? .white : .primary)
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fastTooltip("End Cap: \(endCap.title)", edge: toolbarTooltipEdge)
+                    .pointingHand()
+                    .pencilHoverEffect()
+
+                    Button(action: { model.cycleSelectedStrokeDash() }) {
+                        Image(systemName: dashStyle.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(dashStyle != .solid ? Color.accentColor : .clear)
+                            .foregroundColor(dashStyle != .solid ? .white : .primary)
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fastTooltip("Line Style: \(dashStyle.title)", edge: toolbarTooltipEdge)
+                    .pointingHand()
+                    .pencilHoverEffect()
+                }
+            }
+
+            if let singleShape = model.selectedSingleShape {
+                Divider().frame(height: 18)
+                let hasLabel = !(singleShape.label ?? "").isEmpty
+                Button(action: {
+                    shapeLabelTargetId = singleShape.id
+                    shapeLabelText = singleShape.label ?? ""
+                    showShapeLabelPrompt = true
+                }) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .background(hasLabel ? Color.accentColor : .clear)
+                        .foregroundColor(hasLabel ? .white : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip(hasLabel ? "Edit Label" : "Add Label", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .pencilHoverEffect()
             }
 
             if !model.selectedImageIds.isEmpty {

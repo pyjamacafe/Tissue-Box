@@ -11,6 +11,7 @@ import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
+import { isLineLikeShape } from './engine/geometry';
 import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
 import { createStarterTissueSaveData } from './engine/starterTissue';
 import { decodeWBFile, encodeWBBinary } from './engine/wbCodec';
@@ -448,6 +449,7 @@ export const App: React.FC = () => {
       textLabels: data.textLabels ?? [],
       ...expPresets,
       isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
     });
     if (!blob) {
       drawingStore.setError('Nothing on this tissue to export.');
@@ -588,7 +590,7 @@ export const App: React.FC = () => {
 
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.showIntroVideo || state.showCanvasWalkthrough) return;
+    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.editingShapeLabelId !== null || state.showIntroVideo || state.showCanvasWalkthrough) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -779,6 +781,7 @@ export const App: React.FC = () => {
     showClearConfirm,
     showRenameTissue,
     showImageCaptionModal,
+    state.editingShapeLabelId,
     state.showIntroVideo,
     state.showCanvasWalkthrough,
     state.currentTool,
@@ -1015,6 +1018,25 @@ export const App: React.FC = () => {
           onCancel={() => setShowImageCaptionModal(false)}
         />
       )}
+
+      {state.editingShapeLabelId !== null && (() => {
+        const editingShape = state.shapes.find((s) => s.id === state.editingShapeLabelId);
+        const isConnector = editingShape ? isLineLikeShape(editingShape.kind) : false;
+        return (
+          <PromptModal
+            key={state.editingShapeLabelId}
+            title={isConnector ? 'Connector Label' : 'Shape Label'}
+            placeholder="Label (leave empty to remove)"
+            initialValue={drawingStore.selectedShapeLabel}
+            submitLabel="Save"
+            allowEmpty
+            onSubmit={(label) => {
+              drawingStore.setShapeLabel(state.editingShapeLabelId!, label);
+            }}
+            onCancel={() => drawingStore.closeShapeLabelEditor()}
+          />
+        );
+      })()}
 
       {state.lastErrorMessage && (
         <div className="glass-capsule error-toast">

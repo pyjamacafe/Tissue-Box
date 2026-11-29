@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
+  canvasBackgroundFill,
   drawBackgroundGrid,
   drawCanvasShape,
   drawFillShape,
@@ -19,6 +20,8 @@ import {
   isLineLikeShape,
   rectsIntersect,
   shapeAnchorPoint,
+  shapeContainsInteriorPoint,
+  shapeContainsPoint,
   shapeRotatedBoundingBox,
   shapeRotatedCorners,
   textLabelRotatedBoundingBox,
@@ -185,6 +188,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
   const shapeHoldAnchor = useRef<Point>({ x: 0, y: 0 });
   const lastSelectTapRef = useRef(0);
   const lastTextTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
+  const lastShapeTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
   const lastEmptyTapRef = useRef(0);
   const animRafRef = useRef<number | null>(null);
   const dashPhaseRef = useRef(0);
@@ -426,9 +430,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
       drawFillShape(ctx, fill, fillPresets);
     }
 
+    const canvasBgCss = canvasBackgroundFill(
+      state.appSettings.isDarkMode,
+      state.appSettings.isWarmPaper
+    );
     for (const sh of state.shapes) {
       if (!rectsIntersect(shapeRotatedBoundingBox(sh), visibleRect)) continue;
-      drawCanvasShape(ctx, sh, shapePresets);
+      drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
     }
 
     drawingStore.spatialGrid.sync(state.strokes);
@@ -458,6 +466,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     state.isEditingText,
     state.editingTextId,
     state.appSettings.isDarkMode,
+    state.appSettings.isWarmPaper,
   ]);
 
   // Layer 3: Live Stroke + Active Shape + Selection Lasso / Boundary / Handles / Rotation Handle & Badge
@@ -513,10 +522,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
 
       // Active shape preview
       if (state.currentShape) {
+        const liveBgCss = canvasBackgroundFill(
+          state.appSettings.isDarkMode,
+          state.appSettings.isWarmPaper
+        );
         ctx.save();
         ctx.translate(viewport.offsetX, viewport.offsetY);
         ctx.scale(safeScale, safeScale);
-        drawCanvasShape(ctx, state.currentShape, drawingStore.shapePresets);
+        drawCanvasShape(ctx, state.currentShape, drawingStore.shapePresets, liveBgCss);
         ctx.restore();
       }
 
@@ -534,6 +547,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
             presetIndex: -1,
             lineWidth: 3 / safeScale,
             isFilled: false,
+            label: undefined,
           };
           drawCanvasShape(ctx, highlightShape, []);
           ctx.restore();
@@ -816,6 +830,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
     state.selectionRotationAngle,
     state.isRotationSnapped,
     state.appSettings.isDarkMode,
+    state.appSettings.isWarmPaper,
     state.eraserSettings.size,
     hasSelectionOverlay,
   ]);
@@ -1204,6 +1219,34 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
             activePointerId.current = null;
             return;
           }
+          const selShapeSet = new Set(state.selectedShapeIds);
+          let hitSelectedShape = null;
+          if (selShapeSet.size > 0) {
+            const shapeTol = Math.max(12, 14 / Math.max(scale, 0.1));
+            for (let i = state.shapes.length - 1; i >= 0; i--) {
+              const sh = state.shapes[i];
+              if (!selShapeSet.has(sh.id)) continue;
+              if (
+                shapeContainsPoint(sh, cp, shapeTol) ||
+                (!isLineLikeShape(sh.kind) && shapeContainsInteriorPoint(sh, cp, 6))
+              ) {
+                hitSelectedShape = sh;
+                break;
+              }
+            }
+          }
+          if (
+            hitSelectedShape &&
+            ((lastShapeTapRef.current.id === hitSelectedShape.id &&
+              now - lastShapeTapRef.current.time < 380) ||
+              now - lastSelectTapRef.current < 380)
+          ) {
+            lastSelectTapRef.current = 0;
+            lastShapeTapRef.current = { id: '', time: 0 };
+            drawingStore.openShapeLabelEditor(hitSelectedShape.id);
+            activePointerId.current = null;
+            return;
+          }
           if (now - lastSelectTapRef.current < 360) {
             lastSelectTapRef.current = 0;
             drawingStore.setQuickMenu(true, { x: e.clientX + 20, y: e.clientY - 12 });
@@ -1212,6 +1255,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
           lastSelectTapRef.current = now;
           if (hitLbl) {
             lastTextTapRef.current = { id: hitLbl.id, time: now };
+          }
+          if (hitSelectedShape) {
+            lastShapeTapRef.current = { id: hitSelectedShape.id, time: now };
           }
           drawingStore.beginMove(cp, scale);
           return;
@@ -1516,7 +1562,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
       } else if (drawingStore.isMoving || drawingStore.isResizing) {
         drawingStore.commitMove();
       } else if (state.selectionLasso.length > 0) {
+        const wasTap = state.selectionLasso.length < 3;
         drawingStore.endLasso(scale);
+        if (wasTap) {
+          const single = drawingStore.selectedSingleShape;
+          if (single) {
+            const now = Date.now();
+            lastSelectTapRef.current = now;
+            lastShapeTapRef.current = { id: single.id, time: now };
+          }
+        }
       }
       updateDynamicCursor(e.clientX, e.clientY);
       return;

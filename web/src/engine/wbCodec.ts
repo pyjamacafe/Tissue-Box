@@ -3,6 +3,7 @@ import type {
   CanvasShape,
   CodableColor,
   ConnectorAnchor,
+  ConnectorArrowhead,
   ConnectorBinding,
   ConnectorStyle,
   FillShape,
@@ -11,9 +12,10 @@ import type {
   SaveData,
   ShapeKind,
   Stroke,
+  StrokeDashStyle,
   TextLabel,
 } from '../types/model';
-import { generateId } from '../types/model';
+import { CONNECTOR_ARROWHEADS, generateId, STROKE_DASH_STYLES } from '../types/model';
 
 /**
  * Portable `.wb` JSON codec 100% compatible with macOS & iPadOS Tissue Box (`SaveData`).
@@ -91,22 +93,33 @@ export function encodeWBJson(data: SaveData): string {
       centerY: sc.centerY,
       scale: sc.scale,
     })),
-    shapes: (data.shapes ?? []).map((sh) => ({
-      id: sh.id,
-      kind: sh.kind,
-      start: { x: sh.start.x, y: sh.start.y },
-      end: { x: sh.end.x, y: sh.end.y },
-      color: sh.color,
-      presetIndex: sh.presetIndex,
-      lineWidth: sh.lineWidth,
-      isFilled: sh.isFilled,
-      rotation: sh.rotation || 0,
-      ...(sh.connectorStyle && sh.connectorStyle !== 'straight'
-        ? { connectorStyle: sh.connectorStyle }
-        : {}),
-      ...(sh.startBinding ? { startBinding: sh.startBinding } : {}),
-      ...(sh.endBinding ? { endBinding: sh.endBinding } : {}),
-    })),
+    shapes: (data.shapes ?? []).map((sh) => {
+      const startArrow: ConnectorArrowhead = sh.startArrowhead ?? 'none';
+      const defaultEnd: ConnectorArrowhead = sh.kind === 'arrow' ? 'arrow' : 'none';
+      const endArrow: ConnectorArrowhead = sh.endArrowhead ?? defaultEnd;
+      const dash: StrokeDashStyle = sh.strokeDash ?? 'solid';
+      const trimmedLabel = sh.label?.trim() ?? '';
+      return {
+        id: sh.id,
+        kind: sh.kind,
+        start: { x: sh.start.x, y: sh.start.y },
+        end: { x: sh.end.x, y: sh.end.y },
+        color: sh.color,
+        presetIndex: sh.presetIndex,
+        lineWidth: sh.lineWidth,
+        isFilled: sh.isFilled,
+        rotation: sh.rotation || 0,
+        ...(sh.connectorStyle && sh.connectorStyle !== 'straight'
+          ? { connectorStyle: sh.connectorStyle }
+          : {}),
+        ...(sh.startBinding ? { startBinding: sh.startBinding } : {}),
+        ...(sh.endBinding ? { endBinding: sh.endBinding } : {}),
+        ...(startArrow !== 'none' ? { startArrowhead: startArrow } : {}),
+        ...(endArrow !== defaultEnd ? { endArrowhead: endArrow } : {}),
+        ...(dash !== 'solid' ? { strokeDash: dash } : {}),
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+      };
+    }),
     textLabels: (data.textLabels ?? []).map((t) => ({
       id: t.id,
       text: t.text,
@@ -200,6 +213,8 @@ export function decodeWBJson(jsonText: string): SaveData {
   ]);
   const validAnchors = new Set<ConnectorAnchor>(['top', 'right', 'bottom', 'left', 'center']);
   const validStyles = new Set<ConnectorStyle>(['straight', 'curved', 'elbow']);
+  const validArrowheads = new Set<ConnectorArrowhead>(CONNECTOR_ARROWHEADS);
+  const validDashes = new Set<StrokeDashStyle>(STROKE_DASH_STYLES);
   const decodeBinding = (rawBinding: unknown): ConnectorBinding | undefined => {
     if (!rawBinding || typeof rawBinding !== 'object') return undefined;
     const b = rawBinding as Record<string, unknown>;
@@ -222,6 +237,22 @@ export function decodeWBJson(jsonText: string): SaveData {
         : 'straight';
     const startBinding = decodeBinding(o.startBinding);
     const endBinding = decodeBinding(o.endBinding);
+    const defaultEnd: ConnectorArrowhead = rawKind === 'arrow' ? 'arrow' : 'none';
+    const startArrowhead =
+      typeof o.startArrowhead === 'string' &&
+      validArrowheads.has(o.startArrowhead as ConnectorArrowhead)
+        ? (o.startArrowhead as ConnectorArrowhead)
+        : undefined;
+    const endArrowhead =
+      typeof o.endArrowhead === 'string' &&
+      validArrowheads.has(o.endArrowhead as ConnectorArrowhead)
+        ? (o.endArrowhead as ConnectorArrowhead)
+        : undefined;
+    const strokeDash =
+      typeof o.strokeDash === 'string' && validDashes.has(o.strokeDash as StrokeDashStyle)
+        ? (o.strokeDash as StrokeDashStyle)
+        : undefined;
+    const rawLabel = typeof o.label === 'string' ? o.label.trim() : '';
     return {
       id: typeof o.id === 'string' ? o.id : generateId(),
       kind: rawKind,
@@ -235,6 +266,10 @@ export function decodeWBJson(jsonText: string): SaveData {
       ...(style !== 'straight' ? { connectorStyle: style } : {}),
       ...(startBinding ? { startBinding } : {}),
       ...(endBinding ? { endBinding } : {}),
+      ...(startArrowhead && startArrowhead !== 'none' ? { startArrowhead } : {}),
+      ...(endArrowhead && endArrowhead !== defaultEnd ? { endArrowhead } : {}),
+      ...(strokeDash && strokeDash !== 'solid' ? { strokeDash } : {}),
+      ...(rawLabel ? { label: rawLabel } : {}),
     };
   });
 
@@ -366,6 +401,58 @@ function codeToConnectorAnchor(code: number): ConnectorAnchor {
       return 'center';
     default:
       return 'top';
+  }
+}
+
+function arrowheadToCode(cap: ConnectorArrowhead): number {
+  switch (cap) {
+    case 'none':
+      return 0;
+    case 'arrow':
+      return 1;
+    case 'filledArrow':
+      return 2;
+    case 'dot':
+      return 3;
+    case 'diamond':
+      return 4;
+  }
+}
+
+function codeToArrowhead(code: number): ConnectorArrowhead {
+  switch (code) {
+    case 1:
+      return 'arrow';
+    case 2:
+      return 'filledArrow';
+    case 3:
+      return 'dot';
+    case 4:
+      return 'diamond';
+    default:
+      return 'none';
+  }
+}
+
+function strokeDashToCode(dash: StrokeDashStyle): number {
+  switch (dash) {
+    case 'dashed':
+      return 1;
+    case 'dotted':
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+function codeToStrokeDash(code: number): StrokeDashStyle {
+  switch (code) {
+    case 1:
+      return 'dashed';
+    case 2:
+      return 'dotted';
+    default:
+      return 'solid';
   }
 }
 
@@ -742,10 +829,20 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeColor(sh.color);
     writer.writeInt32(sh.presetIndex);
     writer.writeFloat64(sh.lineWidth);
+    const startArrow: ConnectorArrowhead = sh.startArrowhead ?? 'none';
+    const defaultEnd: ConnectorArrowhead = sh.kind === 'arrow' ? 'arrow' : 'none';
+    const endArrow: ConnectorArrowhead = sh.endArrowhead ?? defaultEnd;
+    const dash: StrokeDashStyle = sh.strokeDash ?? 'solid';
+    const trimmedLabel = sh.label?.trim() ?? '';
+    const hasConnectorExtras =
+      startArrow !== 'none' || endArrow !== defaultEnd || dash !== 'solid';
+    const hasLabel = trimmedLabel.length > 0;
     let flags = sh.isFilled ? 1 : 0;
     if (sh.startBinding) flags |= 1 << 1;
     if (sh.endBinding) flags |= 1 << 2;
     flags |= (connectorStyleToCode(sh.connectorStyle) & 0x03) << 3;
+    if (hasConnectorExtras) flags |= 1 << 5;
+    if (hasLabel) flags |= 1 << 6;
     writer.writeUInt8(flags);
     writer.writeFloat64(sh.rotation || 0);
     if (sh.startBinding) {
@@ -755,6 +852,15 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     if (sh.endBinding) {
       writer.writeString(sh.endBinding.shapeId);
       writer.writeUInt8(connectorAnchorToCode(sh.endBinding.anchor));
+    }
+    if (hasConnectorExtras) {
+      const arrowByte =
+        (arrowheadToCode(startArrow) & 0x0f) | ((arrowheadToCode(endArrow) & 0x0f) << 4);
+      writer.writeUInt8(arrowByte);
+      writer.writeUInt8(strokeDashToCode(dash));
+    }
+    if (hasLabel) {
+      writer.writeString(trimmedLabel);
     }
   }
 
@@ -971,6 +1077,8 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     const hasStartBinding = (flags & (1 << 1)) !== 0;
     const hasEndBinding = (flags & (1 << 2)) !== 0;
     const connectorStyle = codeToConnectorStyle((flags >> 3) & 0x03);
+    const hasConnectorExtras = (flags & (1 << 5)) !== 0;
+    const hasLabel = (flags & (1 << 6)) !== 0;
     const rotation = reader.readFloat64();
     let startBinding: ConnectorBinding | undefined;
     if (hasStartBinding) {
@@ -983,6 +1091,25 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       const targetId = reader.readString();
       const anchor = codeToConnectorAnchor(reader.readUInt8());
       if (targetId) endBinding = { shapeId: targetId, anchor };
+    }
+    const defaultEnd: ConnectorArrowhead = kind === 'arrow' ? 'arrow' : 'none';
+    let startArrowhead: ConnectorArrowhead | undefined;
+    let endArrowhead: ConnectorArrowhead | undefined;
+    let strokeDash: StrokeDashStyle | undefined;
+    if (hasConnectorExtras) {
+      const arrowByte = reader.readUInt8();
+      const dashByte = reader.readUInt8();
+      const decStart = codeToArrowhead(arrowByte & 0x0f);
+      const decEnd = codeToArrowhead((arrowByte >> 4) & 0x0f);
+      const decDash = codeToStrokeDash(dashByte);
+      if (decStart !== 'none') startArrowhead = decStart;
+      if (decEnd !== defaultEnd) endArrowhead = decEnd;
+      if (decDash !== 'solid') strokeDash = decDash;
+    }
+    let label: string | undefined;
+    if (hasLabel) {
+      const trimmed = reader.readString().trim();
+      if (trimmed.length > 0) label = trimmed;
     }
     shapes[i] = {
       id,
@@ -997,6 +1124,10 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       ...(connectorStyle !== 'straight' ? { connectorStyle } : {}),
       ...(startBinding ? { startBinding } : {}),
       ...(endBinding ? { endBinding } : {}),
+      ...(startArrowhead !== undefined ? { startArrowhead } : {}),
+      ...(endArrowhead !== undefined ? { endArrowhead } : {}),
+      ...(strokeDash !== undefined ? { strokeDash } : {}),
+      ...(label !== undefined ? { label } : {}),
     };
   }
 

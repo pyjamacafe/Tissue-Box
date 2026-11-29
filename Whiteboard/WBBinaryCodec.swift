@@ -170,10 +170,18 @@ nonisolated enum WBBinaryCodec {
             writer.writeColor(shape.color)
             writer.writeInt32(Int32(clamping: shape.presetIndex))
             writer.writeFloat64(Double(shape.lineWidth))
+            let defaultEnd: ConnectorArrowhead = shape.kind == .arrow ? .arrow : .none
+            let hasConnectorExtras = shape.startArrowhead != .none
+                || shape.endArrowhead != defaultEnd
+                || shape.strokeDash != .solid
+            let trimmedLabel = shape.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasLabel = !trimmedLabel.isEmpty
             var flags: UInt8 = shape.isFilled ? 1 : 0
             if shape.startBinding != nil { flags |= (1 << 1) }
             if shape.endBinding != nil { flags |= (1 << 2) }
             flags |= (connectorStyleCode(shape.connectorStyle) & 0x03) << 3
+            if hasConnectorExtras { flags |= (1 << 5) }
+            if hasLabel { flags |= (1 << 6) }
             writer.writeUInt8(flags)
             writer.writeFloat64(shape.rotation)
             if let sb = shape.startBinding {
@@ -183,6 +191,14 @@ nonisolated enum WBBinaryCodec {
             if let eb = shape.endBinding {
                 writer.writeString(eb.shapeId.uuidString)
                 writer.writeUInt8(connectorAnchorCode(eb.anchor))
+            }
+            if hasConnectorExtras {
+                let arrowByte: UInt8 = (shape.startArrowhead.code & 0x0F) | ((shape.endArrowhead.code & 0x0F) << 4)
+                writer.writeUInt8(arrowByte)
+                writer.writeUInt8(shape.strokeDash.code)
+            }
+            if hasLabel {
+                writer.writeString(trimmedLabel)
             }
         }
 
@@ -445,6 +461,8 @@ nonisolated enum WBBinaryCodec {
             let hasStartBinding = (flags & (1 << 1)) != 0
             let hasEndBinding = (flags & (1 << 2)) != 0
             let connectorStyle = decodeConnectorStyle((flags >> 3) & 0x03)
+            let hasConnectorExtras = (flags & (1 << 5)) != 0
+            let hasLabel = (flags & (1 << 6)) != 0
             let rotation = try reader.readFloat64()
             var startBinding: ConnectorBinding? = nil
             if hasStartBinding {
@@ -462,6 +480,23 @@ nonisolated enum WBBinaryCodec {
                     endBinding = ConnectorBinding(shapeId: targetId, anchor: anchor)
                 }
             }
+            var startArrowhead: ConnectorArrowhead = .none
+            var endArrowhead: ConnectorArrowhead = kind == .arrow ? .arrow : .none
+            var strokeDash: StrokeDashStyle = .solid
+            if hasConnectorExtras {
+                let arrowByte = try reader.readUInt8()
+                let dashCode = try reader.readUInt8()
+                startArrowhead = ConnectorArrowhead.fromCode(arrowByte & 0x0F)
+                endArrowhead = ConnectorArrowhead.fromCode((arrowByte >> 4) & 0x0F)
+                strokeDash = StrokeDashStyle.fromCode(dashCode)
+            }
+            var label: String? = nil
+            if hasLabel {
+                let rawLabel = try reader.readString().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawLabel.isEmpty {
+                    label = rawLabel
+                }
+            }
             shapes.append(CanvasShape(
                 id: id,
                 kind: kind,
@@ -474,7 +509,11 @@ nonisolated enum WBBinaryCodec {
                 rotation: rotation,
                 connectorStyle: connectorStyle,
                 startBinding: startBinding,
-                endBinding: endBinding
+                endBinding: endBinding,
+                startArrowhead: startArrowhead,
+                endArrowhead: endArrowhead,
+                strokeDash: strokeDash,
+                label: label
             ))
         }
 

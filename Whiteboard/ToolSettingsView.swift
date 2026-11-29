@@ -308,7 +308,17 @@ struct ToolSettingsView: View {
         HStack(spacing: 12) {
             HStack(spacing: 3) {
                 ForEach(ShapeKind.allCases) { kind in
-                    Button(action: { model.shapeSettings.kind = kind }) {
+                    Button(action: {
+                        model.shapeSettings.kind = kind
+                        if kind == .line {
+                            model.shapeSettings.startArrowhead = .none
+                            model.shapeSettings.endArrowhead = .none
+                        } else if kind == .arrow {
+                            if model.shapeSettings.startArrowhead == .none && model.shapeSettings.endArrowhead == .none {
+                                model.shapeSettings.endArrowhead = .arrow
+                            }
+                        }
+                    }) {
                         Image(systemName: kind.systemImage)
                             .font(.system(size: 13, weight: .medium))
                             .frame(width: 26, height: 26)
@@ -373,6 +383,76 @@ struct ToolSettingsView: View {
                         .help("\(style.title) Connector")
                         .pointingHand()
                     }
+                }
+
+                Divider().frame(height: 24)
+
+                HStack(spacing: 3) {
+                    Button(action: {
+                        model.shapeSettings.startArrowhead = model.shapeSettings.startArrowhead.next
+                    }) {
+                        Image(systemName: model.shapeSettings.startArrowhead.startSystemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(model.shapeSettings.startArrowhead != .none ? Color.accentColor : Color.primary.opacity(0.08))
+                            .foregroundColor(model.shapeSettings.startArrowhead != .none ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Start Cap: \(model.shapeSettings.startArrowhead.title) (tap to cycle)")
+                    .pointingHand()
+
+                    Button(action: {
+                        let tmp = model.shapeSettings.startArrowhead
+                        model.shapeSettings.startArrowhead = model.shapeSettings.endArrowhead
+                        model.shapeSettings.endArrowhead = tmp
+                    }) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 26, height: 26)
+                            .background(Color.primary.opacity(0.08))
+                            .foregroundColor(.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Swap Start & End Arrowheads")
+                    .pointingHand()
+
+                    Button(action: {
+                        model.shapeSettings.endArrowhead = model.shapeSettings.endArrowhead.next
+                    }) {
+                        Image(systemName: model.shapeSettings.endArrowhead.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(model.shapeSettings.endArrowhead != .none ? Color.accentColor : Color.primary.opacity(0.08))
+                            .foregroundColor(model.shapeSettings.endArrowhead != .none ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("End Cap: \(model.shapeSettings.endArrowhead.title) (tap to cycle)")
+                    .pointingHand()
+
+                    Button(action: {
+                        model.shapeSettings.strokeDash = model.shapeSettings.strokeDash.next
+                    }) {
+                        Image(systemName: model.shapeSettings.strokeDash.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                            .background(model.shapeSettings.strokeDash != .solid ? Color.accentColor : Color.primary.opacity(0.08))
+                            .foregroundColor(model.shapeSettings.strokeDash != .solid ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Line Style: \(model.shapeSettings.strokeDash.title) (tap to cycle)")
+                    .pointingHand()
                 }
             } else {
                 Divider().frame(height: 24)
