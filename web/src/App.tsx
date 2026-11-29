@@ -812,6 +812,7 @@ export const App: React.FC = () => {
               setShowScenes(false);
               setShowMore(false);
             }}
+            onEditImageCaption={() => setShowImageCaptionModal(true)}
           />
 
           <QuickSelectionMenu />

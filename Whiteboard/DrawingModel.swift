@@ -1218,12 +1218,23 @@ final class DrawingModel {
     private(set) var thumbnailRevision: Int = 0
     /// Bumped when background Scene thumbnail generation finishes.
     private(set) var sceneThumbnailRevision: Int = 0
+    /// Bumped on viewport pan/zoom ONLY while an image-only selection is active, so the floating image options bar tracks smoothly with zero overhead otherwise.
+    var imageOverlayRevision: Int = 0
 
     @ObservationIgnored var currentStroke: Stroke?
     @ObservationIgnored var previousTool: Tool = .pen
     @ObservationIgnored var lastCanvasTapLocation: CGPoint = .zero
     @ObservationIgnored var currentViewportCenter: CGPoint = .zero
+    @ObservationIgnored var currentViewportOffset: CGSize = .zero
     @ObservationIgnored var currentViewportScale: CGFloat = 1.0
+
+    var isImageOnlySelection: Bool {
+        !selectedImageIds.isEmpty
+            && selectedStrokeIds.isEmpty
+            && selectedFillIds.isEmpty
+            && selectedShapeIds.isEmpty
+            && selectedTextIds.isEmpty
+    }
     @ObservationIgnored var needsDefaultSceneCapture: Bool = false
     @ObservationIgnored var imageCache: [UUID: PlatformImage] = [:]
     @ObservationIgnored let spatialGrid = SpatialHashGrid(cellSize: 256)

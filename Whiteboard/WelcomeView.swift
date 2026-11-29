@@ -284,6 +284,14 @@ struct WelcomeView: View {
                         count: model.trashedBoards.count,
                         tint: model.trashedBoards.isEmpty ? nil : .secondary
                     )
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            showEmptyTrashAlert = true
+                        } label: {
+                            Label("Empty Recently Deleted", systemImage: "trash.slash")
+                        }
+                        .disabled(model.trashedBoards.isEmpty)
+                    }
 
                     // Folders header with inline '+' button
                     HStack {
@@ -360,31 +368,28 @@ struct WelcomeView: View {
                 sidebarSettingsButton
                 Divider()
                     .padding(.horizontal, 2)
-                HStack(spacing: 6) {
-                    sidebarFooterActionButton(
+                HStack(spacing: 4) {
+                    Text("v\(appShortVersion)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(.secondary.opacity(0.7))
+                        .padding(.leading, 8)
+                    Spacer()
+                    sidebarFooterIconButton(
                         icon: "questionmark.circle",
-                        title: "Help",
                         tooltip: "Help & Shortcuts",
                         isHovered: isHoveringHelp,
                         onHover: { isHoveringHelp = $0 },
                         action: { model.showHelp = true }
                     )
-                    sidebarFooterActionButton(
+                    sidebarFooterIconButton(
                         icon: "info.circle",
-                        title: "About",
                         tooltip: "About Tissue Box",
                         isHovered: isHoveringAbout,
                         onHover: { isHoveringAbout = $0 },
                         action: { model.showAbout = true }
                     )
                 }
-                Divider()
-                    .padding(.horizontal, 2)
-                Text("v\(appShortVersion)")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundColor(.secondary.opacity(0.65))
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 2)
+                .padding(.top, 2)
             }
             .padding(.horizontal, 10)
             .padding(.top, 6)
@@ -399,32 +404,23 @@ struct WelcomeView: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
     }
 
-    private func sidebarFooterActionButton(
+    private func sidebarFooterIconButton(
         icon: String,
-        title: String,
         tooltip: String,
         isHovered: Bool,
         onHover: @escaping (Bool) -> Void,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .foregroundColor(isHovered ? .primary : .secondary)
-                Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(isHovered ? .primary : .secondary)
-                    .lineLimit(1)
-            }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
-            )
-            .contentShape(Rectangle())
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .foregroundColor(isHovered ? .primary : .secondary)
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover(perform: onHover)

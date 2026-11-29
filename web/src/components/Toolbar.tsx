@@ -298,7 +298,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     }
   };
 
-  const unpinned = drawingStore.unpinnedToolbarItems;
+  const unpinned = drawingStore.unpinnedToolbarItems.filter((item) => item !== 'home');
+  const displayedPinned = state.pinnedToolbarItems.filter((item) => item !== 'home');
 
   return (
     <>
@@ -317,7 +318,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           }
         }}
       >
-        {state.pinnedToolbarItems.map((item, idx) => {
+        {displayedPinned.map((item, idx) => {
           const scenesDivider =
             item === 'scenes' && idx > 0 ? <div key={`${item}-div`} className="toolbar-divider" /> : null;
           if (props.isCustomizing) {
@@ -428,7 +429,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           );
         })}
 
-        {state.pinnedToolbarItems.length > 0 && <div className="toolbar-divider" />}
+        {displayedPinned.length > 0 && <div className="toolbar-divider" />}
 
         {props.isCustomizing ? (
           <button
@@ -439,108 +440,178 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             Done
           </button>
         ) : (
-          <button
-            type="button"
-            className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
-            data-tooltip="More Tools & Settings"
-            aria-label="More Tools & Settings"
-            onClick={() => {
-              props.setSettingsTool(null);
-              props.setShowScenes(false);
-              props.setShowMore((v) => !v);
-            }}
-          >
-            <Icon name="more" size={18} />
-          </button>
+          <>
+            <button
+              type="button"
+              className="toolbar-btn"
+              data-tooltip="Home"
+              data-shortcut="H"
+              aria-label="Home (H)"
+              onClick={() => {
+                props.setSettingsTool(null);
+                props.setShowScenes(false);
+                props.setShowMore(false);
+                props.onHome();
+              }}
+            >
+              <Icon name="home" size={18} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
+              data-tooltip="More Tools & Settings"
+              aria-label="More Tools & Settings"
+              onClick={() => {
+                props.setSettingsTool(null);
+                props.setShowScenes(false);
+                props.setShowMore((v) => !v);
+              }}
+            >
+              <Icon name="more" size={18} />
+            </button>
+          </>
         )}
       </div>
 
       {/* More Popover */}
-      {props.showMore && !props.isCustomizing && (
-        <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
-          {unpinned.length > 0 && (
+      {props.showMore && !props.isCustomizing && (() => {
+        const unpinnedSet = new Set<ToolbarItemID>(unpinned);
+        const actionItems: ToolbarItemID[] = (
+          ['copy', 'paste', 'center', 'fitContent', 'openFile', 'renameTissue'] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
+        const toolItems: ToolbarItemID[] = (
+          [
+            'pen',
+            'sharpie',
+            'fill',
+            'eraser',
+            'select',
+            'scenes',
+            'shape',
+            'text',
+            'undo',
+            'redo',
+            'clear',
+            'importImage',
+          ] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
+        const exportItems: ToolbarItemID[] = (
+          ['exportWB', 'exportPNG', 'exportPDF'] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
+        const configTopItems: ToolbarItemID[] = (
+          ['darkMode', 'warmPaper', 'singleTapOptions', 'pencilOnly'] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
+        const configInfoItems: ToolbarItemID[] = (['help', 'about'] as ToolbarItemID[]).filter((id) =>
+          unpinnedSet.has(id)
+        );
+
+        const renderTile = (item: ToolbarItemID) => {
+          const sc = getShortcut(item);
+          return (
+            <button
+              key={item}
+              type="button"
+              className={`more-tile ${isActive(item) ? 'active' : ''} ${
+                item === 'clear' ? 'destructive' : ''
+              }`}
+              disabled={isDisabled(item)}
+              onClick={() => performAction(item, true)}
+            >
+              <Icon name={getIcon(item)} size={15} className="more-tile-icon" />
+              <span className="more-tile-text">{getMoreLabel(item)}</span>
+              {sc && <span className="more-tile-key">{sc}</span>}
+            </button>
+          );
+        };
+
+        return (
+          <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
+            {actionItems.length > 0 && (
+              <div className="more-section">
+                <span className="more-section-label">Actions</span>
+                <div className="more-grid">{actionItems.map(renderTile)}</div>
+              </div>
+            )}
+
+            {toolItems.length > 0 && (
+              <div className="more-section">
+                <span className="more-section-label">Tools</span>
+                <div className="more-grid">{toolItems.map(renderTile)}</div>
+              </div>
+            )}
+
+            {exportItems.length > 0 && (
+              <div className="more-section">
+                <span className="more-section-label">Export</span>
+                <div className="more-grid">{exportItems.map(renderTile)}</div>
+              </div>
+            )}
+
             <div className="more-section">
-              <span className="more-section-label">Tools &amp; Actions</span>
-              <div className="more-grid">
-                {unpinned.map((item) => {
-                  const sc = getShortcut(item);
-                  return (
+              <span className="more-section-label">Configuration</span>
+              {configTopItems.length > 0 && (
+                <div className="more-grid">{configTopItems.map(renderTile)}</div>
+              )}
+
+              <div className="more-subgroup">
+                <span className="more-sub-label">Background</span>
+                <div className="bg-picker-row">
+                  {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => (
                     <button
-                      key={item}
+                      key={bg}
                       type="button"
-                      className={`more-tile ${isActive(item) ? 'active' : ''} ${
-                        item === 'clear' ? 'destructive' : ''
-                      }`}
-                      disabled={isDisabled(item)}
-                      onClick={() => performAction(item, true)}
+                      className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
+                      onClick={() => drawingStore.setCanvasBackground(bg)}
                     >
-                      <Icon name={getIcon(item)} size={15} className="more-tile-icon" />
-                      <span className="more-tile-text">{getMoreLabel(item)}</span>
-                      {sc && <span className="more-tile-key">{sc}</span>}
+                      <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
+                      <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+              </div>
+
+              <div className="more-grid">
+                <button
+                  type="button"
+                  className="more-tile"
+                  onClick={() => {
+                    props.setShowMore(false);
+                    props.onShowSettings();
+                  }}
+                >
+                  <Icon name="settings" size={15} className="more-tile-icon" />
+                  <span className="more-tile-text">Settings</span>
+                  <span className="more-tile-key">{modKey},</span>
+                </button>
+                <button
+                  type="button"
+                  className="more-tile"
+                  onClick={() => {
+                    props.setShowMore(false);
+                    props.setIsCustomizing(true);
+                  }}
+                >
+                  <Icon name="sliders" size={15} className="more-tile-icon" />
+                  <span className="more-tile-text">Customize Toolbar</span>
+                </button>
+                <button
+                  type="button"
+                  className="more-tile"
+                  onClick={() => drawingStore.cycleToolbarDockEdge()}
+                >
+                  <Icon name="dock" size={15} className="more-tile-icon" />
+                  <span className="more-tile-text">
+                    Dock:{' '}
+                    {state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() +
+                      state.appSettings.toolbarDockEdge.slice(1)}
+                  </span>
+                </button>
+                {configInfoItems.map(renderTile)}
               </div>
             </div>
-          )}
-
-          <div className="more-section">
-            <span className="more-section-label">Canvas Background</span>
-            <div className="bg-picker-row">
-              {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => (
-                <button
-                  key={bg}
-                  type="button"
-                  className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
-                  onClick={() => drawingStore.setCanvasBackground(bg)}
-                >
-                  <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
-                  <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
-                </button>
-              ))}
-            </div>
           </div>
-
-          <div className="more-section">
-            <span className="more-section-label">Workspace</span>
-            <div className="more-footer">
-              <button
-                type="button"
-                className="more-footer-btn"
-                onClick={() => {
-                  props.setShowMore(false);
-                  props.onShowSettings();
-                }}
-              >
-                <Icon name="settings" size={14} />
-                <span>Settings</span>
-                <span className="more-tile-key">{modKey},</span>
-              </button>
-              <button
-                type="button"
-                className="more-footer-btn"
-                onClick={() => {
-                  props.setShowMore(false);
-                  props.setIsCustomizing(true);
-                }}
-              >
-                <Icon name="sliders" size={14} />
-                <span>Customize Toolbar</span>
-              </button>
-              <button
-                type="button"
-                className="more-footer-btn"
-                onClick={() => drawingStore.cycleToolbarDockEdge()}
-              >
-                <Icon name="dock" size={14} />
-                <span>
-                  Dock: {state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() + state.appSettings.toolbarDockEdge.slice(1)}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Customize Toolbar Tray */}
       {props.isCustomizing && (

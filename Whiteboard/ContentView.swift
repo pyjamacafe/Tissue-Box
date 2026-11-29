@@ -115,6 +115,29 @@ struct ContentView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
 
+                    // Floating Image Options Bar directly above the selected imported image(s)
+                    if let imgRect = selectedImageOverlayRect {
+                        let pillHalfW: CGFloat = 185
+                        let pillHalfH: CGFloat = 22
+                        let clampedX = min(
+                            max(imgRect.midX, pillHalfW + 12),
+                            max(pillHalfW + 12, windowWidth - pillHalfW - 12)
+                        )
+                        // Leave vertical clearance above image for the rotation handle (~30pt)
+                        let showBelow = imgRect.minY < (pillHalfH * 2 + 56)
+                        let rawY = showBelow
+                            ? imgRect.maxY + pillHalfH + 14
+                            : imgRect.minY - pillHalfH - 38
+                        let clampedY = min(
+                            max(rawY, pillHalfH + 12),
+                            max(pillHalfH + 12, windowHeight - pillHalfH - 12)
+                        )
+                        selectionActionPill
+                            .position(x: clampedX, y: clampedY)
+                            .zIndex(28)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
+
                     // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
                     if showZoomPill && model.isToolbarVisible {
                         VStack {
@@ -568,6 +591,30 @@ struct ContentView: View {
         model.hasSelectedItems
     }
 
+    private var selectedImageOverlayRect: CGRect? {
+        _ = model.imageOverlayRevision
+        guard model.isToolbarVisible,
+              !isCustomizingToolbar,
+              model.currentTool == .select,
+              model.isImageOnlySelection,
+              !model.isEditingText else { return nil }
+        let safeScale = max(model.currentViewportScale, 0.01)
+        let offset = model.currentViewportOffset
+        var minX = CGFloat.infinity
+        var minY = CGFloat.infinity
+        var maxX = -CGFloat.infinity
+        var maxY = -CGFloat.infinity
+        for img in model.placedImages where model.selectedImageIds.contains(img.id) {
+            let box = img.rotatedBoundingBox()
+            minX = min(minX, box.minX * safeScale + offset.width)
+            minY = min(minY, box.minY * safeScale + offset.height)
+            maxX = max(maxX, box.maxX * safeScale + offset.width)
+            maxY = max(maxY, box.maxY * safeScale + offset.height)
+        }
+        guard minX.isFinite, minY.isFinite else { return nil }
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
     @ViewBuilder
     private var dockedToolbarOverlay: some View {
         let edge = model.appSettings.toolbarDockEdge
@@ -575,7 +622,7 @@ struct ContentView: View {
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection && !model.isEditingText {
+            } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible, let tool = settingsTool, tool != .select, tool != .text {
@@ -812,8 +859,9 @@ struct ContentView: View {
             ? AnyLayout(VStackLayout(spacing: toolbarSpacing))
             : AnyLayout(HStackLayout(spacing: toolbarSpacing))
 
+        let displayedPinned = model.pinnedToolbarItems.filter { $0 != .home }
         return layout {
-            ForEach(Array(model.pinnedToolbarItems.enumerated()), id: \.element.id) { idx, item in
+            ForEach(Array(displayedPinned.enumerated()), id: \.element.id) { idx, item in
                 if item == .scenes && idx > 0 {
                     Divider()
                         .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
@@ -825,7 +873,7 @@ struct ContentView: View {
                 }
             }
 
-            if !model.pinnedToolbarItems.isEmpty {
+            if !displayedPinned.isEmpty {
                 Divider()
                     .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
             }
@@ -847,6 +895,7 @@ struct ContentView: View {
                 .pointingHand()
                 .pencilHoverEffect()
             } else {
+                actionToolbarButton(for: .home)
                 settingsMenu
             }
         }
@@ -1046,7 +1095,8 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
-            if model.unpinnedToolbarItems.isEmpty {
+            let customizableUnpinned = model.unpinnedToolbarItems.filter { $0 != .home }
+            if customizableUnpinned.isEmpty {
                 Text("All tools are pinned to the toolbar. Drag any icon down here to unpin it.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -1055,7 +1105,7 @@ struct ContentView: View {
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVGrid(columns: cols, spacing: 8) {
-                        ForEach(model.unpinnedToolbarItems) { item in
+                        ForEach(customizableUnpinned) { item in
                             Button(action: {
                                 withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                                     model.pinToolbarItem(item, before: nil)
@@ -1756,10 +1806,31 @@ struct ContentView: View {
 
     private var settingsMenu: some View {
         let maxPopoverHeight = max(240, windowHeight - 110)
-        let twoCols = [
-            GridItem(.flexible(minimum: 136), spacing: 6),
-            GridItem(.flexible(minimum: 136), spacing: 6),
+        let popoverWidth: CGFloat = min(492, max(320, windowWidth - 28))
+        let threeCols = [
+            GridItem(.flexible(minimum: 118), spacing: 6),
+            GridItem(.flexible(minimum: 118), spacing: 6),
+            GridItem(.flexible(minimum: 118), spacing: 6),
         ]
+        let fourCols = [
+            GridItem(.flexible(minimum: 72), spacing: 6),
+            GridItem(.flexible(minimum: 72), spacing: 6),
+            GridItem(.flexible(minimum: 72), spacing: 6),
+            GridItem(.flexible(minimum: 72), spacing: 6),
+        ]
+
+        let unpinnedSet = Set(model.unpinnedToolbarItems.filter { $0 != .home })
+        let actionOrder: [ToolbarItemID] = [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
+        let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
+        let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportPDF]
+        let configTopOrder: [ToolbarItemID] = [.darkMode, .warmPaper, .singleTapOptions, .pencilOnly]
+        let configInfoOrder: [ToolbarItemID] = [.help, .about]
+
+        let actionItems = actionOrder.filter { unpinnedSet.contains($0) }
+        let toolItems = toolOrder.filter { unpinnedSet.contains($0) }
+        let exportItems = exportOrder.filter { unpinnedSet.contains($0) }
+        let configTopItems = configTopOrder.filter { unpinnedSet.contains($0) }
+        let configInfoItems = configInfoOrder.filter { unpinnedSet.contains($0) }
 
         #if os(iOS)
         let popoverArrowEdge: Edge = .top
@@ -1790,15 +1861,15 @@ struct ContentView: View {
         .popover(isPresented: $showSettings, attachmentAnchor: .rect(.bounds), arrowEdge: popoverArrowEdge) {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 10) {
-                    // Unpinned tools & actions
-                    if !model.unpinnedToolbarItems.isEmpty {
-                        Text("TOOLS & ACTIONS")
+                    // 1. Actions
+                    if !actionItems.isEmpty {
+                        Text("ACTIONS")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 2)
 
-                        LazyVGrid(columns: twoCols, spacing: 6) {
-                            ForEach(model.unpinnedToolbarItems) { item in
+                        LazyVGrid(columns: threeCols, spacing: 6) {
+                            ForEach(actionItems) { item in
                                 popoverMenuTile(
                                     dynamicIcon(for: item),
                                     label: moreMenuLabel(for: item),
@@ -1815,33 +1886,98 @@ struct ContentView: View {
                         Divider()
                     }
 
-                    // Canvas Background
-                    Text("CANVAS BACKGROUND")
+                    // 2. Tools
+                    if !toolItems.isEmpty {
+                        Text("TOOLS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 2)
+
+                        LazyVGrid(columns: threeCols, spacing: 6) {
+                            ForEach(toolItems) { item in
+                                popoverMenuTile(
+                                    dynamicIcon(for: item),
+                                    label: moreMenuLabel(for: item),
+                                    shortcut: shortcutLabel(for: item),
+                                    isActive: isToolbarItemActive(item),
+                                    role: item == .clear ? .destructive : nil,
+                                    disabled: isToolbarItemDisabled(item)
+                                ) {
+                                    performToolbarAction(for: item, closePopover: true)
+                                }
+                            }
+                        }
+
+                        Divider()
+                    }
+
+                    // 3. Export
+                    if !exportItems.isEmpty {
+                        Text("EXPORT")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 2)
+
+                        LazyVGrid(columns: threeCols, spacing: 6) {
+                            ForEach(exportItems) { item in
+                                popoverMenuTile(
+                                    dynamicIcon(for: item),
+                                    label: moreMenuLabel(for: item),
+                                    shortcut: shortcutLabel(for: item),
+                                    isActive: isToolbarItemActive(item),
+                                    disabled: isToolbarItemDisabled(item)
+                                ) {
+                                    performToolbarAction(for: item, closePopover: true)
+                                }
+                            }
+                        }
+
+                        Divider()
+                    }
+
+                    // 4. Configuration
+                    Text("CONFIGURATION")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 2)
 
-                    LazyVGrid(columns: twoCols, spacing: 6) {
-                        ForEach(CanvasBackground.allCases, id: \.self) { bg in
-                            popoverMenuTile(
-                                iconName(bg),
-                                label: bg == .none ? "Plain" : bg.rawValue.capitalized,
-                                isActive: model.appSettings.canvasBackground == bg
-                            ) {
-                                model.appSettings.canvasBackground = bg
+                    if !configTopItems.isEmpty {
+                        LazyVGrid(columns: threeCols, spacing: 6) {
+                            ForEach(configTopItems) { item in
+                                popoverMenuTile(
+                                    dynamicIcon(for: item),
+                                    label: moreMenuLabel(for: item),
+                                    shortcut: shortcutLabel(for: item),
+                                    isActive: isToolbarItemActive(item),
+                                    disabled: isToolbarItemDisabled(item)
+                                ) {
+                                    performToolbarAction(for: item, closePopover: true)
+                                }
                             }
                         }
                     }
 
-                    Divider()
+                    // Background sub-group inside Configuration
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Background")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(.secondary.opacity(0.85))
+                            .padding(.horizontal, 2)
 
-                    // Workspace, Defaults & Settings
-                    Text("WORKSPACE")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 2)
+                        LazyVGrid(columns: fourCols, spacing: 6) {
+                            ForEach(CanvasBackground.allCases, id: \.self) { bg in
+                                popoverMenuTile(
+                                    iconName(bg),
+                                    label: bg == .none ? "Plain" : bg.rawValue.capitalized,
+                                    isActive: model.appSettings.canvasBackground == bg
+                                ) {
+                                    model.appSettings.canvasBackground = bg
+                                }
+                            }
+                        }
+                    }
 
-                    LazyVGrid(columns: twoCols, spacing: 6) {
+                    LazyVGrid(columns: threeCols, spacing: 6) {
                         popoverMenuTile("gearshape", label: "Settings", shortcut: "⌘,") {
                             showSettings = false
                             model.showSettingsSheet = true
@@ -1867,11 +2003,22 @@ struct ContentView: View {
                                 model.resetToFactory(); showSettings = false
                             }
                         }
+                        ForEach(configInfoItems) { item in
+                            popoverMenuTile(
+                                dynamicIcon(for: item),
+                                label: moreMenuLabel(for: item),
+                                shortcut: shortcutLabel(for: item),
+                                isActive: isToolbarItemActive(item),
+                                disabled: isToolbarItemDisabled(item)
+                            ) {
+                                performToolbarAction(for: item, closePopover: true)
+                            }
+                        }
                     }
                 }
                 .padding(12)
             }
-            .frame(width: 318)
+            .frame(width: popoverWidth)
             .frame(maxHeight: maxPopoverHeight)
             .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
             .colorScheme(model.appSettings.isDarkMode ? .dark : .light)

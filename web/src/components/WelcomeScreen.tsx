@@ -83,6 +83,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     x: number;
     y: number;
   } | null>(null);
+  const [trashContextMenu, setTrashContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [activeSubmenu, setActiveSubmenu] = useState<'folder' | 'export' | null>(null);
   const [draggedBoardId, setDraggedBoardId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
@@ -216,6 +217,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
   const closeContextMenu = () => {
     setContextMenu(null);
+    setTrashContextMenu(null);
     setActiveSubmenu(null);
   };
 
@@ -309,6 +311,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               setSection({ kind: 'trash' });
               setSidebarOpen(false);
             }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setContextMenu(null);
+              setActiveSubmenu(null);
+              const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+              const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+              setTrashContextMenu({
+                x: Math.max(10, Math.min(e.clientX, vw - 220)),
+                y: Math.max(10, Math.min(e.clientY, vh - 60)),
+              });
+            }}
           >
             <Icon name="trash" size={15} />
             <span className="sidebar-row-label">Recently Deleted</span>
@@ -395,17 +409,29 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             <Icon name="settings" size={16} />
             <span>Settings</span>
           </button>
-          <div className="sidebar-footer-row">
-            <button type="button" className="sidebar-footer-btn" onClick={props.onShowHelp}>
-              <Icon name="help" size={16} />
-              <span>Help</span>
-            </button>
-            <button type="button" className="sidebar-footer-btn" onClick={props.onShowAbout}>
-              <Icon name="about" size={16} />
-              <span>About</span>
-            </button>
+          <div className="sidebar-footer-meta-row">
+            <span className="sidebar-version">v{__APP_VERSION__}</span>
+            <div className="sidebar-footer-icon-group">
+              <button
+                type="button"
+                className="sidebar-footer-icon-btn"
+                title="Help & Shortcuts"
+                aria-label="Help & Shortcuts"
+                onClick={props.onShowHelp}
+              >
+                <Icon name="help" size={16} />
+              </button>
+              <button
+                type="button"
+                className="sidebar-footer-icon-btn"
+                title="About Tissue Box"
+                aria-label="About Tissue Box"
+                onClick={props.onShowAbout}
+              >
+                <Icon name="about" size={16} />
+              </button>
+            </div>
           </div>
-          <div className="sidebar-version">v{__APP_VERSION__}</div>
         </div>
       </aside>
 
@@ -992,6 +1018,27 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           </div>
         );
       })()}
+
+      {trashContextMenu && (
+        <div
+          className="glass-surface card-dropdown board-context-menu"
+          style={{ left: trashContextMenu.x, top: trashContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="destructive"
+            disabled={props.trashedBoards.length === 0}
+            onClick={() => {
+              closeContextMenu();
+              if (props.trashedBoards.length > 0) setShowEmptyTrashConfirm(true);
+            }}
+          >
+            <Icon name="trash" size={14} />
+            <span className="menu-item-label">Empty Recently Deleted</span>
+          </button>
+        </div>
+      )}
 
       {showNewFolder && (
         <PromptModal

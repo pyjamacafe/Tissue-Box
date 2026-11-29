@@ -595,7 +595,11 @@ class DrawingCanvasView: UIView {
             x: (bounds.width / 2 - offset.width) / safeScale,
             y: (bounds.height / 2 - offset.height) / safeScale
         )
+        model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
+        if model.isImageOnlySelection {
+            model.imageOverlayRevision &+= 1
+        }
         if model.needsDefaultSceneCapture, window != nil, !pendingDefaultSceneCaptureScheduled {
             pendingDefaultSceneCaptureScheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -2637,7 +2641,11 @@ struct CanvasView: View {
             x: (size.width / 2 - offset.width) / safeScale,
             y: (size.height / 2 - offset.height) / safeScale
         )
+        model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
+        if model.isImageOnlySelection {
+            model.imageOverlayRevision &+= 1
+        }
         model.captureDefaultSceneIfNeeded()
     }
 

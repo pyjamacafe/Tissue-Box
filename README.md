@@ -2,7 +2,7 @@
 
 Tissue Box is a cross-platform vector sketching app for iPad and Mac — built with SwiftUI and Core Graphics — designed like a café napkin for quickly sketching and conveying ideas. Each canvas is a **Tissue**.
 
-Repository: [github.com/pyjamacafe/Whiteboard](https://github.com/pyjamacafe/Whiteboard)
+Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tissue-Box)
 
 ## Features
 
@@ -59,7 +59,28 @@ Repository: [github.com/pyjamacafe/Whiteboard](https://github.com/pyjamacafe/Whi
 ## Releases & Installation
 Pre-built macOS releases (`.dmg` and `.zip` with `SHA256SUMS.txt`) are published automatically via GitHub Actions on version tags (`v*`).
 
-Because releases are ad-hoc signed, macOS Gatekeeper may prompt on first launch:
+### Quick Install on macOS (Latest Release)
+Run this command in Terminal to download the latest macOS release, install **Tissue Box.app** into `/Applications`, remove the Gatekeeper quarantine flag, and set permissions:
+
+```bash
+(
+  set -euo pipefail
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  URL="$(curl -fsSL https://api.github.com/repos/pyjamacafe/Tissue-Box/releases/latest \
+    | sed -n 's/.*"browser_download_url": "\([^"]*-macOS-arm64\.zip\)".*/\1/p' | head -n 1)"
+  test -n "$URL"
+  curl -fL "$URL" -o "$TMP/TissueBox.zip"
+  ditto -xk "$TMP/TissueBox.zip" "$TMP"
+  rm -rf "/Applications/Tissue Box.app"
+  mv "$TMP/Tissue Box.app" "/Applications/Tissue Box.app"
+  xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
+  chmod -R a+rX "/Applications/Tissue Box.app"
+  echo "Installed Tissue Box to /Applications/Tissue Box.app"
+)
+```
+
+If you install manually from a `.dmg` or `.zip`, macOS Gatekeeper may prompt on first launch because releases are ad-hoc signed:
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
 ```

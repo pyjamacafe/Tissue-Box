@@ -25,9 +25,11 @@ import {
 import { colorToCss, type Point } from '../types/model';
 import { toggleMarkdownWrap } from '../engine/markdown';
 import { ToolSettingsPill } from './ToolSettingsPill';
+import { SelectionPill } from './SelectionPill';
 
 interface CanvasStageProps {
   onBeginDraw?: () => void;
+  onEditImageCaption?: () => void;
 }
 
 function buildSvgDotCursor(
@@ -79,7 +81,7 @@ function drawSmoothPolygon(
   if (close) ctx.closePath();
 }
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
+export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditImageCaption }) => {
   const state = useDrawingState();
   const containerRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1515,6 +1517,53 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       <canvas ref={bgCanvasRef} className="canvas-layer" />
       <canvas ref={committedCanvasRef} className="canvas-layer" />
       <canvas ref={liveCanvasRef} className="canvas-layer" />
+      {state.isToolbarVisible &&
+        state.currentTool === 'select' &&
+        !state.isEditingText &&
+        state.selectedImageIds.length > 0 &&
+        state.selectedStrokeIds.length === 0 &&
+        state.selectedFillIds.length === 0 &&
+        state.selectedShapeIds.length === 0 &&
+        state.selectedTextIds.length === 0 &&
+        (() => {
+          const safeScale = Math.max(viewport.scale, 0.1);
+          const selSet = new Set(state.selectedImageIds);
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const img of state.placedImages) {
+            if (!selSet.has(img.id)) continue;
+            for (const pt of imageRotatedCorners(img)) {
+              const sx = pt.x * safeScale + viewport.offsetX;
+              const sy = pt.y * safeScale + viewport.offsetY;
+              if (sx < minX) minX = sx;
+              if (sy < minY) minY = sy;
+              if (sx > maxX) maxX = sx;
+              if (sy > maxY) maxY = sy;
+            }
+          }
+          if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+          const approxHalfW = 185;
+          const centerX = Math.max(
+            approxHalfW + 12,
+            Math.min((minX + maxX) / 2, canvasSize.width - approxHalfW - 12)
+          );
+          // Clear rotation handle (~30px above image top)
+          const showBelow = minY < 104;
+          const top = showBelow
+            ? Math.min(maxY + 14, canvasSize.height - 56)
+            : Math.max(52, minY - 40);
+          return (
+            <div
+              className={`floating-text-toolbar-anchor ${showBelow ? 'below' : 'above'}`}
+              style={{ left: centerX, top }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <SelectionPill mode="floatingImage" onEditImageCaption={onEditImageCaption} />
+            </div>
+          );
+        })()}
       {state.isEditingText && (() => {
         const safeScale = Math.max(viewport.scale, 0.1);
         const scaledFont = Math.max(10, state.editingTextFontSize * safeScale);

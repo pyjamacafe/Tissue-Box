@@ -4,10 +4,14 @@ import { colorToCss } from '../types/model';
 import { Icon } from './Icons';
 
 interface SelectionPillProps {
+  mode?: 'docked' | 'floatingImage';
   onEditImageCaption?: () => void;
 }
 
-export const SelectionPill: React.FC<SelectionPillProps> = ({ onEditImageCaption }) => {
+export const SelectionPill: React.FC<SelectionPillProps> = ({
+  mode = 'docked',
+  onEditImageCaption,
+}) => {
   const state = useDrawingState();
   const hasSelection =
     state.selectedStrokeIds.length > 0 ||
@@ -15,8 +19,16 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({ onEditImageCaption
     state.selectedImageIds.length > 0 ||
     state.selectedShapeIds.length > 0 ||
     state.selectedTextIds.length > 0;
+  const isImageOnlySelection =
+    state.selectedImageIds.length > 0 &&
+    state.selectedStrokeIds.length === 0 &&
+    state.selectedFillIds.length === 0 &&
+    state.selectedShapeIds.length === 0 &&
+    state.selectedTextIds.length === 0;
 
-  if (state.currentTool !== 'select' || !hasSelection) return null;
+  if (state.currentTool !== 'select' || !hasSelection || state.isEditingText) return null;
+  if (mode === 'docked' && isImageOnlySelection) return null;
+  if (mode === 'floatingImage' && !isImageOnlySelection) return null;
 
   const canReset = drawingStore.canResetSelectionRotation;
   const presets = drawingStore.penPresets.slice(0, 6);
