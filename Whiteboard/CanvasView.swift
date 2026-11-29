@@ -898,50 +898,7 @@ class DrawingCanvasView: UIView {
     }
 
     private func showHoverIndicator(at point: CGPoint) {
-        guard let model = model else { return }
-        let size: CGFloat
-        let color: UIColor
-        let borderColor: UIColor?
-        let inkBase: UIColor = model.appSettings.isDarkMode ? .white : .black
-        switch model.currentTool {
-        case .eraser:
-            size = max(model.eraserSettings.size, 8)
-            color = UIColor.systemRed.withAlphaComponent(0.22)
-            borderColor = UIColor.systemRed.withAlphaComponent(0.75)
-        case .pen:
-            size = max(model.penSettings.thickness * 1.5, 4)
-            color = inkBase.withAlphaComponent(0.4)
-            borderColor = nil
-        case .sharpie:
-            size = max(model.sharpieSettings.thickness * 1.5, 4)
-            color = inkBase.withAlphaComponent(0.4)
-            borderColor = nil
-        case .fill:
-            size = 10
-            color = UIColor(model.fillColor).withAlphaComponent(0.6)
-            borderColor = inkBase.withAlphaComponent(0.35)
-        case .shape:
-            size = 8
-            color = UIColor(model.shapeColor).withAlphaComponent(0.6)
-            borderColor = inkBase.withAlphaComponent(0.35)
-        case .text:
-            size = 8
-            color = UIColor(model.textColor).withAlphaComponent(0.6)
-            borderColor = inkBase.withAlphaComponent(0.35)
-        default:
-            size = 4
-            color = inkBase.withAlphaComponent(0.4)
-            borderColor = nil
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        hoverIndicatorLayer.frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-        hoverIndicatorLayer.cornerRadius = size / 2
-        hoverIndicatorLayer.backgroundColor = color.cgColor
-        hoverIndicatorLayer.borderColor = borderColor?.cgColor
-        hoverIndicatorLayer.borderWidth = borderColor != nil ? 1.5 : 0
-        hoverIndicatorLayer.isHidden = false
-        CATransaction.commit()
+        hideHoverIndicator()
     }
 
     private func hideHoverIndicator() {
@@ -2884,7 +2841,6 @@ struct DrawingInputOverlay: NSViewRepresentable {
         private var wasOverCanvas: Bool = false
 
         // Hardware NSCursor caches (zero WindowServer frame lag)
-        private static var toolCursorCache: [String: NSCursor] = [:]
         private static let moveHandleCursor: NSCursor = {
             let dim: CGFloat = 24
             let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { rect in
@@ -3006,85 +2962,13 @@ struct DrawingInputOverlay: NSViewRepresentable {
         }
 
         private func cachedToolCursor(for model: DrawingModel) -> NSCursor {
-            let isDark = model.appSettings.isDarkMode
             switch model.currentTool {
             case .shape:
                 return NSCursor.crosshair
             case .text:
                 return NSCursor.iBeam
-            case .select:
+            case .select, .pen, .sharpie, .eraser, .fill:
                 return NSCursor.arrow
-            case .eraser:
-                let diameter = min(max(model.eraserSettings.size, 10), 120)
-                let key = "eraser-\(Int(diameter.rounded()))-\(isDark ? 1 : 0)"
-                if let cached = Self.toolCursorCache[key] { return cached }
-                let dim = ceil(diameter + 6)
-                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { rect in
-                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
-                    ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.22).cgColor)
-                    ctx.fillEllipse(in: circleRect)
-                    ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.82).cgColor)
-                    ctx.setLineWidth(1.25)
-                    ctx.strokeEllipse(in: circleRect)
-                    let dotR: CGFloat = 1.5
-                    ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.9).cgColor)
-                    ctx.fillEllipse(in: CGRect(x: rect.midX - dotR, y: rect.midY - dotR, width: dotR * 2, height: dotR * 2))
-                    return true
-                }
-                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
-                Self.toolCursorCache[key] = cursor
-                return cursor
-            case .pen, .sharpie:
-                let thickness = model.currentTool == .pen ? model.penSettings.thickness : model.sharpieSettings.thickness
-                let diameter = max(thickness * 1.6, model.currentTool == .sharpie ? 8 : 7)
-                let key = "\(model.currentTool.rawValue)-\(Int((diameter * 2).rounded()))-\(isDark ? 1 : 0)"
-                if let cached = Self.toolCursorCache[key] { return cached }
-                let dim = ceil(diameter + 8)
-                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { _ in
-                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
-                    let outerStroke = (isDark ? NSColor.black : NSColor.white).withAlphaComponent(0.9).cgColor
-                    let fillCol = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.55).cgColor
-                    let ringCol = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.9).cgColor
-                    ctx.setStrokeColor(outerStroke)
-                    ctx.setLineWidth(2.4)
-                    ctx.strokeEllipse(in: circleRect)
-                    ctx.setFillColor(fillCol)
-                    ctx.fillEllipse(in: circleRect)
-                    ctx.setStrokeColor(ringCol)
-                    ctx.setLineWidth(1.1)
-                    ctx.strokeEllipse(in: circleRect)
-                    return true
-                }
-                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
-                Self.toolCursorCache[key] = cursor
-                return cursor
-            case .fill:
-                let fillNS = NSColor(model.fillColor)
-                let rgb = fillNS.usingColorSpace(.deviceRGB) ?? fillNS
-                let key = String(format: "fill-%.2f-%.2f-%.2f-%d", rgb.redComponent, rgb.greenComponent, rgb.blueComponent, isDark ? 1 : 0)
-                if let cached = Self.toolCursorCache[key] { return cached }
-                let dim: CGFloat = 22
-                let diameter: CGFloat = 12
-                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { _ in
-                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
-                    let halo = (isDark ? NSColor.black : NSColor.white).withAlphaComponent(0.92).cgColor
-                    let ring = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.85).cgColor
-                    ctx.setStrokeColor(halo)
-                    ctx.setLineWidth(2.6)
-                    ctx.strokeEllipse(in: circleRect)
-                    ctx.setFillColor(rgb.withAlphaComponent(0.85).cgColor)
-                    ctx.fillEllipse(in: circleRect)
-                    ctx.setStrokeColor(ring)
-                    ctx.setLineWidth(1.1)
-                    ctx.strokeEllipse(in: circleRect)
-                    return true
-                }
-                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
-                Self.toolCursorCache[key] = cursor
-                return cursor
             }
         }
 

@@ -37,28 +37,6 @@ interface CanvasStageProps {
   onEditImageCaption?: () => void;
 }
 
-function buildSvgDotCursor(
-  diameter: number,
-  fill: string,
-  stroke: string,
-  halo: string,
-  centerDot?: string
-): string {
-  const clamped = Math.max(6, Math.min(Math.round(diameter), 116));
-  const pad = 4;
-  const dim = clamped + pad * 2;
-  const c = dim / 2;
-  const r = clamped / 2;
-  const dotSvg = centerDot ? `<circle cx='${c}' cy='${c}' r='1.5' fill='${centerDot}'/>` : '';
-  const haloSvg = halo
-    ? `<circle cx='${c}' cy='${c}' r='${r}' fill='none' stroke='${halo}' stroke-width='2.4'/>`
-    : '';
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${dim}' height='${dim}' viewBox='0 0 ${dim} ${dim}'>${haloSvg}<circle cx='${c}' cy='${c}' r='${r}' fill='${fill}' stroke='${stroke}' stroke-width='1.2'/>${dotSvg}</svg>`;
-  const encoded = encodeURIComponent(svg);
-  const hot = Math.round(c);
-  return `url("data:image/svg+xml,${encoded}") ${hot} ${hot}, crosshair`;
-}
-
 function resizeCssCursor(corner: number, rotation: number): string {
   const baseAngles = [(-3 * Math.PI) / 4, -Math.PI / 4, Math.PI / 4, (3 * Math.PI) / 4];
   let a = ((baseAngles[corner] ?? 0) + rotation) % Math.PI;
@@ -114,51 +92,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw, onEditIma
   };
 
   const defaultToolCursor = useMemo(() => {
-    const isDark = state.appSettings.isDarkMode;
     switch (state.currentTool) {
       case 'shape':
         return 'crosshair';
       case 'text':
         return 'text';
       case 'select':
-        return 'default';
-      case 'eraser':
-        return buildSvgDotCursor(
-          Math.max(state.eraserSettings.size, 10),
-          'rgba(255,59,48,0.22)',
-          'rgba(255,59,48,0.85)',
-          '',
-          'rgba(255,59,48,0.9)'
-        );
       case 'pen':
-      case 'sharpie': {
-        const thickness =
-          state.currentTool === 'pen'
-            ? state.penSettings.thickness
-            : state.sharpieSettings.thickness;
-        const size = Math.max(thickness * 1.6, state.currentTool === 'sharpie' ? 8 : 7);
-        const fill = isDark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.55)';
-        const stroke = isDark ? 'rgba(255,255,255,0.92)' : 'rgba(0,0,0,0.92)';
-        const halo = isDark ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.92)';
-        return buildSvgDotCursor(size, fill, stroke, halo);
-      }
-      case 'fill': {
-        const fillCol = colorToCss(drawingStore.activeFillColor, 0.85);
-        const stroke = isDark ? 'rgba(255,255,255,0.88)' : 'rgba(0,0,0,0.85)';
-        const halo = isDark ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.92)';
-        return buildSvgDotCursor(12, fillCol, stroke, halo);
-      }
+      case 'sharpie':
+      case 'eraser':
+      case 'fill':
+        return 'default';
     }
-  }, [
-    state.currentTool,
-    state.appSettings.isDarkMode,
-    state.penSettings.thickness,
-    state.sharpieSettings.thickness,
-    state.eraserSettings.size,
-    state.fillPresetIndex,
-    state.fillSettings.lightPresets,
-    state.fillSettings.darkPresets,
-  ]);
+  }, [state.currentTool]);
 
   const defaultToolCursorRef = useRef(defaultToolCursor);
   defaultToolCursorRef.current = defaultToolCursor;
