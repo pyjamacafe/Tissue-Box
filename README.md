@@ -4,6 +4,12 @@ Tissue Box is a cross-platform vector sketching app for iPad and Mac — built w
 
 Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tissue-Box)
 
+## Product Tour
+
+<video src="media/tissue-box-product-video.mp4" controls width="100%"></video>
+
+> Direct link: [Watch the 45-second Tissue Box Product Video (`media/tissue-box-product-video.mp4`)](media/tissue-box-product-video.mp4)
+
 ## Features
 
 ### Drawing Tools

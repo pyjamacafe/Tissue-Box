@@ -4,10 +4,11 @@ import { Icon, type IconName } from './Icons';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
 
-export const HelpModal: React.FC<{ onClose: () => void; onStartWalkthrough?: () => void }> = ({
-  onClose,
-  onStartWalkthrough,
-}) => {
+export const HelpModal: React.FC<{
+  onClose: () => void;
+  onStartWalkthrough?: () => void;
+  onWatchIntroVideo?: () => void;
+}> = ({ onClose, onStartWalkthrough, onWatchIntroVideo }) => {
   const tools: { icon: IconName; color: string; title: string; key: string; detail: string }[] = [
     {
       icon: 'pen',
@@ -99,6 +100,18 @@ export const HelpModal: React.FC<{ onClose: () => void; onStartWalkthrough?: () 
             </div>
           </div>
           <div className="modal-header-actions">
+            {onWatchIntroVideo && (
+              <button
+                type="button"
+                className="secondary-pill-btn"
+                onClick={() => {
+                  onClose();
+                  onWatchIntroVideo();
+                }}
+              >
+                <span>▶ Intro Video</span>
+              </button>
+            )}
             {onStartWalkthrough && (
               <button
                 type="button"

@@ -8,7 +8,7 @@ import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
 import { Toolbar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
-import { WalkthroughOverlay } from './components/WalkthroughOverlay';
+import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
 import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
@@ -588,7 +588,7 @@ export const App: React.FC = () => {
 
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.showCanvasWalkthrough) return;
+    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.showIntroVideo || state.showCanvasWalkthrough) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -779,6 +779,7 @@ export const App: React.FC = () => {
     showClearConfirm,
     showRenameTissue,
     showImageCaptionModal,
+    state.showIntroVideo,
     state.showCanvasWalkthrough,
     state.currentTool,
     state.isEditingText,
@@ -940,12 +941,20 @@ export const App: React.FC = () => {
         <HelpModal
           onClose={() => setShowHelp(false)}
           onStartWalkthrough={() => drawingStore.startWalkthroughFromHelp(showWelcome)}
+          onWatchIntroVideo={() => drawingStore.openIntroVideoFromHelp()}
         />
       )}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 
-      {!isResolvingInitialUrl && showWelcome && state.showWelcomeWalkthrough && (
+      {!isResolvingInitialUrl && state.showIntroVideo && (
+        <IntroVideoOverlay
+          onStartWalkthrough={() => drawingStore.finishIntroVideoToWalkthrough(showWelcome)}
+          onSkipAll={() => drawingStore.skipIntroVideoAndWalkthrough()}
+        />
+      )}
+
+      {!isResolvingInitialUrl && !state.showIntroVideo && showWelcome && state.showWelcomeWalkthrough && (
         <WalkthroughOverlay
           mode="welcome"
           stepIndex={state.welcomeWalkthroughStep}
@@ -955,7 +964,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!isResolvingInitialUrl && !showWelcome && state.showCanvasWalkthrough && (
+      {!isResolvingInitialUrl && !state.showIntroVideo && !showWelcome && state.showCanvasWalkthrough && (
         <WalkthroughOverlay
           mode="canvas"
           stepIndex={state.canvasWalkthroughStep}

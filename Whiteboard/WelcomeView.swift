@@ -136,11 +136,15 @@ struct WelcomeView: View {
         .accentColor(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
         .onAppear {
             model.loadTrash()
-            model.prepareFirstLaunchOnboardingIfNeeded()
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                model.prepareFirstLaunchOnboardingIfNeeded()
+            }
             contentFocused = true
         }
         .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
-            if model.showWelcomeWalkthrough {
+            if model.showIntroVideo {
+                IntroVideoOverlayView(model: model)
+            } else if model.showWelcomeWalkthrough {
                 WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
             }
         }

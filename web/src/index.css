@@ -2750,3 +2750,102 @@ kbd {
 .walkthrough-next-btn:hover {
   filter: brightness(1.08);
 }
+
+/* ==========================================================================
+   First-Launch Product Intro Video Overlay
+   ========================================================================== */
+
+.intro-video-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(0, 0, 0, 0.54);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.theme-dark .intro-video-backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.intro-video-card {
+  width: min(880px, calc(100vw - 32px));
+  max-height: calc(100vh - 36px);
+  padding: 16px;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+}
+
+.intro-video-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.intro-video-mute-btn {
+  border: none;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.intro-video-mute-btn:hover {
+  background: var(--hover-strong);
+}
+
+.intro-video-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--surface-border);
+  background: #0d0e12;
+}
+
+.intro-video-player {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.intro-video-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.intro-video-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+
+.secondary-pill-btn {
+  border: none;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.secondary-pill-btn:hover {
+  background: var(--hover-strong);
+}

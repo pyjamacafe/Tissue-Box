@@ -684,3 +684,106 @@ export const WalkthroughOverlay: React.FC<WalkthroughOverlayProps> = ({
     </div>
   );
 };
+
+interface IntroVideoOverlayProps {
+  onStartWalkthrough: () => void;
+  onSkipAll: () => void;
+}
+
+export const IntroVideoOverlay: React.FC<IntroVideoOverlayProps> = ({
+  onStartWalkthrough,
+  onSkipAll,
+}) => {
+  const videoRef = React.useRef<HTMLVideoElement>(null);
+  const [isMuted, setIsMuted] = useState(false);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    // Try unmuted autoplay first; if blocked by browser autoplay policy, fall back to muted autoplay.
+    el.muted = false;
+    el.play().catch(() => {
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        setIsMuted(true);
+        videoRef.current.play().catch(() => {
+          // User can click native play control
+        });
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onSkipAll();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onSkipAll]);
+
+  const toggleMute = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    const next = !isMuted;
+    el.muted = next;
+    setIsMuted(next);
+    if (!next && el.paused) {
+      el.play().catch(() => {});
+    }
+  };
+
+  const videoSrc = `${import.meta.env.BASE_URL}media/tissue-box-product-video.mp4`;
+
+  return (
+    <div
+      className="intro-video-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Tissue Box Product Tour Video"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="glass-surface intro-video-card">
+        <div className="intro-video-header">
+          <span className="walkthrough-badge">
+            <Icon name="sparkles" size={12} />
+            <span>Welcome to Tissue Box</span>
+          </span>
+          <button
+            type="button"
+            className="intro-video-mute-btn"
+            onClick={toggleMute}
+            title={isMuted ? 'Unmute Music' : 'Mute Music'}
+          >
+            <span>{isMuted ? '🔇 Unmute Music' : '🔊 Music On'}</span>
+          </button>
+        </div>
+
+        <div className="intro-video-frame">
+          <video
+            ref={videoRef}
+            className="intro-video-player"
+            src={videoSrc}
+            controls
+            playsInline
+            preload="auto"
+            onEnded={onStartWalkthrough}
+          />
+        </div>
+
+        <div className="intro-video-footer">
+          <button type="button" className="walkthrough-skip-btn" onClick={onSkipAll}>
+            Skip All
+          </button>
+          <span className="intro-video-hint">Visual walkthrough follows automatically</span>
+          <button type="button" className="walkthrough-next-btn" onClick={onStartWalkthrough}>
+            Start Walkthrough →
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

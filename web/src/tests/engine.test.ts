@@ -1212,10 +1212,17 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(starter.placedImages.length).toBe(1);
     expect(starter.placedImages[0].hasBorder).toBe(true);
 
-    // Brand-new install (0 existing boards) triggers starter seeding + Welcome walkthrough
+    // Brand-new install (0 existing boards) triggers starter seeding + Intro Video -> Welcome walkthrough
     const freshStore = new DrawingStore(false);
     const res = freshStore.prepareFirstLaunchOnboarding(0);
     expect(res.shouldSeedStarter).toBe(true);
+    expect(freshStore.getSnapshot().showIntroVideo).toBe(true);
+    expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(false);
+
+    // Finishing intro video advances cleanly to Welcome walkthrough
+    freshStore.finishIntroVideoToWalkthrough(true);
+    expect(freshStore.getSnapshot().showIntroVideo).toBe(false);
+    expect(freshStore.hasSeenIntroVideo).toBe(true);
     expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(true);
 
     // Finishing welcome transitions cleanly into Canvas walkthrough

@@ -1848,9 +1848,17 @@ final class WhiteboardTests: XCTestCase {
         freshModel.prepareFirstLaunchOnboardingIfNeeded()
         XCTAssertEqual(freshModel.boards.count, 1)
         XCTAssertEqual(freshModel.boards.first?.name, "Getting Started")
-        XCTAssertTrue(freshModel.showWelcomeWalkthrough)
+        XCTAssertTrue(freshModel.showIntroVideo)
+        XCTAssertFalse(freshModel.showWelcomeWalkthrough)
+        XCTAssertFalse(freshModel.hasSeenIntroVideo)
         XCTAssertFalse(freshModel.hasCompletedWelcomeWalkthrough)
         XCTAssertFalse(freshModel.hasCompletedCanvasWalkthrough)
+
+        // Finishing/continuing from Intro Video opens Welcome walkthrough
+        freshModel.finishIntroVideoToWalkthrough()
+        XCTAssertFalse(freshModel.showIntroVideo)
+        XCTAssertTrue(freshModel.hasSeenIntroVideo)
+        XCTAssertTrue(freshModel.showWelcomeWalkthrough)
 
         // Transition from Welcome walkthrough into Canvas walkthrough with sample tissue loaded
         freshModel.finishWelcomeWalkthroughAndOpenCanvas()
