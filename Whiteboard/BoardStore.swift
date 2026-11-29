@@ -18,6 +18,14 @@ nonisolated struct CanvasScene: Identifiable, Codable, Equatable, Sendable {
         self.scale = Double(scale)
     }
 
+    init(id: UUID = UUID(), name: String, centerX: Double, centerY: Double, scale: Double) {
+        self.id = id
+        self.name = name
+        self.centerX = centerX
+        self.centerY = centerY
+        self.scale = scale
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, name, centerX, centerY, scale
     }

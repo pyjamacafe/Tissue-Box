@@ -45,6 +45,7 @@ export default defineConfig({
           {
             action: '.',
             accept: {
+              'application/octet-stream': ['.wb'],
               'application/json': ['.wb'],
             },
           },

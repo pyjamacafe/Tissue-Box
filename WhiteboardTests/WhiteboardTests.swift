@@ -1581,4 +1581,182 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.boards.first?.name, "Web Export 2")
         XCTAssertEqual(model.strokes.count, 1)
     }
+
+    func testBinaryWBv2LosslessRoundTripAndImageDeduplication() throws {
+        // Synthetic 32 KB non-compressible binary image payload (e.g. PNG/JPEG-like bytes)
+        var rawImgA = Data(count: 32_768)
+        rawImgA.withUnsafeMutableBytes { buf in
+            let ptr = buf.bindMemory(to: UInt8.self)
+            // PNG signature prefix + deterministic high-entropy bytes
+            let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            for i in 0..<pngSig.count { ptr[i] = pngSig[i] }
+            var state: UInt32 = 0x1234_5678
+            for i in pngSig.count..<ptr.count {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                ptr[i] = UInt8((state >> 24) & 0xFF)
+            }
+        }
+        let rawImgB = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
+
+        let strokeId = UUID()
+        let stroke = Stroke(
+            id: strokeId,
+            points: [
+                CGPoint(x: 12.345678901234567, y: -98.76543210987654),
+                CGPoint(x: 100.125, y: 200.875),
+                CGPoint(x: 333.3333333333333, y: 444.4444444444444)
+            ],
+            codableColor: CodableColor(r: 0.25471553206443787, g: 0.5019488334655762, b: 1.0, a: 0.95),
+            lineWidth: 3.75,
+            isEraser: false,
+            presetIndex: 5,
+            isCatmullRom: true,
+            isSharpie: true
+        )
+        let img1 = PlacedImage(
+            id: UUID(),
+            position: CGPoint(x: 10.5, y: 20.25),
+            size: CGSize(width: 400.0, height: 300.0),
+            imageData: rawImgA,
+            rotation: 0.42
+        )
+        // Second image uses the exact same raw bytes — should be deduplicated in the blob table!
+        let img2 = PlacedImage(
+            id: UUID(),
+            position: CGPoint(x: 500.0, y: 60.0),
+            size: CGSize(width: 200.0, height: 150.0),
+            imageData: rawImgA,
+            rotation: -1.15
+        )
+        let img3 = PlacedImage(
+            id: UUID(),
+            position: CGPoint(x: -50.0, y: 400.0),
+            size: CGSize(width: 64.0, height: 64.0),
+            imageData: rawImgB,
+            rotation: 0
+        )
+        let fill = FillShape(
+            id: UUID(),
+            contours: [
+                [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)],
+                [CGPoint(x: 25, y: 25), CGPoint(x: 75, y: 25), CGPoint(x: 75, y: 75), CGPoint(x: 25, y: 75)]
+            ],
+            codableColor: CodableColor(r: 0.1907230019569397, g: 0.9801076054573059, b: 0.47457998991012573, a: 1.0),
+            opacity: 0.35,
+            presetIndex: 4
+        )
+        let scene = CanvasScene(id: UUID(), name: "Architecture Overview 🎯", centerX: 123.456, centerY: -789.012, scale: 1.75)
+        let shape = CanvasShape(
+            id: UUID(),
+            kind: .arrow,
+            start: CGPoint(x: 1.25, y: 2.5),
+            end: CGPoint(x: 250.75, y: 180.125),
+            codableColor: CodableColor(r: 1.0, g: 0.15, b: 0.0, a: 1.0),
+            presetIndex: 1,
+            lineWidth: 4.0,
+            isFilled: true,
+            rotation: 0.7853981633974483
+        )
+        let label = TextLabel(
+            id: UUID(),
+            text: "# Notes\nHello <c:2>**World**</c> — 日本語 🚀",
+            position: CGPoint(x: 88.88, y: 99.99),
+            fontSize: 16.0,
+            codableColor: CodableColor(r: 0.05, g: 0.05, b: 0.05, a: 1.0),
+            presetIndex: 0,
+            isBold: true,
+            rotation: -0.25
+        )
+
+        let original = SaveData(
+            strokes: [stroke],
+            placedImages: [img1, img2, img3],
+            fills: [fill],
+            scenes: [scene],
+            shapes: [shape],
+            textLabels: [label]
+        )
+
+        let binary = try WBBinaryCodec.encode(original)
+        let json = try JSONEncoder().encode(original)
+
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(binary))
+        // Binary with raw deduplicated images must be dramatically smaller than JSON with Base64 (+33% & duplicated 2x)
+        XCTAssertLessThan(binary.count, json.count / 2)
+        // Specifically, 32 KB image stored once + tiny vector payload should be well under 36 KB
+        XCTAssertLessThan(binary.count, 36_000)
+
+        let decoded = try DrawingModel.decodeWBData(binary)
+        XCTAssertEqual(decoded.strokes.count, 1)
+        XCTAssertEqual(decoded.strokes[0].id, strokeId)
+        XCTAssertEqual(decoded.strokes[0].points.count, 3)
+        // Exact bit-for-bit Float64 precision preserved (lossless!)
+        XCTAssertEqual(Double(decoded.strokes[0].points[0].x).bitPattern, Double(stroke.points[0].x).bitPattern)
+        XCTAssertEqual(Double(decoded.strokes[0].points[0].y).bitPattern, Double(stroke.points[0].y).bitPattern)
+        XCTAssertEqual(decoded.strokes[0].color, stroke.color)
+        XCTAssertEqual(decoded.strokes[0].lineWidth, stroke.lineWidth)
+        XCTAssertEqual(decoded.strokes[0].presetIndex, stroke.presetIndex)
+        XCTAssertEqual(decoded.strokes[0].isCatmullRom, true)
+        XCTAssertEqual(decoded.strokes[0].isSharpie, true)
+        XCTAssertEqual(decoded.strokes[0].isEraser, false)
+
+        // Images decoded losslessly (exact raw bytes restored for both deduplicated copies & unique blob)
+        XCTAssertEqual(decoded.placedImages.count, 3)
+        XCTAssertEqual(decoded.placedImages[0].imageData, rawImgA)
+        XCTAssertEqual(decoded.placedImages[1].imageData, rawImgA)
+        XCTAssertEqual(decoded.placedImages[2].imageData, rawImgB)
+        XCTAssertEqual(decoded.placedImages[0].rotation, 0.42)
+        XCTAssertEqual(decoded.placedImages[1].rotation, -1.15)
+
+        // Fills, scenes, shapes, textLabels preserved losslessly
+        XCTAssertEqual(decoded.fills.count, 1)
+        XCTAssertEqual(decoded.fills[0].contours.count, 2)
+        XCTAssertEqual(decoded.fills[0].color, fill.color)
+        XCTAssertEqual(decoded.fills[0].opacity, fill.opacity)
+        XCTAssertEqual(decoded.scenes, [scene])
+        XCTAssertEqual(decoded.shapes, [shape])
+        XCTAssertEqual(decoded.textLabels, [label])
+
+        // Model export (`saveData()` / `wbData(forBoardId:)`) writes binary TBWB v2 and imports cleanly
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertTrue(model.importWBFile(data: binary, suggestedName: "Binary Board"))
+        let reexported = try XCTUnwrap(model.saveData())
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(reexported))
+        let redecoded = try DrawingModel.decodeWBData(reexported)
+        XCTAssertEqual(redecoded.placedImages[0].imageData, rawImgA)
+        XCTAssertEqual(redecoded.textLabels[0].text, label.text)
+
+        // Truncated data throws cleanly
+        XCTAssertThrowsError(try WBBinaryCodec.decode(binary.prefix(20)))
+
+        // Cross-platform interop: decode exact TBWB v2 bytes encoded by Web `encodeWBBinary`
+        let webEncodedBase64 = "VEJXQgIAAQDwAAAAvwIAAGNkYGBgxIJVgNgQCnSNgEDXGAh0TYBA1xQJMIDBBXsI/QBKf0CjWRxYgSQTEwMM/IBKMB0AUxyRDmBaJtMBZLERFKDZqWuGBCD6VSD6GEygdByUDnFAdhDITGMoQDNO1xwJoDoaHcDEL9jDAokZu0Ikd6HzVcD+M4ECNGfoWiABdqC64OTUvFQFQ4hWT6gRflD6iz3IKFg8oJmia4kEoM4UgWqUgNAN3lA6AM2t6P7/YM8CZ3M4MMICAWQ7LDLQLNZNRAIiQHUeqTk5+Qo2yVZGdiFO4U42+sl2ihBzZKCWK0BpAzTHoAOI46COOLAfAAEAAAAIAAAAiVBORw0KGgo="
+        let webBytes = try XCTUnwrap(Data(base64Encoded: webEncodedBase64))
+        let fromWeb = try DrawingModel.decodeWBData(webBytes)
+        XCTAssertEqual(fromWeb.strokes.count, 1)
+        XCTAssertEqual(fromWeb.strokes[0].id.uuidString.lowercased(), "11111111-2222-3333-4444-555555555555")
+        XCTAssertEqual(fromWeb.strokes[0].points, [CGPoint(x: 1.5, y: -2.25), CGPoint(x: 100.125, y: 200.875)])
+        XCTAssertEqual(fromWeb.strokes[0].color, CodableColor(r: 0.25, g: 0.5, b: 1, a: 1))
+        XCTAssertEqual(fromWeb.strokes[0].lineWidth, 2.5)
+        XCTAssertEqual(fromWeb.strokes[0].presetIndex, 5)
+        XCTAssertTrue(fromWeb.strokes[0].isCatmullRom)
+        XCTAssertFalse(fromWeb.strokes[0].isSharpie)
+        XCTAssertEqual(fromWeb.placedImages.count, 1)
+        XCTAssertEqual(fromWeb.placedImages[0].imageData, Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        XCTAssertEqual(fromWeb.placedImages[0].cgPosition, CGPoint(x: 10, y: 20))
+        XCTAssertEqual(fromWeb.placedImages[0].cgSize, CGSize(width: 120, height: 80))
+        XCTAssertEqual(fromWeb.placedImages[0].rotation, 0.5)
+        XCTAssertEqual(fromWeb.fills.count, 1)
+        XCTAssertEqual(fromWeb.fills[0].opacity, 0.25)
+        XCTAssertEqual(fromWeb.scenes.count, 1)
+        XCTAssertEqual(fromWeb.scenes[0].name, "Scene 1")
+        XCTAssertEqual(fromWeb.scenes[0].scale, 1.25)
+        XCTAssertEqual(fromWeb.shapes.count, 1)
+        XCTAssertEqual(fromWeb.shapes[0].kind, .diamond)
+        XCTAssertTrue(fromWeb.shapes[0].isFilled)
+        XCTAssertEqual(fromWeb.textLabels.count, 1)
+        XCTAssertEqual(fromWeb.textLabels[0].text, "Hello <c:2>TBWB</c>!")
+        XCTAssertTrue(fromWeb.textLabels[0].isBold)
+        XCTAssertEqual(fromWeb.textLabels[0].rotation, -0.125)
+    }
 }

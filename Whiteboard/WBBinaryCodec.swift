@@ -1,0 +1,634 @@
+import CryptoKit
+import Foundation
+
+/// Lossless, image-optimized binary container codec for `.wb` files (`TBWB` v2).
+///
+/// Format layout (all multi-byte integers & IEEE-754 Float64 values are little-endian):
+/// ```
+/// [Header: 16 bytes]
+///   0..3   magic                    = "TBWB" (0x54 0x42 0x57 0x42)
+///   4..5   version                  = UInt16 (2)
+///   6..7   flags                    = UInt16 (bit 0 = vector section is RFC 1951 deflate-raw)
+///   8..11  vectorPayloadLength      = UInt32 (stored byte length of vector section)
+///  12..15  vectorUncompressedLength = UInt32 (uncompressed byte length of vector section)
+///
+/// [Vector Section: vectorPayloadLength bytes]
+///   (deflate-raw compressed when flags & 1 != 0, raw otherwise)
+///   Counts: strokeCount, imageCount, fillCount, sceneCount, shapeCount, textLabelCount (6 × UInt32)
+///   1. Strokes      (id, rgba Float64×4, lineWidth Float64, presetIndex Int32, flags UInt8, points [Float64×2])
+///   2. PlacedImages (id, pos Float64×2, size Float64×2, rotation Float64, blobIndex UInt32)
+///   3. Fills        (id, rgba Float64×4, opacity Float64, presetIndex Int32, contours [[Float64×2]])
+///   4. Scenes       (id, name, centerX Float64, centerY Float64, scale Float64)
+///   5. Shapes       (id, kind UInt8, start Float64×2, end Float64×2, rgba Float64×4, presetIndex Int32,
+///                    lineWidth Float64, flags UInt8, rotation Float64)
+///   6. TextLabels   (id, text, pos Float64×2, fontSize Float64, rgba Float64×4, presetIndex Int32,
+///                    flags UInt8, rotation Float64)
+///
+/// [Image Blob Table: uncompressed, exact raw original bytes, SHA-256 deduplicated]
+///   blobCount: UInt32
+///   For each blob:
+///     byteLength: UInt32
+///     rawBytes:   [UInt8] (exact lossless PNG/JPEG/WebP/etc. bytes; no Base64, no recompression)
+/// ```
+nonisolated enum WBBinaryCodec {
+    static let magic: [UInt8] = [0x54, 0x42, 0x57, 0x42] // "TBWB"
+    static let version: UInt16 = 2
+    static let headerSize = 16
+    static let flagVectorDeflate: UInt16 = 0x0001
+    static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
+    private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
+
+    enum CodecError: LocalizedError {
+        case invalidMagic
+        case unsupportedVersion(UInt16)
+        case truncatedData
+        case invalidUTF8
+        case invalidLength
+        case decompressionFailed
+        case invalidBlobIndex
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidMagic: return "Not a binary Tissue Box (.wb) file."
+            case .unsupportedVersion(let v): return "Unsupported binary .wb version \(v)."
+            case .truncatedData: return "The .wb file is truncated or corrupted."
+            case .invalidUTF8: return "The .wb file contains invalid text encoding."
+            case .invalidLength: return "The .wb file contains an invalid section size."
+            case .decompressionFailed: return "Failed to decompress vector data in .wb file."
+            case .invalidBlobIndex: return "The .wb file references a missing image blob."
+            }
+        }
+    }
+
+    static func isBinaryWB(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        return data[data.startIndex] == magic[0]
+            && data[data.startIndex + 1] == magic[1]
+            && data[data.startIndex + 2] == magic[2]
+            && data[data.startIndex + 3] == magic[3]
+    }
+
+    // MARK: - Encode
+
+    static func encode(_ saveData: SaveData) throws -> Data {
+        // 1. Deduplicate raw image blobs losslessly by SHA-256 + exact byte match.
+        var uniqueBlobs: [Data] = []
+        var hashToIndices: [Data: [Int]] = [:]
+        var imageBlobIndices: [UInt32] = []
+        imageBlobIndices.reserveCapacity(saveData.placedImages.count)
+
+        for img in saveData.placedImages {
+            let raw = img.imageData
+            if raw.isEmpty {
+                imageBlobIndices.append(emptyBlobIndex)
+                continue
+            }
+            let digest = Data(SHA256.hash(data: raw))
+            if let candidates = hashToIndices[digest],
+               let matchedIdx = candidates.first(where: { uniqueBlobs[$0] == raw }) {
+                imageBlobIndices.append(UInt32(matchedIdx))
+            } else {
+                let newIdx = uniqueBlobs.count
+                uniqueBlobs.append(raw)
+                hashToIndices[digest, default: []].append(newIdx)
+                imageBlobIndices.append(UInt32(newIdx))
+            }
+        }
+
+        // 2. Pack vector & metadata section losslessly (Float64 little-endian).
+        var writer = BinaryWriter()
+        writer.writeUInt32(UInt32(saveData.strokes.count))
+        writer.writeUInt32(UInt32(saveData.placedImages.count))
+        writer.writeUInt32(UInt32(saveData.fills.count))
+        writer.writeUInt32(UInt32(saveData.scenes.count))
+        writer.writeUInt32(UInt32(saveData.shapes.count))
+        writer.writeUInt32(UInt32(saveData.textLabels.count))
+
+        // Strokes
+        for stroke in saveData.strokes {
+            writer.writeString(stroke.id.uuidString)
+            writer.writeColor(stroke.color)
+            writer.writeFloat64(Double(stroke.lineWidth))
+            writer.writeInt32(Int32(clamping: stroke.presetIndex))
+            var flags: UInt8 = 0
+            if stroke.isEraser { flags |= 1 << 0 }
+            if stroke.isCatmullRom { flags |= 1 << 1 }
+            if stroke.isSharpie { flags |= 1 << 2 }
+            writer.writeUInt8(flags)
+            writer.writeUInt32(UInt32(stroke.points.count))
+            for pt in stroke.points {
+                writer.writeFloat64(Double(pt.x))
+                writer.writeFloat64(Double(pt.y))
+            }
+        }
+
+        // PlacedImages (metadata only; raw image bytes live in uncompressed trailing blob table)
+        for (idx, img) in saveData.placedImages.enumerated() {
+            writer.writeString(img.id.uuidString)
+            writer.writeFloat64(img.position.x)
+            writer.writeFloat64(img.position.y)
+            writer.writeFloat64(img.size.x)
+            writer.writeFloat64(img.size.y)
+            writer.writeFloat64(img.rotation)
+            writer.writeUInt32(imageBlobIndices[idx])
+        }
+
+        // Fills
+        for fill in saveData.fills {
+            writer.writeString(fill.id.uuidString)
+            writer.writeColor(fill.color)
+            writer.writeFloat64(fill.opacity)
+            writer.writeInt32(Int32(clamping: fill.presetIndex))
+            writer.writeUInt32(UInt32(fill.contours.count))
+            for contour in fill.contours {
+                writer.writeUInt32(UInt32(contour.count))
+                for pt in contour {
+                    writer.writeFloat64(Double(pt.x))
+                    writer.writeFloat64(Double(pt.y))
+                }
+            }
+        }
+
+        // Scenes
+        for scene in saveData.scenes {
+            writer.writeString(scene.id.uuidString)
+            writer.writeString(scene.name)
+            writer.writeFloat64(scene.centerX)
+            writer.writeFloat64(scene.centerY)
+            writer.writeFloat64(scene.scale)
+        }
+
+        // Shapes
+        for shape in saveData.shapes {
+            writer.writeString(shape.id.uuidString)
+            writer.writeUInt8(shapeKindCode(shape.kind))
+            writer.writeFloat64(shape.start.x)
+            writer.writeFloat64(shape.start.y)
+            writer.writeFloat64(shape.end.x)
+            writer.writeFloat64(shape.end.y)
+            writer.writeColor(shape.color)
+            writer.writeInt32(Int32(clamping: shape.presetIndex))
+            writer.writeFloat64(Double(shape.lineWidth))
+            writer.writeUInt8(shape.isFilled ? 1 : 0)
+            writer.writeFloat64(shape.rotation)
+        }
+
+        // TextLabels
+        for label in saveData.textLabels {
+            writer.writeString(label.id.uuidString)
+            writer.writeString(label.text)
+            writer.writeFloat64(label.position.x)
+            writer.writeFloat64(label.position.y)
+            writer.writeFloat64(Double(label.fontSize))
+            writer.writeColor(label.color)
+            writer.writeInt32(Int32(clamping: label.presetIndex))
+            writer.writeUInt8(label.isBold ? 1 : 0)
+            writer.writeFloat64(label.rotation)
+        }
+
+        let uncompressedVector = writer.data
+        let uncompressedLen = uncompressedVector.count
+
+        // 3. Compress vector section with raw RFC 1951 deflate if it reduces size.
+        var headerFlags: UInt16 = 0
+        let vectorPayload: Data
+        if !uncompressedVector.isEmpty,
+           let compressed = try? (uncompressedVector as NSData).compressed(using: .zlib) as Data,
+           compressed.count < uncompressedLen {
+            headerFlags |= flagVectorDeflate
+            vectorPayload = compressed
+        } else {
+            vectorPayload = uncompressedVector
+        }
+
+        // 4. Assemble final container: [Header] + [Vector Payload] + [Uncompressed Image Blob Table]
+        var totalImageTableBytes = 4
+        for blob in uniqueBlobs {
+            totalImageTableBytes += 4 + blob.count
+        }
+        var out = BinaryWriter(capacity: headerSize + vectorPayload.count + totalImageTableBytes)
+        out.writeBytes(magic)
+        out.writeUInt16(version)
+        out.writeUInt16(headerFlags)
+        out.writeUInt32(UInt32(vectorPayload.count))
+        out.writeUInt32(UInt32(uncompressedLen))
+        out.writeData(vectorPayload)
+
+        out.writeUInt32(UInt32(uniqueBlobs.count))
+        for blob in uniqueBlobs {
+            out.writeUInt32(UInt32(blob.count))
+            out.writeData(blob)
+        }
+
+        return out.data
+    }
+
+    // MARK: - Decode
+
+    static func decode(_ data: Data) throws -> SaveData {
+        guard isBinaryWB(data) else { throw CodecError.invalidMagic }
+        var container = BinaryReader(data: data)
+        container.skip(4) // magic
+
+        let fileVersion = try container.readUInt16()
+        guard fileVersion == version else {
+            throw CodecError.unsupportedVersion(fileVersion)
+        }
+        let headerFlags = try container.readUInt16()
+        let vectorPayloadLen = Int(try container.readUInt32())
+        let vectorUncompressedLen = Int(try container.readUInt32())
+
+        guard vectorPayloadLen >= 0,
+              vectorUncompressedLen >= 0,
+              vectorUncompressedLen <= maxUncompressedVectorBytes else {
+            throw CodecError.invalidLength
+        }
+
+        let vectorPayload = try container.readSlice(length: vectorPayloadLen)
+
+        // Read trailing uncompressed image blob table
+        let blobCount = Int(try container.readUInt32())
+        var blobs: [Data] = []
+        blobs.reserveCapacity(min(blobCount, 1024))
+        for _ in 0..<blobCount {
+            let blobLen = Int(try container.readUInt32())
+            guard blobLen >= 0 else { throw CodecError.invalidLength }
+            let blob = try container.readSlice(length: blobLen)
+            blobs.append(Data(blob))
+        }
+
+        // Decompress vector section if compressed
+        let vectorData: Data
+        if (headerFlags & flagVectorDeflate) != 0 {
+            do {
+                vectorData = try (Data(vectorPayload) as NSData).decompressed(using: .zlib) as Data
+            } catch {
+                throw CodecError.decompressionFailed
+            }
+            guard vectorData.count == vectorUncompressedLen else {
+                throw CodecError.decompressionFailed
+            }
+        } else {
+            guard vectorPayload.count == vectorUncompressedLen else {
+                throw CodecError.invalidLength
+            }
+            vectorData = Data(vectorPayload)
+        }
+
+        var reader = BinaryReader(data: vectorData)
+        let strokeCount = Int(try reader.readUInt32())
+        let imageCount = Int(try reader.readUInt32())
+        let fillCount = Int(try reader.readUInt32())
+        let sceneCount = Int(try reader.readUInt32())
+        let shapeCount = Int(try reader.readUInt32())
+        let textLabelCount = Int(try reader.readUInt32())
+
+        // 1. Strokes
+        var strokes: [Stroke] = []
+        strokes.reserveCapacity(min(strokeCount, 4096))
+        for _ in 0..<strokeCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let color = try reader.readColor()
+            let lineWidth = CGFloat(try reader.readFloat64())
+            let presetIndex = Int(try reader.readInt32())
+            let flags = try reader.readUInt8()
+            let isEraser = (flags & (1 << 0)) != 0
+            let isCatmullRom = (flags & (1 << 1)) != 0
+            let isSharpie = (flags & (1 << 2)) != 0
+            let pointCount = Int(try reader.readUInt32())
+            var points: [CGPoint] = []
+            points.reserveCapacity(min(pointCount, 8192))
+            for _ in 0..<pointCount {
+                let x = try reader.readFloat64()
+                let y = try reader.readFloat64()
+                points.append(CGPoint(x: x, y: y))
+            }
+            strokes.append(Stroke(
+                id: id,
+                points: points,
+                codableColor: color,
+                lineWidth: lineWidth,
+                isEraser: isEraser,
+                presetIndex: presetIndex,
+                isCatmullRom: isCatmullRom,
+                isSharpie: isSharpie
+            ))
+        }
+
+        // 2. PlacedImages
+        var placedImages: [PlacedImage] = []
+        placedImages.reserveCapacity(min(imageCount, 1024))
+        for _ in 0..<imageCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let px = try reader.readFloat64()
+            let py = try reader.readFloat64()
+            let width = try reader.readFloat64()
+            let height = try reader.readFloat64()
+            let rotation = try reader.readFloat64()
+            let blobIndex = try reader.readUInt32()
+            let imgData: Data
+            if blobIndex == emptyBlobIndex {
+                imgData = Data()
+            } else {
+                let idx = Int(blobIndex)
+                guard idx >= 0 && idx < blobs.count else {
+                    throw CodecError.invalidBlobIndex
+                }
+                imgData = blobs[idx]
+            }
+            placedImages.append(PlacedImage(
+                id: id,
+                position: CGPoint(x: px, y: py),
+                size: CGSize(width: width, height: height),
+                imageData: imgData,
+                rotation: rotation
+            ))
+        }
+
+        // 3. Fills
+        var fills: [FillShape] = []
+        fills.reserveCapacity(min(fillCount, 1024))
+        for _ in 0..<fillCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let color = try reader.readColor()
+            let opacity = try reader.readFloat64()
+            let presetIndex = Int(try reader.readInt32())
+            let contourCount = Int(try reader.readUInt32())
+            var contours: [[CGPoint]] = []
+            contours.reserveCapacity(min(contourCount, 512))
+            for _ in 0..<contourCount {
+                let ptCount = Int(try reader.readUInt32())
+                var loop: [CGPoint] = []
+                loop.reserveCapacity(min(ptCount, 4096))
+                for _ in 0..<ptCount {
+                    let x = try reader.readFloat64()
+                    let y = try reader.readFloat64()
+                    loop.append(CGPoint(x: x, y: y))
+                }
+                contours.append(loop)
+            }
+            fills.append(FillShape(
+                id: id,
+                contours: contours,
+                codableColor: color,
+                opacity: opacity,
+                presetIndex: presetIndex
+            ))
+        }
+
+        // 4. Scenes
+        var scenes: [CanvasScene] = []
+        scenes.reserveCapacity(min(sceneCount, 512))
+        for _ in 0..<sceneCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let name = try reader.readString()
+            let centerX = try reader.readFloat64()
+            let centerY = try reader.readFloat64()
+            let rawScale = try reader.readFloat64()
+            let scale = rawScale > 0 ? rawScale : 1.0
+            scenes.append(CanvasScene(
+                id: id,
+                name: name,
+                centerX: centerX,
+                centerY: centerY,
+                scale: scale
+            ))
+        }
+
+        // 5. Shapes
+        var shapes: [CanvasShape] = []
+        shapes.reserveCapacity(min(shapeCount, 1024))
+        for _ in 0..<shapeCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let kind = decodeShapeKind(try reader.readUInt8())
+            let sx = try reader.readFloat64()
+            let sy = try reader.readFloat64()
+            let ex = try reader.readFloat64()
+            let ey = try reader.readFloat64()
+            let color = try reader.readColor()
+            let presetIndex = Int(try reader.readInt32())
+            let lineWidth = CGFloat(try reader.readFloat64())
+            let flags = try reader.readUInt8()
+            let isFilled = (flags & 1) != 0
+            let rotation = try reader.readFloat64()
+            shapes.append(CanvasShape(
+                id: id,
+                kind: kind,
+                start: CGPoint(x: sx, y: sy),
+                end: CGPoint(x: ex, y: ey),
+                codableColor: color,
+                presetIndex: presetIndex,
+                lineWidth: lineWidth,
+                isFilled: isFilled,
+                rotation: rotation
+            ))
+        }
+
+        // 6. TextLabels
+        var textLabels: [TextLabel] = []
+        textLabels.reserveCapacity(min(textLabelCount, 1024))
+        for _ in 0..<textLabelCount {
+            let idStr = try reader.readString()
+            let id = UUID(uuidString: idStr) ?? UUID()
+            let text = try reader.readString()
+            let px = try reader.readFloat64()
+            let py = try reader.readFloat64()
+            let rawFontSize = try reader.readFloat64()
+            let fontSize = CGFloat(rawFontSize > 0 ? rawFontSize : 22)
+            let color = try reader.readColor()
+            let presetIndex = Int(try reader.readInt32())
+            let flags = try reader.readUInt8()
+            let isBold = (flags & 1) != 0
+            let rotation = try reader.readFloat64()
+            textLabels.append(TextLabel(
+                id: id,
+                text: text,
+                position: CGPoint(x: px, y: py),
+                fontSize: fontSize,
+                codableColor: color,
+                presetIndex: presetIndex,
+                isBold: isBold,
+                rotation: rotation
+            ))
+        }
+
+        return SaveData(
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            scenes: scenes,
+            shapes: shapes,
+            textLabels: textLabels
+        )
+    }
+
+    // MARK: - Shape Kind Mapping
+
+    private static func shapeKindCode(_ kind: ShapeKind) -> UInt8 {
+        switch kind {
+        case .rectangle: return 0
+        case .ellipse: return 1
+        case .triangle: return 2
+        case .diamond: return 3
+        case .line: return 4
+        case .arrow: return 5
+        }
+    }
+
+    private static func decodeShapeKind(_ code: UInt8) -> ShapeKind {
+        switch code {
+        case 0: return .rectangle
+        case 1: return .ellipse
+        case 2: return .triangle
+        case 3: return .diamond
+        case 4: return .line
+        case 5: return .arrow
+        default: return .rectangle
+        }
+    }
+
+    // MARK: - Low-Level Little-Endian Primitives
+
+    private struct BinaryWriter {
+        var data: Data
+
+        init(capacity: Int = 4096) {
+            data = Data()
+            data.reserveCapacity(capacity)
+        }
+
+        mutating func writeUInt8(_ value: UInt8) {
+            data.append(value)
+        }
+
+        mutating func writeUInt16(_ value: UInt16) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        mutating func writeUInt32(_ value: UInt32) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        mutating func writeInt32(_ value: Int32) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        mutating func writeFloat64(_ value: Double) {
+            var bits = value.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+        }
+
+        mutating func writeColor(_ color: CodableColor) {
+            writeFloat64(color.r)
+            writeFloat64(color.g)
+            writeFloat64(color.b)
+            writeFloat64(color.a)
+        }
+
+        mutating func writeString(_ str: String) {
+            let utf8 = Array(str.utf8)
+            writeUInt32(UInt32(utf8.count))
+            data.append(contentsOf: utf8)
+        }
+
+        mutating func writeBytes(_ bytes: [UInt8]) {
+            data.append(contentsOf: bytes)
+        }
+
+        mutating func writeData(_ chunk: Data) {
+            data.append(chunk)
+        }
+    }
+
+    private struct BinaryReader {
+        let data: Data
+        var offset: Int
+
+        init(data: Data) {
+            self.data = data
+            self.offset = data.startIndex
+        }
+
+        mutating func skip(_ count: Int) {
+            offset += count
+        }
+
+        private func ensureAvailable(_ count: Int) throws {
+            guard count >= 0, offset + count <= data.endIndex else {
+                throw CodecError.truncatedData
+            }
+        }
+
+        mutating func readUInt8() throws -> UInt8 {
+            try ensureAvailable(1)
+            let v = data[offset]
+            offset += 1
+            return v
+        }
+
+        mutating func readUInt16() throws -> UInt16 {
+            try ensureAvailable(2)
+            let b0 = UInt16(data[offset])
+            let b1 = UInt16(data[offset + 1])
+            offset += 2
+            return b0 | (b1 << 8)
+        }
+
+        mutating func readUInt32() throws -> UInt32 {
+            try ensureAvailable(4)
+            let b0 = UInt32(data[offset])
+            let b1 = UInt32(data[offset + 1])
+            let b2 = UInt32(data[offset + 2])
+            let b3 = UInt32(data[offset + 3])
+            offset += 4
+            return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        }
+
+        mutating func readInt32() throws -> Int32 {
+            Int32(bitPattern: try readUInt32())
+        }
+
+        mutating func readFloat64() throws -> Double {
+            try ensureAvailable(8)
+            var bits: UInt64 = 0
+            for i in 0..<8 {
+                bits |= UInt64(data[offset + i]) << (UInt64(i) * 8)
+            }
+            offset += 8
+            return Double(bitPattern: bits)
+        }
+
+        mutating func readColor() throws -> CodableColor {
+            let r = try readFloat64()
+            let g = try readFloat64()
+            let b = try readFloat64()
+            let a = try readFloat64()
+            return CodableColor(r: r, g: g, b: b, a: a)
+        }
+
+        mutating func readSlice(length: Int) throws -> Data {
+            try ensureAvailable(length)
+            let slice = data[offset..<(offset + length)]
+            offset += length
+            return slice
+        }
+
+        mutating func readString() throws -> String {
+            let len = Int(try readUInt32())
+            guard len >= 0 else { throw CodecError.invalidLength }
+            let slice = try readSlice(length: len)
+            guard let str = String(data: slice, encoding: .utf8) else {
+                throw CodecError.invalidUTF8
+            }
+            return str
+        }
+    }
+}

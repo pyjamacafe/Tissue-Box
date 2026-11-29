@@ -20,7 +20,14 @@ import {
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
 import { applyColorTag, isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
-import { decodeWBJson, encodeWBJson } from '../engine/wbCodec';
+import {
+  decodeWBFile,
+  decodeWBJson,
+  decodeWBBinary,
+  encodeWBBinary,
+  encodeWBJson,
+  isBinaryWB,
+} from '../engine/wbCodec';
 import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
 import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
@@ -980,5 +987,145 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     dest.selectTextPreset(2);
     expect(dest.getSnapshot().editingTextDraft).toBe('Alpha <c:3>Beta</c>');
     expect(dest.getSnapshot().editingTextPresetIndex).toBe(0);
+  });
+
+  it('encodes and decodes lossless TBWB v2 binary .wb with image deduplication and JSON fallback', async () => {
+    // Synthetic 32 KB high-entropy PNG-like image payload
+    const rawImgA = new Uint8Array(32768);
+    const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    rawImgA.set(pngSig, 0);
+    let state = 0x12345678;
+    for (let i = pngSig.length; i < rawImgA.length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      rawImgA[i] = (state >>> 24) & 0xff;
+    }
+    const toB64 = (arr: Uint8Array) => {
+      let s = '';
+      for (let i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i]);
+      return btoa(s);
+    };
+    const imgAB64 = toB64(rawImgA);
+    const imgBB64 = toB64(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]));
+
+    const original = {
+      strokes: [
+        {
+          id: '11111111-2222-3333-4444-555555555555',
+          points: [
+            { x: 12.345678901234567, y: -98.76543210987654 },
+            { x: 100.125, y: 200.875 },
+            { x: 333.3333333333333, y: 444.4444444444444 },
+          ],
+          color: { r: 0.25471553206443787, g: 0.5019488334655762, b: 1, a: 0.95 },
+          lineWidth: 3.75,
+          isEraser: false,
+          presetIndex: 5,
+          isCatmullRom: true,
+          isSharpie: true,
+        },
+      ],
+      placedImages: [
+        {
+          id: 'img-1',
+          position: { x: 10.5, y: 20.25 },
+          size: { width: 400, height: 300 },
+          imageDataBase64: imgAB64,
+          rotation: 0.42,
+        },
+        {
+          id: 'img-2',
+          position: { x: 500, y: 60 },
+          size: { width: 200, height: 150 },
+          imageDataBase64: imgAB64, // Duplicate image blob — deduplicated losslessly!
+          rotation: -1.15,
+        },
+        {
+          id: 'img-3',
+          position: { x: -50, y: 400 },
+          size: { width: 64, height: 64 },
+          imageDataBase64: imgBB64,
+          rotation: 0,
+        },
+      ],
+      fills: [
+        {
+          id: 'fill-1',
+          contours: [
+            [
+              { x: 0, y: 0 },
+              { x: 100, y: 0 },
+              { x: 100, y: 100 },
+              { x: 0, y: 100 },
+            ],
+            [
+              { x: 25, y: 25 },
+              { x: 75, y: 25 },
+              { x: 75, y: 75 },
+              { x: 25, y: 75 },
+            ],
+          ],
+          color: { r: 0.1907230019569397, g: 0.9801076054573059, b: 0.47457998991012573, a: 1 },
+          opacity: 0.35,
+          presetIndex: 4,
+        },
+      ],
+      scenes: [
+        {
+          id: 'scene-1',
+          name: 'Architecture Overview 🎯',
+          centerX: 123.456,
+          centerY: -789.012,
+          scale: 1.75,
+        },
+      ],
+      shapes: [
+        {
+          id: 'shape-1',
+          kind: 'arrow' as const,
+          start: { x: 1.25, y: 2.5 },
+          end: { x: 250.75, y: 180.125 },
+          color: { r: 1, g: 0.15, b: 0, a: 1 },
+          presetIndex: 1,
+          lineWidth: 4,
+          isFilled: true,
+          rotation: 0.7853981633974483,
+        },
+      ],
+      textLabels: [
+        {
+          id: 'text-1',
+          text: '# Notes\nHello <c:2>**World**</c> — 日本語 🚀',
+          position: { x: 88.88, y: 99.99 },
+          fontSize: 16,
+          color: { r: 0.05, g: 0.05, b: 0.05, a: 1 },
+          presetIndex: 0,
+          isBold: true,
+          rotation: -0.25,
+        },
+      ],
+    };
+
+    const binary = await encodeWBBinary(original);
+    const jsonBytes = new TextEncoder().encode(encodeWBJson(original));
+
+    expect(isBinaryWB(binary)).toBe(true);
+    // Deduplicated raw binary images + deflate-raw vectors must be < 50% of Base64 JSON size
+    expect(binary.length).toBeLessThan(jsonBytes.length / 2);
+    expect(binary.length).toBeLessThan(36000);
+
+    // Lossless round-trip via decodeWBFile auto-dispatch
+    const decoded = await decodeWBFile(binary);
+    expect(decoded).toEqual(original);
+    expect(decoded.strokes[0].points[0].x).toBe(12.345678901234567);
+    expect(decoded.placedImages[0].imageDataBase64).toBe(imgAB64);
+    expect(decoded.placedImages[1].imageDataBase64).toBe(imgAB64);
+    expect(decoded.placedImages[2].imageDataBase64).toBe(imgBB64);
+
+    // Backwards compatibility: legacy JSON bytes still decode via decodeWBFile
+    const legacyDecoded = await decodeWBFile(jsonBytes);
+    expect(legacyDecoded).toEqual(original);
+
+    // Truncated binary rejects cleanly
+    await expect(decodeWBBinary(binary.slice(0, 20))).rejects.toThrow();
   });
 });

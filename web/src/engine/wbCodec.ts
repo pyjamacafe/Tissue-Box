@@ -235,3 +235,669 @@ export function imageBase64ToDataUrl(b64: string): string {
   if (b64.startsWith('UklGR')) return `data:image/webp;base64,${b64}`;
   return `data:image/png;base64,${b64}`;
 }
+
+// ============================================================================
+// Lossless, Image-Optimized Binary Container Codec (`TBWB` v2)
+// 100% byte-compatible with Swift `WBBinaryCodec`.
+// ============================================================================
+
+const TBWB_MAGIC = [0x54, 0x42, 0x57, 0x42] as const; // "TBWB"
+const TBWB_VERSION = 2;
+const TBWB_HEADER_SIZE = 16;
+const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
+const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
+const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+export function isBinaryWB(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === TBWB_MAGIC[0] &&
+    bytes[1] === TBWB_MAGIC[1] &&
+    bytes[2] === TBWB_MAGIC[2] &&
+    bytes[3] === TBWB_MAGIC[3]
+  );
+}
+
+function shapeKindToCode(kind: ShapeKind): number {
+  switch (kind) {
+    case 'rectangle':
+      return 0;
+    case 'ellipse':
+      return 1;
+    case 'triangle':
+      return 2;
+    case 'diamond':
+      return 3;
+    case 'line':
+      return 4;
+    case 'arrow':
+      return 5;
+  }
+}
+
+function codeToShapeKind(code: number): ShapeKind {
+  switch (code) {
+    case 0:
+      return 'rectangle';
+    case 1:
+      return 'ellipse';
+    case 2:
+      return 'triangle';
+    case 3:
+      return 'diamond';
+    case 4:
+      return 'line';
+    case 5:
+      return 'arrow';
+    default:
+      return 'rectangle';
+  }
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = stripDataUrlPrefix(b64).replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  const binary = atob(clean);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return '';
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    parts.push(String.fromCharCode(...sub));
+  }
+  return btoa(parts.join(''));
+}
+
+function fnv1aKey(bytes: Uint8Array): string {
+  // Fast deterministic hash + length bucket; exact byte comparison resolves any collision.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b;
+    h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+  }
+  return `${bytes.length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function deflateRaw(input: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    const cs = new CompressionStream('deflate-raw');
+    const writer = cs.writable.getWriter();
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(input);
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const resp = new Response(cs.readable);
+    const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+async function inflateRaw(input: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser does not support DecompressionStream for compressed .wb files.');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(input.byteLength);
+  copy.set(input);
+  const writePromise = writer.write(copy).then(() => writer.close());
+  const resp = new Response(ds.readable);
+  const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
+  return new Uint8Array(buf);
+}
+
+class BinaryWriter {
+  private buf: Uint8Array;
+  private view: DataView;
+  private offset = 0;
+
+  constructor(initialCapacity = 4096) {
+    this.buf = new Uint8Array(initialCapacity);
+    this.view = new DataView(this.buf.buffer);
+  }
+
+  private ensure(extra: number): void {
+    const needed = this.offset + extra;
+    if (needed <= this.buf.length) return;
+    let nextLen = this.buf.length;
+    while (nextLen < needed) {
+      nextLen *= 2;
+    }
+    const next = new Uint8Array(nextLen);
+    next.set(this.buf.subarray(0, this.offset));
+    this.buf = next;
+    this.view = new DataView(this.buf.buffer);
+  }
+
+  writeUInt8(v: number): void {
+    this.ensure(1);
+    this.buf[this.offset++] = v & 0xff;
+  }
+
+  writeUInt16(v: number): void {
+    this.ensure(2);
+    this.view.setUint16(this.offset, v, true);
+    this.offset += 2;
+  }
+
+  writeUInt32(v: number): void {
+    this.ensure(4);
+    this.view.setUint32(this.offset, v >>> 0, true);
+    this.offset += 4;
+  }
+
+  writeInt32(v: number): void {
+    this.ensure(4);
+    this.view.setInt32(this.offset, v | 0, true);
+    this.offset += 4;
+  }
+
+  writeFloat64(v: number): void {
+    this.ensure(8);
+    this.view.setFloat64(this.offset, v, true);
+    this.offset += 8;
+  }
+
+  writeColor(c: CodableColor): void {
+    this.writeFloat64(c.r);
+    this.writeFloat64(c.g);
+    this.writeFloat64(c.b);
+    this.writeFloat64(c.a);
+  }
+
+  writeString(str: string): void {
+    const utf8 = textEncoder.encode(str);
+    this.writeUInt32(utf8.length);
+    this.writeBytes(utf8);
+  }
+
+  writeBytes(bytes: ArrayLike<number>): void {
+    const len = bytes.length;
+    this.ensure(len);
+    if (bytes instanceof Uint8Array) {
+      this.buf.set(bytes, this.offset);
+    } else {
+      for (let i = 0; i < len; i++) {
+        this.buf[this.offset + i] = bytes[i] & 0xff;
+      }
+    }
+    this.offset += len;
+  }
+
+  finish(): Uint8Array {
+    return this.buf.slice(0, this.offset);
+  }
+}
+
+class BinaryReader {
+  private readonly bytes: Uint8Array;
+  private readonly view: DataView;
+  private offset = 0;
+
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  skip(n: number): void {
+    this.ensure(n);
+    this.offset += n;
+  }
+
+  private ensure(n: number): void {
+    if (n < 0 || this.offset + n > this.bytes.length) {
+      throw new Error('The .wb file is truncated or corrupted.');
+    }
+  }
+
+  readUInt8(): number {
+    this.ensure(1);
+    return this.bytes[this.offset++];
+  }
+
+  readUInt16(): number {
+    this.ensure(2);
+    const v = this.view.getUint16(this.offset, true);
+    this.offset += 2;
+    return v;
+  }
+
+  readUInt32(): number {
+    this.ensure(4);
+    const v = this.view.getUint32(this.offset, true);
+    this.offset += 4;
+    return v;
+  }
+
+  readInt32(): number {
+    this.ensure(4);
+    const v = this.view.getInt32(this.offset, true);
+    this.offset += 4;
+    return v;
+  }
+
+  readFloat64(): number {
+    this.ensure(8);
+    const v = this.view.getFloat64(this.offset, true);
+    this.offset += 8;
+    return v;
+  }
+
+  readColor(): CodableColor {
+    return {
+      r: this.readFloat64(),
+      g: this.readFloat64(),
+      b: this.readFloat64(),
+      a: this.readFloat64(),
+    };
+  }
+
+  readSlice(len: number): Uint8Array {
+    this.ensure(len);
+    const slice = this.bytes.subarray(this.offset, this.offset + len);
+    this.offset += len;
+    return slice;
+  }
+
+  readString(): string {
+    const len = this.readUInt32();
+    const slice = this.readSlice(len);
+    return textDecoder.decode(slice);
+  }
+}
+
+/**
+ * Encodes `SaveData` into the lossless, image-optimized binary `.wb` v2 container (`TBWB`).
+ * - Vector coordinates & metadata use IEEE-754 little-endian Float64 + RFC 1951 deflate-raw.
+ * - Image payloads are stored as exact lossless raw bytes, deduplicated, uncompressed (no Base64 bloat).
+ */
+export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
+  const strokes = data.strokes ?? [];
+  const placedImages = data.placedImages ?? [];
+  const fills = data.fills ?? [];
+  const scenes = data.scenes ?? [];
+  const shapes = data.shapes ?? [];
+  const textLabels = data.textLabels ?? [];
+
+  // 1. Deduplicate raw image blobs losslessly.
+  const uniqueBlobs: Uint8Array[] = [];
+  const bucketMap = new Map<string, number[]>();
+  const imageBlobIndices: number[] = new Array(placedImages.length);
+
+  for (let i = 0; i < placedImages.length; i++) {
+    const raw = base64ToBytes(placedImages[i].imageDataBase64);
+    if (raw.length === 0) {
+      imageBlobIndices[i] = TBWB_EMPTY_BLOB_INDEX;
+      continue;
+    }
+    const key = fnv1aKey(raw);
+    const candidates = bucketMap.get(key);
+    let matchedIdx = -1;
+    if (candidates) {
+      for (const idx of candidates) {
+        if (bytesEqual(uniqueBlobs[idx], raw)) {
+          matchedIdx = idx;
+          break;
+        }
+      }
+    }
+    if (matchedIdx >= 0) {
+      imageBlobIndices[i] = matchedIdx;
+    } else {
+      const nextIdx = uniqueBlobs.length;
+      uniqueBlobs.push(raw);
+      if (candidates) {
+        candidates.push(nextIdx);
+      } else {
+        bucketMap.set(key, [nextIdx]);
+      }
+      imageBlobIndices[i] = nextIdx;
+    }
+  }
+
+  // 2. Pack vector & metadata section losslessly.
+  const writer = new BinaryWriter();
+  writer.writeUInt32(strokes.length);
+  writer.writeUInt32(placedImages.length);
+  writer.writeUInt32(fills.length);
+  writer.writeUInt32(scenes.length);
+  writer.writeUInt32(shapes.length);
+  writer.writeUInt32(textLabels.length);
+
+  for (const s of strokes) {
+    writer.writeString(s.id);
+    writer.writeColor(s.color);
+    writer.writeFloat64(s.lineWidth);
+    writer.writeInt32(s.presetIndex);
+    let flags = 0;
+    if (s.isEraser) flags |= 1 << 0;
+    if (s.isCatmullRom) flags |= 1 << 1;
+    if (s.isSharpie) flags |= 1 << 2;
+    writer.writeUInt8(flags);
+    writer.writeUInt32(s.points.length);
+    for (const pt of s.points) {
+      writer.writeFloat64(pt.x);
+      writer.writeFloat64(pt.y);
+    }
+  }
+
+  for (let i = 0; i < placedImages.length; i++) {
+    const img = placedImages[i];
+    writer.writeString(img.id);
+    writer.writeFloat64(img.position.x);
+    writer.writeFloat64(img.position.y);
+    writer.writeFloat64(img.size.width);
+    writer.writeFloat64(img.size.height);
+    writer.writeFloat64(img.rotation || 0);
+    writer.writeUInt32(imageBlobIndices[i]);
+  }
+
+  for (const f of fills) {
+    writer.writeString(f.id);
+    writer.writeColor(f.color);
+    writer.writeFloat64(f.opacity);
+    writer.writeInt32(f.presetIndex);
+    writer.writeUInt32(f.contours.length);
+    for (const loop of f.contours) {
+      writer.writeUInt32(loop.length);
+      for (const pt of loop) {
+        writer.writeFloat64(pt.x);
+        writer.writeFloat64(pt.y);
+      }
+    }
+  }
+
+  for (const sc of scenes) {
+    writer.writeString(sc.id);
+    writer.writeString(sc.name);
+    writer.writeFloat64(sc.centerX);
+    writer.writeFloat64(sc.centerY);
+    writer.writeFloat64(sc.scale);
+  }
+
+  for (const sh of shapes) {
+    writer.writeString(sh.id);
+    writer.writeUInt8(shapeKindToCode(sh.kind));
+    writer.writeFloat64(sh.start.x);
+    writer.writeFloat64(sh.start.y);
+    writer.writeFloat64(sh.end.x);
+    writer.writeFloat64(sh.end.y);
+    writer.writeColor(sh.color);
+    writer.writeInt32(sh.presetIndex);
+    writer.writeFloat64(sh.lineWidth);
+    writer.writeUInt8(sh.isFilled ? 1 : 0);
+    writer.writeFloat64(sh.rotation || 0);
+  }
+
+  for (const t of textLabels) {
+    writer.writeString(t.id);
+    writer.writeString(t.text);
+    writer.writeFloat64(t.position.x);
+    writer.writeFloat64(t.position.y);
+    writer.writeFloat64(t.fontSize);
+    writer.writeColor(t.color);
+    writer.writeInt32(t.presetIndex);
+    writer.writeUInt8(t.isBold ? 1 : 0);
+    writer.writeFloat64(t.rotation || 0);
+  }
+
+  const uncompressedVector = writer.finish();
+  const uncompressedLen = uncompressedVector.length;
+
+  // 3. Compress vector section with raw RFC 1951 deflate if it shrinks the payload.
+  let headerFlags = 0;
+  let vectorPayload = uncompressedVector;
+  if (uncompressedLen > 0) {
+    const compressed = await deflateRaw(uncompressedVector);
+    if (compressed && compressed.length < uncompressedLen) {
+      headerFlags |= TBWB_FLAG_VECTOR_DEFLATE;
+      vectorPayload = compressed;
+    }
+  }
+
+  // 4. Assemble container: [Header] + [Vector Payload] + [Uncompressed Image Blob Table]
+  let blobTableSize = 4;
+  for (const blob of uniqueBlobs) {
+    blobTableSize += 4 + blob.length;
+  }
+  const out = new BinaryWriter(TBWB_HEADER_SIZE + vectorPayload.length + blobTableSize);
+  out.writeBytes(TBWB_MAGIC);
+  out.writeUInt16(TBWB_VERSION);
+  out.writeUInt16(headerFlags);
+  out.writeUInt32(vectorPayload.length);
+  out.writeUInt32(uncompressedLen);
+  out.writeBytes(vectorPayload);
+
+  out.writeUInt32(uniqueBlobs.length);
+  for (const blob of uniqueBlobs) {
+    out.writeUInt32(blob.length);
+    out.writeBytes(blob);
+  }
+
+  return out.finish();
+}
+
+/**
+ * Decodes a `TBWB` v2 binary `.wb` file into `SaveData`.
+ */
+export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
+  if (!isBinaryWB(bytes)) {
+    throw new Error('Not a binary Tissue Box (.wb) file.');
+  }
+
+  const container = new BinaryReader(bytes);
+  container.skip(4); // magic
+  const version = container.readUInt16();
+  if (version !== TBWB_VERSION) {
+    throw new Error(`Unsupported binary .wb version ${version}.`);
+  }
+  const headerFlags = container.readUInt16();
+  const vectorPayloadLen = container.readUInt32();
+  const vectorUncompressedLen = container.readUInt32();
+
+  if (vectorUncompressedLen > TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES) {
+    throw new Error('The .wb file contains an invalid section size.');
+  }
+
+  const vectorPayload = container.readSlice(vectorPayloadLen);
+
+  // Read trailing uncompressed image blob table & convert unique blobs to Base64 once.
+  const blobCount = container.readUInt32();
+  const blobBase64: string[] = new Array(blobCount);
+  for (let i = 0; i < blobCount; i++) {
+    const blobLen = container.readUInt32();
+    const rawBlob = container.readSlice(blobLen);
+    blobBase64[i] = bytesToBase64(rawBlob);
+  }
+
+  let vectorBytes: Uint8Array;
+  if ((headerFlags & TBWB_FLAG_VECTOR_DEFLATE) !== 0) {
+    vectorBytes = await inflateRaw(vectorPayload);
+    if (vectorBytes.length !== vectorUncompressedLen) {
+      throw new Error('Failed to decompress vector data in .wb file.');
+    }
+  } else {
+    if (vectorPayload.length !== vectorUncompressedLen) {
+      throw new Error('The .wb file contains an invalid section size.');
+    }
+    vectorBytes = vectorPayload;
+  }
+
+  const reader = new BinaryReader(vectorBytes);
+  const strokeCount = reader.readUInt32();
+  const imageCount = reader.readUInt32();
+  const fillCount = reader.readUInt32();
+  const sceneCount = reader.readUInt32();
+  const shapeCount = reader.readUInt32();
+  const textLabelCount = reader.readUInt32();
+
+  const strokes: Stroke[] = new Array(strokeCount);
+  for (let i = 0; i < strokeCount; i++) {
+    const id = reader.readString() || generateId();
+    const color = reader.readColor();
+    const lineWidth = reader.readFloat64();
+    const presetIndex = reader.readInt32();
+    const flags = reader.readUInt8();
+    const pointCount = reader.readUInt32();
+    const points: Point[] = new Array(pointCount);
+    for (let j = 0; j < pointCount; j++) {
+      points[j] = { x: reader.readFloat64(), y: reader.readFloat64() };
+    }
+    strokes[i] = {
+      id,
+      points,
+      color,
+      lineWidth,
+      isEraser: (flags & (1 << 0)) !== 0,
+      presetIndex,
+      isCatmullRom: (flags & (1 << 1)) !== 0,
+      isSharpie: (flags & (1 << 2)) !== 0,
+    };
+  }
+
+  const placedImages: PlacedImage[] = new Array(imageCount);
+  for (let i = 0; i < imageCount; i++) {
+    const id = reader.readString() || generateId();
+    const x = reader.readFloat64();
+    const y = reader.readFloat64();
+    const width = reader.readFloat64();
+    const height = reader.readFloat64();
+    const rotation = reader.readFloat64();
+    const blobIndex = reader.readUInt32();
+    let imageDataBase64 = '';
+    if (blobIndex !== TBWB_EMPTY_BLOB_INDEX) {
+      if (blobIndex >= blobBase64.length) {
+        throw new Error('The .wb file references a missing image blob.');
+      }
+      imageDataBase64 = blobBase64[blobIndex];
+    }
+    placedImages[i] = {
+      id,
+      position: { x, y },
+      size: { width, height },
+      imageDataBase64,
+      rotation: Number.isFinite(rotation) ? rotation : 0,
+    };
+  }
+
+  const fills: FillShape[] = new Array(fillCount);
+  for (let i = 0; i < fillCount; i++) {
+    const id = reader.readString() || generateId();
+    const color = reader.readColor();
+    const opacity = reader.readFloat64();
+    const presetIndex = reader.readInt32();
+    const contourCount = reader.readUInt32();
+    const contours: Point[][] = new Array(contourCount);
+    for (let c = 0; c < contourCount; c++) {
+      const ptCount = reader.readUInt32();
+      const loop: Point[] = new Array(ptCount);
+      for (let p = 0; p < ptCount; p++) {
+        loop[p] = { x: reader.readFloat64(), y: reader.readFloat64() };
+      }
+      contours[c] = loop;
+    }
+    fills[i] = { id, contours, color, opacity, presetIndex };
+  }
+
+  const scenes: CanvasScene[] = new Array(sceneCount);
+  for (let i = 0; i < sceneCount; i++) {
+    const id = reader.readString() || generateId();
+    const name = reader.readString() || 'Scene';
+    const centerX = reader.readFloat64();
+    const centerY = reader.readFloat64();
+    const rawScale = reader.readFloat64();
+    scenes[i] = {
+      id,
+      name,
+      centerX,
+      centerY,
+      scale: rawScale > 0 ? rawScale : 1,
+    };
+  }
+
+  const shapes: CanvasShape[] = new Array(shapeCount);
+  for (let i = 0; i < shapeCount; i++) {
+    const id = reader.readString() || generateId();
+    const kind = codeToShapeKind(reader.readUInt8());
+    const start = { x: reader.readFloat64(), y: reader.readFloat64() };
+    const end = { x: reader.readFloat64(), y: reader.readFloat64() };
+    const color = reader.readColor();
+    const presetIndex = reader.readInt32();
+    const lineWidth = reader.readFloat64();
+    const flags = reader.readUInt8();
+    const rotation = reader.readFloat64();
+    shapes[i] = {
+      id,
+      kind,
+      start,
+      end,
+      color,
+      presetIndex,
+      lineWidth,
+      isFilled: (flags & 1) !== 0,
+      rotation: Number.isFinite(rotation) ? rotation : 0,
+    };
+  }
+
+  const textLabels: TextLabel[] = new Array(textLabelCount);
+  for (let i = 0; i < textLabelCount; i++) {
+    const id = reader.readString() || generateId();
+    const text = reader.readString();
+    const position = { x: reader.readFloat64(), y: reader.readFloat64() };
+    const rawFontSize = reader.readFloat64();
+    const color = reader.readColor();
+    const presetIndex = reader.readInt32();
+    const flags = reader.readUInt8();
+    const rotation = reader.readFloat64();
+    textLabels[i] = {
+      id,
+      text,
+      position,
+      fontSize: rawFontSize > 0 ? rawFontSize : 22,
+      color,
+      presetIndex,
+      isBold: (flags & 1) !== 0,
+      rotation: Number.isFinite(rotation) ? rotation : 0,
+    };
+  }
+
+  return { strokes, placedImages, fills, scenes, shapes, textLabels };
+}
+
+/**
+ * Decodes any `.wb` file payload — automatically supporting both `TBWB` v2 binary
+ * and legacy UTF-8 JSON `.wb` files.
+ */
+export async function decodeWBFile(bytes: Uint8Array): Promise<SaveData> {
+  if (isBinaryWB(bytes)) {
+    return decodeWBBinary(bytes);
+  }
+  const text = textDecoder.decode(bytes);
+  return decodeWBJson(text);
+}

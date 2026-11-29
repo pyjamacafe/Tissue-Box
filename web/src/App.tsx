@@ -10,7 +10,7 @@ import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
 import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
-import { decodeWBJson, encodeWBJson } from './engine/wbCodec';
+import { decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
@@ -357,12 +357,12 @@ export const App: React.FC = () => {
 
   const handleImportWBFile = async (file: File) => {
     try {
-      const text = await file.text();
-      const decoded = decodeWBJson(text);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = await decodeWBFile(bytes);
       const baseName = file.name.replace(/\.wb$/i, '');
       await createBoard(undefined, decoded, baseName);
     } catch {
-      drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box JSON export.');
+      drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
     }
   };
 
@@ -378,8 +378,8 @@ export const App: React.FC = () => {
     const name = overrideBoardId
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
-    const json = encodeWBJson(data);
-    downloadBlob(new Blob([json], { type: 'application/json' }), `${name}.wb`);
+    const binary = await encodeWBBinary(data);
+    downloadBlob(new Blob([new Uint8Array(binary)], { type: 'application/octet-stream' }), `${name}.wb`);
   };
 
   const handleExportPNG = async (overrideBoardId?: string) => {
@@ -732,7 +732,7 @@ export const App: React.FC = () => {
       <input
         ref={wbInputRef}
         type="file"
-        accept=".wb,application/json"
+        accept=".wb,application/octet-stream,application/json"
         className="sr-only"
         onChange={async (e) => {
           const file = e.target.files?.[0];

@@ -39,6 +39,26 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         self.isSharpie = isSharpie
     }
 
+    init(
+        id: UUID = UUID(),
+        points: [CGPoint],
+        codableColor: CodableColor,
+        lineWidth: CGFloat,
+        isEraser: Bool,
+        presetIndex: Int = -1,
+        isCatmullRom: Bool = false,
+        isSharpie: Bool = false
+    ) {
+        self.id = id
+        self.points = points
+        self.color = codableColor
+        self.lineWidth = lineWidth
+        self.isEraser = isEraser
+        self.presetIndex = presetIndex
+        self.isCatmullRom = isCatmullRom
+        self.isSharpie = isSharpie
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, points, color, lineWidth, isEraser, presetIndex, isCatmullRom, isSharpie
     }
@@ -72,6 +92,13 @@ nonisolated struct CodableColor: Codable, Equatable, Sendable {
     let g: Double
     let b: Double
     let a: Double
+
+    init(r: Double, g: Double, b: Double, a: Double) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+    }
 
     init(_ color: Color) {
         #if os(iOS)
@@ -4833,15 +4860,18 @@ final class DrawingModel {
 
     // MARK: - Save / Load / Export
 
-    /// Portable JSON `.wb` export payload (always embeds images for single-file sharing).
+    /// Lossless, image-optimized binary `.wb` v2 export payload (`TBWB`, single-file portable).
     func saveData() -> Data? {
         if isEditingText { commitTextEditing() }
         let data = SaveData(strokes: strokes, placedImages: placedImages, fills: fills, scenes: scenes, shapes: shapes, textLabels: textLabels)
-        return try? JSONEncoder().encode(data)
+        return try? WBBinaryCodec.encode(data)
     }
 
-    /// Decodes a `.wb` file payload (portable JSON from Web/macOS/iOS, or internal binary plist).
+    /// Decodes a `.wb` file payload (TBWB v2 binary, legacy portable JSON, or internal binary plist).
     static func decodeWBData(_ data: Data) throws -> SaveData {
+        if WBBinaryCodec.isBinaryWB(data) {
+            return try WBBinaryCodec.decode(data)
+        }
         do {
             return try JSONDecoder().decode(SaveData.self, from: data)
         } catch let jsonError {
@@ -5060,7 +5090,7 @@ final class DrawingModel {
 
     func wbData(forBoardId id: String) -> Data? {
         guard let save = saveData(forBoardId: id) else { return nil }
-        return try? JSONEncoder().encode(save)
+        return try? WBBinaryCodec.encode(save)
     }
 
     func pngData(forBoardId id: String) -> Data? {

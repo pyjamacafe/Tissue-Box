@@ -26,7 +26,6 @@
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>public.json</string>
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
@@ -41,7 +40,8 @@
 				</array>
 				<key>public.mime-type</key>
 				<array>
-					<string>application/vnd.tissuebox.wb+json</string>
+					<string>application/vnd.tissuebox.wb</string>
+					<string>application/octet-stream</string>
 				</array>
 			</dict>
 		</dict>

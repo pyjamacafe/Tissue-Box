@@ -26,6 +26,20 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         self.presetIndex = presetIndex
     }
 
+    init(
+        id: UUID = UUID(),
+        contours: [[CGPoint]],
+        codableColor: CodableColor,
+        opacity: Double = 1.0,
+        presetIndex: Int = -1
+    ) {
+        self.id = id
+        self.contours = contours
+        self.color = codableColor
+        self.opacity = opacity
+        self.presetIndex = presetIndex
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, contours, color, opacity, presetIndex
     }
