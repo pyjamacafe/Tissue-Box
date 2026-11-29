@@ -1740,12 +1740,58 @@ kbd {
   text-align: left;
 }
 
-.card-dropdown button:hover {
+.card-dropdown button:hover,
+.card-dropdown button.submenu-open {
   background: var(--hover);
 }
 
 .card-dropdown button.destructive {
   color: var(--danger);
+}
+
+.board-context-menu {
+  position: fixed;
+  top: auto;
+  right: auto;
+  z-index: 80;
+  min-width: 196px;
+}
+
+.menu-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-chevron {
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.context-submenu-wrap {
+  position: relative;
+}
+
+.context-submenu {
+  position: absolute;
+  top: -6px;
+  left: calc(100% + 4px);
+  right: auto;
+  min-width: 178px;
+  z-index: 85;
+}
+
+.context-submenu.open-left {
+  left: auto;
+  right: calc(100% + 4px);
+}
+
+.context-menu-divider {
+  height: 1px;
+  background: var(--surface-border);
+  margin: 4px 6px;
 }
 
 .dropdown-sub {

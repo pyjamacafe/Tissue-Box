@@ -65,6 +65,13 @@ struct WelcomeView: View {
     @State private var undoToast: UndoTrashToast?
     @State private var toastDismissTask: DispatchWorkItem?
 
+    @State private var showingWelcomeExporter = false
+    @State private var welcomeExportDocument = ExportDocument(data: Data())
+    @State private var welcomeExportType: UTType = .png
+    @State private var welcomeExportName = "Tissue.png"
+
+    private enum BoardExportKind { case png, pdf, scenesPDF, wb }
+
     @FocusState private var renameFocused: Bool
     @FocusState private var contentFocused: Bool
 
@@ -188,6 +195,16 @@ struct WelcomeView: View {
             Button("Cancel", role: .cancel) { permanentDeleteEntry = nil }
         } message: {
             Text("\"\(permanentDeleteEntry?.name ?? "")\" will be permanently deleted. This cannot be undone.")
+        }
+        .fileExporter(
+            isPresented: $showingWelcomeExporter,
+            document: welcomeExportDocument,
+            contentType: welcomeExportType,
+            defaultFilename: welcomeExportName
+        ) { result in
+            if case .failure(let error) = result {
+                model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1028,25 +1045,52 @@ struct WelcomeView: View {
 
     @ViewBuilder
     private func boardContextMenu(_ board: BoardMeta) -> some View {
-        Button { openBoard(board) } label: { Label("Open", systemImage: "arrow.up.right.square") }
-        Button { model.togglePinBoard(id: board.id) } label: {
-            Label(board.isPinned ? "Unpin" : "Pin to Top", systemImage: board.isPinned ? "pin.slash" : "pin")
+        Button { openBoard(board) } label: {
+            Label("Open", systemImage: "arrow.up.right.square")
         }
-        Button { startRename(board) } label: { Label("Rename", systemImage: "pencil") }
+        Button { startRename(board) } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+        Button { model.togglePinBoard(id: board.id) } label: {
+            Label(board.isPinned ? "Unpin" : "Pin", systemImage: board.isPinned ? "pin.slash" : "pin")
+        }
         Menu {
-            Button("No Folder") { model.moveBoard(boardId: board.id, toFolder: nil) }
+            Button {
+                model.moveBoard(boardId: board.id, toFolder: nil)
+            } label: {
+                Label("All Tissues", systemImage: "square.grid.2x2")
+            }
             if !model.folders.isEmpty { Divider() }
             ForEach(model.folders) { folder in
-                Button(folder.name) { model.moveBoard(boardId: board.id, toFolder: folder.id) }
+                Button {
+                    model.moveBoard(boardId: board.id, toFolder: folder.id)
+                } label: {
+                    Label(folder.name, systemImage: "folder")
+                }
             }
         } label: {
             Label("Move to Folder", systemImage: "folder")
         }
-        #if os(macOS)
-        Button { exportBoards([board.id]) } label: { Label("Export PNG", systemImage: "square.and.arrow.up") }
-        #endif
+        Menu {
+            Button { exportBoard(board, kind: .png) } label: {
+                Label("PNG", systemImage: "photo")
+            }
+            Button { exportBoard(board, kind: .pdf) } label: {
+                Label("PDF", systemImage: "doc.richtext")
+            }
+            Button { exportBoard(board, kind: .scenesPDF) } label: {
+                Label("Scenes (PDF)", systemImage: "rectangle.stack")
+            }
+            Button { exportBoard(board, kind: .wb) } label: {
+                Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+        }
         Divider()
-        Button(role: .destructive) { trashBoards([board]) } label: { Label("Move to Trash", systemImage: "trash") }
+        Button(role: .destructive) { trashBoards([board]) } label: {
+            Label("Move to Trash", systemImage: "trash")
+        }
     }
 
     // MARK: - Undo Toast
@@ -1225,29 +1269,44 @@ struct WelcomeView: View {
         showUndoToast(message: msg, trashedIds: ids)
     }
 
-    #if os(macOS)
-    private func exportBoards(_ ids: [String]) {
-        guard !ids.isEmpty else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Export"
-        if panel.runModal() == .OK, let dir = panel.url {
-            for id in ids {
-                guard let name = model.boards.first(where: { $0.id == id })?.name,
-                      let data = model.pngData(forBoardId: id) else { continue }
-                let safeName = name.replacingOccurrences(of: "/", with: "-")
-                let file = dir.appendingPathComponent(safeName).appendingPathExtension("png")
-                do {
-                    try data.write(to: file, options: .atomic)
-                } catch {
-                    model.lastErrorMessage = "Failed to export \(name): \(error.localizedDescription)"
-                }
+    private func exportBoard(_ board: BoardMeta, kind: BoardExportKind) {
+        let safeBase = board.name.replacingOccurrences(of: "/", with: "-")
+        switch kind {
+        case .png:
+            guard let data = model.pngData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
+                return
             }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = .png
+            welcomeExportName = "\(safeBase).png"
+        case .pdf:
+            guard let data = model.pdfData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = .pdf
+            welcomeExportName = "\(safeBase).pdf"
+        case .scenesPDF:
+            guard let data = model.scenesPDFData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Add at least one scene to \"\(board.name)\" to export scenes as PDF."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = .pdf
+            welcomeExportName = "\(safeBase)-Scenes.pdf"
+        case .wb:
+            guard let data = model.wbData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Failed to export \"\(board.name)\" as .wb."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = ExportDocument.wbType
+            welcomeExportName = "\(safeBase).wb"
         }
+        showingWelcomeExporter = true
     }
-    #endif
 
     // MARK: - Computed Data
 

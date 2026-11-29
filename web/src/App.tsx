@@ -366,9 +366,20 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExportWB = () => {
-    const json = encodeWBJson(drawingStore.exportSaveData());
-    downloadBlob(new Blob([json], { type: 'application/json' }), `${currentBoardName}.wb`);
+  const handleExportWB = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? (await boardStore.loadBoard(overrideBoardId)) ?? {
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          scenes: [],
+        }
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      : currentBoardName;
+    const json = encodeWBJson(data);
+    downloadBlob(new Blob([json], { type: 'application/json' }), `${name}.wb`);
   };
 
   const handleExportPNG = async (overrideBoardId?: string) => {
@@ -399,8 +410,17 @@ export const App: React.FC = () => {
     downloadBlob(blob, `${name}.png`);
   };
 
-  const handleExportPDF = async () => {
-    const data = drawingStore.exportSaveData();
+  const handleExportPDF = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? await boardStore.loadBoard(overrideBoardId)
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      : currentBoardName;
+    if (!data) {
+      drawingStore.setError('Nothing on this tissue to export.');
+      return;
+    }
     const bytes = await exportCanvasPDFBytes({
       strokes: data.strokes,
       placedImages: data.placedImages,
@@ -419,11 +439,20 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
-    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${currentBoardName}.pdf`);
+    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}.pdf`);
   };
 
-  const handleExportScenesPDF = async () => {
-    const data = drawingStore.exportSaveData();
+  const handleExportScenesPDF = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? await boardStore.loadBoard(overrideBoardId)
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      : currentBoardName;
+    if (!data) {
+      drawingStore.setError('Add at least one scene to export a slide deck PDF.');
+      return;
+    }
     const bytes = await exportScenesPDFBytes({
       scenes: data.scenes,
       strokes: data.strokes,
@@ -443,7 +472,7 @@ export const App: React.FC = () => {
       drawingStore.setError('Add at least one scene to export a slide deck PDF.');
       return;
     }
-    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${currentBoardName}-Scenes.pdf`);
+    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}-Scenes.pdf`);
   };
 
   // System clipboard image paste (canvas mode only)
@@ -728,6 +757,9 @@ export const App: React.FC = () => {
           onTogglePinBoard={togglePinBoard}
           onMoveBoardToFolder={moveBoardToFolder}
           onExportBoardPNG={(id) => handleExportPNG(id)}
+          onExportBoardPDF={(id) => handleExportPDF(id)}
+          onExportBoardScenesPDF={(id) => handleExportScenesPDF(id)}
+          onExportBoardWB={(id) => handleExportWB(id)}
           onTrashBoard={trashBoard}
           onRestoreTrash={restoreTrash}
           onPermanentDeleteTrash={permDeleteTrash}
@@ -769,9 +801,9 @@ export const App: React.FC = () => {
                 onHome={closeBoard}
                 onImportImage={() => imageInputRef.current?.click()}
                 onOpenWB={() => wbInputRef.current?.click()}
-                onExportWB={handleExportWB}
+                onExportWB={() => handleExportWB()}
                 onExportPNG={() => handleExportPNG()}
-                onExportPDF={handleExportPDF}
+                onExportPDF={() => handleExportPDF()}
                 onRenameTissue={() => setShowRenameTissue(true)}
                 onClearConfirm={() => setShowClearConfirm(true)}
                 onShowHelp={() => setShowHelp(true)}
@@ -789,7 +821,7 @@ export const App: React.FC = () => {
               {showScenes && !isCustomizing && (
                 <ScenesPopover
                   onClose={() => setShowScenes(false)}
-                  onExportScenesPDF={handleExportScenesPDF}
+                  onExportScenesPDF={() => handleExportScenesPDF()}
                 />
               )}
             </div>

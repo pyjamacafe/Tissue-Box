@@ -5043,15 +5043,28 @@ final class DrawingModel {
         )
     }
 
-    func pngData(forBoardId id: String) -> Data? {
-        let save: SaveData
+    private func saveData(forBoardId id: String) -> SaveData? {
         if id == currentBoardId {
-            save = SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels)
-        } else if let loaded = store.loadBoardData(id: id) {
-            save = loaded
-        } else {
-            return nil
+            if isEditingText { commitTextEditing() }
+            return SaveData(
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                scenes: scenes,
+                shapes: shapes,
+                textLabels: textLabels
+            )
         }
+        return store.loadBoardData(id: id)
+    }
+
+    func wbData(forBoardId id: String) -> Data? {
+        guard let save = saveData(forBoardId: id) else { return nil }
+        return try? JSONEncoder().encode(save)
+    }
+
+    func pngData(forBoardId id: String) -> Data? {
+        guard let save = saveData(forBoardId: id) else { return nil }
         guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
             return nil
         }
@@ -5070,6 +5083,48 @@ final class DrawingModel {
             size: box.size,
             offset: box.origin,
             scale: 3
+        )
+    }
+
+    func pdfData(forBoardId id: String) -> Data? {
+        guard let save = saveData(forBoardId: id) else { return nil }
+        guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
+            return nil
+        }
+        return StrokeRenderer.pdfData(
+            strokes: save.strokes,
+            placedImages: save.placedImages,
+            fills: save.fills,
+            shapes: save.shapes,
+            textLabels: save.textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: appSettings.isDarkMode,
+            isWarmPaper: appSettings.isWarmPaper,
+            size: box.size,
+            offset: box.origin
+        )
+    }
+
+    func scenesPDFData(forBoardId id: String) -> Data? {
+        guard let save = saveData(forBoardId: id), !save.scenes.isEmpty else { return nil }
+        return StrokeRenderer.renderScenesPDFData(
+            scenes: save.scenes,
+            strokes: save.strokes,
+            placedImages: save.placedImages,
+            fills: save.fills,
+            shapes: save.shapes,
+            textLabels: save.textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: appSettings.isDarkMode,
+            isWarmPaper: appSettings.isWarmPaper
         )
     }
 

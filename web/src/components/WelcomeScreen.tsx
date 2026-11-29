@@ -27,6 +27,9 @@ interface WelcomeScreenProps {
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
   onExportBoardPNG: (id: string) => void;
+  onExportBoardPDF: (id: string) => void;
+  onExportBoardScenesPDF: (id: string) => void;
+  onExportBoardWB: (id: string) => void;
   onTrashBoard: (id: string) => void;
   onRestoreTrash: (trashId: string) => void;
   onPermanentDeleteTrash: (trashId: string) => void;
@@ -73,7 +76,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [renameBoard, setRenameBoard] = useState<BoardMeta | null>(null);
   const [showEmptyTrashConfirm, setShowEmptyTrashConfirm] = useState(false);
   const [permDeleteEntry, setPermDeleteEntry] = useState<TrashEntry | null>(null);
-  const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    board: BoardMeta;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<'folder' | 'export' | null>(null);
   const [draggedBoardId, setDraggedBoardId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{ name: string; trashId: string } | null>(null);
@@ -104,13 +112,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         e.preventDefault();
         props.onOpenWBFile();
       } else if (e.key === 'Escape') {
-        if (openMenuBoardId) setOpenMenuBoardId(null);
-        else if (searchText) setSearchText('');
+        if (contextMenu) {
+          setContextMenu(null);
+          setActiveSubmenu(null);
+        } else if (searchText) {
+          setSearchText('');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, openMenuBoardId, searchText]);
+  }, [section, contextMenu, searchText]);
 
   const recentBoards = useMemo(() => {
     const cutoff = Date.now() - 7 * 86_400_000;
@@ -166,8 +178,24 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       ? `${props.trashedBoards.length} ${props.trashedBoards.length === 1 ? 'item' : 'items'} · Kept 30 days`
       : `${filteredBoards.length} ${filteredBoards.length === 1 ? 'tissue' : 'tissues'}`;
 
+  const closeContextMenu = () => {
+    setContextMenu(null);
+    setActiveSubmenu(null);
+  };
+
+  const openBoardContextMenu = (board: BoardMeta, clientX: number, clientY: number) => {
+    const menuW = 210;
+    const menuH = 265;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const x = Math.max(10, Math.min(clientX, vw - menuW - 10));
+    const y = Math.max(10, Math.min(clientY, vh - menuH - 10));
+    setActiveSubmenu(null);
+    setContextMenu({ board, x, y });
+  };
+
   const handleTrashWithToast = (board: BoardMeta) => {
-    setOpenMenuBoardId(null);
+    closeContextMenu();
     props.onTrashBoard(board.id);
     setUndoToast({ name: board.name, trashId: board.id });
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -177,7 +205,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   return (
     <div
       className="welcome-shell"
-      onClick={() => setOpenMenuBoardId(null)}
+      onClick={closeContextMenu}
       onDragOver={(e) => {
         if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
       }}
@@ -542,6 +570,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     setDropTargetKey(null);
                   }}
                   onClick={() => props.onOpenBoard(board.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openBoardContextMenu(board, e.clientX, e.clientY);
+                  }}
                 >
                   <div className="board-thumb-box">
                     {props.thumbnails[board.id] ? (
@@ -560,7 +593,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       title="Tissue Actions"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setOpenMenuBoardId(openMenuBoardId === board.id ? null : board.id);
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (contextMenu?.board.id === board.id) {
+                          closeContextMenu();
+                        } else {
+                          openBoardContextMenu(board, rect.left, rect.bottom + 6);
+                        }
                       }}
                     >
                       <Icon name="more" size={15} />
@@ -571,78 +609,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     <div className="board-card-name">{board.name}</div>
                     <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
                   </div>
-
-                  {openMenuBoardId === board.id && (
-                    <div
-                      className="glass-surface card-dropdown"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button type="button" onClick={() => props.onOpenBoard(board.id)}>
-                        <Icon name="externalLink" size={14} /> Open
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          props.onTogglePinBoard(board.id);
-                          setOpenMenuBoardId(null);
-                        }}
-                      >
-                        <Icon name={board.isPinned ? 'pinSlash' : 'pin'} size={14} />
-                        {board.isPinned ? 'Unpin' : 'Pin to Top'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenameBoard(board);
-                          setOpenMenuBoardId(null);
-                        }}
-                      >
-                        <Icon name="rename" size={14} /> Rename
-                      </button>
-                      {props.folders.length > 0 && (
-                        <div className="dropdown-sub">
-                          <span className="dropdown-sub-label">Move to Folder</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              props.onMoveBoardToFolder(board.id, null);
-                              setOpenMenuBoardId(null);
-                            }}
-                          >
-                            All Tissues
-                          </button>
-                          {props.folders.map((f) => (
-                            <button
-                              key={f.id}
-                              type="button"
-                              onClick={() => {
-                                props.onMoveBoardToFolder(board.id, f.id);
-                                setOpenMenuBoardId(null);
-                              }}
-                            >
-                              {f.name}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          props.onExportBoardPNG(board.id);
-                          setOpenMenuBoardId(null);
-                        }}
-                      >
-                        <Icon name="exportPNG" size={14} /> Export PNG
-                      </button>
-                      <button
-                        type="button"
-                        className="destructive"
-                        onClick={() => handleTrashWithToast(board)}
-                      >
-                        <Icon name="trash" size={14} /> Move to Trash
-                      </button>
-                    </div>
-                  )}
                 </div>
               ))}
             </div>
@@ -662,6 +628,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         setDropTargetKey(null);
                       }}
                       onClick={() => props.onOpenBoard(board.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openBoardContextMenu(board, e.clientX, e.clientY);
+                      }}
                     >
                       <div className="list-mini-thumb">
                         {props.thumbnails[board.id] ? (
@@ -696,6 +667,21 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         </button>
                         <button
                           type="button"
+                          className="row-icon-btn"
+                          title="More Actions"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            if (contextMenu?.board.id === board.id) {
+                              closeContextMenu();
+                            } else {
+                              openBoardContextMenu(board, rect.left - 140, rect.bottom + 6);
+                            }
+                          }}
+                        >
+                          <Icon name="more" size={14} />
+                        </button>
+                        <button
+                          type="button"
                           className="row-icon-btn destructive"
                           title="Move to Trash"
                           onClick={() => handleTrashWithToast(board)}
@@ -727,6 +713,176 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           </div>
         )}
       </main>
+
+      {contextMenu && (() => {
+        const board = contextMenu.board;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const openLeft = contextMenu.x + 210 + 195 > vw;
+        return (
+          <div
+            className="glass-surface card-dropdown board-context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              onMouseEnter={() => setActiveSubmenu(null)}
+              onClick={() => {
+                closeContextMenu();
+                props.onOpenBoard(board.id);
+              }}
+            >
+              <Icon name="externalLink" size={14} />
+              <span className="menu-item-label">Open</span>
+            </button>
+            <button
+              type="button"
+              onMouseEnter={() => setActiveSubmenu(null)}
+              onClick={() => {
+                setRenameBoard(board);
+                closeContextMenu();
+              }}
+            >
+              <Icon name="rename" size={14} />
+              <span className="menu-item-label">Rename</span>
+            </button>
+            <button
+              type="button"
+              onMouseEnter={() => setActiveSubmenu(null)}
+              onClick={() => {
+                props.onTogglePinBoard(board.id);
+                closeContextMenu();
+              }}
+            >
+              <Icon name={board.isPinned ? 'pinSlash' : 'pin'} size={14} />
+              <span className="menu-item-label">{board.isPinned ? 'Unpin' : 'Pin'}</span>
+            </button>
+
+            <div
+              className="context-submenu-wrap"
+              onMouseEnter={() => setActiveSubmenu('folder')}
+            >
+              <button
+                type="button"
+                className={activeSubmenu === 'folder' ? 'submenu-open' : ''}
+                onClick={() =>
+                  setActiveSubmenu((cur) => (cur === 'folder' ? null : 'folder'))
+                }
+              >
+                <Icon name="folder" size={14} />
+                <span className="menu-item-label">Move to Folder</span>
+                <Icon name="chevronRight" size={12} className="menu-chevron" />
+              </button>
+              {activeSubmenu === 'folder' && (
+                <div
+                  className={`glass-surface card-dropdown context-submenu ${openLeft ? 'open-left' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onMoveBoardToFolder(board.id, null);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="thumbnails" size={14} />
+                    <span className="menu-item-label">All Tissues</span>
+                  </button>
+                  {props.folders.length > 0 && <div className="context-menu-divider" />}
+                  {props.folders.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        props.onMoveBoardToFolder(board.id, f.id);
+                        closeContextMenu();
+                      }}
+                    >
+                      <Icon name="folder" size={14} />
+                      <span className="menu-item-label">{f.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="context-submenu-wrap"
+              onMouseEnter={() => setActiveSubmenu('export')}
+            >
+              <button
+                type="button"
+                className={activeSubmenu === 'export' ? 'submenu-open' : ''}
+                onClick={() =>
+                  setActiveSubmenu((cur) => (cur === 'export' ? null : 'export'))
+                }
+              >
+                <Icon name="upload" size={14} />
+                <span className="menu-item-label">Export</span>
+                <Icon name="chevronRight" size={12} className="menu-chevron" />
+              </button>
+              {activeSubmenu === 'export' && (
+                <div
+                  className={`glass-surface card-dropdown context-submenu ${openLeft ? 'open-left' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onExportBoardPNG(board.id);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="exportPNG" size={14} />
+                    <span className="menu-item-label">PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onExportBoardPDF(board.id);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="exportPDF" size={14} />
+                    <span className="menu-item-label">PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onExportBoardScenesPDF(board.id);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="scenes" size={14} />
+                    <span className="menu-item-label">Scenes (PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onExportBoardWB(board.id);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="saveWB" size={14} />
+                    <span className="menu-item-label">Tissue File (.wb)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="context-menu-divider" />
+
+            <button
+              type="button"
+              className="destructive"
+              onMouseEnter={() => setActiveSubmenu(null)}
+              onClick={() => handleTrashWithToast(board)}
+            >
+              <Icon name="trash" size={14} />
+              <span className="menu-item-label">Move to Trash</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {showNewFolder && (
         <PromptModal
