@@ -515,8 +515,8 @@ struct ExportDocument: FileDocument {
     let data: Data
 
     static var wbType: UTType { UTType(filenameExtension: "wb") ?? .data }
-    static var readableContentTypes: [UTType] { [.data] }
-    static var writableContentTypes: [UTType] { [.data, .png, .pdf, wbType] }
+    static var readableContentTypes: [UTType] { [.data, .json] }
+    static var writableContentTypes: [UTType] { [.data, .png, .pdf, .json, wbType] }
 
     init(data: Data) { self.data = data }
 

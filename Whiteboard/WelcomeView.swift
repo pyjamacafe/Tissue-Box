@@ -56,6 +56,7 @@ struct WelcomeView: View {
 
     @State private var hoveredBoard: String?
     @State private var hoveredSidebar: SidebarSelection?
+    @State private var isHoveringSettings = false
     @State private var dropTargetedFolder: SidebarSelection?
 
     @State private var showEmptyTrashAlert = false
@@ -313,14 +314,56 @@ struct WelcomeView: View {
                     .padding(.horizontal, 12)
                 sidebarUpdateButton(update)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             #endif
+
+            Divider()
+                .padding(.horizontal, 12)
+            sidebarSettingsButton
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
         }
         #if os(macOS)
         .animation(.easeOut(duration: 0.2), value: updater.availableUpdate?.version)
         #endif
+    }
+
+    private var sidebarSettingsButton: some View {
+        Button {
+            model.showSettingsSheet = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+                    .frame(width: 18)
+                Text("Settings")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Spacer()
+                #if os(macOS)
+                Text("⌘,")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary.opacity(0.65))
+                #endif
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isHoveringSettings ? Color.primary.opacity(0.06) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringSettings = $0 }
+        .pointingHand()
+        .help("Global Settings, Defaults & Backup (⌘,)")
     }
 
     #if os(macOS)

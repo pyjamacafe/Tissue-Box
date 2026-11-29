@@ -1021,6 +1021,7 @@ final class DrawingModel {
     var deleteMenuLocation: CGPoint = .zero
     var showClearConfirmation: Bool = false
     var showAbout: Bool = false
+    var showSettingsSheet: Bool = false
     var isToolbarVisible: Bool = true
     var showWelcome: Bool = true
     var needsRecenter: Bool = false
@@ -1217,7 +1218,413 @@ final class DrawingModel {
         saveRecents()
     }
 
-    // MARK: - Default Settings
+    // MARK: - Portable Settings Export / Import & Defaults
+
+    static let portableSettingsFormat = "tissue-box-settings"
+    static let portableSettingsVersion = 1
+
+    enum SettingsImportError: LocalizedError {
+        case invalidJSON
+        case unsupportedFormat(String)
+        case unsupportedVersion(Int)
+        case emptyPayload
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidJSON:
+                return "The selected file is not a valid Tissue Box settings JSON file."
+            case .unsupportedFormat(let fmt):
+                return "Unsupported settings file format (\(fmt))."
+            case .unsupportedVersion(let ver):
+                return "This settings file was created by a newer version (schema v\(ver))."
+            case .emptyPayload:
+                return "This file does not contain any recognizable Tissue Box settings."
+            }
+        }
+    }
+
+    struct PortableAppSettings: Codable, Equatable {
+        var canvasBackground: String?
+        var isDarkMode: Bool?
+        var isWarmPaper: Bool?
+        var toolbarDockEdge: String?
+        var revealSettingsOnSingleTap: Bool?
+        var pencilOnly: Bool?
+    }
+
+    struct PortablePenSettings: Codable, Equatable {
+        var lightColor: CodableColor?
+        var darkColor: CodableColor?
+        var thickness: CGFloat?
+        var presetIndex: Int?
+        var lightPresets: [CodableColor]?
+        var darkPresets: [CodableColor]?
+    }
+
+    struct PortableFillSettings: Codable, Equatable {
+        var lightColor: CodableColor?
+        var darkColor: CodableColor?
+        var opacity: Double?
+        var gapTolerance: CGFloat?
+        var overlapMode: String?
+        var presetIndex: Int?
+        var lightPresets: [CodableColor]?
+        var darkPresets: [CodableColor]?
+    }
+
+    struct PortableShapeSettings: Codable, Equatable {
+        var kind: String?
+        var lightColor: CodableColor?
+        var darkColor: CodableColor?
+        var lineWidth: CGFloat?
+        var isFilled: Bool?
+        var presetIndex: Int?
+        var lightPresets: [CodableColor]?
+        var darkPresets: [CodableColor]?
+    }
+
+    struct PortableTextSettings: Codable, Equatable {
+        var lightColor: CodableColor?
+        var darkColor: CodableColor?
+        var fontSize: CGFloat?
+        var isBold: Bool?
+        var presetIndex: Int?
+        var lightPresets: [CodableColor]?
+        var darkPresets: [CodableColor]?
+    }
+
+    struct PortableEraserSettings: Codable, Equatable {
+        var mode: String?
+        var size: CGFloat?
+        var eraseTarget: String?
+    }
+
+    struct PortableSettingsFile: Codable, Equatable {
+        var format: String?
+        var version: Int?
+        var exportedAt: String?
+        var appSettings: PortableAppSettings?
+        var currentTool: String?
+        var pen: PortablePenSettings?
+        var sharpie: PortablePenSettings?
+        var fill: PortableFillSettings?
+        var shape: PortableShapeSettings?
+        var text: PortableTextSettings?
+        var eraser: PortableEraserSettings?
+        var pinnedToolbarItems: [String]?
+
+        var hasAnySettingsSection: Bool {
+            appSettings != nil || currentTool != nil || pen != nil || sharpie != nil ||
+            fill != nil || shape != nil || text != nil || eraser != nil || pinnedToolbarItems != nil
+        }
+    }
+
+    private func clampColor(_ c: CodableColor) -> CodableColor {
+        let clamped = Color(
+            .sRGB,
+            red: min(max(c.r, 0), 1),
+            green: min(max(c.g, 0), 1),
+            blue: min(max(c.b, 0), 1),
+            opacity: min(max(c.a, 0), 1)
+        )
+        return CodableColor(clamped)
+    }
+
+    private static func parseDockEdge(_ raw: String) -> ToolbarDockEdge? {
+        switch raw.lowercased() {
+        case "top": return .top
+        case "bottom": return .bottom
+        case "left": return .left
+        case "right": return .right
+        default: return nil
+        }
+    }
+
+    private static func parseFillOverlapMode(_ raw: String) -> FillOverlapMode? {
+        switch raw.lowercased() {
+        case "replace": return .replace
+        case "blend": return .blend
+        default: return nil
+        }
+    }
+
+    private static func parseEraserMode(_ raw: String) -> EraserMode? {
+        switch raw.lowercased() {
+        case "partial": return .partial
+        case "full", "full stroke": return .full
+        default: return nil
+        }
+    }
+
+    private static func parseEraseTarget(_ raw: String) -> EraseTarget? {
+        switch raw.lowercased() {
+        case "all": return .all
+        case "pen": return .pen
+        case "sharpie": return .sharpie
+        case "fill": return .fill
+        default: return nil
+        }
+    }
+
+    func makePortableSettingsFile(includeTimestamp: Bool = true) -> PortableSettingsFile {
+        let formatter = ISO8601DateFormatter()
+        let dockStr: String = {
+            switch appSettings.toolbarDockEdge {
+            case .top: return "top"
+            case .bottom: return "bottom"
+            case .left: return "left"
+            case .right: return "right"
+            }
+        }()
+        let overlapStr = fillSettings.overlapMode == .blend ? "blend" : "replace"
+        let eraserModeStr = eraserSettings.mode == .partial ? "partial" : "full"
+        let eraseTargetStr: String = {
+            switch eraserSettings.eraseTarget {
+            case .all: return "all"
+            case .pen: return "pen"
+            case .sharpie: return "sharpie"
+            case .fill: return "fill"
+            }
+        }()
+
+        return PortableSettingsFile(
+            format: Self.portableSettingsFormat,
+            version: Self.portableSettingsVersion,
+            exportedAt: includeTimestamp ? formatter.string(from: Date()) : nil,
+            appSettings: PortableAppSettings(
+                canvasBackground: appSettings.canvasBackground.rawValue,
+                isDarkMode: appSettings.isDarkMode,
+                isWarmPaper: appSettings.isWarmPaper,
+                toolbarDockEdge: dockStr,
+                revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
+                pencilOnly: appSettings.pencilOnly
+            ),
+            currentTool: currentTool.rawValue,
+            pen: PortablePenSettings(
+                lightColor: CodableColor(penSettings.lightColor),
+                darkColor: CodableColor(penSettings.darkColor),
+                thickness: penSettings.thickness,
+                presetIndex: penPresetIndex,
+                lightPresets: penSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: penSettings.darkPresets.map { CodableColor($0) }
+            ),
+            sharpie: PortablePenSettings(
+                lightColor: CodableColor(sharpieSettings.lightColor),
+                darkColor: CodableColor(sharpieSettings.darkColor),
+                thickness: sharpieSettings.thickness,
+                presetIndex: sharpiePresetIndex,
+                lightPresets: sharpieSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: sharpieSettings.darkPresets.map { CodableColor($0) }
+            ),
+            fill: PortableFillSettings(
+                lightColor: CodableColor(fillSettings.lightColor),
+                darkColor: CodableColor(fillSettings.darkColor),
+                opacity: fillSettings.opacity,
+                gapTolerance: fillSettings.gapTolerance,
+                overlapMode: overlapStr,
+                presetIndex: fillPresetIndex,
+                lightPresets: fillSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: fillSettings.darkPresets.map { CodableColor($0) }
+            ),
+            shape: PortableShapeSettings(
+                kind: shapeSettings.kind.rawValue,
+                lightColor: CodableColor(shapeSettings.lightColor),
+                darkColor: CodableColor(shapeSettings.darkColor),
+                lineWidth: shapeSettings.lineWidth,
+                isFilled: shapeSettings.isFilled,
+                presetIndex: shapePresetIndex,
+                lightPresets: shapeSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: shapeSettings.darkPresets.map { CodableColor($0) }
+            ),
+            text: PortableTextSettings(
+                lightColor: CodableColor(textSettings.lightColor),
+                darkColor: CodableColor(textSettings.darkColor),
+                fontSize: textSettings.fontSize,
+                isBold: textSettings.isBold,
+                presetIndex: textPresetIndex,
+                lightPresets: textSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: textSettings.darkPresets.map { CodableColor($0) }
+            ),
+            eraser: PortableEraserSettings(
+                mode: eraserModeStr,
+                size: eraserSettings.size,
+                eraseTarget: eraseTargetStr
+            ),
+            pinnedToolbarItems: pinnedToolbarItems.map(\.rawValue)
+        )
+    }
+
+    /// Exports all global app settings, tool configurations, color presets, and toolbar layout
+    /// as a portable JSON document compatible with macOS, iOS, and Web.
+    func exportSettingsData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(makePortableSettingsFile(includeTimestamp: true))
+    }
+
+    /// Imports a portable settings JSON document, validates it, applies all settings immediately,
+    /// and persists them to UserDefaults.
+    func importSettingsData(_ data: Data) throws {
+        let decoded: PortableSettingsFile
+        do {
+            decoded = try JSONDecoder().decode(PortableSettingsFile.self, from: data)
+        } catch {
+            throw SettingsImportError.invalidJSON
+        }
+
+        if let fmt = decoded.format, fmt != Self.portableSettingsFormat {
+            throw SettingsImportError.unsupportedFormat(fmt)
+        }
+        if let ver = decoded.version, ver > Self.portableSettingsVersion {
+            throw SettingsImportError.unsupportedVersion(ver)
+        }
+        guard decoded.hasAnySettingsSection else {
+            throw SettingsImportError.emptyPayload
+        }
+
+        applyPortableSettings(decoded, persistImmediately: true)
+    }
+
+    private func applyPortableSettings(_ file: PortableSettingsFile, persistImmediately: Bool) {
+        let prevInitializing = isInitializing
+        isInitializing = true
+        defer {
+            isInitializing = prevInitializing
+            if persistImmediately {
+                saveDefaults()
+                saveToolbarLayout()
+            }
+        }
+
+        if let app = file.appSettings {
+            if let bgRaw = app.canvasBackground?.lowercased(), let bg = CanvasBackground(rawValue: bgRaw) {
+                appSettings.canvasBackground = bg
+            }
+            if let dark = app.isDarkMode {
+                appSettings.isDarkMode = dark
+            }
+            if let warm = app.isWarmPaper {
+                appSettings.isWarmPaper = warm
+            }
+            if let edgeRaw = app.toolbarDockEdge, let edge = Self.parseDockEdge(edgeRaw) {
+                appSettings.toolbarDockEdge = edge
+            }
+            if let tap = app.revealSettingsOnSingleTap {
+                appSettings.revealSettingsOnSingleTap = tap
+            }
+            if let po = app.pencilOnly {
+                appSettings.pencilOnly = po
+            }
+        }
+
+        if let pen = file.pen {
+            if let lp = pen.lightPresets, !lp.isEmpty {
+                penSettings.lightPresets = lp.map { clampColor($0).color }
+            }
+            if let dp = pen.darkPresets, !dp.isEmpty {
+                penSettings.darkPresets = dp.map { clampColor($0).color }
+            }
+            if let lc = pen.lightColor { penSettings.lightColor = clampColor(lc).color }
+            if let dc = pen.darkColor { penSettings.darkColor = clampColor(dc).color }
+            if let t = pen.thickness, t > 0 { penSettings.thickness = min(max(t, 1), 24) }
+            if let idx = pen.presetIndex, penSettings.lightPresets.indices.contains(idx) {
+                penPresetIndex = idx
+            }
+        }
+
+        if let sharpie = file.sharpie {
+            if let lp = sharpie.lightPresets, !lp.isEmpty {
+                sharpieSettings.lightPresets = lp.map { clampColor($0).color }
+            }
+            if let dp = sharpie.darkPresets, !dp.isEmpty {
+                sharpieSettings.darkPresets = dp.map { clampColor($0).color }
+            }
+            if let lc = sharpie.lightColor { sharpieSettings.lightColor = clampColor(lc).color }
+            if let dc = sharpie.darkColor { sharpieSettings.darkColor = clampColor(dc).color }
+            if let t = sharpie.thickness, t > 0 { sharpieSettings.thickness = min(max(t, 1), 24) }
+            if let idx = sharpie.presetIndex, sharpieSettings.lightPresets.indices.contains(idx) {
+                sharpiePresetIndex = idx
+            }
+        }
+
+        if let fill = file.fill {
+            if let lp = fill.lightPresets, !lp.isEmpty {
+                fillSettings.lightPresets = lp.map { clampColor($0).color }
+            }
+            if let dp = fill.darkPresets, !dp.isEmpty {
+                fillSettings.darkPresets = dp.map { clampColor($0).color }
+            }
+            if let lc = fill.lightColor { fillSettings.lightColor = clampColor(lc).color }
+            if let dc = fill.darkColor { fillSettings.darkColor = clampColor(dc).color }
+            if let op = fill.opacity { fillSettings.opacity = min(max(op, 0.1), 1.0) }
+            if let gap = fill.gapTolerance { fillSettings.gapTolerance = min(max(gap, 0), 20) }
+            if let omRaw = fill.overlapMode, let om = Self.parseFillOverlapMode(omRaw) {
+                fillSettings.overlapMode = om
+            }
+            if let idx = fill.presetIndex, fillSettings.lightPresets.indices.contains(idx) {
+                fillPresetIndex = idx
+            }
+        }
+
+        if let shape = file.shape {
+            if let lp = shape.lightPresets, !lp.isEmpty {
+                shapeSettings.lightPresets = lp.map { clampColor($0).color }
+            }
+            if let dp = shape.darkPresets, !dp.isEmpty {
+                shapeSettings.darkPresets = dp.map { clampColor($0).color }
+            }
+            if let kindRaw = shape.kind?.lowercased(), let kind = ShapeKind(rawValue: kindRaw) {
+                shapeSettings.kind = kind
+            }
+            if let lc = shape.lightColor { shapeSettings.lightColor = clampColor(lc).color }
+            if let dc = shape.darkColor { shapeSettings.darkColor = clampColor(dc).color }
+            if let lw = shape.lineWidth, lw > 0 { shapeSettings.lineWidth = min(max(lw, 1), 24) }
+            if let filled = shape.isFilled { shapeSettings.isFilled = filled }
+            if let idx = shape.presetIndex, shapeSettings.lightPresets.indices.contains(idx) {
+                shapePresetIndex = idx
+            }
+        }
+
+        if let text = file.text {
+            if let lp = text.lightPresets, !lp.isEmpty {
+                textSettings.lightPresets = lp.map { clampColor($0).color }
+            }
+            if let dp = text.darkPresets, !dp.isEmpty {
+                textSettings.darkPresets = dp.map { clampColor($0).color }
+            }
+            if let lc = text.lightColor { textSettings.lightColor = clampColor(lc).color }
+            if let dc = text.darkColor { textSettings.darkColor = clampColor(dc).color }
+            if let fs = text.fontSize, fs > 0 { textSettings.fontSize = min(max(fs, 10), 96) }
+            if let bold = text.isBold { textSettings.isBold = bold }
+            if let idx = text.presetIndex, textSettings.lightPresets.indices.contains(idx) {
+                textPresetIndex = idx
+            }
+        }
+
+        if let eraser = file.eraser {
+            if let modeRaw = eraser.mode, let mode = Self.parseEraserMode(modeRaw) {
+                eraserSettings.mode = mode
+            }
+            if let size = eraser.size, size > 0 { eraserSettings.size = min(max(size, 2), 64) }
+            if let targetRaw = eraser.eraseTarget, let target = Self.parseEraseTarget(targetRaw) {
+                eraserSettings.eraseTarget = target
+            }
+        }
+
+        if let toolRaw = file.currentTool?.lowercased(), let tool = Tool(rawValue: toolRaw) {
+            currentTool = tool
+        }
+
+        if let rawItems = file.pinnedToolbarItems {
+            let valid = Set(ToolbarItemID.platformCases)
+            var seen = Set<ToolbarItemID>()
+            let filtered = rawItems.compactMap { ToolbarItemID(rawValue: $0) }
+                .filter { valid.contains($0) && seen.insert($0).inserted }
+            if !filtered.isEmpty {
+                pinnedToolbarItems = filtered
+            }
+        }
+    }
 
     struct SettingsSnapshot: Codable {
         let penLightColor: CodableColor
@@ -1291,32 +1698,22 @@ final class DrawingModel {
     }
 
     func saveDefaults() {
-        let s = SettingsSnapshot(
-            penLightColor: CodableColor(penSettings.lightColor),
-            penDarkColor: CodableColor(penSettings.darkColor),
-            penThickness: penSettings.thickness,
-            sharpieLightColor: CodableColor(sharpieSettings.lightColor),
-            sharpieDarkColor: CodableColor(sharpieSettings.darkColor),
-            sharpieThickness: sharpieSettings.thickness,
-            eraserSize: eraserSettings.size,
-            eraserMode: eraserSettings.mode.rawValue,
-            eraseTarget: eraserSettings.eraseTarget.rawValue,
-            canvasBg: appSettings.canvasBackground.rawValue,
-            isDarkMode: appSettings.isDarkMode,
-            revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
-            pencilOnly: appSettings.pencilOnly,
-            penPresetIndex: penPresetIndex,
-            sharpiePresetIndex: sharpiePresetIndex,
-            currentTool: currentTool.rawValue
-        )
-        if let data = try? JSONEncoder().encode(s) {
+        let portable = makePortableSettingsFile(includeTimestamp: false)
+        if let data = try? JSONEncoder().encode(portable) {
             userDefaults.set(data, forKey: defaultsKey)
         }
     }
 
     func loadDefaults() {
-        guard let data = userDefaults.data(forKey: defaultsKey),
-              let s = try? JSONDecoder().decode(SettingsSnapshot.self, from: data) else { return }
+        guard let data = userDefaults.data(forKey: defaultsKey) else { return }
+        // Modern full portable format
+        if let portable = try? JSONDecoder().decode(PortableSettingsFile.self, from: data),
+           portable.format == Self.portableSettingsFormat || portable.hasAnySettingsSection {
+            applyPortableSettings(portable, persistImmediately: false)
+            return
+        }
+        // Legacy SettingsSnapshot fallback
+        guard let s = try? JSONDecoder().decode(SettingsSnapshot.self, from: data) else { return }
         penSettings.lightColor = s.penLightColor.color
         penSettings.darkColor = s.penDarkColor.color
         penSettings.thickness = s.penThickness
@@ -1356,6 +1753,8 @@ final class DrawingModel {
     }
 
     func resetToFactory() {
+        let prevInitializing = isInitializing
+        isInitializing = true
         userDefaults.removeObject(forKey: defaultsKey)
         penSettings = PenSettings()
         sharpieSettings = SharpieSettings()
@@ -1371,6 +1770,9 @@ final class DrawingModel {
         fillPresetIndex = 5
         shapePresetIndex = 0
         textPresetIndex = 0
+        pinnedToolbarItems = ToolbarItemID.defaultPinned
+        saveToolbarLayout()
+        isInitializing = prevInitializing
     }
 
     var hasDefaults: Bool {

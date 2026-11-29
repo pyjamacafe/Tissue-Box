@@ -855,4 +855,82 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/?tissue=abc-123', null)).toBe('/');
     expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/#/tissue/old', 'new-1')).toBe('/?tissue=new-1');
   });
+
+  it('exports, imports, validates, and resets portable cross-platform settings JSON', () => {
+    const src = new DrawingStore(false);
+    src.setAppSettings({
+      isDarkMode: true,
+      isWarmPaper: false,
+      canvasBackground: 'ruled',
+      toolbarDockEdge: 'right',
+      revealSettingsOnSingleTap: true,
+      pencilOnly: true,
+    });
+    src.selectTool('text');
+    src.setPenThickness(3.5);
+    src.selectPenPreset(4);
+    src.setSharpieThickness(4);
+    src.selectSharpiePreset(2);
+    src.setFillSettings({ opacity: 0.75, gapTolerance: 5, overlapMode: 'blend' });
+    src.setShapeSettings({ kind: 'arrow', lineWidth: 3, isFilled: true });
+    src.setTextFontSize(30);
+    src.setEraserSettings({ mode: 'partial', size: 22, eraseTarget: 'pen' });
+    src.unpinToolbarItem('sharpie');
+
+    const json = src.exportSettingsJson();
+    const parsed = JSON.parse(json);
+    expect(parsed.format).toBe('tissue-box-settings');
+    expect(parsed.version).toBe(1);
+
+    const dest = new DrawingStore(false);
+    dest.importSettingsJson(json);
+    const snap = dest.getSnapshot();
+    expect(snap.appSettings.isDarkMode).toBe(true);
+    expect(snap.appSettings.canvasBackground).toBe('ruled');
+    expect(snap.appSettings.toolbarDockEdge).toBe('right');
+    expect(snap.appSettings.revealSettingsOnSingleTap).toBe(true);
+    expect(snap.appSettings.pencilOnly).toBe(true);
+    expect(snap.currentTool).toBe('text');
+    expect(snap.penSettings.thickness).toBe(3.5);
+    expect(snap.penPresetIndex).toBe(4);
+    expect(snap.sharpieSettings.thickness).toBe(4);
+    expect(snap.sharpiePresetIndex).toBe(2);
+    expect(snap.fillSettings.opacity).toBe(0.75);
+    expect(snap.fillSettings.overlapMode).toBe('blend');
+    expect(snap.shapeSettings.kind).toBe('arrow');
+    expect(snap.shapeSettings.isFilled).toBe(true);
+    expect(snap.textSettings.fontSize).toBe(30);
+    expect(snap.eraserSettings.mode).toBe('partial');
+    expect(snap.eraserSettings.eraseTarget).toBe('pen');
+    expect(snap.pinnedToolbarItems).not.toContain('sharpie');
+
+    // Cross-platform compatibility: ignores iOS-only toolbar items and accepts capitalized Swift strings
+    dest.importSettingsJson(
+      JSON.stringify({
+        format: 'tissue-box-settings',
+        version: 1,
+        appSettings: { toolbarDockEdge: 'Bottom', canvasBackground: 'Dots' },
+        eraser: { mode: 'Full Stroke', eraseTarget: 'Fill' },
+        pinnedToolbarItems: ['pen', 'importPhoto', 'home'],
+      })
+    );
+    expect(dest.getSnapshot().appSettings.toolbarDockEdge).toBe('bottom');
+    expect(dest.getSnapshot().appSettings.canvasBackground).toBe('dots');
+    expect(dest.getSnapshot().eraserSettings.mode).toBe('full');
+    expect(dest.getSnapshot().eraserSettings.eraseTarget).toBe('fill');
+    expect(dest.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'home']);
+
+    // Validation rejects invalid files
+    expect(() => dest.importSettingsJson('not-json')).toThrow();
+    expect(() => dest.importSettingsJson('{}')).toThrow();
+    expect(() => dest.importSettingsJson(JSON.stringify({ format: 'wrong', version: 1 }))).toThrow();
+    expect(() => dest.importSettingsJson(JSON.stringify({ format: 'tissue-box-settings', version: 99 }))).toThrow();
+
+    // Factory reset restores defaults
+    dest.resetAllSettingsToFactory();
+    expect(dest.getSnapshot().appSettings.isDarkMode).toBe(false);
+    expect(dest.getSnapshot().appSettings.canvasBackground).toBe('grid');
+    expect(dest.getSnapshot().appSettings.toolbarDockEdge).toBe('top');
+    expect(dest.getSnapshot().currentTool).toBe('pen');
+  });
 });

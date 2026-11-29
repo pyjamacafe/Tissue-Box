@@ -28,6 +28,7 @@ interface ToolbarProps {
   onClearConfirm: () => void;
   onShowHelp: () => void;
   onShowAbout: () => void;
+  onShowSettings: () => void;
 }
 
 const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: Tool }> = {
@@ -425,13 +426,25 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             <button
               type="button"
               className="more-footer-btn"
+              title="Settings (Ctrl/⌘,)"
+              onClick={() => {
+                props.setShowMore(false);
+                props.onShowSettings();
+              }}
+            >
+              <Icon name="settings" size={14} />
+              <span>Settings</span>
+            </button>
+            <button
+              type="button"
+              className="more-footer-btn"
               onClick={() => {
                 props.setShowMore(false);
                 props.setIsCustomizing(true);
               }}
             >
               <Icon name="sliders" size={14} />
-              <span>Customize Toolbar</span>
+              <span>Customize</span>
             </button>
             <button
               type="button"

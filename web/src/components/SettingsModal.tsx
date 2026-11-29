@@ -1,0 +1,397 @@
+import React, { useRef, useState } from 'react';
+import { downloadBlob } from '../engine/pdfExport';
+import { drawingStore, useDrawingState } from '../store/drawingStore';
+import type {
+  CanvasBackground,
+  EraserMode,
+  EraseTarget,
+  FillOverlapMode,
+  ShapeKind,
+  Tool,
+  ToolbarDockEdge,
+} from '../types/model';
+import { Icon } from './Icons';
+
+interface SettingsModalProps {
+  onClose: () => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
+  const state = useDrawingState();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [banner, setBanner] = useState<{ message: string; isError: boolean } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const handleExport = () => {
+    try {
+      const json = drawingStore.exportSettingsJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      downloadBlob(blob, 'tissue-box-settings.json');
+      setBanner({ message: 'Settings exported to tissue-box-settings.json.', isError: false });
+    } catch (err) {
+      setBanner({
+        message: err instanceof Error ? err.message : 'Could not export settings.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      drawingStore.importSettingsJson(text);
+      setBanner({ message: 'Settings imported and applied.', isError: false });
+    } catch (err) {
+      setBanner({
+        message: err instanceof Error ? err.message : 'Could not import settings file.',
+        isError: true,
+      });
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="glass-surface modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="sr-only"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (file) await handleImportFile(file);
+            e.target.value = '';
+          }}
+        />
+
+        <div className="modal-header">
+          <div className="modal-brand">
+            <div className="settings-header-icon">
+              <Icon name="settings" size={18} />
+            </div>
+            <div>
+              <h2>Settings</h2>
+              <p>Global defaults, tool preferences, and portable backup.</p>
+            </div>
+          </div>
+          <button type="button" className="primary-pill-btn" onClick={onClose}>
+            Done
+          </button>
+        </div>
+
+        <div className="modal-body">
+          {banner && (
+            <div className={`settings-banner ${banner.isError ? 'error' : 'success'}`}>
+              <span>{banner.message}</span>
+              <button
+                type="button"
+                className="row-icon-btn"
+                onClick={() => setBanner(null)}
+                aria-label="Dismiss message"
+              >
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+          )}
+
+          <section className="help-section">
+            <h3>Appearance &amp; Canvas</h3>
+            <div className="help-card settings-card">
+              <label className="settings-row">
+                <span>Dark Mode</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={state.appSettings.isDarkMode}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      isDarkMode: e.target.checked,
+                      ...(e.target.checked ? { isWarmPaper: false } : {}),
+                    })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Warm Paper</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={state.appSettings.isWarmPaper && !state.appSettings.isDarkMode}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      isWarmPaper: e.target.checked,
+                      ...(e.target.checked ? { isDarkMode: false } : {}),
+                    })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Canvas Background</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.canvasBackground}
+                  onChange={(e) => drawingStore.setCanvasBackground(e.target.value as CanvasBackground)}
+                >
+                  <option value="none">Plain</option>
+                  <option value="grid">Grid</option>
+                  <option value="dots">Dots</option>
+                  <option value="ruled">Ruled</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Toolbar Position</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.toolbarDockEdge}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({ toolbarDockEdge: e.target.value as ToolbarDockEdge })
+                  }
+                >
+                  <option value="top">Top</option>
+                  <option value="bottom">Bottom</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>Tools &amp; Input</h3>
+            <div className="help-card settings-card">
+              <label className="settings-row">
+                <span>Default Tool</span>
+                <select
+                  className="settings-select"
+                  value={state.currentTool}
+                  onChange={(e) => drawingStore.selectTool(e.target.value as Tool)}
+                >
+                  <option value="pen">Pen</option>
+                  <option value="sharpie">Sharpie</option>
+                  <option value="fill">Fill</option>
+                  <option value="shape">Shapes</option>
+                  <option value="text">Text</option>
+                  <option value="select">Select</option>
+                  <option value="eraser">Eraser</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Reveal Tool Options on Single Tap</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={state.appSettings.revealSettingsOnSingleTap}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({ revealSettingsOnSingleTap: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Stylus / Pencil Only</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={state.appSettings.pencilOnly}
+                  onChange={(e) => drawingStore.setAppSettings({ pencilOnly: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Pen Width</span>
+                <select
+                  className="settings-select"
+                  value={state.penSettings.thickness}
+                  onChange={(e) => drawingStore.setPenThickness(Number(e.target.value))}
+                >
+                  {state.penSettings.widthOptions.map((w) => (
+                    <option key={w} value={w}>
+                      {w} pt
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Sharpie Width</span>
+                <select
+                  className="settings-select"
+                  value={state.sharpieSettings.thickness}
+                  onChange={(e) => drawingStore.setSharpieThickness(Number(e.target.value))}
+                >
+                  {state.sharpieSettings.widthOptions.map((w) => (
+                    <option key={w} value={w}>
+                      {w} pt
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Shape Style</span>
+                <select
+                  className="settings-select"
+                  value={state.shapeSettings.kind}
+                  onChange={(e) => drawingStore.setShapeKind(e.target.value as ShapeKind)}
+                >
+                  <option value="rectangle">Rectangle</option>
+                  <option value="ellipse">Ellipse</option>
+                  <option value="triangle">Triangle</option>
+                  <option value="diamond">Diamond</option>
+                  <option value="line">Line</option>
+                  <option value="arrow">Arrow</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Filled Shapes by Default</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={state.shapeSettings.isFilled}
+                  onChange={(e) => drawingStore.setShapeSettings({ isFilled: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Text Font Size</span>
+                <select
+                  className="settings-select"
+                  value={state.textSettings.fontSize}
+                  onChange={(e) => drawingStore.setTextFontSize(Number(e.target.value))}
+                >
+                  {state.textSettings.sizeOptions.map((size) => (
+                    <option key={size} value={size}>
+                      {size} pt
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Fill Overlap Mode</span>
+                <select
+                  className="settings-select"
+                  value={state.fillSettings.overlapMode}
+                  onChange={(e) =>
+                    drawingStore.setFillSettings({ overlapMode: e.target.value as FillOverlapMode })
+                  }
+                >
+                  <option value="replace">Replace</option>
+                  <option value="blend">Blend</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Eraser Mode</span>
+                <select
+                  className="settings-select"
+                  value={state.eraserSettings.mode}
+                  onChange={(e) => drawingStore.setEraserMode(e.target.value as EraserMode)}
+                >
+                  <option value="full">Full Stroke</option>
+                  <option value="partial">Partial</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Eraser Target</span>
+                <select
+                  className="settings-select"
+                  value={state.eraserSettings.eraseTarget}
+                  onChange={(e) =>
+                    drawingStore.setEraserSettings({ eraseTarget: e.target.value as EraseTarget })
+                  }
+                >
+                  <option value="all">All</option>
+                  <option value="pen">Pen</option>
+                  <option value="sharpie">Sharpie</option>
+                  <option value="fill">Fill</option>
+                </select>
+              </label>
+
+              <div className="settings-row">
+                <span>Toolbar Layout</span>
+                <button
+                  type="button"
+                  className="secondary-pill-btn settings-inline-btn"
+                  onClick={() => {
+                    drawingStore.resetToolbarLayout();
+                    setBanner({ message: 'Toolbar layout reset to defaults.', isError: false });
+                  }}
+                >
+                  <Icon name="restore" size={13} />
+                  <span>Reset Toolbar</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>Backup &amp; Restore</h3>
+            <div className="help-card settings-card">
+              <div className="settings-actions-row">
+                <button type="button" className="secondary-pill-btn settings-action-btn" onClick={handleExport}>
+                  <Icon name="upload" size={14} />
+                  <span>Export Settings…</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-pill-btn settings-action-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="download" size={14} />
+                  <span>Import Settings…</span>
+                </button>
+              </div>
+
+              {!confirmReset ? (
+                <button
+                  type="button"
+                  className="settings-reset-btn"
+                  onClick={() => setConfirmReset(true)}
+                >
+                  <Icon name="restore" size={14} />
+                  <span>Reset All Settings to Factory Defaults</span>
+                </button>
+              ) : (
+                <div className="settings-reset-confirm">
+                  <span>Restore all settings and toolbar layout? Your tissues will not be affected.</span>
+                  <div className="settings-reset-confirm-actions">
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-inline-btn"
+                      onClick={() => setConfirmReset(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="danger-pill-btn settings-inline-btn"
+                      onClick={() => {
+                        drawingStore.resetAllSettingsToFactory();
+                        setConfirmReset(false);
+                        setBanner({ message: 'Settings reset to factory defaults.', isError: false });
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="settings-footnote">
+                Exported settings files (.json) include appearance, canvas defaults, tool preferences,
+                color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.
+              </p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

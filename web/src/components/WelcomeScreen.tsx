@@ -36,6 +36,7 @@ interface WelcomeScreenProps {
   onDeleteFolder: (id: string) => void;
   onShowHelp: () => void;
   onShowAbout: () => void;
+  onShowSettings: () => void;
 }
 
 function formatRelativeDate(ts: number): string {
@@ -321,6 +322,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         </div>
 
         <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-footer-btn"
+            title="Global Settings, Defaults & Backup"
+            onClick={props.onShowSettings}
+          >
+            <Icon name="settings" size={15} />
+            <span>Settings</span>
+          </button>
           <button type="button" className="sidebar-footer-btn" onClick={props.onShowHelp}>
             <Icon name="help" size={15} />
             <span>Help</span>

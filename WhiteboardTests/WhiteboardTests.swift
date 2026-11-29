@@ -1354,4 +1354,77 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(BoardStore.defaultBoardsDirectory().lastPathComponent, "Tissue Box")
     }
     #endif
+
+    func testPortableSettingsExportImportRoundTripAndValidation() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.appSettings.isDarkMode = true
+        model.appSettings.isWarmPaper = false
+        model.appSettings.canvasBackground = .dots
+        model.appSettings.toolbarDockEdge = .left
+        model.appSettings.revealSettingsOnSingleTap = true
+        model.appSettings.pencilOnly = true
+        model.currentTool = .shape
+        model.penSettings.thickness = 3.5
+        model.selectPenPreset(3)
+        model.sharpieSettings.thickness = 4.0
+        model.selectSharpiePreset(2)
+        model.fillSettings.opacity = 0.75
+        model.fillSettings.gapTolerance = 5.0
+        model.fillSettings.overlapMode = .blend
+        model.shapeSettings.kind = .diamond
+        model.shapeSettings.lineWidth = 3.0
+        model.shapeSettings.isFilled = true
+        model.textSettings.fontSize = 30
+        model.textSettings.isBold = true
+        model.eraserSettings.mode = .partial
+        model.eraserSettings.size = 18
+        model.eraserSettings.eraseTarget = .sharpie
+        model.pinnedToolbarItems = [.pen, .shape, .text, .eraser, .home]
+
+        let exportedData = try model.exportSettingsData()
+
+        // Import into a brand new DrawingModel backed by fresh UserDefaults
+        let otherSuite = "com.whiteboard.tests.import.\(UUID().uuidString)"
+        let otherDefaults = UserDefaults(suiteName: otherSuite)!
+        defer { otherDefaults.removePersistentDomain(forName: otherSuite) }
+
+        let target = DrawingModel(store: store, userDefaults: otherDefaults)
+        try target.importSettingsData(exportedData)
+
+        XCTAssertEqual(target.appSettings.isDarkMode, true)
+        XCTAssertEqual(target.appSettings.canvasBackground, .dots)
+        XCTAssertEqual(target.appSettings.toolbarDockEdge, .left)
+        XCTAssertEqual(target.appSettings.revealSettingsOnSingleTap, true)
+        XCTAssertEqual(target.appSettings.pencilOnly, true)
+        XCTAssertEqual(target.currentTool, .shape)
+        XCTAssertEqual(target.penSettings.thickness, 3.5)
+        XCTAssertEqual(target.penPresetIndex, 3)
+        XCTAssertEqual(target.sharpieSettings.thickness, 4.0)
+        XCTAssertEqual(target.sharpiePresetIndex, 2)
+        XCTAssertEqual(target.fillSettings.opacity, 0.75)
+        XCTAssertEqual(target.fillSettings.gapTolerance, 5.0)
+        XCTAssertEqual(target.fillSettings.overlapMode, .blend)
+        XCTAssertEqual(target.shapeSettings.kind, .diamond)
+        XCTAssertEqual(target.shapeSettings.lineWidth, 3.0)
+        XCTAssertEqual(target.shapeSettings.isFilled, true)
+        XCTAssertEqual(target.textSettings.fontSize, 30)
+        XCTAssertEqual(target.textSettings.isBold, true)
+        XCTAssertEqual(target.eraserSettings.mode, .partial)
+        XCTAssertEqual(target.eraserSettings.size, 18)
+        XCTAssertEqual(target.eraserSettings.eraseTarget, .sharpie)
+        XCTAssertEqual(target.pinnedToolbarItems, [.pen, .shape, .text, .eraser, .home])
+
+        // Verify persistence after import (reload from UserDefaults into a 3rd instance)
+        let reloaded = DrawingModel(store: store, userDefaults: otherDefaults)
+        XCTAssertEqual(reloaded.appSettings.canvasBackground, .dots)
+        XCTAssertEqual(reloaded.appSettings.toolbarDockEdge, .left)
+        XCTAssertEqual(reloaded.shapeSettings.kind, .diamond)
+        XCTAssertEqual(reloaded.pinnedToolbarItems, [.pen, .shape, .text, .eraser, .home])
+
+        // Reject invalid payloads
+        XCTAssertThrowsError(try target.importSettingsData(Data("not json".utf8)))
+        XCTAssertThrowsError(try target.importSettingsData(Data("{}".utf8)))
+        XCTAssertThrowsError(try target.importSettingsData(Data(#"{"format":"other-app","version":1}"#.utf8)))
+        XCTAssertThrowsError(try target.importSettingsData(Data(#"{"format":"tissue-box-settings","version":99}"#.utf8)))
+    }
 }

@@ -802,6 +802,11 @@ export class DrawingStore {
     this.persistSettings();
   }
 
+  setFillSettings(patch: Partial<FillSettings>): void {
+    this.emit({ fillSettings: { ...this.state.fillSettings, ...patch } }, true);
+    this.persistSettings();
+  }
+
   setEraserSettings(patch: Partial<EraserSettings>): void {
     this.emit({ eraserSettings: { ...this.state.eraserSettings, ...patch } });
     this.persistSettings();
@@ -1204,6 +1209,364 @@ export class DrawingStore {
     const edges: ToolbarDockEdge[] = ['top', 'bottom', 'left', 'right'];
     const idx = edges.indexOf(this.state.appSettings.toolbarDockEdge);
     this.setAppSettings({ toolbarDockEdge: edges[(idx + 1) % edges.length] });
+  }
+
+  // MARK: - Portable Settings Export / Import & Factory Reset
+
+  exportSettingsJson(): string {
+    const s = this.state;
+    const payload = {
+      format: 'tissue-box-settings',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      appSettings: {
+        canvasBackground: s.appSettings.canvasBackground,
+        isDarkMode: s.appSettings.isDarkMode,
+        isWarmPaper: s.appSettings.isWarmPaper,
+        toolbarDockEdge: s.appSettings.toolbarDockEdge,
+        revealSettingsOnSingleTap: s.appSettings.revealSettingsOnSingleTap,
+        pencilOnly: s.appSettings.pencilOnly,
+      },
+      currentTool: s.currentTool,
+      pen: {
+        lightColor: s.penSettings.lightColor,
+        darkColor: s.penSettings.darkColor,
+        thickness: s.penSettings.thickness,
+        presetIndex: s.penPresetIndex,
+        lightPresets: s.penSettings.lightPresets,
+        darkPresets: s.penSettings.darkPresets,
+      },
+      sharpie: {
+        lightColor: s.sharpieSettings.lightColor,
+        darkColor: s.sharpieSettings.darkColor,
+        thickness: s.sharpieSettings.thickness,
+        presetIndex: s.sharpiePresetIndex,
+        lightPresets: s.sharpieSettings.lightPresets,
+        darkPresets: s.sharpieSettings.darkPresets,
+      },
+      fill: {
+        lightColor: s.fillSettings.lightColor,
+        darkColor: s.fillSettings.darkColor,
+        opacity: s.fillSettings.opacity,
+        gapTolerance: s.fillSettings.gapTolerance,
+        overlapMode: s.fillSettings.overlapMode,
+        presetIndex: s.fillPresetIndex,
+        lightPresets: s.fillSettings.lightPresets,
+        darkPresets: s.fillSettings.darkPresets,
+      },
+      shape: {
+        kind: s.shapeSettings.kind,
+        lightColor: s.shapeSettings.lightColor,
+        darkColor: s.shapeSettings.darkColor,
+        lineWidth: s.shapeSettings.lineWidth,
+        isFilled: s.shapeSettings.isFilled,
+        presetIndex: s.shapePresetIndex,
+        lightPresets: s.shapeSettings.lightPresets,
+        darkPresets: s.shapeSettings.darkPresets,
+      },
+      text: {
+        lightColor: s.textSettings.lightColor,
+        darkColor: s.textSettings.darkColor,
+        fontSize: s.textSettings.fontSize,
+        isBold: s.textSettings.isBold,
+        presetIndex: s.textPresetIndex,
+        lightPresets: s.textSettings.lightPresets,
+        darkPresets: s.textSettings.darkPresets,
+      },
+      eraser: {
+        mode: s.eraserSettings.mode,
+        size: s.eraserSettings.size,
+        eraseTarget: s.eraserSettings.eraseTarget,
+      },
+      pinnedToolbarItems: s.pinnedToolbarItems,
+    };
+    return JSON.stringify(payload, null, 2);
+  }
+
+  importSettingsJson(raw: string): void {
+    let parsed: Record<string, unknown>;
+    try {
+      const val = JSON.parse(raw);
+      if (!val || typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('Invalid JSON object');
+      }
+      parsed = val as Record<string, unknown>;
+    } catch {
+      throw new Error('The selected file is not a valid Tissue Box settings JSON file.');
+    }
+
+    if (typeof parsed.format === 'string' && parsed.format !== 'tissue-box-settings') {
+      throw new Error(`Unsupported settings file format (${parsed.format}).`);
+    }
+    if (typeof parsed.version === 'number' && parsed.version > 1) {
+      throw new Error(`This settings file was created by a newer version (schema v${parsed.version}).`);
+    }
+
+    const recognizedKeys = [
+      'appSettings',
+      'currentTool',
+      'pen',
+      'sharpie',
+      'fill',
+      'shape',
+      'text',
+      'eraser',
+      'pinnedToolbarItems',
+    ];
+    if (!recognizedKeys.some((k) => parsed[k] !== undefined)) {
+      throw new Error('This file does not contain any recognizable Tissue Box settings.');
+    }
+
+    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+    const parseColor = (v: unknown): CodableColor | null => {
+      if (!v || typeof v !== 'object') return null;
+      const o = v as Record<string, unknown>;
+      if (
+        typeof o.r !== 'number' ||
+        typeof o.g !== 'number' ||
+        typeof o.b !== 'number' ||
+        typeof o.a !== 'number' ||
+        !Number.isFinite(o.r) ||
+        !Number.isFinite(o.g) ||
+        !Number.isFinite(o.b) ||
+        !Number.isFinite(o.a)
+      ) {
+        return null;
+      }
+      return {
+        r: clamp(o.r, 0, 1),
+        g: clamp(o.g, 0, 1),
+        b: clamp(o.b, 0, 1),
+        a: clamp(o.a, 0, 1),
+      };
+    };
+    const parseColorArray = (v: unknown): CodableColor[] | null => {
+      if (!Array.isArray(v)) return null;
+      const list = v.map(parseColor).filter((c): c is CodableColor => c !== null);
+      return list.length > 0 ? list : null;
+    };
+
+    const nextApp: AppSettings = { ...this.state.appSettings };
+    if (parsed.appSettings && typeof parsed.appSettings === 'object') {
+      const a = parsed.appSettings as Record<string, unknown>;
+      if (typeof a.canvasBackground === 'string') {
+        const bg = a.canvasBackground.toLowerCase();
+        if (bg === 'none' || bg === 'grid' || bg === 'dots' || bg === 'ruled') {
+          nextApp.canvasBackground = bg;
+        }
+      }
+      if (typeof a.isDarkMode === 'boolean') nextApp.isDarkMode = a.isDarkMode;
+      if (typeof a.isWarmPaper === 'boolean') nextApp.isWarmPaper = a.isWarmPaper;
+      if (typeof a.toolbarDockEdge === 'string') {
+        const edge = a.toolbarDockEdge.toLowerCase();
+        if (edge === 'top' || edge === 'bottom' || edge === 'left' || edge === 'right') {
+          nextApp.toolbarDockEdge = edge;
+        }
+      }
+      if (typeof a.revealSettingsOnSingleTap === 'boolean') {
+        nextApp.revealSettingsOnSingleTap = a.revealSettingsOnSingleTap;
+      }
+      if (typeof a.pencilOnly === 'boolean') nextApp.pencilOnly = a.pencilOnly;
+    }
+
+    const nextPen: PenSettings = { ...this.state.penSettings };
+    let nextPenIdx = this.state.penPresetIndex;
+    if (parsed.pen && typeof parsed.pen === 'object') {
+      const p = parsed.pen as Record<string, unknown>;
+      const lp = parseColorArray(p.lightPresets);
+      const dp = parseColorArray(p.darkPresets);
+      if (lp) nextPen.lightPresets = lp;
+      if (dp) nextPen.darkPresets = dp;
+      const lc = parseColor(p.lightColor);
+      const dc = parseColor(p.darkColor);
+      if (lc) nextPen.lightColor = lc;
+      if (dc) nextPen.darkColor = dc;
+      if (typeof p.thickness === 'number' && p.thickness > 0) {
+        nextPen.thickness = clamp(p.thickness, 1, 24);
+      }
+      if (typeof p.presetIndex === 'number' && p.presetIndex >= 0 && p.presetIndex < nextPen.lightPresets.length) {
+        nextPenIdx = Math.floor(p.presetIndex);
+      }
+    }
+
+    const nextSharpie: PenSettings = { ...this.state.sharpieSettings };
+    let nextSharpieIdx = this.state.sharpiePresetIndex;
+    if (parsed.sharpie && typeof parsed.sharpie === 'object') {
+      const p = parsed.sharpie as Record<string, unknown>;
+      const lp = parseColorArray(p.lightPresets);
+      const dp = parseColorArray(p.darkPresets);
+      if (lp) nextSharpie.lightPresets = lp;
+      if (dp) nextSharpie.darkPresets = dp;
+      const lc = parseColor(p.lightColor);
+      const dc = parseColor(p.darkColor);
+      if (lc) nextSharpie.lightColor = lc;
+      if (dc) nextSharpie.darkColor = dc;
+      if (typeof p.thickness === 'number' && p.thickness > 0) {
+        nextSharpie.thickness = clamp(p.thickness, 1, 24);
+      }
+      if (typeof p.presetIndex === 'number' && p.presetIndex >= 0 && p.presetIndex < nextSharpie.lightPresets.length) {
+        nextSharpieIdx = Math.floor(p.presetIndex);
+      }
+    }
+
+    const nextFill: FillSettings = { ...this.state.fillSettings };
+    let nextFillIdx = this.state.fillPresetIndex;
+    if (parsed.fill && typeof parsed.fill === 'object') {
+      const f = parsed.fill as Record<string, unknown>;
+      const lp = parseColorArray(f.lightPresets);
+      const dp = parseColorArray(f.darkPresets);
+      if (lp) nextFill.lightPresets = lp;
+      if (dp) nextFill.darkPresets = dp;
+      const lc = parseColor(f.lightColor);
+      const dc = parseColor(f.darkColor);
+      if (lc) nextFill.lightColor = lc;
+      if (dc) nextFill.darkColor = dc;
+      if (typeof f.opacity === 'number') nextFill.opacity = clamp(f.opacity, 0.1, 1);
+      if (typeof f.gapTolerance === 'number') nextFill.gapTolerance = clamp(f.gapTolerance, 0, 20);
+      if (typeof f.overlapMode === 'string') {
+        const om = f.overlapMode.toLowerCase();
+        if (om === 'replace' || om === 'blend') nextFill.overlapMode = om;
+      }
+      if (typeof f.presetIndex === 'number' && f.presetIndex >= 0 && f.presetIndex < nextFill.lightPresets.length) {
+        nextFillIdx = Math.floor(f.presetIndex);
+      }
+    }
+
+    const nextShape: ShapeSettings = { ...this.state.shapeSettings };
+    let nextShapeIdx = this.state.shapePresetIndex;
+    if (parsed.shape && typeof parsed.shape === 'object') {
+      const sh = parsed.shape as Record<string, unknown>;
+      const lp = parseColorArray(sh.lightPresets);
+      const dp = parseColorArray(sh.darkPresets);
+      if (lp) nextShape.lightPresets = lp;
+      if (dp) nextShape.darkPresets = dp;
+      const lc = parseColor(sh.lightColor);
+      const dc = parseColor(sh.darkColor);
+      if (lc) nextShape.lightColor = lc;
+      if (dc) nextShape.darkColor = dc;
+      if (typeof sh.kind === 'string') {
+        const k = sh.kind.toLowerCase();
+        if (k === 'rectangle' || k === 'ellipse' || k === 'triangle' || k === 'diamond' || k === 'line' || k === 'arrow') {
+          nextShape.kind = k;
+        }
+      }
+      if (typeof sh.lineWidth === 'number' && sh.lineWidth > 0) {
+        nextShape.lineWidth = clamp(sh.lineWidth, 1, 24);
+      }
+      if (typeof sh.isFilled === 'boolean') nextShape.isFilled = sh.isFilled;
+      if (typeof sh.presetIndex === 'number' && sh.presetIndex >= 0 && sh.presetIndex < nextShape.lightPresets.length) {
+        nextShapeIdx = Math.floor(sh.presetIndex);
+      }
+    }
+
+    const nextText: TextSettings = { ...this.state.textSettings };
+    let nextTextIdx = this.state.textPresetIndex;
+    if (parsed.text && typeof parsed.text === 'object') {
+      const tx = parsed.text as Record<string, unknown>;
+      const lp = parseColorArray(tx.lightPresets);
+      const dp = parseColorArray(tx.darkPresets);
+      if (lp) nextText.lightPresets = lp;
+      if (dp) nextText.darkPresets = dp;
+      const lc = parseColor(tx.lightColor);
+      const dc = parseColor(tx.darkColor);
+      if (lc) nextText.lightColor = lc;
+      if (dc) nextText.darkColor = dc;
+      if (typeof tx.fontSize === 'number' && tx.fontSize > 0) {
+        nextText.fontSize = clamp(tx.fontSize, 10, 96);
+      }
+      if (typeof tx.isBold === 'boolean') nextText.isBold = tx.isBold;
+      if (typeof tx.presetIndex === 'number' && tx.presetIndex >= 0 && tx.presetIndex < nextText.lightPresets.length) {
+        nextTextIdx = Math.floor(tx.presetIndex);
+      }
+    }
+
+    const nextEraser: EraserSettings = { ...this.state.eraserSettings };
+    if (parsed.eraser && typeof parsed.eraser === 'object') {
+      const er = parsed.eraser as Record<string, unknown>;
+      if (typeof er.mode === 'string') {
+        const m = er.mode.toLowerCase();
+        if (m === 'partial') nextEraser.mode = 'partial';
+        else if (m === 'full' || m === 'full stroke') nextEraser.mode = 'full';
+      }
+      if (typeof er.size === 'number' && er.size > 0) {
+        nextEraser.size = clamp(er.size, 2, 64);
+      }
+      if (typeof er.eraseTarget === 'string') {
+        const t = er.eraseTarget.toLowerCase();
+        if (t === 'all' || t === 'pen' || t === 'sharpie' || t === 'fill') {
+          nextEraser.eraseTarget = t;
+        }
+      }
+    }
+
+    let nextTool: Tool = this.state.currentTool;
+    if (typeof parsed.currentTool === 'string') {
+      const tl = parsed.currentTool.toLowerCase();
+      if (tl === 'pen' || tl === 'sharpie' || tl === 'fill' || tl === 'shape' || tl === 'text' || tl === 'eraser' || tl === 'select') {
+        nextTool = tl;
+      }
+    }
+
+    let nextPinned = this.state.pinnedToolbarItems;
+    if (Array.isArray(parsed.pinnedToolbarItems)) {
+      const valid = new Set<string>(ALL_TOOLBAR_ITEMS);
+      const seen = new Set<string>();
+      const filtered: ToolbarItemID[] = [];
+      for (const item of parsed.pinnedToolbarItems) {
+        if (typeof item === 'string' && valid.has(item) && !seen.has(item)) {
+          seen.add(item);
+          filtered.push(item as ToolbarItemID);
+        }
+      }
+      if (filtered.length > 0) nextPinned = filtered;
+    }
+
+    this.emit(
+      {
+        appSettings: nextApp,
+        penSettings: nextPen,
+        sharpieSettings: nextSharpie,
+        fillSettings: nextFill,
+        shapeSettings: nextShape,
+        textSettings: nextText,
+        eraserSettings: nextEraser,
+        penPresetIndex: nextPenIdx,
+        sharpiePresetIndex: nextSharpieIdx,
+        fillPresetIndex: nextFillIdx,
+        shapePresetIndex: nextShapeIdx,
+        textPresetIndex: nextTextIdx,
+        currentTool: nextTool,
+        pinnedToolbarItems: nextPinned,
+      },
+      true
+    );
+    this.persistSettings();
+    this.persistToolbarLayout();
+  }
+
+  resetAllSettingsToFactory(): void {
+    this.emit(
+      {
+        appSettings: defaultAppSettings(),
+        penSettings: defaultPenSettings(),
+        sharpieSettings: defaultPenSettings(),
+        fillSettings: defaultFillSettings(),
+        shapeSettings: defaultShapeSettings(),
+        textSettings: defaultTextSettings(),
+        eraserSettings: defaultEraserSettings(),
+        penPresetIndex: 0,
+        sharpiePresetIndex: 0,
+        fillPresetIndex: 5,
+        shapePresetIndex: 0,
+        textPresetIndex: 0,
+        currentTool: 'pen',
+        previousTool: 'pen',
+        pinnedToolbarItems: [...DEFAULT_PINNED_TOOLBAR_ITEMS],
+      },
+      true
+    );
+    this.persistSettings();
+    this.persistToolbarLayout();
   }
 
   toggleToolbarVisible(): void {

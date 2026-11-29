@@ -4,6 +4,7 @@ import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
+import { SettingsModal } from './components/SettingsModal';
 import { Toolbar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
   const [showRenameTissue, setShowRenameTissue] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showZoomPill, setShowZoomPill] = useState(false);
 
   const zoomHideTimer = useRef<number | null>(null);
@@ -467,9 +469,24 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('paste', onPaste);
   }, [showWelcome]);
 
+  // Global Ctrl/⌘+, Settings shortcut (Welcome & Canvas) + Esc to close Settings
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') {
+        e.preventDefault();
+        setShowSettings((prev) => !prev);
+      } else if (e.key === 'Escape' && showSettings) {
+        e.preventDefault();
+        setShowSettings(false);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [showSettings]);
+
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showClearConfirm || showRenameTissue) return;
+    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -646,6 +663,7 @@ export const App: React.FC = () => {
     showWelcome,
     showHelp,
     showAbout,
+    showSettings,
     showClearConfirm,
     showRenameTissue,
     state.currentTool,
@@ -713,6 +731,7 @@ export const App: React.FC = () => {
           onDeleteFolder={deleteFolder}
           onShowHelp={() => setShowHelp(true)}
           onShowAbout={() => setShowAbout(true)}
+          onShowSettings={() => setShowSettings(true)}
         />
       ) : (
         <>
@@ -751,6 +770,7 @@ export const App: React.FC = () => {
                 onClearConfirm={() => setShowClearConfirm(true)}
                 onShowHelp={() => setShowHelp(true)}
                 onShowAbout={() => setShowAbout(true)}
+                onShowSettings={() => setShowSettings(true)}
               />
 
               {settingsTool && !isCustomizing && <ToolSettingsPill tool={settingsTool} />}
@@ -795,6 +815,7 @@ export const App: React.FC = () => {
 
       {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 
       {showClearConfirm && (
         <ConfirmModal

@@ -260,6 +260,10 @@ struct ContentView: View {
                 AboutView()
                     .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
             }
+            .sheet(isPresented: $model.showSettingsSheet) {
+                SettingsView()
+                    .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+            }
             #if os(macOS)
             .sheet(isPresented: Binding(
                 get: { updater.showUpdateSheet },
@@ -350,7 +354,7 @@ struct ContentView: View {
             Button("") { model.closeBoard() }
                 .keyboardShortcut("w", modifiers: .command)
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showHelp && !model.showAbout {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.closeBoard()
                 }
             }
@@ -1602,8 +1606,12 @@ struct ContentView: View {
 
                     Divider()
 
-                    // Defaults & Customize Toolbar
+                    // Defaults, Settings & Customize Toolbar
                     LazyVGrid(columns: cols, spacing: 6) {
+                        popoverIcon("gearshape", tooltip: "Settings… (⌘,)") {
+                            showSettings = false
+                            model.showSettingsSheet = true
+                        }
                         popoverIcon("slider.horizontal.3", tooltip: "Customize Toolbar…") {
                             showSettings = false
                             settingsTool = nil

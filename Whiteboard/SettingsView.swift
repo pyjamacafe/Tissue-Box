@@ -1,0 +1,297 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(DrawingModel.self) private var model
+    #if os(macOS)
+    @Environment(UpdateManager.self) private var updater
+    #endif
+
+    @State private var showExporter = false
+    @State private var exportDocument = ExportDocument(data: Data())
+    @State private var showImporter = false
+    @State private var showResetConfirm = false
+    @State private var statusBanner: StatusBanner?
+
+    private struct StatusBanner: Equatable {
+        let message: String
+        let isError: Bool
+    }
+
+    var body: some View {
+        @Bindable var model = model
+
+        NavigationStack {
+            Form {
+                if let banner = statusBanner {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundColor(banner.isError ? .red : .green)
+                            Text(banner.message)
+                                .font(.callout)
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Button {
+                                statusBanner = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // MARK: Appearance & Canvas
+                Section("Appearance & Canvas") {
+                    Toggle("Dark Mode", isOn: Binding(
+                        get: { model.appSettings.isDarkMode },
+                        set: { newVal in
+                            model.appSettings.isDarkMode = newVal
+                            if newVal { model.appSettings.isWarmPaper = false }
+                        }
+                    ))
+
+                    Toggle("Warm Paper", isOn: Binding(
+                        get: { model.appSettings.isWarmPaper && !model.appSettings.isDarkMode },
+                        set: { newVal in
+                            model.appSettings.isWarmPaper = newVal
+                            if newVal { model.appSettings.isDarkMode = false }
+                        }
+                    ))
+
+                    Picker("Canvas Background", selection: $model.appSettings.canvasBackground) {
+                        Text("Plain").tag(CanvasBackground.none)
+                        Text("Grid").tag(CanvasBackground.grid)
+                        Text("Dots").tag(CanvasBackground.dots)
+                        Text("Ruled").tag(CanvasBackground.ruled)
+                    }
+
+                    Picker("Toolbar Position", selection: $model.appSettings.toolbarDockEdge) {
+                        ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
+                            Text(edge.rawValue).tag(edge)
+                        }
+                    }
+                }
+
+                // MARK: Tools & Input
+                Section("Tools & Input") {
+                    Picker("Default Tool", selection: $model.currentTool) {
+                        Text("Pen").tag(Tool.pen)
+                        Text("Sharpie").tag(Tool.sharpie)
+                        Text("Fill").tag(Tool.fill)
+                        Text("Shapes").tag(Tool.shape)
+                        Text("Text").tag(Tool.text)
+                        Text("Select").tag(Tool.select)
+                        Text("Eraser").tag(Tool.eraser)
+                    }
+
+                    Toggle("Reveal Tool Options on Single Tap", isOn: $model.appSettings.revealSettingsOnSingleTap)
+
+                    Toggle("Apple Pencil / Stylus Only", isOn: $model.appSettings.pencilOnly)
+
+                    Picker("Pen Width", selection: $model.penSettings.thickness) {
+                        ForEach(model.penSettings.widthOptions, id: \.self) { w in
+                            Text(formatNumber(w) + " pt").tag(w)
+                        }
+                    }
+
+                    Picker("Sharpie Width", selection: $model.sharpieSettings.thickness) {
+                        ForEach(model.sharpieSettings.widthOptions, id: \.self) { w in
+                            Text(formatNumber(w) + " pt").tag(w)
+                        }
+                    }
+
+                    Picker("Shape Style", selection: $model.shapeSettings.kind) {
+                        ForEach(ShapeKind.allCases) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+
+                    Toggle("Filled Shapes by Default", isOn: $model.shapeSettings.isFilled)
+
+                    Picker("Text Font Size", selection: $model.textSettings.fontSize) {
+                        ForEach(model.textSettings.sizeOptions, id: \.self) { size in
+                            Text("\(Int(size)) pt").tag(size)
+                        }
+                    }
+
+                    Picker("Fill Overlap Mode", selection: $model.fillSettings.overlapMode) {
+                        ForEach(FillOverlapMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+
+                    Picker("Eraser Mode", selection: $model.eraserSettings.mode) {
+                        ForEach(EraserMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+
+                    Picker("Eraser Target", selection: $model.eraserSettings.eraseTarget) {
+                        ForEach(EraseTarget.allCases, id: \.self) { target in
+                            Text(target.rawValue).tag(target)
+                        }
+                    }
+
+                    Button {
+                        model.resetToolbarLayout()
+                        showStatus("Toolbar layout reset to defaults.")
+                    } label: {
+                        Label("Reset Toolbar Layout", systemImage: "arrow.counterclockwise")
+                    }
+                }
+
+                #if os(macOS)
+                // MARK: Updates (macOS)
+                Section("Software Updates") {
+                    Toggle("Automatically Check for Updates", isOn: Binding(
+                        get: { updater.automaticChecksEnabled },
+                        set: { updater.automaticChecksEnabled = $0 }
+                    ))
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Tissue Box v\(updater.currentAppVersion)")
+                                .font(.callout.weight(.medium))
+                            if let available = updater.availableUpdate {
+                                Text("Version \(available.version) is available")
+                                    .font(.caption)
+                                    .foregroundColor(.accentColor)
+                            } else {
+                                Text("Check GitHub Releases for newer versions")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button(updater.availableUpdate != nil ? "Install Update…" : "Check Now") {
+                            let hasUpdate = updater.availableUpdate != nil
+                            dismiss()
+                            DispatchQueue.main.async {
+                                if hasUpdate {
+                                    updater.presentAvailableUpdate()
+                                } else {
+                                    updater.checkForUpdates(userInitiated: true)
+                                }
+                            }
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
+                    }
+                }
+                #endif
+
+                // MARK: Backup & Restore
+                Section {
+                    HStack(spacing: 10) {
+                        Button {
+                            prepareExport()
+                        } label: {
+                            Label("Export Settings…", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
+
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("Import Settings…", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
+                    }
+
+                    Button(role: .destructive) {
+                        showResetConfirm = true
+                    } label: {
+                        Label("Reset All Settings to Factory Defaults", systemImage: "arrow.counterclockwise")
+                    }
+                    .pointingHand()
+                } header: {
+                    Text("Backup & Restore")
+                } footer: {
+                    Text("Exported settings files (.json) include appearance, canvas defaults, tool preferences, color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.")
+                }
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 500, idealWidth: 540, minHeight: 540, idealHeight: 620)
+        #endif
+        .fileExporter(
+            isPresented: $showExporter,
+            document: exportDocument,
+            contentType: .json,
+            defaultFilename: "tissue-box-settings.json"
+        ) { result in
+            switch result {
+            case .success:
+                showStatus("Settings exported successfully.")
+            case .failure(let error):
+                showStatus("Export failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.json]
+        ) { result in
+            switch result {
+            case .success(let url):
+                let shouldStop = url.startAccessingSecurityScopedResource()
+                defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    try model.importSettingsData(data)
+                    showStatus("Settings imported and applied.")
+                } catch {
+                    showStatus(error.localizedDescription, isError: true)
+                }
+            case .failure(let error):
+                showStatus("Import failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+        .confirmationDialog("Reset All Settings?", isPresented: $showResetConfirm, titleVisibility: .visible) {
+            Button("Reset to Factory Defaults", role: .destructive) {
+                model.resetToFactory()
+                showStatus("Settings reset to factory defaults.")
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This will restore appearance, tool defaults, color presets, and toolbar layout to their original values. Your tissues will not be affected.")
+        }
+    }
+
+    private func prepareExport() {
+        do {
+            let data = try model.exportSettingsData()
+            exportDocument = ExportDocument(data: data)
+            showExporter = true
+        } catch {
+            showStatus("Could not prepare export: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func showStatus(_ message: String, isError: Bool = false) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            statusBanner = StatusBanner(message: message, isError: isError)
+        }
+    }
+
+    private func formatNumber(_ value: CGFloat) -> String {
+        value.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(value))" : String(format: "%.1f", value)
+    }
+}

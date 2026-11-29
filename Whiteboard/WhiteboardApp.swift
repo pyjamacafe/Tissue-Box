@@ -44,6 +44,10 @@ struct WhiteboardApp: App {
                 }
                 #endif
             }
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.showSettingsSheet = true }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(after: .saveItem) {
                 Button("Open…") { model.openCmd() }
                     .keyboardShortcut("o", modifiers: .command)
