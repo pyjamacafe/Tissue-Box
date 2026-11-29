@@ -120,6 +120,7 @@ struct PencilSqueezePaletteView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .fixedSize(horizontal: true, vertical: true)
         .liquidGlassSurface(cornerRadius: 20)
         .shadow(color: Color.black.opacity(model.appSettings.isDarkMode ? 0.45 : 0.16), radius: 18, x: 0, y: 8)
         .onTapGesture { } // prevent click-through to canvas
