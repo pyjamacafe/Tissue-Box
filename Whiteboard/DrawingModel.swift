@@ -1201,7 +1201,6 @@ final class DrawingModel {
     var showHelp: Bool = false
     var showAbout: Bool = false
     var showSettingsSheet: Bool = false
-    var showIntroVideo: Bool = false
     var showWelcomeWalkthrough: Bool = false
     var welcomeWalkthroughStep: Int = 0
     var showCanvasWalkthrough: Bool = false
@@ -1259,7 +1258,6 @@ final class DrawingModel {
     @ObservationIgnored private let maxRecent = 5
     @ObservationIgnored private let defaultsKey = "savedDefaults"
     @ObservationIgnored private let toolbarLayoutKey = "pinnedToolbarItems"
-    @ObservationIgnored private let introVideoKey = "hasSeenIntroVideo_v1"
     @ObservationIgnored private let welcomeWalkthroughKey = "hasCompletedWelcomeWalkthrough_v1"
     @ObservationIgnored private let canvasWalkthroughKey = "hasCompletedCanvasWalkthrough_v1"
     @ObservationIgnored private let starterTissueSeededKey = "hasSeededStarterTissue_v1"
@@ -5538,10 +5536,6 @@ final class DrawingModel {
 
     // MARK: - First-Time Walkthrough & Starter Tissue
 
-    var hasSeenIntroVideo: Bool {
-        userDefaults.bool(forKey: introVideoKey)
-    }
-
     var hasCompletedWelcomeWalkthrough: Bool {
         userDefaults.bool(forKey: welcomeWalkthroughKey)
     }
@@ -5555,14 +5549,13 @@ final class DrawingModel {
     }
 
     /// Runs once on Welcome screen appearance to seed the deletable "Getting Started"
-    /// sample tissue and launch the intro product video followed by the visual walkthrough
-    /// for brand-new users (0 boards), while skipping existing users who already have saved tissues.
+    /// sample tissue and launch the Welcome walkthrough for brand-new users (0 boards),
+    /// while skipping existing users who already have saved tissues.
     func prepareFirstLaunchOnboardingIfNeeded() {
         if !hasSeededStarterTissue {
             if !boards.isEmpty {
                 // Existing user upgrading to this version — do not interrupt.
                 userDefaults.set(true, forKey: starterTissueSeededKey)
-                userDefaults.set(true, forKey: introVideoKey)
                 userDefaults.set(true, forKey: welcomeWalkthroughKey)
                 userDefaults.set(true, forKey: canvasWalkthroughKey)
                 return
@@ -5571,49 +5564,15 @@ final class DrawingModel {
             userDefaults.set(true, forKey: starterTissueSeededKey)
             userDefaults.set(seededId, forKey: starterTissueIdKey)
             continueWalkthroughOnCanvas = true
-            showIntroVideo = true
+            welcomeWalkthroughStep = 0
+            showWelcomeWalkthrough = true
             return
         }
 
-        if showWelcome && !hasSeenIntroVideo && !showIntroVideo {
-            showIntroVideo = true
-        } else if showWelcome && hasSeenIntroVideo && !hasCompletedWelcomeWalkthrough && !showWelcomeWalkthrough {
+        if showWelcome && !hasCompletedWelcomeWalkthrough && !showWelcomeWalkthrough {
             welcomeWalkthroughStep = 0
             showWelcomeWalkthrough = true
         }
-    }
-
-    /// Transitions smoothly from the Intro Video into the Visual Walkthrough.
-    func finishIntroVideoToWalkthrough() {
-        userDefaults.set(true, forKey: introVideoKey)
-        showIntroVideo = false
-        if showWelcome {
-            continueWalkthroughOnCanvas = true
-            welcomeWalkthroughStep = 0
-            showWelcomeWalkthrough = true
-        } else {
-            canvasWalkthroughStep = 0
-            showCanvasWalkthrough = true
-        }
-    }
-
-    /// Skips both the Intro Video and the Walkthrough completely.
-    func skipIntroVideoAndWalkthrough() {
-        userDefaults.set(true, forKey: introVideoKey)
-        userDefaults.set(true, forKey: welcomeWalkthroughKey)
-        userDefaults.set(true, forKey: canvasWalkthroughKey)
-        continueWalkthroughOnCanvas = false
-        showIntroVideo = false
-        showWelcomeWalkthrough = false
-        showCanvasWalkthrough = false
-    }
-
-    /// Opens the Intro Video from Help & Shortcuts.
-    func openIntroVideoFromHelp() {
-        showHelp = false
-        showWelcomeWalkthrough = false
-        showCanvasWalkthrough = false
-        showIntroVideo = true
     }
 
     /// Replays the visual walkthrough from Help & Shortcuts on either Welcome or Canvas.

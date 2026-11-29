@@ -4294,6 +4294,12 @@ export class DrawingStore {
       return { shouldSeedStarter: true };
     }
 
+    if (this.hasCompletedWelcomeWalkthrough && !this.hasSeenIntroVideo) {
+      this.walkthroughMemoryFlags.introVideoSeen = true;
+      this.writeWalkthroughFlag('tissuebox.introvideo.v1', true);
+      return { shouldSeedStarter: false };
+    }
+
     if (!this.hasSeenIntroVideo && !this.state.showIntroVideo) {
       this.emit({ showIntroVideo: true });
     } else if (this.hasSeenIntroVideo && !this.hasCompletedWelcomeWalkthrough && !this.state.showWelcomeWalkthrough) {

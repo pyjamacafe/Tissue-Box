@@ -5,6 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "web/**"
+      - "media/**"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
 

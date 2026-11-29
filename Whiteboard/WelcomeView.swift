@@ -142,9 +142,7 @@ struct WelcomeView: View {
             contentFocused = true
         }
         .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
-            if model.showIntroVideo {
-                IntroVideoOverlayView(model: model)
-            } else if model.showWelcomeWalkthrough {
+            if model.showWelcomeWalkthrough {
                 WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
             }
         }

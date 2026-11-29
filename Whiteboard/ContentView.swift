@@ -229,9 +229,7 @@ struct ContentView: View {
                     model.notifyEnteredCanvasForWalkthrough()
                 }
                 .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
-                    if model.showIntroVideo {
-                        IntroVideoOverlayView(model: model)
-                    } else if model.showCanvasWalkthrough {
+                    if model.showCanvasWalkthrough {
                         WalkthroughOverlayView(mode: .canvas, model: model, anchors: anchors)
                     }
                 }
@@ -319,14 +317,9 @@ struct ContentView: View {
             }
             #endif
             .sheet(isPresented: $model.showHelp) {
-                HelpView(
-                    onStartWalkthrough: {
-                        model.startWalkthroughFromHelp()
-                    },
-                    onWatchIntroVideo: {
-                        model.openIntroVideoFromHelp()
-                    }
-                )
+                HelpView(onStartWalkthrough: {
+                    model.startWalkthroughFromHelp()
+                })
                 .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
             .sheet(isPresented: $model.showAbout) {

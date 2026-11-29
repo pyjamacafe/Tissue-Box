@@ -3,7 +3,6 @@ import SwiftUI
 struct HelpView: View {
     @Environment(\.dismiss) private var dismiss
     var onStartWalkthrough: (() -> Void)? = nil
-    var onWatchIntroVideo: (() -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -24,43 +23,23 @@ struct HelpView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        HStack(spacing: 8) {
-                            if let onWatchIntroVideo {
-                                Button {
-                                    dismiss()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                        onWatchIntroVideo()
-                                    }
-                                } label: {
-                                    Label("Intro Video", systemImage: "play.circle.fill")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.primary)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 7)
-                                        .background(Color.primary.opacity(0.08))
-                                        .clipShape(Capsule())
+                        if let onStartWalkthrough {
+                            Button {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    onStartWalkthrough()
                                 }
-                                .buttonStyle(.plain)
-                                .pointingHand()
+                            } label: {
+                                Label("Visual Tour", systemImage: "sparkles")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor)
+                                    .clipShape(Capsule())
                             }
-                            if let onStartWalkthrough {
-                                Button {
-                                    dismiss()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                        onStartWalkthrough()
-                                    }
-                                } label: {
-                                    Label("Visual Tour", systemImage: "sparkles")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color.accentColor)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .pointingHand()
-                            }
+                            .buttonStyle(.plain)
+                            .pointingHand()
                         }
                     }
                     .padding(.bottom, 2)
