@@ -2840,7 +2840,8 @@ struct DrawingInputOverlay: NSViewRepresentable {
     final class InputView: NSView {
         var handler: CanvasPointerHandler?
         private var lastHoverPoint: CGPoint?
-        private var hasUsedPencil: Bool = false
+        private var isPencilInProximity: Bool = false
+        private var lastTabletEventTime: CFTimeInterval = 0
         private var isFingerPanning: Bool = false
         private var lastPanPoint: CGPoint = .zero
         private var wasOverCanvas: Bool = false
@@ -3090,16 +3091,26 @@ struct DrawingInputOverlay: NSViewRepresentable {
             print("[CanvasInput] \(phase) type=\(event.type.rawValue) subtype=\(event.subtype.rawValue) device=\(device)")
         }
 
-        private func isPencil(_ event: NSEvent) -> Bool {
+        private func isExplicitTabletEvent(_ event: NSEvent) -> Bool {
             if event.type == .tabletPoint || event.type == .tabletProximity { return true }
             if event.subtype == .tabletPoint || event.subtype == .tabletProximity { return true }
             return false
         }
 
+        private func isPencil(_ event: NSEvent) -> Bool {
+            if isExplicitTabletEvent(event) { return true }
+            // Over macOS Sidecar, initial mouseDown/mouseDragged events for an Apple Pencil stroke
+            // sometimes arrive with `.mouseEvent` subtype while the Pencil is in proximity or right
+            // after a tablet event. Treat those as Pencil so they never hijack into a grab-hand pan.
+            if isPencilInProximity { return true }
+            if (CACurrentMediaTime() - lastTabletEventTime) < 0.35 { return true }
+            return false
+        }
+
         private func shouldPanWithNonPencil(_ event: NSEvent, handler: CanvasPointerHandler) -> Bool {
             guard handler.model.currentTool != .select else { return false }
-            guard !isPencil(event) else { return false }
-            return handler.model.appSettings.pencilOnly || hasUsedPencil
+            guard handler.model.appSettings.pencilOnly else { return false }
+            return !isPencil(event)
         }
 
         private func shouldAcceptInput(_ event: NSEvent, handler: CanvasPointerHandler) -> Bool {
@@ -3120,22 +3131,27 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
         override func tabletProximity(with event: NSEvent) {
             super.tabletProximity(with: event)
-            hasUsedPencil = true
+            isPencilInProximity = event.isEnteringProximity
+            if event.isEnteringProximity {
+                lastTabletEventTime = CACurrentMediaTime()
+            }
         }
 
         override func mouseDown(with event: NSEvent) {
             log(event, "down")
             super.mouseDown(with: event)
-            if isPencil(event) { hasUsedPencil = true }
+            if isExplicitTabletEvent(event) {
+                lastTabletEventTime = CACurrentMediaTime()
+            }
             guard let h = handler else { return }
             let loc = convert(event.locationInWindow, from: nil)
             if shouldPanWithNonPencil(event, handler: h) {
                 isFingerPanning = true
                 lastPanPoint = loc
-                updateHoverDot(at: nil)
-                NSCursor.closedHand.push()
+                NSCursor.closedHand.set()
                 return
             }
+            isFingerPanning = false
             guard shouldAcceptInput(event, handler: h) else { return }
             h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
             updateHoverDot(at: loc)
@@ -3143,13 +3159,24 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
         override func mouseDragged(with event: NSEvent) {
             super.mouseDragged(with: event)
-            if isPencil(event) { hasUsedPencil = true }
+            let explicitTablet = isExplicitTabletEvent(event)
+            if explicitTablet {
+                lastTabletEventTime = CACurrentMediaTime()
+            }
             guard let h = handler else { return }
             let loc = convert(event.locationInWindow, from: nil)
             if isFingerPanning {
+                if explicitTablet {
+                    // Sidecar delivered the tablet subtype one tick after mouseDown — recover into drawing immediately.
+                    isFingerPanning = false
+                    h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
+                    updateHoverDot(at: loc)
+                    return
+                }
                 let delta = CGSize(width: loc.x - lastPanPoint.x, height: loc.y - lastPanPoint.y)
                 lastPanPoint = loc
                 h.onPan(delta)
+                NSCursor.closedHand.set()
                 return
             }
             guard shouldAcceptInput(event, handler: h) else { return }
@@ -3160,18 +3187,24 @@ struct DrawingInputOverlay: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             log(event, "up")
             super.mouseUp(with: event)
+            if isExplicitTabletEvent(event) {
+                lastTabletEventTime = CACurrentMediaTime()
+            }
+            let loc = convert(event.locationInWindow, from: nil)
             if isFingerPanning {
                 isFingerPanning = false
-                NSCursor.pop()
+                updateHoverDot(at: loc)
                 return
             }
             guard let h = handler, shouldAcceptInput(event, handler: h) else { return }
             h.onEnd()
-            updateHoverDot(at: convert(event.locationInWindow, from: nil))
+            updateHoverDot(at: loc)
         }
 
         override func mouseMoved(with event: NSEvent) {
-            if isPencil(event) { hasUsedPencil = true }
+            if isExplicitTabletEvent(event) {
+                lastTabletEventTime = CACurrentMediaTime()
+            }
             if isWindowPointOverCanvas(event.locationInWindow) {
                 updateHoverDot(at: convert(event.locationInWindow, from: nil))
             } else {
@@ -3180,6 +3213,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
         }
 
         override func mouseExited(with event: NSEvent) {
+            if isFingerPanning {
+                isFingerPanning = false
+            }
             updateHoverDot(at: nil)
         }
 
