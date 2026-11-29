@@ -27,6 +27,7 @@ interface WelcomeScreenProps {
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
   onExportBoardPNG: (id: string) => void;
+  onExportBoardJPEG: (id: string) => void;
   onExportBoardPDF: (id: string) => void;
   onExportBoardScenesPDF: (id: string) => void;
   onExportBoardWB: (id: string) => void;
@@ -969,6 +970,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   >
                     <Icon name="exportPNG" size={14} />
                     <span className="menu-item-label">PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onExportBoardJPEG(board.id);
+                      closeContextMenu();
+                    }}
+                  >
+                    <Icon name="exportJPEG" size={14} />
+                    <span className="menu-item-label">JPEG</span>
                   </button>
                   <button
                     type="button"

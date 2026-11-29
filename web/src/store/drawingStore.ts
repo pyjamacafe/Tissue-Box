@@ -1107,7 +1107,11 @@ export class DrawingStore {
   }
 
   get exportIsWarmPaper(): boolean {
-    return this.exportIsDarkMode ? false : this.state.appSettings.isWarmPaper;
+    return this.state.appSettings.exportThemeMode === 'alwaysLight'
+      ? false
+      : this.exportIsDarkMode
+        ? false
+        : this.state.appSettings.isWarmPaper;
   }
 
   get exportPresets() {

@@ -2282,4 +2282,69 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertNotNil(pdfData)
         XCTAssertGreaterThan(pdfData?.count ?? 0, 500)
     }
+
+    func testJPEGExportRespectsExportThemeBackground() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.shapeSettings.kind = .rectangle
+        model.beginShape(at: CGPoint(x: 40, y: 40))
+        model.updateShape(to: CGPoint(x: 120, y: 100))
+        model.endShape()
+
+        func sampleCornerRGB(jpeg: Data) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+            XCTAssertGreaterThan(jpeg.count, 32)
+            // JPEG magic bytes FF D8 FF
+            XCTAssertEqual(jpeg[0], 0xFF)
+            XCTAssertEqual(jpeg[1], 0xD8)
+            XCTAssertEqual(jpeg[2], 0xFF)
+            let src = try XCTUnwrap(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            let img = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            var px = [UInt8](repeating: 0, count: 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &px, width: 1, height: 1,
+                bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: CGFloat(img.width), height: CGFloat(img.height)))
+            return (px[0], px[1], px[2])
+        }
+
+        let bounds = model.canvasBoundingRect()
+
+        // 1. Dark mode + matchTheme -> dark background
+        model.appSettings.isDarkMode = true
+        model.appSettings.isWarmPaper = false
+        model.appSettings.exportThemeMode = .matchTheme
+        let darkJpeg = try XCTUnwrap(model.jpegData(size: bounds.size, offset: bounds.offset, scale: 1))
+        let darkPx = try sampleCornerRGB(jpeg: darkJpeg)
+        XCTAssertLessThan(darkPx.r, 15)
+        XCTAssertLessThan(darkPx.g, 15)
+        XCTAssertLessThan(darkPx.b, 15)
+
+        // 2. Dark mode + alwaysLight -> pure white background
+        model.appSettings.exportThemeMode = .alwaysLight
+        let whiteFromDarkJpeg = try XCTUnwrap(model.jpegData(size: bounds.size, offset: bounds.offset, scale: 1))
+        let whitePx = try sampleCornerRGB(jpeg: whiteFromDarkJpeg)
+        XCTAssertGreaterThan(whitePx.r, 245)
+        XCTAssertGreaterThan(whitePx.g, 245)
+        XCTAssertGreaterThan(whitePx.b, 245)
+
+        // 3. Light mode + Warm Paper + matchTheme -> warm paper background; alwaysLight -> pure white
+        model.appSettings.isDarkMode = false
+        model.appSettings.isWarmPaper = true
+        model.appSettings.exportThemeMode = .matchTheme
+        let warmJpeg = try XCTUnwrap(model.jpegData(size: bounds.size, offset: bounds.offset, scale: 1))
+        let warmPx = try sampleCornerRGB(jpeg: warmJpeg)
+        XCTAssertGreaterThan(warmPx.r, 240)
+        XCTAssertGreaterThan(warmPx.g, 235)
+        XCTAssertLessThan(warmPx.b, 242)
+
+        model.appSettings.exportThemeMode = .alwaysLight
+        XCTAssertFalse(model.exportIsWarmPaper)
+        let pureWhiteJpeg = try XCTUnwrap(model.jpegData(size: bounds.size, offset: bounds.offset, scale: 1))
+        let pureWhitePx = try sampleCornerRGB(jpeg: pureWhiteJpeg)
+        XCTAssertGreaterThan(pureWhitePx.r, 248)
+        XCTAssertGreaterThan(pureWhitePx.g, 248)
+        XCTAssertGreaterThan(pureWhitePx.b, 248)
+    }
 }

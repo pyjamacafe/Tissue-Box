@@ -521,6 +521,80 @@ enum StrokeRenderer {
         return cfData as Data
     }
 
+    // MARK: - JPEG Export
+
+    static func jpegData(
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        fillPresets: [Color] = [],
+        shapePresets: [Color] = [],
+        textPresets: [Color] = [],
+        isDarkMode: Bool,
+        isWarmPaper: Bool = false,
+        size: CGSize,
+        offset: CGPoint = .zero,
+        scale: CGFloat = 3,
+        quality: CGFloat = 0.92
+    ) -> Data? {
+        guard scale > 0, size.width > 0, size.height > 0 else { return nil }
+        let w = Int((size.width * scale).rounded())
+        let h = Int((size.height * scale).rounded())
+        guard w > 0, h > 0, w <= 8192, h <= 8192 else { return nil }
+
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        // Fill solid opaque background matching Export Theme settings (theme color or pure white).
+        let bgColor = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
+        ctx.setFillColor(bgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+
+        // Composite canvas artwork in a transparency layer so any eraser strokes (.clear) never punch through the background.
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.translateBy(x: -offset.x * scale, y: CGFloat(h) + offset.y * scale)
+        ctx.scaleBy(x: scale, y: -scale)
+
+        for img in placedImages {
+            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
+        }
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        for f in fills {
+            drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
+        }
+        for sh in shapes {
+            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: bgColor)
+        }
+        for s in strokes {
+            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
+        }
+        for lbl in textLabels {
+            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
+        }
+        ctx.endTransparencyLayer()
+
+        guard let image = ctx.makeImage(),
+              let cfData = CFDataCreateMutable(nil, 0),
+              let dest = CGImageDestinationCreateWithData(cfData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options = [kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.1), 1.0)] as CFDictionary
+        CGImageDestinationAddImage(dest, image, options)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return cfData as Data
+    }
+
     // MARK: - PDF Export
 
     static func pdfData(
@@ -811,7 +885,7 @@ struct ExportDocument: FileDocument {
         UTType("com.tissuebox.wb") ?? UTType(filenameExtension: "wb") ?? .data
     }
     static var readableContentTypes: [UTType] { [wbType, .json, .data] }
-    static var writableContentTypes: [UTType] { [wbType, .data, .png, .pdf, .json] }
+    static var writableContentTypes: [UTType] { [wbType, .data, .png, .jpeg, .pdf, .json] }
 
     init(data: Data) { self.data = data }
 

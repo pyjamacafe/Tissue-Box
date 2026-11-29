@@ -23,6 +23,7 @@ interface ToolbarProps {
   onOpenWB: () => void;
   onExportWB: () => void;
   onExportPNG: () => void;
+  onExportJPEG: () => void;
   onExportPDF: () => void;
   onRenameTissue: () => void;
   onClearConfirm: () => void;
@@ -56,6 +57,7 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   pencilOnly: { title: 'Stylus Only', icon: 'pencilOnly' },
   exportWB: { title: 'Save .wb', icon: 'saveWB' },
   exportPNG: { title: 'Export PNG', icon: 'exportPNG' },
+  exportJPEG: { title: 'Export JPEG', icon: 'exportJPEG' },
   exportPDF: { title: 'Export PDF', icon: 'exportPDF' },
   openFile: { title: 'Open .wb', icon: 'openFile' },
   help: { title: 'Help & Shortcuts', icon: 'help' },
@@ -278,6 +280,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       case 'exportPNG':
         if (closeMore) props.setShowMore(false);
         props.onExportPNG();
+        break;
+      case 'exportJPEG':
+        if (closeMore) props.setShowMore(false);
+        props.onExportJPEG();
         break;
       case 'exportPDF':
         if (closeMore) props.setShowMore(false);
@@ -505,7 +511,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           ] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
         const exportItems: ToolbarItemID[] = (
-          ['exportWB', 'exportPNG', 'exportPDF'] as ToolbarItemID[]
+          ['exportWB', 'exportPNG', 'exportJPEG', 'exportPDF'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
         const configTopItems: ToolbarItemID[] = (
           ['darkMode', 'warmPaper', 'singleTapOptions', 'pencilOnly'] as ToolbarItemID[]

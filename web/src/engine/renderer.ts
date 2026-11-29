@@ -962,6 +962,79 @@ export async function renderPNGBlob(params: {
 }
 
 /**
+ * Renders an opaque high-DPI JPEG Blob with the canvas background filled
+ * using the active theme color (Dark, Warm Paper, or Light) or pure white
+ * based on the user's Export Theme setting.
+ */
+export async function renderJPEGBlob(params: {
+  strokes: Stroke[];
+  placedImages: PlacedImage[];
+  fills: FillShape[];
+  shapes?: CanvasShape[];
+  textLabels?: TextLabel[];
+  penPresets: CodableColor[];
+  sharpiePresets: CodableColor[];
+  fillPresets: CodableColor[];
+  shapePresets?: CodableColor[];
+  textPresets?: CodableColor[];
+  isDarkMode: boolean;
+  isWarmPaper?: boolean;
+  scale?: number;
+  quality?: number;
+}): Promise<Blob | null> {
+  const shapes = params.shapes ?? [];
+  const textLabels = params.textLabels ?? [];
+  const bounds = boundingBox(params.strokes, params.placedImages, params.fills, 24, shapes, textLabels);
+  if (!bounds) return null;
+
+  const exportScale = Math.min(params.scale ?? 3, 8192 / Math.max(bounds.width, bounds.height));
+  const w = Math.max(1, Math.round(bounds.width * exportScale));
+  const h = Math.max(1, Math.round(bounds.height * exportScale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
+  ctx.fillStyle = canvasBgCss;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.scale(exportScale, exportScale);
+  ctx.translate(-bounds.x, -bounds.y);
+
+  for (const img of params.placedImages) {
+    try {
+      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+      drawPlacedImage(ctx, img, el, params.isDarkMode);
+    } catch {
+      // skip undecodable image
+    }
+  }
+  for (const f of params.fills) {
+    drawFillShape(ctx, f, params.fillPresets);
+  }
+  const shapePresets = params.shapePresets ?? params.penPresets;
+  const textPresets = params.textPresets ?? params.penPresets;
+  for (const sh of shapes) {
+    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
+  }
+  for (const s of params.strokes) {
+    if (!s.isEraser) {
+      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode);
+    }
+  }
+  for (const lbl of textLabels) {
+    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
+  }
+  ctx.restore();
+
+  const quality = Math.max(0.1, Math.min(1, params.quality ?? 0.92));
+  return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+}
+
+/**
  * Renders a board thumbnail PNG data URL for Welcome screen cards & list rows.
  */
 export async function renderBoardThumbnailDataUrl(params: {

@@ -1411,6 +1411,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     case pencilOnly
     case exportWB
     case exportPNG
+    case exportJPEG
     case exportPDF
     case openFile
     case help
@@ -1457,6 +1458,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .pencilOnly: return "Pencil Only"
         case .exportWB: return "Save .wb"
         case .exportPNG: return "Export PNG"
+        case .exportJPEG: return "Export JPEG"
         case .exportPDF: return "Export PDF"
         case .openFile: return "Open .wb"
         case .help: return "Help"
@@ -1491,6 +1493,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .pencilOnly: return "applepencil"
         case .exportWB: return "square.and.arrow.down"
         case .exportPNG: return "photo.badge.arrow.down"
+        case .exportJPEG: return "photo"
         case .exportPDF: return "doc.richtext"
         case .openFile: return "folder"
         case .help: return "questionmark.circle"
@@ -2005,7 +2008,7 @@ final class DrawingModel {
         case importImage
     }
 
-    enum ExportFormat: String { case png, pdf }
+    enum ExportFormat: String { case png, jpeg, pdf }
 
     init(store: BoardStore = BoardStore(), userDefaults: UserDefaults = .standard) {
         self.store = store
@@ -6484,6 +6487,7 @@ final class DrawingModel {
         showWelcome = true
     }
     func exportPNG() { pendingAction = .export(.png) }
+    func exportJPEG() { pendingAction = .export(.jpeg) }
     func exportPDF() { pendingAction = .export(.pdf) }
 
     func canvasBoundingRect(padding: CGFloat = 40) -> (size: CGSize, offset: CGPoint) {
@@ -6498,7 +6502,7 @@ final class DrawingModel {
     }
 
     var exportIsWarmPaper: Bool {
-        exportIsDarkMode ? false : appSettings.isWarmPaper
+        appSettings.exportThemeMode == .alwaysLight ? false : (exportIsDarkMode ? false : appSettings.isWarmPaper)
     }
 
     var exportPenPresets: [Color] { exportIsDarkMode ? penSettings.darkPresets : penSettings.lightPresets }
@@ -6530,6 +6534,27 @@ final class DrawingModel {
             size: size,
             offset: offset,
             scale: scale
+        )
+    }
+
+    func jpegData(size: CGSize, offset: CGPoint = .zero, scale: CGFloat = 3, quality: CGFloat = 0.92) -> Data? {
+        StrokeRenderer.jpegData(
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper,
+            size: size,
+            offset: offset,
+            scale: scale,
+            quality: quality
         )
     }
 
@@ -6573,6 +6598,31 @@ final class DrawingModel {
             size: box.size,
             offset: box.origin,
             scale: 3
+        )
+    }
+
+    func jpegData(forBoardId id: String, quality: CGFloat = 0.92) -> Data? {
+        guard let save = saveData(forBoardId: id) else { return nil }
+        guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
+            return nil
+        }
+        return StrokeRenderer.jpegData(
+            strokes: save.strokes,
+            placedImages: save.placedImages,
+            fills: save.fills,
+            shapes: save.shapes,
+            textLabels: save.textLabels,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper,
+            size: box.size,
+            offset: box.origin,
+            scale: 3,
+            quality: quality
         )
     }
 

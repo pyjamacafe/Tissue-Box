@@ -12,7 +12,7 @@ import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughO
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
 import { isLineLikeShape } from './engine/geometry';
-import { renderBoardThumbnailDataUrl, renderPNGBlob } from './engine/renderer';
+import { renderBoardThumbnailDataUrl, renderJPEGBlob, renderPNGBlob } from './engine/renderer';
 import { createStarterTissueSaveData } from './engine/starterTissue';
 import { decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
@@ -458,6 +458,32 @@ export const App: React.FC = () => {
     downloadBlob(blob, `${name}.png`);
   };
 
+  const handleExportJPEG = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? await boardStore.loadBoard(overrideBoardId)
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      : currentBoardName;
+    if (!data) return;
+    const expPresets = drawingStore.exportPresets;
+    const blob = await renderJPEGBlob({
+      strokes: data.strokes,
+      placedImages: data.placedImages,
+      fills: data.fills,
+      shapes: data.shapes ?? [],
+      textLabels: data.textLabels ?? [],
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
+    });
+    if (!blob) {
+      drawingStore.setError('Nothing on this tissue to export.');
+      return;
+    }
+    downloadBlob(blob, `${name}.jpg`);
+  };
+
   const handleExportPDF = async (overrideBoardId?: string) => {
     const data = overrideBoardId
       ? await boardStore.loadBoard(overrideBoardId)
@@ -840,6 +866,7 @@ export const App: React.FC = () => {
           onTogglePinBoard={togglePinBoard}
           onMoveBoardToFolder={moveBoardToFolder}
           onExportBoardPNG={(id) => handleExportPNG(id)}
+          onExportBoardJPEG={(id) => handleExportJPEG(id)}
           onExportBoardPDF={(id) => handleExportPDF(id)}
           onExportBoardScenesPDF={(id) => handleExportScenesPDF(id)}
           onExportBoardWB={(id) => handleExportWB(id)}
@@ -887,6 +914,7 @@ export const App: React.FC = () => {
                 onOpenWB={() => wbInputRef.current?.click()}
                 onExportWB={() => handleExportWB()}
                 onExportPNG={() => handleExportPNG()}
+                onExportJPEG={() => handleExportJPEG()}
                 onExportPDF={() => handleExportPDF()}
                 onRenameTissue={() => setShowRenameTissue(true)}
                 onClearConfirm={() => setShowClearConfirm(true)}

@@ -46,7 +46,7 @@ struct ContentView: View {
     @State private var exportName = "Untitled"
     @State private var exportType: UTType = .data
 
-    enum ExportFormat: String { case wb, png, pdf, scenesPDF, singleScenePDF }
+    enum ExportFormat: String { case wb, png, jpeg, pdf, scenesPDF, singleScenePDF }
 
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
@@ -268,7 +268,11 @@ struct ContentView: View {
                 case .importImage:
                     showImageImporter = true
                 case .export(let format):
-                    exportFormat = format == .png ? .png : .pdf
+                    switch format {
+                    case .png: exportFormat = .png
+                    case .jpeg: exportFormat = .jpeg
+                    case .pdf: exportFormat = .pdf
+                    }
                     exportAction()
                 }
                 model.pendingAction = nil
@@ -1385,6 +1389,7 @@ struct ContentView: View {
         case .openFile: return "Open .wb"
         case .exportWB: return "Save .wb"
         case .exportPNG: return "Export PNG"
+        case .exportJPEG: return "Export JPEG"
         case .exportPDF: return "Export PDF"
         case .fitContent: return "Fit Content"
         case .renameTissue: return "Rename Tissue"
@@ -1514,6 +1519,9 @@ struct ContentView: View {
         case .exportPNG:
             if closePopover { showSettings = false }
             exportFormat = .png; exportAction()
+        case .exportJPEG:
+            if closePopover { showSettings = false }
+            exportFormat = .jpeg; exportAction()
         case .exportPDF:
             if closePopover { showSettings = false }
             exportFormat = .pdf; exportAction()
@@ -1995,7 +2003,7 @@ struct ContentView: View {
         let unpinnedSet = Set(model.unpinnedToolbarItems.filter { $0 != .home })
         let actionOrder: [ToolbarItemID] = [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
         let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
-        let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportPDF]
+        let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportJPEG, .exportPDF]
         let configTopOrder: [ToolbarItemID] = [.darkMode, .warmPaper, .singleTapOptions, .pencilOnly]
         let configInfoOrder: [ToolbarItemID] = [.help, .about]
 
@@ -2290,6 +2298,10 @@ struct ContentView: View {
             exportData = model.pngData(size: size, offset: offset, scale: 4)
             exportType = .png
             exportName = baseName + ".png"
+        case .jpeg:
+            exportData = model.jpegData(size: size, offset: offset, scale: 4)
+            exportType = .jpeg
+            exportName = baseName + ".jpg"
         case .pdf:
             exportData = model.pdfData(size: size, offset: offset)
             exportType = .pdf

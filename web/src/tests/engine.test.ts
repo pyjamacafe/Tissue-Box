@@ -1666,4 +1666,28 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(pdfBytes).not.toBeNull();
     expect(pdfBytes!.byteLength).toBeGreaterThan(400);
   });
+
+  it('resolves JPEG export background theme vs pure white from exportThemeMode', () => {
+    const store = new DrawingStore(false);
+
+    // Dark + matchTheme -> dark background
+    store.setAppSettings({ themeMode: 'dark', isDarkMode: true, isWarmPaper: false, exportThemeMode: 'matchTheme' });
+    expect(store.exportIsDarkMode).toBe(true);
+    expect(store.exportIsWarmPaper).toBe(false);
+
+    // Dark + alwaysLight -> pure white (neither dark nor warm paper)
+    store.setAppSettings({ exportThemeMode: 'alwaysLight' });
+    expect(store.exportIsDarkMode).toBe(false);
+    expect(store.exportIsWarmPaper).toBe(false);
+
+    // Light + Warm Paper + matchTheme -> warm paper background
+    store.setAppSettings({ themeMode: 'light', isDarkMode: false, isWarmPaper: true, exportThemeMode: 'matchTheme' });
+    expect(store.exportIsDarkMode).toBe(false);
+    expect(store.exportIsWarmPaper).toBe(true);
+
+    // Light + Warm Paper + alwaysLight -> pure white background
+    store.setAppSettings({ exportThemeMode: 'alwaysLight' });
+    expect(store.exportIsDarkMode).toBe(false);
+    expect(store.exportIsWarmPaper).toBe(false);
+  });
 });

@@ -59,6 +59,7 @@ struct WhiteboardApp: App {
             }
             CommandGroup(after: .saveItem) {
                 Button("Export PNG") { model.exportPNG() }
+                Button("Export JPEG") { model.exportJPEG() }
                 Button("Export PDF") { model.exportPDF() }
             }
             CommandMenu("Tools") {

@@ -74,7 +74,7 @@ struct WelcomeView: View {
     @State private var welcomeExportType: UTType = .png
     @State private var welcomeExportName = "Tissue.png"
 
-    private enum BoardExportKind { case png, pdf, scenesPDF, wb }
+    private enum BoardExportKind { case png, jpeg, pdf, scenesPDF, wb }
 
     @FocusState private var renameFocused: Bool
     @FocusState private var contentFocused: Bool
@@ -1185,6 +1185,9 @@ struct WelcomeView: View {
             Button { exportBoard(board, kind: .png) } label: {
                 Label("PNG", systemImage: "photo")
             }
+            Button { exportBoard(board, kind: .jpeg) } label: {
+                Label("JPEG", systemImage: "photo.fill")
+            }
             Button { exportBoard(board, kind: .pdf) } label: {
                 Label("PDF", systemImage: "doc.richtext")
             }
@@ -1413,6 +1416,14 @@ struct WelcomeView: View {
             welcomeExportDocument = ExportDocument(data: data)
             welcomeExportType = .png
             welcomeExportName = "\(safeBase).png"
+        case .jpeg:
+            guard let data = model.jpegData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = .jpeg
+            welcomeExportName = "\(safeBase).jpg"
         case .pdf:
             guard let data = model.pdfData(forBoardId: board.id) else {
                 model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."

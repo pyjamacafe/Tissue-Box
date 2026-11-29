@@ -58,6 +58,7 @@ export type IconName =
   | 'pencilOnly'
   | 'saveWB'
   | 'exportPNG'
+  | 'exportJPEG'
   | 'exportPDF'
   | 'openFile'
   | 'help'
@@ -555,6 +556,14 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M15.2 16.8L18 19.5L20.8 16.8" />
           <circle cx="8" cy="8.5" r="1.2" />
           <path d="M4.5 14.5L9 10.5L13 14.5" />
+        </svg>
+      );
+    case 'exportJPEG':
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+          <circle cx="8.5" cy="9.2" r="1.4" />
+          <path d="M4.5 16.5L9.5 12L13.5 15.5L16 13.2L19.5 16.5" />
         </svg>
       );
     case 'exportPDF':

@@ -201,6 +201,7 @@ export type ToolbarItemID =
   | 'pencilOnly'
   | 'exportWB'
   | 'exportPNG'
+  | 'exportJPEG'
   | 'exportPDF'
   | 'openFile'
   | 'help'
@@ -231,6 +232,7 @@ export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'pencilOnly',
   'exportWB',
   'exportPNG',
+  'exportJPEG',
   'exportPDF',
   'openFile',
   'help',
