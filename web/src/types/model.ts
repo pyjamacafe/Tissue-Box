@@ -134,6 +134,23 @@ export interface TextLabel {
   rotation: number;
 }
 
+export type PDFScrollMode = 'continuous' | 'singlePage';
+
+export type PDFPageAppearance = 'original' | 'dim' | 'smartInvert';
+
+export interface PDFPageSize {
+  width: number;
+  height: number;
+}
+
+export interface PDFCanvasDocument {
+  pdfDataBase64: string;
+  pageSizes: PDFPageSize[];
+  pageGap: number;
+  scrollMode: PDFScrollMode;
+  appearance: PDFPageAppearance;
+}
+
 export interface SaveData {
   strokes: Stroke[];
   placedImages: PlacedImage[];
@@ -141,6 +158,7 @@ export interface SaveData {
   scenes: CanvasScene[];
   shapes?: CanvasShape[];
   textLabels?: TextLabel[];
+  pdfDocument?: PDFCanvasDocument | null;
 }
 
 export interface BoardMeta {
@@ -149,6 +167,8 @@ export interface BoardMeta {
   created: number; // epoch ms
   modified: number; // epoch ms
   isPinned: boolean;
+  isPDF?: boolean;
+  pdfPageCount?: number;
 }
 
 export interface BoardFolder {

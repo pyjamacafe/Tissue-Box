@@ -418,7 +418,8 @@ enum StrokeRenderer {
         sharpiePresets: [Color],
         isDarkMode: Bool,
         eraserWidthOverride: CGFloat? = nil,
-        cachedPath: CGPath? = nil
+        cachedPath: CGPath? = nil,
+        pdfPageAppearance: PDFPageAppearance? = nil
     ) {
         guard let path = cachedPath ?? GeometryEngine.makeCGPath(for: stroke) else { return }
 
@@ -429,6 +430,19 @@ enum StrokeRenderer {
         if stroke.isEraser {
             ctx.setBlendMode(.clear)
             ctx.setLineWidth(eraserWidthOverride ?? stroke.lineWidth)
+            ctx.addPath(path)
+            ctx.strokePath()
+        } else if stroke.isSharpie, let pdfApp = pdfPageAppearance {
+            let highlightColor = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets)
+            let highlightWidth = max(stroke.lineWidth * 3.2, 10)
+            if pdfApp == .smartInvert {
+                ctx.setBlendMode(.normal)
+                ctx.setStrokeColor(cgColor(from: highlightColor.opacity(0.35)))
+            } else {
+                ctx.setBlendMode(.multiply)
+                ctx.setStrokeColor(cgColor(from: highlightColor.opacity(0.45)))
+            }
+            ctx.setLineWidth(highlightWidth)
             ctx.addPath(path)
             ctx.strokePath()
         } else if stroke.isSharpie {
@@ -789,6 +803,323 @@ enum StrokeRenderer {
         return UIImage(cgImage: cgImg)
         #else
         return NSImage(cgImage: cgImg, size: size)
+        #endif
+    }
+
+    // MARK: - Lossless Annotated PDF Export
+
+    /// Losslessly re-exports a PDF Tissue: embeds every original `CGPDFPage` natively as vectors
+    /// (preserving selectable/searchable text & vector graphics) and overlays all user annotations
+    /// clipped to each page as true vectors (Sharpie rendered with `.multiply`).
+    static func annotatedPDFData(
+        pdfDocument: PDFCanvasDocument,
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        fillPresets: [Color] = [],
+        shapePresets: [Color] = [],
+        textPresets: [Color] = []
+    ) -> Data? {
+        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
+              let sourceDoc = CGPDFDocument(provider),
+              sourceDoc.numberOfPages > 0 else {
+            return nil
+        }
+
+        let firstPageSize: CGSize = {
+            if let p1 = sourceDoc.page(at: 1) {
+                return PDFCanvasCache.effectivePageSize(for: p1)
+            }
+            if let s0 = pdfDocument.pageSizes.first {
+                return CGSize(width: max(1, s0.x), height: max(1, s0.y))
+            }
+            return CGSize(width: 612, height: 792)
+        }()
+        var defaultMediaBox = CGRect(origin: .zero, size: firstPageSize)
+        guard let cfData = CFDataCreateMutable(nil, 0),
+              let consumer = CGDataConsumer(data: cfData),
+              let pdf = CGContext(consumer: consumer, mediaBox: &defaultMediaBox, nil) else {
+            return nil
+        }
+
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let whiteBg = CGColor(gray: 1.0, alpha: 1.0)
+
+        for pageIndex in 0..<sourceDoc.numberOfPages {
+            guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
+            let boxType = PDFCanvasCache.effectiveBoxType(for: pdfPage)
+            let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
+            var mediaBox = CGRect(origin: .zero, size: outSize)
+            let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
+            let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
+
+            pdf.beginPDFPage(pageInfo)
+
+            // 1. Draw original PDF page natively as lossless vectors
+            pdf.saveGState()
+            let drawTransform = pdfPage.getDrawingTransform(boxType, rect: mediaBox, rotate: 0, preserveAspectRatio: true)
+            pdf.concatenate(drawTransform)
+            pdf.drawPDFPage(pdfPage)
+            pdf.restoreGState()
+
+            // 2. Overlay all user annotations intersecting this page as true vectors, clipped to page bounds
+            let pageRect = pageIndex < pdfDocument.pageCount
+                ? pdfDocument.pageRect(at: pageIndex)
+                : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
+
+            if pageRect.width > 0, pageRect.height > 0 {
+                pdf.saveGState()
+                pdf.clip(to: mediaBox)
+                let sx = outSize.width / pageRect.width
+                let sy = outSize.height / pageRect.height
+                pdf.translateBy(x: 0, y: outSize.height)
+                pdf.scaleBy(x: sx, y: -sy)
+                pdf.translateBy(x: -pageRect.minX, y: -pageRect.minY)
+
+                for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
+                    drawPlacedImage(img, in: pdf, isDarkMode: false)
+                }
+                for f in fills {
+                    let b = f.boundingBox()
+                    if !b.isNull, b.intersects(pageRect) {
+                        drawFill(f, in: pdf, fillPresets: resolvedFillPresets)
+                    }
+                }
+                for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
+                    drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
+                }
+                for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
+                    drawStroke(
+                        s,
+                        in: pdf,
+                        penPresets: penPresets,
+                        sharpiePresets: sharpiePresets,
+                        isDarkMode: false,
+                        pdfPageAppearance: .original
+                    )
+                }
+                for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
+                    drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: false)
+                }
+                pdf.restoreGState()
+            }
+
+            pdf.endPDFPage()
+        }
+
+        pdf.closePDF()
+        return cfData as Data
+    }
+
+    /// Renders a single PDF page + its annotations as PNG or JPEG data.
+    static func renderPDFPageImageData(
+        pdfDocument: PDFCanvasDocument,
+        pageIndex: Int,
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        fillPresets: [Color] = [],
+        shapePresets: [Color] = [],
+        textPresets: [Color] = [],
+        scale: CGFloat = 2.0,
+        asJPEG: Bool = false,
+        quality: CGFloat = 0.92
+    ) -> Data? {
+        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
+              let sourceDoc = CGPDFDocument(provider) else { return nil }
+        let safeIdx = pdfDocument.clampedPageIndex(pageIndex)
+        guard let pdfPage = sourceDoc.page(at: safeIdx + 1) else { return nil }
+        let pageRect = pdfDocument.pageRect(at: safeIdx)
+        guard pageRect.width > 0, pageRect.height > 0 else { return nil }
+
+        let maxDim = max(pageRect.width, pageRect.height)
+        let effScale = min(scale, 4096.0 / maxDim)
+        let w = max(2, Int((pageRect.width * effScale).rounded()))
+        let h = max(2, Int((pageRect.height * effScale).rounded()))
+
+        var pixels = [UInt8](repeating: 255, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        let fullRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(fullRect)
+
+        // Draw PDF page
+        let boxType = PDFCanvasCache.effectiveBoxType(for: pdfPage)
+        ctx.saveGState()
+        ctx.concatenate(pdfPage.getDrawingTransform(boxType, rect: fullRect, rotate: 0, preserveAspectRatio: true))
+        ctx.interpolationQuality = .high
+        ctx.drawPDFPage(pdfPage)
+        ctx.restoreGState()
+
+        // Draw page annotations
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: effScale, y: -effScale)
+        ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let whiteBg = CGColor(gray: 1, alpha: 1)
+
+        for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
+            drawPlacedImage(img, in: ctx, isDarkMode: false)
+        }
+        for f in fills {
+            let b = f.boundingBox()
+            if !b.isNull, b.intersects(pageRect) { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
+        }
+        for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
+            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
+        }
+        for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
+            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: false, pdfPageAppearance: .original)
+        }
+        for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
+            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
+        }
+        ctx.restoreGState()
+
+        guard let cgImg = ctx.makeImage(),
+              let cfData = CFDataCreateMutable(nil, 0),
+              let dest = CGImageDestinationCreateWithData(
+                cfData,
+                (asJPEG ? UTType.jpeg.identifier : UTType.png.identifier) as CFString,
+                1,
+                nil
+              ) else { return nil }
+        if asJPEG {
+            let options = [kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.1), 1.0)] as CFDictionary
+            CGImageDestinationAddImage(dest, cgImg, options)
+        } else {
+            CGImageDestinationAddImage(dest, cgImg, nil)
+        }
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return cfData as Data
+    }
+
+    /// Renders a WelcomeView card thumbnail for a PDF Tissue: Page 1 + annotations clipped to Page 1.
+    static func renderPDFThumbnail(
+        pdfDocument: PDFCanvasDocument,
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        fillPresets: [Color] = [],
+        shapePresets: [Color] = [],
+        textPresets: [Color] = [],
+        isDarkMode: Bool,
+        size: CGSize
+    ) -> PlatformImage? {
+        let w = Int(size.width.rounded()), h = Int(size.height.rounded())
+        guard w > 0, h > 0 else { return nil }
+        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
+              let doc = CGPDFDocument(provider),
+              let page1 = doc.page(at: 1) else {
+            return nil
+        }
+
+        let pageRect = pdfDocument.pageCount > 0
+            ? pdfDocument.pageRect(at: 0)
+            : CGRect(origin: .zero, size: PDFCanvasCache.effectivePageSize(for: page1))
+        guard pageRect.width > 0, pageRect.height > 0 else { return nil }
+
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        // Desk backdrop
+        ctx.setFillColor(PDFCanvasRenderer.deskBackdropCGColor(isDarkMode: isDarkMode))
+        ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+
+        // Fit page 1 cleanly with subtle desk margin
+        let pad: CGFloat = 12
+        let availW = max(CGFloat(w) - pad * 2, 16)
+        let availH = max(CGFloat(h) - pad * 2, 16)
+        let sc = min(availW / pageRect.width, availH / pageRect.height)
+        let drawW = pageRect.width * sc
+        let drawH = pageRect.height * sc
+        let originX = (CGFloat(w) - drawW) / 2
+        let originY = (CGFloat(h) - drawH) / 2
+        let targetRect = CGRect(x: originX, y: originY, width: drawW, height: drawH)
+
+        // Subtle shadow + white paper
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -2),
+            blur: 8,
+            color: CGColor(gray: 0, alpha: isDarkMode ? 0.55 : 0.18)
+        )
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(targetRect)
+        ctx.restoreGState()
+
+        // Draw Page 1 content
+        let boxType = PDFCanvasCache.effectiveBoxType(for: page1)
+        ctx.saveGState()
+        ctx.clip(to: targetRect)
+        ctx.concatenate(page1.getDrawingTransform(boxType, rect: targetRect, rotate: 0, preserveAspectRatio: true))
+        ctx.interpolationQuality = .high
+        ctx.drawPDFPage(page1)
+        ctx.restoreGState()
+
+        // Overlay Page 1 annotations (canvas y-down -> CGImage y-up)
+        ctx.saveGState()
+        ctx.clip(to: targetRect)
+        ctx.translateBy(x: targetRect.minX, y: targetRect.maxY)
+        ctx.scaleBy(x: sc, y: -sc)
+        ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
+
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let whiteBg = CGColor(gray: 1, alpha: 1)
+
+        for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
+            drawPlacedImage(img, in: ctx, isDarkMode: false)
+        }
+        for f in fills {
+            let b = f.boundingBox()
+            if !b.isNull, b.intersects(pageRect) { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
+        }
+        for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
+            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
+        }
+        for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
+            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: false, pdfPageAppearance: .original)
+        }
+        for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
+            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
+        }
+        ctx.restoreGState()
+
+        guard let cgImg = ctx.makeImage() else { return nil }
+        #if os(macOS)
+        return NSImage(cgImage: cgImg, size: size)
+        #else
+        return UIImage(cgImage: cgImg)
         #endif
     }
 

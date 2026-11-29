@@ -15,6 +15,9 @@ import type {
   FillOverlapMode,
   FillSettings,
   FillShape,
+  PDFCanvasDocument,
+  PDFPageAppearance,
+  PDFScrollMode,
   PenSettings,
   PlacedImage,
   Point,
@@ -85,6 +88,7 @@ import {
   textLabelSize,
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
+import { clampPDFPageIndex, pdfPageIndexAtPoint, pdfPageRect } from '../engine/pdfLayout';
 import { applyColorTag, toggleMarkdownWrap } from '../engine/markdown';
 import { CanvasHistory, type CanvasSnapshot } from '../engine/history';
 import { stripDataUrlPrefix } from '../engine/wbCodec';
@@ -121,6 +125,11 @@ export interface DrawingState {
   needsRecenter: boolean;
   needsFitToContent: boolean;
   needsResetZoom: boolean;
+
+  pdfDocument: PDFCanvasDocument | null;
+  currentPDFPageIndex: number;
+  activeDrawingPDFPageIndex: number | null;
+  pendingPDFPageJump: { pageIndex: number; fit: boolean; nonce: number } | null;
 
   currentStroke: Stroke | null;
   currentShape: CanvasShape | null;
@@ -238,6 +247,10 @@ export class DrawingStore {
       needsRecenter: false,
       needsFitToContent: false,
       needsResetZoom: false,
+      pdfDocument: null,
+      currentPDFPageIndex: 0,
+      activeDrawingPDFPageIndex: null,
+      pendingPDFPageJump: null,
       currentStroke: null,
       currentShape: null,
       activeSnapTarget: null,
@@ -376,6 +389,7 @@ export class DrawingStore {
       scenes: this.state.scenes,
       shapes: this.state.shapes,
       textLabels: this.state.textLabels,
+      ...(this.state.pdfDocument ? { pdfDocument: this.state.pdfDocument } : {}),
     };
   }
 
@@ -385,6 +399,7 @@ export class DrawingStore {
     this.resetSelectionRotationTracking();
     this.pendingDeselectPoint = null;
     this.needsDefaultSceneCapture = false;
+    const pdfDoc = data.pdfDocument ?? null;
     this.emit(
       {
         strokes: data.strokes,
@@ -394,6 +409,12 @@ export class DrawingStore {
         textLabels: data.textLabels ?? [],
         scenes: data.scenes,
         activeSceneId: data.scenes[0]?.id ?? null,
+        pdfDocument: pdfDoc,
+        currentPDFPageIndex: 0,
+        activeDrawingPDFPageIndex: null,
+        pendingPDFPageJump: pdfDoc
+          ? { pageIndex: 0, fit: true, nonce: Date.now() }
+          : null,
         currentStroke: null,
         currentShape: null,
         isEditingText: false,
@@ -413,6 +434,98 @@ export class DrawingStore {
       },
       true
     );
+  }
+
+  // MARK: - PDF Document Canvas Controls
+
+  private pdfJumpCounter = 1;
+
+  loadPDFDocument(doc: PDFCanvasDocument | null): void {
+    this.emit(
+      {
+        pdfDocument: doc,
+        currentPDFPageIndex: 0,
+        activeDrawingPDFPageIndex: null,
+        pendingPDFPageJump: doc
+          ? { pageIndex: 0, fit: true, nonce: ++this.pdfJumpCounter }
+          : null,
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  setPDFScrollMode(scrollMode: PDFScrollMode): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.scrollMode === scrollMode) return;
+    const nextDoc: PDFCanvasDocument = { ...doc, scrollMode };
+    const idx = clampPDFPageIndex(nextDoc, this.state.currentPDFPageIndex);
+    this.emit(
+      {
+        pdfDocument: nextDoc,
+        currentPDFPageIndex: idx,
+        pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  setPDFAppearance(appearance: PDFPageAppearance): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.appearance === appearance) return;
+    this.emit({ pdfDocument: { ...doc, appearance } }, true);
+    this.scheduleAutoSave();
+  }
+
+  setCurrentPDFPageIndex(idx: number): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    const clamped = clampPDFPageIndex(doc, idx);
+    if (clamped === this.state.currentPDFPageIndex) return;
+    this.emit({ currentPDFPageIndex: clamped });
+  }
+
+  goToPDFPage(idx: number, fit?: boolean): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const clamped = clampPDFPageIndex(doc, idx);
+    const shouldFit = fit ?? doc.scrollMode === 'singlePage';
+    this.emit({
+      currentPDFPageIndex: clamped,
+      pendingPDFPageJump: { pageIndex: clamped, fit: shouldFit, nonce: ++this.pdfJumpCounter },
+    });
+  }
+
+  nextPDFPage(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    if (this.state.currentPDFPageIndex < doc.pageSizes.length - 1) {
+      this.goToPDFPage(this.state.currentPDFPageIndex + 1);
+    }
+  }
+
+  previousPDFPage(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    if (this.state.currentPDFPageIndex > 0) {
+      this.goToPDFPage(this.state.currentPDFPageIndex - 1);
+    }
+  }
+
+  requestFitPDFPage(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const idx = clampPDFPageIndex(doc, this.state.currentPDFPageIndex);
+    this.emit({
+      pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
+    });
+  }
+
+  consumePendingPDFPageJump(): void {
+    if (this.state.pendingPDFPageJump) {
+      this.emit({ pendingPDFPageJump: null });
+    }
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -1680,11 +1793,21 @@ export class DrawingStore {
   }
 
   beginShape(point: Point, scale = 1): void {
+    let activePageIdx: number | null = null;
+    if (this.state.pdfDocument) {
+      activePageIdx = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        point,
+        this.state.currentPDFPageIndex
+      );
+      if (activePageIdx === null) return;
+    }
     const ss = this.state.shapeSettings;
     const isLine = isLineLikeShape(ss.kind);
     const startSnap = isLine ? this.findConnectorSnapTarget(point, scale) : null;
     const startPt = startSnap ? { ...startSnap.point } : { ...point };
     this.emit({
+      activeDrawingPDFPageIndex: activePageIdx,
       activeSnapTarget: startSnap,
       currentShape: {
         id: generateId(),
@@ -1747,15 +1870,15 @@ export class DrawingStore {
     const wasQuickConnecting = this.state.isQuickConnecting;
     const cur = this.state.currentShape;
     if (!cur) {
-      if (wasQuickConnecting || this.state.activeSnapTarget) {
-        this.emit({ isQuickConnecting: false, activeSnapTarget: null });
+      if (wasQuickConnecting || this.state.activeSnapTarget || this.state.activeDrawingPDFPageIndex !== null) {
+        this.emit({ isQuickConnecting: false, activeSnapTarget: null, activeDrawingPDFPageIndex: null });
       }
       return;
     }
     const dx = cur.end.x - cur.start.x;
     const dy = cur.end.y - cur.start.y;
     if (Math.hypot(dx, dy) < 4) {
-      this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null });
+      this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null, activeDrawingPDFPageIndex: null });
       return;
     }
     let finalShape: CanvasShape;
@@ -1764,7 +1887,7 @@ export class DrawingStore {
     } else {
       const r = shapeRect(cur);
       if (r.width < 4 && r.height < 4) {
-        this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null });
+        this.emit({ currentShape: null, isQuickConnecting: false, activeSnapTarget: null, activeDrawingPDFPageIndex: null });
         return;
       }
       finalShape = {
@@ -1778,6 +1901,7 @@ export class DrawingStore {
     const nextPatch: Partial<DrawingState> = {
       shapes: [...this.state.shapes, finalShape],
       currentShape: null,
+      activeDrawingPDFPageIndex: null,
       isQuickConnecting: false,
       activeSnapTarget: null,
       ...this.syncUndoFlags(),
@@ -1798,6 +1922,14 @@ export class DrawingStore {
     if (this.state.isEditingText) {
       if (existingId && this.state.editingTextId === existingId) return;
       this.commitTextEditing();
+    }
+    if (!existingId && this.state.pdfDocument) {
+      const pageIdx = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        point,
+        this.state.currentPDFPageIndex
+      );
+      if (pageIdx === null) return;
     }
     if (existingId) {
       const existing = this.state.textLabels.find((l) => l.id === existingId);
@@ -1957,6 +2089,7 @@ export class DrawingStore {
       this.state.currentStroke !== null ||
       this.state.currentShape !== null ||
       this.state.activeSnapTarget !== null ||
+      this.state.activeDrawingPDFPageIndex !== null ||
       this.state.isQuickConnecting ||
       this.state.selectionLasso.length > 0 ||
       this.state.isRotating;
@@ -1965,6 +2098,7 @@ export class DrawingStore {
       currentStroke: null,
       currentShape: null,
       activeSnapTarget: null,
+      activeDrawingPDFPageIndex: null,
       isQuickConnecting: false,
       selectionLasso: [],
       isRotating: false,
@@ -2666,12 +2800,20 @@ export class DrawingStore {
   }
 
   requestRecenter(): void {
+    if (this.state.pdfDocument) {
+      this.requestFitPDFPage();
+      return;
+    }
     this.emit({ needsRecenter: true });
   }
   consumeRecenter(): void {
     if (this.state.needsRecenter) this.emit({ needsRecenter: false });
   }
   requestFitToContent(): void {
+    if (this.state.pdfDocument) {
+      this.requestFitPDFPage();
+      return;
+    }
     this.emit({ needsFitToContent: true });
   }
   consumeFitToContent(): void {
@@ -2701,6 +2843,15 @@ export class DrawingStore {
   // MARK: - Drawing Strokes & Erasing
 
   beginStroke(point: Point, isEraser: boolean): void {
+    let activePageIdx: number | null = null;
+    if (this.state.pdfDocument && !isEraser) {
+      activePageIdx = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        point,
+        this.state.currentPDFPageIndex
+      );
+      if (activePageIdx === null) return;
+    }
     const isSharpie = !isEraser && this.state.currentTool === 'sharpie';
     const color = isEraser
       ? { r: 1, g: 0, b: 0, a: 0.25 }
@@ -2719,6 +2870,7 @@ export class DrawingStore {
       : this.state.penPresetIndex;
 
     this.emit({
+      activeDrawingPDFPageIndex: activePageIdx,
       currentStroke: {
         id: generateId(),
         points: [point],
@@ -2804,19 +2956,20 @@ export class DrawingStore {
             shapes: nextShapes,
             textLabels: nextTexts,
             currentStroke: null,
+            activeDrawingPDFPageIndex: null,
             ...this.syncUndoFlags(),
           },
           true
         );
         this.scheduleAutoSave();
       } else {
-        this.emit({ currentStroke: null });
+        this.emit({ currentStroke: null, activeDrawingPDFPageIndex: null });
       }
       return;
     }
 
     if (stroke.points.length < 2) {
-      this.emit({ currentStroke: null });
+      this.emit({ currentStroke: null, activeDrawingPDFPageIndex: null });
       return;
     }
 
@@ -2831,6 +2984,7 @@ export class DrawingStore {
       {
         strokes: nextStrokes,
         currentStroke: null,
+        activeDrawingPDFPageIndex: null,
         ...this.syncUndoFlags(),
       },
       true
@@ -2841,11 +2995,22 @@ export class DrawingStore {
   // MARK: - Flood Fill
 
   floodFill(tapPoint: Point): boolean {
+    let clipRect: Rect | undefined;
+    if (this.state.pdfDocument) {
+      const pageIdx = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        tapPoint,
+        this.state.currentPDFPageIndex
+      );
+      if (pageIdx === null) return false;
+      clipRect = pdfPageRect(this.state.pdfDocument, pageIdx);
+    }
     const contours = computeFillContours(
       tapPoint,
       this.state.strokes,
       this.state.fillSettings.gapTolerance,
-      this.state.shapes
+      this.state.shapes,
+      clipRect
     );
     if (!contours || contours.length === 0) return false;
 
@@ -4618,7 +4783,18 @@ export class DrawingStore {
     const width = Math.max(20, Math.round(naturalWidth * scaleDown));
     const height = Math.max(20, Math.round(naturalHeight * scaleDown));
     const stagger = staggerIndex * 24;
-    const anchor = centerOverride ?? this.state.currentViewportCenter;
+    let anchor = centerOverride ?? this.state.currentViewportCenter;
+    if (this.state.pdfDocument) {
+      const hitPage = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        anchor,
+        this.state.currentPDFPageIndex
+      );
+      if (hitPage === null) {
+        const pr = pdfPageRect(this.state.pdfDocument, this.state.currentPDFPageIndex);
+        anchor = { x: pr.x + pr.width / 2, y: pr.y + pr.height / 2 };
+      }
+    }
     const pos = {
       x: anchor.x - width / 2 + stagger,
       y: anchor.y - height / 2 + stagger,

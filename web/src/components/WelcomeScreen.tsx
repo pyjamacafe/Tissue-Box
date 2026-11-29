@@ -22,7 +22,9 @@ interface WelcomeScreenProps {
   onCreateBoard: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
   onOpenWBFile: () => void;
+  onImportPDF: () => void;
   onDropWBFile: (file: File) => void;
+  onDropPDFFile: (file: File) => void;
   onRenameBoard: (id: string, name: string) => void;
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
@@ -249,10 +251,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => {
-        const wb = Array.from(e.dataTransfer.files).find((f) => f.name.toLowerCase().endsWith('.wb'));
+        const files = Array.from(e.dataTransfer.files);
+        const wb = files.find((f) => f.name.toLowerCase().endsWith('.wb'));
         if (wb) {
           e.preventDefault();
           props.onDropWBFile(wb);
+          return;
+        }
+        const pdf = files.find(
+          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+        );
+        if (pdf) {
+          e.preventDefault();
+          props.onDropPDFFile(pdf);
         }
       }}
     >
@@ -478,8 +489,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 </button>
                 <button
                   type="button"
+                  className="secondary-pill-btn titlebar-pdf-btn"
+                  title="Import PDF to Annotate"
+                  onClick={props.onImportPDF}
+                >
+                  <Icon name="importPDF" size={15} />
+                  <span>Import PDF</span>
+                </button>
+                <button
+                  type="button"
                   className="titlebar-icon-btn"
                   title="Open .wb File (Ctrl/⌘O)"
+                  aria-label="Open .wb File"
                   onClick={props.onOpenWBFile}
                 >
                   <Icon name="openFile" size={17} />
@@ -594,7 +615,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <p>
                 {searchText
                   ? `No tissues match "${searchText}".`
-                  : 'Sketch ideas like on a café napkin, or drop any .wb file here.'}
+                  : 'Sketch ideas like on a café napkin, or drop any .wb or .pdf file here.'}
               </p>
               <div className="empty-actions">
                 {searchText ? (
@@ -612,6 +633,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     >
                       <Icon name="plus" size={14} />
                       <span>New Tissue</span>
+                    </button>
+                    <button type="button" className="secondary-pill-btn" onClick={props.onImportPDF}>
+                      <Icon name="importPDF" size={14} />
+                      <span>Import PDF</span>
                     </button>
                     <button type="button" className="secondary-pill-btn" onClick={props.onOpenWBFile}>
                       <Icon name="openFile" size={14} />
@@ -653,6 +678,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     {board.isPinned && (
                       <span className="card-pin-badge" title="Pinned">
                         <Icon name="pin" size={11} />
+                      </span>
+                    )}
+                    {board.isPDF && (
+                      <span
+                        className="card-pdf-badge"
+                        title={`PDF Document (${board.pdfPageCount ?? 1} ${
+                          (board.pdfPageCount ?? 1) === 1 ? 'page' : 'pages'
+                        })`}
+                      >
+                        PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
                       </span>
                     )}
                     <button
@@ -778,7 +813,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                           <>
                             <div className="board-card-name">
                               {board.isPinned && <Icon name="pin" size={12} className="inline-pin" />}
-                              {board.name}
+                              <span>{board.name}</span>
+                              {board.isPDF && (
+                                <span className="list-pdf-badge">
+                                  PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
+                                </span>
+                              )}
                             </div>
                             <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
                           </>

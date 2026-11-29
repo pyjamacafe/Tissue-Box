@@ -5,6 +5,7 @@ import type {
   CodableColor,
   ConnectorArrowhead,
   FillShape,
+  PDFCanvasDocument,
   PlacedImage,
   Point,
   Stroke,
@@ -19,13 +20,21 @@ import {
   connectorMidpoint,
   effectiveEndArrowhead,
   effectiveStartArrowhead,
+  fillBoundingBox,
+  imageRotatedBoundingBox,
   isLineLikeShape,
+  rectsIntersect,
   SHAPE_LABEL_FONT_FAMILY,
   shapeCenter,
   shapeRect,
+  shapeRotatedBoundingBox,
+  strokeBounds,
   textLabelCenter,
+  textLabelRotatedBoundingBox,
   wrapShapeLabelLines,
 } from './geometry';
+import { pdfPageRect } from './pdfLayout';
+import { renderPDFPageSnapshot } from './pdfRenderer';
 import { traceStrokeToContext } from './floodFill';
 import {
   codeBlockHeaderHeight,
@@ -633,6 +642,20 @@ export function drawTextLabel(
   ctx.restore();
 }
 
+export function pdfDeskBackdropFill(isDarkMode: boolean): string {
+  return isDarkMode ? '#17181b' : '#e7e8ec';
+}
+
+export function drawPDFDeskBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  isDarkMode: boolean
+): void {
+  ctx.fillStyle = pdfDeskBackdropFill(isDarkMode);
+  ctx.fillRect(0, 0, width, height);
+}
+
 export function canvasBackgroundFill(isDarkMode: boolean, isWarmPaper: boolean): string {
   if (isDarkMode) return '#000000';
   if (isWarmPaper) return 'rgb(250, 245, 235)';
@@ -743,7 +766,8 @@ export function drawStroke(
   penPresets: CodableColor[],
   sharpiePresets: CodableColor[],
   isDarkMode: boolean,
-  eraserWidthOverride?: number
+  eraserWidthOverride?: number,
+  pdfSharpieMode?: 'multiply' | 'translucent'
 ): void {
   if (stroke.points.length < 2) return;
   ctx.save();
@@ -759,13 +783,20 @@ export function drawStroke(
     ctx.stroke();
   } else if (stroke.isSharpie) {
     const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets);
-    ctx.strokeStyle = colorToCss(glow);
-    ctx.lineWidth = stroke.lineWidth + 3;
-    ctx.stroke();
+    if (pdfSharpieMode) {
+      ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
+      ctx.strokeStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
+      ctx.lineWidth = stroke.lineWidth * 3 + 6;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = colorToCss(glow);
+      ctx.lineWidth = stroke.lineWidth + 3;
+      ctx.stroke();
 
-    ctx.strokeStyle = isDarkMode ? '#000000' : '#ffffff';
-    ctx.lineWidth = stroke.lineWidth;
-    ctx.stroke();
+      ctx.strokeStyle = isDarkMode ? '#000000' : '#ffffff';
+      ctx.lineWidth = stroke.lineWidth;
+      ctx.stroke();
+    }
   } else {
     const c = resolveStrokeColor(stroke, penPresets, sharpiePresets);
     ctx.strokeStyle = colorToCss(c);
@@ -1043,6 +1074,7 @@ export async function renderBoardThumbnailDataUrl(params: {
   fills: FillShape[];
   shapes?: CanvasShape[];
   textLabels?: TextLabel[];
+  pdfDocument?: PDFCanvasDocument | null;
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
   fillPresets: CodableColor[];
@@ -1057,6 +1089,103 @@ export async function renderBoardThumbnailDataUrl(params: {
   const h = params.height ?? 300;
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
+  const shapePresets = params.shapePresets ?? params.penPresets;
+  const textPresets = params.textPresets ?? params.penPresets;
+
+  // PDF Document Canvas thumbnail: render page 1 + annotations clipped to page 1
+  if (params.pdfDocument && params.pdfDocument.pageSizes.length > 0) {
+    const pdfDoc = params.pdfDocument;
+    const pr = pdfPageRect(pdfDoc, 0);
+    if (pr.width <= 0 || pr.height <= 0) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    drawPDFDeskBackdrop(ctx, w, h, params.isDarkMode);
+
+    const sc = Math.min((w - 28) / pr.width, (h - 24) / pr.height);
+    const ox = (w - pr.width * sc) / 2 - pr.x * sc;
+    const oy = (h - pr.height * sc) / 2 - pr.y * sc;
+
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.scale(sc, sc);
+
+    // Page shadow & paper sheet
+    ctx.save();
+    ctx.shadowColor = params.isDarkMode ? 'rgba(0, 0, 0, 0.5)' : 'rgba(0, 0, 0, 0.18)';
+    ctx.shadowBlur = 14 / Math.max(sc, 0.1);
+    ctx.shadowOffsetY = 4 / Math.max(sc, 0.1);
+    ctx.fillStyle = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
+    ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+    ctx.restore();
+
+    try {
+      const targetRenderW = Math.max(200, Math.round(pr.width * sc * 1.5));
+      const snap = await renderPDFPageSnapshot(pdfDoc.pdfDataBase64, 0, targetRenderW);
+      if (snap) {
+        ctx.save();
+        if (pdfDoc.appearance === 'smartInvert') {
+          ctx.filter = 'invert(0.92) hue-rotate(180deg)';
+        }
+        ctx.drawImage(snap, pr.x, pr.y, pr.width, pr.height);
+        ctx.restore();
+      }
+    } catch {
+      // keep white sheet fallback
+    }
+
+    if (pdfDoc.appearance === 'dim') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+      ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+    }
+
+    // Clip and render annotations intersecting page 1
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pr.x, pr.y, pr.width, pr.height);
+    ctx.clip();
+
+    const pdfSharpieMode = pdfDoc.appearance === 'smartInvert' ? 'translucent' : 'multiply';
+    const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
+
+    for (const img of params.placedImages) {
+      if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
+      try {
+        const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+        drawPlacedImage(ctx, img, el, params.isDarkMode);
+      } catch {
+        // ignore
+      }
+    }
+    for (const f of params.fills) {
+      const fb = fillBoundingBox(f);
+      if (fb && !rectsIntersect(fb, pr)) continue;
+      drawFillShape(ctx, f, params.fillPresets);
+    }
+    for (const sh of shapes) {
+      if (!rectsIntersect(shapeRotatedBoundingBox(sh), pr)) continue;
+      drawCanvasShape(ctx, sh, shapePresets, pageBgCss);
+    }
+    for (const s of params.strokes) {
+      if (s.isEraser) continue;
+      const sb = strokeBounds(s);
+      if (sb && !rectsIntersect(sb, pr)) continue;
+      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode, undefined, pdfSharpieMode);
+    }
+    for (const lbl of textLabels) {
+      if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
+      drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
+    }
+
+    ctx.restore();
+    ctx.restore();
+    return canvas.toDataURL('image/png');
+  }
+
   const bounds = boundingBox(params.strokes, params.placedImages, params.fills, 16, shapes, textLabels);
   if (!bounds) return null;
 
@@ -1088,8 +1217,6 @@ export async function renderBoardThumbnailDataUrl(params: {
   for (const f of params.fills) {
     drawFillShape(ctx, f, params.fillPresets);
   }
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
   const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
   for (const sh of shapes) {
     drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);

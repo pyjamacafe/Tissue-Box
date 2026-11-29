@@ -7,6 +7,10 @@ import type {
   ConnectorBinding,
   ConnectorStyle,
   FillShape,
+  PDFCanvasDocument,
+  PDFPageAppearance,
+  PDFPageSize,
+  PDFScrollMode,
   PlacedImage,
   Point,
   SaveData,
@@ -130,6 +134,17 @@ export function encodeWBJson(data: SaveData): string {
       isBold: t.isBold,
       rotation: t.rotation || 0,
     })),
+    ...(data.pdfDocument
+      ? {
+          pdfDocument: {
+            pdfData: stripDataUrlPrefix(data.pdfDocument.pdfDataBase64),
+            pageSizes: data.pdfDocument.pageSizes.map((s) => ({ x: s.width, y: s.height })),
+            pageGap: data.pdfDocument.pageGap,
+            scrollMode: data.pdfDocument.scrollMode,
+            appearance: data.pdfDocument.appearance,
+          },
+        }
+      : {}),
   };
   return JSON.stringify(payload);
 }
@@ -288,7 +303,54 @@ export function decodeWBJson(jsonText: string): SaveData {
     };
   });
 
-  return { strokes, placedImages, fills, scenes, shapes, textLabels };
+  let pdfDocument: PDFCanvasDocument | undefined;
+  if (raw.pdfDocument && typeof raw.pdfDocument === 'object') {
+    const pd = raw.pdfDocument as Record<string, unknown>;
+    const rawPdfData =
+      typeof pd.pdfData === 'string'
+        ? pd.pdfData
+        : typeof pd.pdfDataBase64 === 'string'
+          ? pd.pdfDataBase64
+          : '';
+    const rawSizes = Array.isArray(pd.pageSizes) ? pd.pageSizes : [];
+    const pageSizes: PDFPageSize[] = rawSizes.map((entry) => {
+      if (Array.isArray(entry) && entry.length >= 2) {
+        return { width: Number(entry[0]) || 0, height: Number(entry[1]) || 0 };
+      }
+      if (entry && typeof entry === 'object') {
+        const s = entry as Record<string, unknown>;
+        const width =
+          typeof s.width === 'number' ? s.width : typeof s.x === 'number' ? s.x : Number(s.width ?? s.x) || 0;
+        const height =
+          typeof s.height === 'number' ? s.height : typeof s.y === 'number' ? s.y : Number(s.height ?? s.y) || 0;
+        return { width, height };
+      }
+      return { width: 0, height: 0 };
+    });
+    const scrollMode: PDFScrollMode =
+      pd.scrollMode === 'singlePage' ? 'singlePage' : 'continuous';
+    const appearance: PDFPageAppearance =
+      pd.appearance === 'dim' || pd.appearance === 'smartInvert' ? pd.appearance : 'original';
+    const pageGap =
+      typeof pd.pageGap === 'number' && Number.isFinite(pd.pageGap) ? pd.pageGap : 24;
+    pdfDocument = {
+      pdfDataBase64: stripDataUrlPrefix(rawPdfData),
+      pageSizes,
+      pageGap,
+      scrollMode,
+      appearance,
+    };
+  }
+
+  return {
+    strokes,
+    placedImages,
+    fills,
+    scenes,
+    shapes,
+    textLabels,
+    ...(pdfDocument ? { pdfDocument } : {}),
+  };
 }
 
 export function stripDataUrlPrefix(b64: string): string {
@@ -317,6 +379,7 @@ const TBWB_VERSION = 2;
 const TBWB_HEADER_SIZE = 16;
 const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
 const TBWB_FLAG_IMAGE_STYLES = 0x0002;
+const TBWB_FLAG_PDF_DOCUMENT = 0x0004;
 const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
 const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
@@ -475,7 +538,7 @@ function codeToShapeKind(code: number): ShapeKind {
   }
 }
 
-function base64ToBytes(b64: string): Uint8Array {
+export function base64ToBytes(b64: string): Uint8Array {
   const clean = stripDataUrlPrefix(b64).replace(/\s+/g, '');
   if (!clean) return new Uint8Array(0);
   const binary = atob(clean);
@@ -487,7 +550,7 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
   const chunkSize = 0x8000;
   const parts: string[] = [];
@@ -723,41 +786,37 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
   const shapes = data.shapes ?? [];
   const textLabels = data.textLabels ?? [];
 
-  // 1. Deduplicate raw image blobs losslessly.
+  // 1. Deduplicate raw image & PDF blobs losslessly.
   const uniqueBlobs: Uint8Array[] = [];
   const bucketMap = new Map<string, number[]>();
-  const imageBlobIndices: number[] = new Array(placedImages.length);
-
-  for (let i = 0; i < placedImages.length; i++) {
-    const raw = base64ToBytes(placedImages[i].imageDataBase64);
-    if (raw.length === 0) {
-      imageBlobIndices[i] = TBWB_EMPTY_BLOB_INDEX;
-      continue;
-    }
+  const addBlob = (b64: string): number => {
+    const raw = base64ToBytes(b64);
+    if (raw.length === 0) return TBWB_EMPTY_BLOB_INDEX;
     const key = fnv1aKey(raw);
     const candidates = bucketMap.get(key);
-    let matchedIdx = -1;
     if (candidates) {
       for (const idx of candidates) {
         if (bytesEqual(uniqueBlobs[idx], raw)) {
-          matchedIdx = idx;
-          break;
+          return idx;
         }
       }
     }
-    if (matchedIdx >= 0) {
-      imageBlobIndices[i] = matchedIdx;
+    const nextIdx = uniqueBlobs.length;
+    uniqueBlobs.push(raw);
+    if (candidates) {
+      candidates.push(nextIdx);
     } else {
-      const nextIdx = uniqueBlobs.length;
-      uniqueBlobs.push(raw);
-      if (candidates) {
-        candidates.push(nextIdx);
-      } else {
-        bucketMap.set(key, [nextIdx]);
-      }
-      imageBlobIndices[i] = nextIdx;
+      bucketMap.set(key, [nextIdx]);
     }
+    return nextIdx;
+  };
+
+  const imageBlobIndices: number[] = new Array(placedImages.length);
+  for (let i = 0; i < placedImages.length; i++) {
+    imageBlobIndices[i] = addBlob(placedImages[i].imageDataBase64);
   }
+  const pdfDoc = data.pdfDocument ?? null;
+  const pdfBlobIndex = pdfDoc ? addBlob(pdfDoc.pdfDataBase64) : TBWB_EMPTY_BLOB_INDEX;
 
   // 2. Pack vector & metadata section losslessly.
   const writer = new BinaryWriter();
@@ -890,11 +949,29 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     }
   }
 
+  // Optional trailing PDF document canvas section (immediately after imageStyles)
+  const hasPDFDocument = pdfDoc !== null;
+  if (pdfDoc) {
+    writer.writeUInt32(pdfBlobIndex);
+    writer.writeFloat64(pdfDoc.pageGap);
+    writer.writeUInt8(pdfDoc.scrollMode === 'singlePage' ? 1 : 0);
+    writer.writeUInt8(
+      pdfDoc.appearance === 'dim' ? 1 : pdfDoc.appearance === 'smartInvert' ? 2 : 0
+    );
+    writer.writeUInt32(pdfDoc.pageSizes.length);
+    for (const ps of pdfDoc.pageSizes) {
+      writer.writeFloat64(ps.width);
+      writer.writeFloat64(ps.height);
+    }
+  }
+
   const uncompressedVector = writer.finish();
   const uncompressedLen = uncompressedVector.length;
 
   // 3. Compress vector section with raw RFC 1951 deflate if it shrinks the payload.
-  let headerFlags = hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0;
+  let headerFlags =
+    (hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0) |
+    (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0);
   let vectorPayload = uncompressedVector;
   if (uncompressedLen > 0) {
     const compressed = await deflateRaw(uncompressedVector);
@@ -1163,7 +1240,48 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     }
   }
 
-  return { strokes, placedImages, fills, scenes, shapes, textLabels };
+  let pdfDocument: PDFCanvasDocument | undefined;
+  if ((headerFlags & TBWB_FLAG_PDF_DOCUMENT) !== 0) {
+    const pdfBlobIndex = reader.readUInt32();
+    const pageGap = reader.readFloat64();
+    const scrollModeCode = reader.readUInt8();
+    const appearanceCode = reader.readUInt8();
+    const pageCount = reader.readUInt32();
+    const pageSizes: PDFPageSize[] = new Array(pageCount);
+    for (let i = 0; i < pageCount; i++) {
+      pageSizes[i] = {
+        width: reader.readFloat64(),
+        height: reader.readFloat64(),
+      };
+    }
+    let pdfDataBase64 = '';
+    if (pdfBlobIndex !== TBWB_EMPTY_BLOB_INDEX) {
+      if (pdfBlobIndex >= blobBase64.length) {
+        throw new Error('The .wb file references a missing PDF blob.');
+      }
+      pdfDataBase64 = blobBase64[pdfBlobIndex];
+    }
+    const scrollMode: PDFScrollMode = scrollModeCode === 1 ? 'singlePage' : 'continuous';
+    const appearance: PDFPageAppearance =
+      appearanceCode === 1 ? 'dim' : appearanceCode === 2 ? 'smartInvert' : 'original';
+    pdfDocument = {
+      pdfDataBase64,
+      pageSizes,
+      pageGap: Number.isFinite(pageGap) ? pageGap : 24,
+      scrollMode,
+      appearance,
+    };
+  }
+
+  return {
+    strokes,
+    placedImages,
+    fills,
+    scenes,
+    shapes,
+    textLabels,
+    ...(pdfDocument ? { pdfDocument } : {}),
+  };
 }
 
 /**

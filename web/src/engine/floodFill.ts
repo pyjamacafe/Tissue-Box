@@ -29,8 +29,10 @@ export function computeFillContours(
   tapPoint: Point,
   strokes: Stroke[],
   gapTolerance = 2.5,
-  shapes: CanvasShape[] = []
+  shapes: CanvasShape[] = [],
+  clipRect?: Rect
 ): Point[][] | null {
+  if (clipRect && !rectContainsPoint(clipRect, tapPoint)) return null;
   const barrierStrokes = strokes.filter((s) => !s.isEraser && s.points.length >= 2);
   if (barrierStrokes.length === 0 && shapes.length === 0) return null;
 
@@ -41,6 +43,14 @@ export function computeFillContours(
     width: initialRadius * 2,
     height: initialRadius * 2,
   };
+  if (clipRect) {
+    const x0 = Math.max(searchRect.x, clipRect.x);
+    const y0 = Math.max(searchRect.y, clipRect.y);
+    const x1 = Math.min(searchRect.x + searchRect.width, clipRect.x + clipRect.width);
+    const y1 = Math.min(searchRect.y + searchRect.height, clipRect.y + clipRect.height);
+    if (x1 <= x0 || y1 <= y0) return null;
+    searchRect = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  }
 
   let localStrokes: Stroke[] = [];
   let localShapes: CanvasShape[] = [];
@@ -92,7 +102,14 @@ export function computeFillContours(
   if (!unionBounds || !rectContainsPoint(unionBounds, tapPoint)) return null;
 
   const margin = Math.max(12, gapTolerance * 2 + 6);
-  const region = rectInset(unionBounds, -margin, -margin);
+  let region = rectInset(unionBounds, -margin, -margin);
+  if (clipRect) {
+    const x0 = Math.max(region.x, clipRect.x);
+    const y0 = Math.max(region.y, clipRect.y);
+    const x1 = Math.min(region.x + region.width, clipRect.x + clipRect.width);
+    const y1 = Math.min(region.y + region.height, clipRect.y + clipRect.height);
+    region = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+  }
   if (region.width <= 2 || region.height <= 2) return null;
 
   const maxDim = Math.max(region.width, region.height);
@@ -222,6 +239,16 @@ export function computeFillContours(
       pts = simplified;
     }
     if (pts.length >= 3) {
+      if (clipRect) {
+        const minX = clipRect.x;
+        const maxX = clipRect.x + clipRect.width;
+        const minY = clipRect.y;
+        const maxY = clipRect.y + clipRect.height;
+        pts = pts.map((p) => ({
+          x: Math.min(maxX, Math.max(minX, p.x)),
+          y: Math.min(maxY, Math.max(minY, p.y)),
+        }));
+      }
       contours.push(pts);
     }
   }

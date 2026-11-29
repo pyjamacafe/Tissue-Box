@@ -2398,4 +2398,282 @@ final class WhiteboardTests: XCTestCase {
         model.switchToPreviousToolFromPencil()
         XCTAssertEqual(model.currentTool, .shape)
     }
+
+    // MARK: - Bounded PDF Document Canvas Mode Tests
+
+    private func makeTestMultiPagePDFData(pageSizes: [CGSize]) -> Data {
+        var firstBox = CGRect(origin: .zero, size: pageSizes.first ?? CGSize(width: 612, height: 792))
+        let cfData = CFDataCreateMutable(nil, 0)!
+        let consumer = CGDataConsumer(data: cfData)!
+        let pdf = CGContext(consumer: consumer, mediaBox: &firstBox, nil)!
+        for (idx, sz) in pageSizes.enumerated() {
+            var box = CGRect(origin: .zero, size: sz)
+            let boxData = Data(bytes: &box, count: MemoryLayout<CGRect>.size) as CFData
+            let info = [kCGPDFContextMediaBox: boxData] as CFDictionary
+            pdf.beginPDFPage(info)
+            pdf.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            pdf.fill(box)
+            pdf.setFillColor(CGColor(red: 0.1 * CGFloat(idx + 1), green: 0.2, blue: 0.3, alpha: 1))
+            pdf.fill(CGRect(x: 40, y: 40, width: min(120, sz.width - 80), height: min(80, sz.height - 80)))
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        return cfData as Data
+    }
+
+    func testPDFCanvasDocumentLayoutVisibilityAndClamping() {
+        // Mixed portrait (600x800) + landscape (800x600) + portrait (600x800)
+        let doc = PDFCanvasDocument(
+            pdfData: Data([0x25, 0x50, 0x44, 0x46]),
+            pageSizes: [
+                CodablePoint(CGPoint(x: 600, y: 800)),
+                CodablePoint(CGPoint(x: 800, y: 600)),
+                CodablePoint(CGPoint(x: 600, y: 800)),
+            ],
+            pageGap: 24.0,
+            scrollMode: .continuous,
+            appearance: .original
+        )
+
+        // Deterministic page rects
+        let r0 = doc.pageRect(at: 0)
+        let r1 = doc.pageRect(at: 1)
+        let r2 = doc.pageRect(at: 2)
+        XCTAssertEqual(r0, CGRect(x: -300, y: 0, width: 600, height: 800))
+        XCTAssertEqual(r1, CGRect(x: -400, y: 824, width: 800, height: 600))
+        XCTAssertEqual(r2, CGRect(x: -300, y: 1448, width: 600, height: 800))
+
+        // Total bounds
+        let total = doc.totalBounds
+        XCTAssertEqual(total.minX, -400, accuracy: 0.01)
+        XCTAssertEqual(total.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(total.width, 800, accuracy: 0.01)
+        XCTAssertEqual(total.height, 800 + 24 + 600 + 24 + 800, accuracy: 0.01)
+
+        // pageIndex(at:) in continuous mode
+        XCTAssertEqual(doc.pageIndex(at: CGPoint(x: 0, y: 100)), 0)
+        XCTAssertNil(doc.pageIndex(at: CGPoint(x: 0, y: 812)), "Dead gutter between pages must return nil")
+        XCTAssertNil(doc.pageIndex(at: CGPoint(x: 350, y: 100)), "Desk backdrop to right of narrow page 0 must return nil")
+        XCTAssertEqual(doc.pageIndex(at: CGPoint(x: 350, y: 900)), 1, "Wide page 1 covers x=350")
+        XCTAssertEqual(doc.pageIndex(at: CGPoint(x: -250, y: 1500)), 2)
+
+        // visiblePageIndices(in:) in continuous mode
+        XCTAssertEqual(doc.visiblePageIndices(in: CGRect(x: -500, y: 0, width: 1000, height: 500)), [0])
+        XCTAssertEqual(doc.visiblePageIndices(in: CGRect(x: -500, y: 750, width: 1000, height: 200)), [0, 1])
+        XCTAssertEqual(doc.visiblePageIndices(in: CGRect(x: -500, y: 1400, width: 1000, height: 900)), [1, 2])
+        XCTAssertTrue(doc.visiblePageIndices(in: CGRect(x: -500, y: 5000, width: 1000, height: 200)).isEmpty)
+
+        // Single-page mode restricts pageIndex and visiblePageIndices to activeSinglePage
+        var singleDoc = doc
+        singleDoc.scrollMode = .singlePage
+        XCTAssertEqual(singleDoc.pageIndex(at: CGPoint(x: 0, y: 900), activeSinglePage: 1), 1)
+        XCTAssertNil(singleDoc.pageIndex(at: CGPoint(x: 0, y: 100), activeSinglePage: 1))
+        XCTAssertEqual(singleDoc.visiblePageIndices(in: CGRect(x: -500, y: 0, width: 1000, height: 2500), activeSinglePage: 1), [1])
+
+        // Viewport clamping (continuous vs single-page)
+        let vp = CGSize(width: 1200, height: 800)
+        let fit = doc.pageFitScale(for: vp, pageIndex: 0)
+        let minAllowed = max(0.15, fit * 0.85)
+
+        // Scale clamped to [minAllowed, 6.0]
+        let tooZoomedOut = doc.clampedViewport(offset: CGSize(width: 5000, height: 5000), scale: 0.05, viewportSize: vp, currentPageIndex: 0)
+        XCTAssertEqual(tooZoomedOut.scale, minAllowed, accuracy: 0.001)
+        // Horizontally centered when narrower than viewport
+        XCTAssertEqual(tooZoomedOut.offset.width, vp.width / 2, accuracy: 0.5)
+        // Vertically clamped near top margin (cannot drift to +5000)
+        XCTAssertLessThanOrEqual(tooZoomedOut.offset.height, 80)
+
+        let tooZoomedIn = doc.clampedViewport(offset: .zero, scale: 20.0, viewportSize: vp, currentPageIndex: 0)
+        XCTAssertEqual(tooZoomedIn.scale, 6.0, accuracy: 0.001)
+
+        // Single-page clamping locks tightly to page 1 bounds
+        let singleFit = singleDoc.clampedViewport(offset: CGSize(width: -9999, height: -9999), scale: fit, viewportSize: vp, currentPageIndex: 1)
+        XCTAssertEqual(singleFit.offset.width, vp.width / 2, accuracy: 0.5)
+    }
+
+    func testWBBinaryCodecPDFDocumentRoundTripAndFlagBit() throws {
+        let rawPDF = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 792, height: 612),
+        ])
+        let sizes = try XCTUnwrap(PDFCanvasCache.extractPageSizes(from: rawPDF))
+        XCTAssertEqual(sizes.count, 2)
+        XCTAssertEqual(sizes[0].x, 612, accuracy: 0.5)
+        XCTAssertEqual(sizes[0].y, 792, accuracy: 0.5)
+        XCTAssertEqual(sizes[1].x, 792, accuracy: 0.5)
+        XCTAssertEqual(sizes[1].y, 612, accuracy: 0.5)
+
+        let pdfDoc = PDFCanvasDocument(
+            pdfData: rawPDF,
+            pageSizes: sizes,
+            pageGap: 32.0,
+            scrollMode: .singlePage,
+            appearance: .smartInvert
+        )
+        let stroke = Stroke(
+            points: [CGPoint(x: -100, y: 100), CGPoint(x: 100, y: 200)],
+            color: .yellow,
+            lineWidth: 3,
+            isEraser: false,
+            presetIndex: 3,
+            isCatmullRom: true,
+            isSharpie: true
+        )
+        let img = PlacedImage(
+            position: CGPoint(x: -50, y: 50),
+            size: CGSize(width: 100, height: 80),
+            imageData: Data([0x89, 0x50, 0x4E, 0x47]),
+            hasBorder: true,
+            caption: "Figure 1"
+        )
+        let save = SaveData(
+            strokes: [stroke],
+            placedImages: [img],
+            fills: [],
+            scenes: [],
+            shapes: [],
+            textLabels: [],
+            pdfDocument: pdfDoc
+        )
+
+        // 1. TBWB v2 Binary round-trip + verify header flag 0x0004 (and flagImageStyles 0x0002 coexist cleanly!)
+        let encoded = try WBBinaryCodec.encode(save)
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(encoded))
+        let headerFlags = UInt16(encoded[6]) | (UInt16(encoded[7]) << 8)
+        XCTAssertNotEqual(headerFlags & WBBinaryCodec.flagPDFDocument, 0, "flagPDFDocument (0x0004) must be set")
+        XCTAssertNotEqual(headerFlags & WBBinaryCodec.flagImageStyles, 0, "flagImageStyles (0x0002) must coexist")
+
+        let decoded = try WBBinaryCodec.decode(encoded)
+        let decodedPDF = try XCTUnwrap(decoded.pdfDocument)
+        XCTAssertEqual(decodedPDF.pdfData, rawPDF, "Raw PDF bytes must round-trip losslessly")
+        XCTAssertEqual(decodedPDF.pageGap, 32.0, accuracy: 0.001)
+        XCTAssertEqual(decodedPDF.scrollMode, .singlePage)
+        XCTAssertEqual(decodedPDF.appearance, .smartInvert)
+        XCTAssertEqual(decodedPDF.pageSizes, sizes)
+        XCTAssertEqual(decoded.strokes.count, 1)
+        XCTAssertEqual(decoded.placedImages.first?.caption, "Figure 1")
+
+        // 2. JSON Codable round-trip + legacy SaveData without pdfDocument
+        let jsonEncoded = try JSONEncoder().encode(save)
+        let jsonDecoded = try JSONDecoder().decode(SaveData.self, from: jsonEncoded)
+        XCTAssertEqual(jsonDecoded.pdfDocument, pdfDoc)
+
+        let plainSave = SaveData(strokes: [stroke], placedImages: [])
+        let plainEncoded = try WBBinaryCodec.encode(plainSave)
+        let plainFlags = UInt16(plainEncoded[6]) | (UInt16(plainEncoded[7]) << 8)
+        XCTAssertEqual(plainFlags & WBBinaryCodec.flagPDFDocument, 0)
+        XCTAssertNil(try WBBinaryCodec.decode(plainEncoded).pdfDocument)
+
+        // 3. BoardStore internal binary plist + external PDF asset persistence
+        try store.saveBoardSync(id: "pdf_board", saveData: save)
+        let loadedFromStore = try store.loadBoard(id: "pdf_board")
+        XCTAssertEqual(loadedFromStore.pdfDocument, pdfDoc)
+    }
+
+    func testPDFModeContainmentFloodFillAndLosslessVectorExport() throws {
+        let rawPDF = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 500, height: 700),
+            CGSize(width: 800, height: 600),
+        ])
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertTrue(model.importPDFFile(data: rawPDF, suggestedName: "Lecture Notes"))
+        XCTAssertTrue(model.isPDFMode)
+        XCTAssertEqual(model.pdfDocument?.pageCount, 3)
+        XCTAssertEqual(model.boards.first?.pdfPageCount, 3)
+
+        // Dead gutter / desk backdrop taps must NOT start strokes, shapes, text, or fills
+        model.selectTool(.pen)
+        model.beginStroke(at: CGPoint(x: 0, y: 804), isEraser: false) // gap between page 0 (0..792) and page 1 (816..1516)
+        XCTAssertNil(model.currentStroke)
+        model.beginStroke(at: CGPoint(x: 400, y: 100), isEraser: false) // outside right edge (306) of page 0
+        XCTAssertNil(model.currentStroke)
+
+        model.beginShape(at: CGPoint(x: 400, y: 100))
+        XCTAssertNil(model.currentShape)
+
+        model.beginTextEditing(at: CGPoint(x: 400, y: 100))
+        XCTAssertFalse(model.isEditingText)
+
+        XCTAssertFalse(model.floodFill(at: CGPoint(x: 400, y: 100)))
+
+        // Drawing inside Page 0 succeeds and tracks activeDrawingPDFPageIndex
+        model.beginStroke(at: CGPoint(x: 0, y: 100), isEraser: false)
+        XCTAssertEqual(model.activeDrawingPDFPageIndex, 0)
+        model.addPoint(CGPoint(x: 100, y: 100))
+        model.addPoint(CGPoint(x: 100, y: 200))
+        model.endStroke()
+        XCTAssertEqual(model.strokes.count, 1)
+        XCTAssertNil(model.activeDrawingPDFPageIndex)
+
+        // Draw a closed rectangle shape inside Page 0 for flood fill
+        model.shapeSettings.kind = .rectangle
+        model.beginShape(at: CGPoint(x: 0, y: 100))
+        XCTAssertEqual(model.activeDrawingPDFPageIndex, 0)
+        model.updateShape(to: CGPoint(x: 100, y: 200))
+        model.endShape()
+        XCTAssertEqual(model.shapes.count, 1)
+        XCTAssertNil(model.activeDrawingPDFPageIndex)
+
+        // Sharpie highlighter on Page 1
+        model.selectTool(.sharpie)
+        model.beginStroke(at: CGPoint(x: -100, y: 900), isEraser: false)
+        XCTAssertEqual(model.activeDrawingPDFPageIndex, 1)
+        model.addPoint(CGPoint(x: 100, y: 900))
+        model.endStroke()
+        XCTAssertEqual(model.strokes.count, 2)
+
+        // Flood fill inside the closed rectangle on Page 0 succeeds and stays inside Page 0 bounds
+        XCTAssertTrue(model.floodFill(at: CGPoint(x: 50, y: 150)))
+        XCTAssertEqual(model.fills.count, 1)
+        let firstFill = try XCTUnwrap(model.fills.first)
+        let page0Rect = try XCTUnwrap(model.pdfDocument?.pageRect(at: 0))
+        for contour in firstFill.contours {
+            for pt in contour {
+                XCTAssertTrue(pt.x >= page0Rect.minX && pt.x <= page0Rect.maxX)
+                XCTAssertTrue(pt.y >= page0Rect.minY && pt.y <= page0Rect.maxY)
+            }
+        }
+
+        // Page navigation & scroll mode / appearance toggles
+        model.nextPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 1)
+        model.previousPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 0)
+        model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .singlePage)
+        model.setPDFAppearance(.dim)
+        XCTAssertEqual(model.pdfDocument?.appearance, .dim)
+
+        // Lossless vector annotated PDF re-export preserves all 3 pages & exact dimensions
+        let exportedPDF = try XCTUnwrap(model.pdfData(size: CGSize(width: 612, height: 792)))
+        let provider = try XCTUnwrap(CGDataProvider(data: exportedPDF as CFData))
+        let exportedDoc = try XCTUnwrap(CGPDFDocument(provider))
+        XCTAssertEqual(exportedDoc.numberOfPages, 3)
+
+        let p1 = try XCTUnwrap(exportedDoc.page(at: 1))
+        let p2 = try XCTUnwrap(exportedDoc.page(at: 2))
+        let p3 = try XCTUnwrap(exportedDoc.page(at: 3))
+        XCTAssertEqual(p1.getBoxRect(.mediaBox).width, 612, accuracy: 0.5)
+        XCTAssertEqual(p1.getBoxRect(.mediaBox).height, 792, accuracy: 0.5)
+        XCTAssertEqual(p2.getBoxRect(.mediaBox).width, 500, accuracy: 0.5)
+        XCTAssertEqual(p2.getBoxRect(.mediaBox).height, 700, accuracy: 0.5)
+        XCTAssertEqual(p3.getBoxRect(.mediaBox).width, 800, accuracy: 0.5)
+        XCTAssertEqual(p3.getBoxRect(.mediaBox).height, 600, accuracy: 0.5)
+
+        // Card thumbnail rendering for PDF tissue succeeds
+        let thumb = StrokeRenderer.renderPDFThumbnail(
+            pdfDocument: try XCTUnwrap(model.pdfDocument),
+            strokes: model.strokes,
+            placedImages: [],
+            fills: model.fills,
+            shapes: [],
+            textLabels: [],
+            penPresets: model.penSettings.lightPresets,
+            sharpiePresets: model.sharpieSettings.lightPresets,
+            isDarkMode: false,
+            size: CGSize(width: 320, height: 240)
+        )
+        XCTAssertNotNil(thumb)
+    }
 }

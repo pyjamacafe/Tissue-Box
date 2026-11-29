@@ -20,6 +20,7 @@ interface ToolbarProps {
   hasActiveBoard: boolean;
   onHome: () => void;
   onImportImage: () => void;
+  onImportPDF: () => void;
   onOpenWB: () => void;
   onExportWB: () => void;
   onExportPNG: () => void;
@@ -76,6 +77,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
   const isVertical =
     state.appSettings.toolbarDockEdge === 'left' || state.appSettings.toolbarDockEdge === 'right';
+  const isPDFMode = state.pdfDocument !== null;
+  const pdfPageCount = state.pdfDocument?.pageSizes.length ?? 0;
   const hasSelection = drawingStore.hasSelection;
   const isEmptyCanvas =
     state.strokes.length === 0 &&
@@ -120,7 +123,12 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   };
 
   const getTooltip = (id: ToolbarItemID): string => {
-    if (id === 'clear') return hasSelection ? 'Delete Selected' : 'Clear Tissue';
+    if (id === 'clear') {
+      if (hasSelection) return 'Delete Selected';
+      return isPDFMode ? 'Clear Annotations' : 'Clear Tissue';
+    }
+    if (id === 'fitContent') return isPDFMode ? 'Fit Page' : 'Fit All Content';
+    if (id === 'scenes' && isPDFMode) return 'Pages';
     if (id === 'darkMode') {
       const m = state.appSettings.themeMode;
       return m === 'light'
@@ -137,7 +145,12 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   };
 
   const getMoreLabel = (id: ToolbarItemID): string => {
-    if (id === 'clear') return hasSelection ? 'Delete Selected' : 'Clear Tissue';
+    if (id === 'clear') {
+      if (hasSelection) return 'Delete Selected';
+      return isPDFMode ? 'Clear Annotations' : 'Clear Tissue';
+    }
+    if (id === 'fitContent') return isPDFMode ? 'Fit Page' : 'Fit All Content';
+    if (id === 'scenes' && isPDFMode) return 'Pages';
     if (id === 'darkMode') {
       const m = state.appSettings.themeMode;
       return `Theme: ${m.charAt(0).toUpperCase() + m.slice(1)}`;
@@ -304,8 +317,15 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     }
   };
 
-  const unpinned = drawingStore.unpinnedToolbarItems.filter((item) => item !== 'home');
-  const displayedPinned = state.pinnedToolbarItems.filter((item) => item !== 'home');
+  const isHiddenInPDFMode = (item: ToolbarItemID): boolean =>
+    isPDFMode && !props.isCustomizing && (item === 'center' || item === 'warmPaper');
+
+  const unpinned = drawingStore.unpinnedToolbarItems.filter(
+    (item) => item !== 'home' && !isHiddenInPDFMode(item)
+  );
+  const displayedPinned = state.pinnedToolbarItems.filter(
+    (item) => item !== 'home' && !isHiddenInPDFMode(item)
+  );
 
   return (
     <>
@@ -360,6 +380,64 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           }
 
           if (item === 'scenes') {
+            if (isPDFMode) {
+              const atFirst = state.currentPDFPageIndex <= 0;
+              const atLast = state.currentPDFPageIndex >= pdfPageCount - 1;
+              return (
+                <React.Fragment key={item}>
+                  {scenesDivider}
+                  <div className={`scenes-group pages-toolbar-group ${isVertical ? 'vertical' : ''}`}>
+                    <button
+                      type="button"
+                      className="toolbar-btn compact"
+                      disabled={atFirst}
+                      data-tooltip="Previous Page"
+                      data-shortcut=","
+                      aria-label="Previous Page (,)"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        drawingStore.previousPDFPage();
+                      }}
+                    >
+                      <Icon name="chevronLeft" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`toolbar-btn pages-trigger-btn ${props.showScenes ? 'subtle-active' : ''}`}
+                      data-tooltip="Pages & PDF Options"
+                      aria-label={`Pages (${state.currentPDFPageIndex + 1} of ${pdfPageCount})`}
+                      aria-expanded={props.showScenes}
+                      onClick={() => {
+                        props.setSettingsTool(null);
+                        props.setShowMore(false);
+                        props.setShowScenes((v) => !v);
+                      }}
+                    >
+                      <Icon name="pages" size={17} />
+                      {pdfPageCount > 0 && (
+                        <span className="pages-badge">
+                          {state.currentPDFPageIndex + 1} / {pdfPageCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="toolbar-btn compact"
+                      disabled={atLast}
+                      data-tooltip="Next Page"
+                      data-shortcut="."
+                      aria-label="Next Page (.)"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        drawingStore.nextPDFPage();
+                      }}
+                    >
+                      <Icon name="chevronRight" size={14} />
+                    </button>
+                  </div>
+                </React.Fragment>
+              );
+            }
             return (
               <React.Fragment key={item}>
                 {scenesDivider}
@@ -541,10 +619,23 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
         return (
           <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
-            {actionItems.length > 0 && (
+            {(actionItems.length > 0 || true) && (
               <div className="more-section">
                 <span className="more-section-label">Actions</span>
-                <div className="more-grid">{actionItems.map(renderTile)}</div>
+                <div className="more-grid">
+                  {actionItems.map(renderTile)}
+                  <button
+                    type="button"
+                    className="more-tile"
+                    onClick={() => {
+                      props.setShowMore(false);
+                      props.onImportPDF();
+                    }}
+                  >
+                    <Icon name="importPDF" size={15} className="more-tile-icon" />
+                    <span className="more-tile-text">Import PDF…</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -568,22 +659,24 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                 <div className="more-grid">{configTopItems.map(renderTile)}</div>
               )}
 
-              <div className="more-subgroup">
-                <span className="more-sub-label">Background</span>
-                <div className="bg-picker-row">
-                  {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => (
-                    <button
-                      key={bg}
-                      type="button"
-                      className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
-                      onClick={() => drawingStore.setCanvasBackground(bg)}
-                    >
-                      <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
-                      <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
-                    </button>
-                  ))}
+              {!isPDFMode && (
+                <div className="more-subgroup">
+                  <span className="more-sub-label">Background</span>
+                  <div className="bg-picker-row">
+                    {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => (
+                      <button
+                        key={bg}
+                        type="button"
+                        className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
+                        onClick={() => drawingStore.setCanvasBackground(bg)}
+                      >
+                        <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
+                        <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="more-grid">
                 <button

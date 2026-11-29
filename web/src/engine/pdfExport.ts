@@ -1,5 +1,6 @@
 import {
   PDFDocument,
+  PDFName,
   PDFOperator,
   PDFOperatorNames,
   PDFPage,
@@ -13,6 +14,11 @@ import {
   appendBezierCurve,
   closePath,
   stroke,
+  clip,
+  endPath,
+  rectangle,
+  concatTransformationMatrix,
+  setGraphicsState,
   setLineWidth,
   setLineCap,
   setLineJoin,
@@ -28,6 +34,7 @@ import type {
   CodableColor,
   ConnectorArrowhead,
   FillShape,
+  PDFCanvasDocument,
   PlacedImage,
   Point,
   Stroke,
@@ -41,14 +48,21 @@ import {
   connectorMidpoint,
   effectiveEndArrowhead,
   effectiveStartArrowhead,
+  fillBoundingBox,
+  imageRotatedBoundingBox,
   isLineLikeShape,
+  rectsIntersect,
   rotatePoint,
   shapeCenter,
   shapeRect,
+  shapeRotatedBoundingBox,
   smoothCatmullRom,
+  strokeBounds,
   textLabelCenter,
+  textLabelRotatedBoundingBox,
   wrapShapeLabelLines,
 } from './geometry';
+import { pdfPageRect } from './pdfLayout';
 import { resolveShapeColor, resolveStrokeColor, resolveTextColor } from './renderer';
 import {
   codeBlockHeaderHeight,
@@ -119,6 +133,9 @@ async function drawPageContent(
     textPresets?: CodableColor[];
     isDarkMode: boolean;
     isWarmPaper: boolean;
+    skipBackground?: boolean;
+    isPDFOverlay?: boolean;
+    sharpieExtGStateName?: string;
   }
 ): Promise<void> {
   const { pageWidth, pageHeight, offsetX, offsetY, scale } = params;
@@ -126,13 +143,15 @@ async function drawPageContent(
   const textLabels = params.textLabels ?? [];
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
-  const bgR = params.isDarkMode ? 0 : params.isWarmPaper ? 250 / 255 : 1;
-  const bgG = params.isDarkMode ? 0 : params.isWarmPaper ? 245 / 255 : 1;
-  const bgB = params.isDarkMode ? 0 : params.isWarmPaper ? 235 / 255 : 1;
+  const bgR = params.isPDFOverlay ? 1 : params.isDarkMode ? 0 : params.isWarmPaper ? 250 / 255 : 1;
+  const bgG = params.isPDFOverlay ? 1 : params.isDarkMode ? 0 : params.isWarmPaper ? 245 / 255 : 1;
+  const bgB = params.isPDFOverlay ? 1 : params.isDarkMode ? 0 : params.isWarmPaper ? 235 / 255 : 1;
 
   // Background fill
   const bgColor = rgb(bgR, bgG, bgB);
-  page.drawRectangle({ x: 0, y: 0, width: pageWidth, height: pageHeight, color: bgColor });
+  if (!params.skipBackground) {
+    page.drawRectangle({ x: 0, y: 0, width: pageWidth, height: pageHeight, color: bgColor });
+  }
 
   // Coordinate helper: canvas (y-down) -> PDF (y-up)
   const mapX = (cx: number) => cx * scale + offsetX;
@@ -248,21 +267,35 @@ async function drawPageContent(
   }
 
   // 2. Vector Fills (even-odd fill rule)
+  let fillGsCounter = 0;
   for (const f of params.fills) {
     if (f.contours.length === 0) continue;
     const base =
       f.presetIndex >= 0 && f.presetIndex < params.fillPresets.length
         ? params.fillPresets[f.presetIndex]
         : f.color;
-    // Blend opacity onto background color for crisp universal PDF viewer rendering
     const alpha = Math.max(0, Math.min(1, f.opacity * base.a));
-    const blended = rgb(
-      base.r * alpha + bgR * (1 - alpha),
-      base.g * alpha + bgG * (1 - alpha),
-      base.b * alpha + bgB * (1 - alpha)
-    );
 
-    const ops = [pushGraphicsState(), setFillingColor(blended)];
+    const ops: PDFOperator[] = [pushGraphicsState()];
+    if (params.isPDFOverlay && alpha < 0.999) {
+      const gsName = `TBFillGS${fillGsCounter++}`;
+      const gsDict = doc.context.obj({
+        Type: 'ExtGState',
+        ca: alpha,
+        CA: alpha,
+        BM: PDFName.of('Multiply'),
+      });
+      page.node.setExtGState(PDFName.of(gsName), doc.context.register(gsDict));
+      ops.push(setGraphicsState(PDFName.of(gsName)), setFillingColor(toPdfRgb(base)));
+    } else {
+      // Blend opacity onto background color for crisp universal PDF viewer rendering
+      const blended = rgb(
+        base.r * alpha + bgR * (1 - alpha),
+        base.g * alpha + bgG * (1 - alpha),
+        base.b * alpha + bgB * (1 - alpha)
+      );
+      ops.push(setFillingColor(blended));
+    }
     for (const loop of f.contours) {
       if (loop.length < 3) continue;
       ops.push(moveTo(mapX(loop[0].x), mapY(loop[0].y)));
@@ -769,21 +802,35 @@ async function drawPageContent(
 
     const resolved = resolveStrokeColor(s, params.penPresets, params.sharpiePresets);
     if (s.isSharpie) {
-      const coreColor = params.isDarkMode ? rgb(0, 0, 0) : rgb(1, 1, 1);
-      page.pushOperators(
-        pushGraphicsState(),
-        setLineCap(LineCapStyle.Round),
-        setLineJoin(LineJoinStyle.Round),
-        setStrokingColor(toPdfRgb(resolved)),
-        setLineWidth((s.lineWidth + 3) * scale),
-        ...buildPathOps(),
-        stroke(),
-        setStrokingColor(coreColor),
-        setLineWidth(s.lineWidth * scale),
-        ...buildPathOps(),
-        stroke(),
-        popGraphicsState()
-      );
+      if (params.isPDFOverlay && params.sharpieExtGStateName) {
+        page.pushOperators(
+          pushGraphicsState(),
+          setGraphicsState(PDFName.of(params.sharpieExtGStateName)),
+          setLineCap(LineCapStyle.Round),
+          setLineJoin(LineJoinStyle.Round),
+          setStrokingColor(toPdfRgb(resolved)),
+          setLineWidth((s.lineWidth * 3 + 6) * scale),
+          ...buildPathOps(),
+          stroke(),
+          popGraphicsState()
+        );
+      } else {
+        const coreColor = params.isDarkMode ? rgb(0, 0, 0) : rgb(1, 1, 1);
+        page.pushOperators(
+          pushGraphicsState(),
+          setLineCap(LineCapStyle.Round),
+          setLineJoin(LineJoinStyle.Round),
+          setStrokingColor(toPdfRgb(resolved)),
+          setLineWidth((s.lineWidth + 3) * scale),
+          ...buildPathOps(),
+          stroke(),
+          setStrokingColor(coreColor),
+          setLineWidth(s.lineWidth * scale),
+          ...buildPathOps(),
+          stroke(),
+          popGraphicsState()
+        );
+      }
     } else {
       page.pushOperators(
         pushGraphicsState(),
@@ -1218,6 +1265,141 @@ export async function exportScenesPDFBytes(params: {
       offsetY: pageHeight / 2 - scene.centerY * s,
       scale: s,
     });
+  }
+
+  return doc.save();
+}
+
+/**
+ * Lossless vector export for PDF Document Canvas mode.
+ * Loads the original PDF bytes intact (keeping all original text selectable & searchable)
+ * and stamps every annotation intersecting each page as true PDF vectors clipped to that page's box.
+ */
+export async function exportAnnotatedPDFBytes(params: {
+  pdfDocument: PDFCanvasDocument;
+  strokes: Stroke[];
+  placedImages: PlacedImage[];
+  fills: FillShape[];
+  shapes?: CanvasShape[];
+  textLabels?: TextLabel[];
+  penPresets: CodableColor[];
+  sharpiePresets: CodableColor[];
+  fillPresets: CodableColor[];
+  shapePresets?: CodableColor[];
+  textPresets?: CodableColor[];
+  isDarkMode: boolean;
+  isWarmPaper: boolean;
+}): Promise<Uint8Array | null> {
+  const { pdfDocument } = params;
+  if (!pdfDocument.pdfDataBase64) return null;
+
+  const rawBytes = base64ToUint8Array(pdfDocument.pdfDataBase64);
+  if (rawBytes.length === 0) return null;
+
+  const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
+  const pages = doc.getPages();
+  const shapes = params.shapes ?? [];
+  const textLabels = params.textLabels ?? [];
+
+  for (let i = 0; i < pages.length && i < pdfDocument.pageSizes.length; i++) {
+    const page = pages[i];
+    const pr = pdfPageRect(pdfDocument, i);
+    if (pr.width <= 0 || pr.height <= 0) continue;
+
+    const pageStrokes = params.strokes.filter((s) => {
+      if (s.isEraser) return false;
+      const b = strokeBounds(s);
+      return b ? rectsIntersect(b, pr) : false;
+    });
+    const pageImages = params.placedImages.filter((img) =>
+      rectsIntersect(imageRotatedBoundingBox(img), pr)
+    );
+    const pageFills = params.fills.filter((f) => {
+      const b = fillBoundingBox(f);
+      return b ? rectsIntersect(b, pr) : false;
+    });
+    const pageShapes = shapes.filter((sh) => rectsIntersect(shapeRotatedBoundingBox(sh), pr));
+    const pageTexts = textLabels.filter((lbl) =>
+      rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)
+    );
+
+    if (
+      pageStrokes.length === 0 &&
+      pageImages.length === 0 &&
+      pageFills.length === 0 &&
+      pageShapes.length === 0 &&
+      pageTexts.length === 0
+    ) {
+      continue;
+    }
+
+    const crop = page.getCropBox();
+    const media = page.getMediaBox();
+    const box = crop && crop.width > 0 && crop.height > 0 ? crop : media;
+    const bx = box.x;
+    const by = box.y;
+    const bw = box.width;
+    const bh = box.height;
+    const rot = (((page.getRotation()?.angle ?? 0) % 360) + 360) % 360;
+
+    let sharpieExtGStateName: string | undefined;
+    if (pageStrokes.some((s) => s.isSharpie)) {
+      sharpieExtGStateName = 'TBSharpieHL';
+      const gsDict = doc.context.obj({
+        Type: 'ExtGState',
+        BM: PDFName.of('Multiply'),
+        CA: 0.36,
+        ca: 0.36,
+      });
+      page.node.setExtGState(PDFName.of(sharpieExtGStateName), doc.context.register(gsDict));
+    }
+
+    // Build CTM mapping visual y-up space [0, pr.width] x [0, pr.height] onto page CropBox
+    let ctm: [number, number, number, number, number, number];
+    if (rot === 90) {
+      const sx = bh / pr.width;
+      const sy = bw / pr.height;
+      ctm = [0, sx, -sy, 0, bx + bw, by];
+    } else if (rot === 180) {
+      const sx = bw / pr.width;
+      const sy = bh / pr.height;
+      ctm = [-sx, 0, 0, -sy, bx + bw, by + bh];
+    } else if (rot === 270) {
+      const sx = bh / pr.width;
+      const sy = bw / pr.height;
+      ctm = [0, -sx, sy, 0, bx, by + bh];
+    } else {
+      const sx = bw / pr.width;
+      const sy = bh / pr.height;
+      ctm = [sx, 0, 0, sy, bx, by];
+    }
+
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(bx, by, bw, bh),
+      clip(),
+      endPath(),
+      concatTransformationMatrix(ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5])
+    );
+
+    await drawPageContent(doc, page, {
+      ...params,
+      strokes: pageStrokes,
+      placedImages: pageImages,
+      fills: pageFills,
+      shapes: pageShapes,
+      textLabels: pageTexts,
+      pageWidth: pr.width,
+      pageHeight: pr.height,
+      offsetX: -pr.x,
+      offsetY: -pr.y,
+      scale: 1,
+      skipBackground: true,
+      isPDFOverlay: true,
+      sharpieExtGStateName,
+    });
+
+    page.pushOperators(popGraphicsState());
   }
 
   return doc.save();

@@ -25,6 +25,7 @@ struct ContentView: View {
     @State private var renameSceneText: String = ""
     @State private var showImporter = false
     @State private var showImageImporter = false
+    @State private var showPDFImporter = false
     #if os(iOS)
     @State private var showPhotosPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -284,6 +285,8 @@ struct ContentView: View {
                     showImporter = true
                 case .importImage:
                     showImageImporter = true
+                case .importPDF:
+                    showPDFImporter = true
                 case .export(let format):
                     switch format {
                     case .png: exportFormat = .png
@@ -323,6 +326,14 @@ struct ContentView: View {
                     }
                 case .failure(let error):
                     model.lastErrorMessage = "Image import failed: \(error.localizedDescription)"
+                }
+            }
+            .fileImporter(isPresented: $showPDFImporter, allowedContentTypes: [.pdf]) { result in
+                switch result {
+                case .success(let url):
+                    _ = model.importPDFFile(url: url)
+                case .failure(let error):
+                    model.lastErrorMessage = "PDF import failed: \(error.localizedDescription)"
                 }
             }
             #if os(iOS)
@@ -512,18 +523,34 @@ struct ContentView: View {
             }
             .keyboardShortcut("h", modifiers: [])
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isEditingText && !model.isPDFMode && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.cycleCanvasBackground()
                 }
             }
             .keyboardShortcut("b", modifiers: [])
             Button("") { showImageImporter = true }
                 .keyboardShortcut("i", modifiers: .command)
-            Button("") { model.addScene() }
+            Button("") {
+                if !model.isPDFMode {
+                    model.addScene()
+                }
+            }
                 .keyboardShortcut("x", modifiers: .shift)
-            Button("") { model.goToPreviousScene() }
+            Button("") {
+                if model.isPDFMode {
+                    model.previousPDFPage()
+                } else {
+                    model.goToPreviousScene()
+                }
+            }
                 .keyboardShortcut(",", modifiers: [])
-            Button("") { model.goToNextScene() }
+            Button("") {
+                if model.isPDFMode {
+                    model.nextPDFPage()
+                } else {
+                    model.goToNextScene()
+                }
+            }
                 .keyboardShortcut(".", modifiers: [])
             Button("") {
                 let prior = model.currentTool
@@ -771,7 +798,7 @@ struct ContentView: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Fit All Content")
+            .help(model.isPDFMode ? "Fit Page" : "Fit All Content")
             .pointingHand()
         }
         .padding(.horizontal, 6)
@@ -1042,7 +1069,11 @@ struct ContentView: View {
             ? AnyLayout(VStackLayout(spacing: toolbarSpacing))
             : AnyLayout(HStackLayout(spacing: toolbarSpacing))
 
-        let displayedPinned = model.pinnedToolbarItems.filter { $0 != .home }
+        let displayedPinned = model.pinnedToolbarItems.filter { item in
+            if item == .home { return false }
+            if model.isPDFMode && (item == .center || item == .warmPaper) { return false }
+            return true
+        }
         return layout {
             ForEach(Array(displayedPinned.enumerated()), id: \.element.id) { idx, item in
                 if item == .scenes && idx > 0 {
@@ -1123,11 +1154,345 @@ struct ContentView: View {
                 toolButton(systemName: item.systemImage, tool: tool)
             }
         } else if item == .scenes {
-            scenesToolbarGroup
-                .walkthroughAnchor(.canvasScenesGroup)
+            if model.isPDFMode {
+                pdfPagesToolbarGroup
+            } else {
+                scenesToolbarGroup
+                    .walkthroughAnchor(.canvasScenesGroup)
+            }
         } else {
             actionToolbarButton(for: item)
         }
+    }
+
+    private var pdfPagesToolbarGroup: some View {
+        let pageCount = model.pdfDocument?.pageCount ?? 0
+        let currentIdx = model.currentPDFPageIndex
+        let canPrev = currentIdx > 0
+        let canNext = currentIdx + 1 < pageCount
+
+        return HStack(spacing: 2) {
+            Button(action: {
+                showSettings = false
+                model.previousPDFPage()
+            }) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                    .background(hoveredTool == "prevPage" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(canPrev ? .primary : .secondary.opacity(0.45))
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(hoveredTool == "prevPage" ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "prevPage")
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(!canPrev)
+            .fastTooltip("Previous Page", shortcut: ",", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "prevPage" : nil }
+            .pointingHand()
+
+            pdfPagesMenu
+
+            Button(action: {
+                showSettings = false
+                model.nextPDFPage()
+            }) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                    .background(hoveredTool == "nextPage" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(canNext ? .primary : .secondary.opacity(0.45))
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(hoveredTool == "nextPage" ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "nextPage")
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(!canNext)
+            .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "nextPage" : nil }
+            .pointingHand()
+        }
+    }
+
+    private var pdfPagesMenu: some View {
+        #if os(iOS)
+        let popoverArrowEdge: Edge = .top
+        #else
+        let popoverArrowEdge: Edge = .bottom
+        #endif
+        let pageCount = model.pdfDocument?.pageCount ?? 0
+        let currentPageNum = min(max(model.currentPDFPageIndex + 1, 1), max(pageCount, 1))
+
+        return Button(action: {
+            showSettings = false
+            showScenes.toggle()
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 14, weight: .medium))
+                Text("\(currentPageNum) / \(max(pageCount, 1))")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minHeight: toolbarBtnMinH)
+            .background(hoveredTool == "pdfPages" || showScenes ? Color.primary.opacity(0.14) : .clear)
+            .foregroundColor(showScenes ? .accentColor : .primary)
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .scaleEffect(hoveredTool == "pdfPages" ? 1.05 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfPages")
+            .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Pages & PDF View Options", edge: toolbarTooltipEdge)
+        .onHover { hovering in
+            hoveredTool = hovering ? "pdfPages" : nil
+        }
+        .pointingHand()
+        .popover(isPresented: $showScenes, attachmentAnchor: .rect(.bounds), arrowEdge: popoverArrowEdge) {
+            pdfPagesPopoverContent
+        }
+    }
+
+    private var pdfPagesPopoverContent: some View {
+        let maxPopoverHeight = max(280, windowHeight - 130)
+        let pdf = model.pdfDocument
+        let pageCount = pdf?.pageCount ?? 0
+        let currentIdx = model.currentPDFPageIndex
+        let scrollMode = pdf?.scrollMode ?? .continuous
+        let appearance = pdf?.appearance ?? .original
+        let _ = model.pdfRenderRevision
+        let cols = [
+            GridItem(.flexible(minimum: 110), spacing: 10),
+            GridItem(.flexible(minimum: 110), spacing: 10),
+        ]
+
+        return VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 6) {
+                Label("Pages", systemImage: "doc.text")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(pageCount)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Capsule())
+                Spacer()
+                Button(action: {
+                    showScenes = false
+                    exportFormat = .pdf
+                    exportAction()
+                }) {
+                    Label("Export PDF", systemImage: "square.and.arrow.up")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.15))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Export Annotated PDF (Lossless Vector)")
+                .pointingHand()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider().opacity(0.45)
+
+            // Scroll Mode & Page Appearance controls
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Layout")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    HStack(spacing: 4) {
+                        ForEach(PDFScrollMode.allCases, id: \.self) { mode in
+                            let isActive = scrollMode == mode
+                            Button(action: { model.setPDFScrollMode(mode) }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.systemImage)
+                                        .font(.system(size: 11))
+                                    Text(mode.title)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 6)
+                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.06))
+                                .foregroundColor(isActive ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHand()
+                        }
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text("Appearance")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    HStack(spacing: 4) {
+                        ForEach(PDFPageAppearance.allCases, id: \.self) { appMode in
+                            let isActive = appearance == appMode
+                            Button(action: { model.setPDFAppearance(appMode) }) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: appMode.systemImage)
+                                        .font(.system(size: 10.5))
+                                    Text(appMode == .smartInvert ? "Invert" : appMode.title)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 5)
+                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.06))
+                                .foregroundColor(isActive ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHand()
+                        }
+                    }
+                }
+
+                // Prev / Next quick stepper
+                HStack(spacing: 6) {
+                    Button(action: { model.previousPDFPage() }) {
+                        Label("Prev", systemImage: "chevron.left")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentIdx <= 0)
+                    .opacity(currentIdx <= 0 ? 0.45 : 1.0)
+                    .pointingHand()
+
+                    Spacer()
+                    Text("Page \(min(currentIdx + 1, max(pageCount, 1))) of \(max(pageCount, 1))")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.secondary)
+                    Spacer()
+
+                    Button(action: { model.nextPDFPage() }) {
+                        HStack(spacing: 4) {
+                            Text("Next")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.07))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentIdx + 1 >= pageCount)
+                    .opacity(currentIdx + 1 >= pageCount ? 0.45 : 1.0)
+                    .pointingHand()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider().opacity(0.45)
+
+            // Lazy scrollable page thumbnail grid
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: cols, spacing: 10) {
+                        ForEach(0..<pageCount, id: \.self) { idx in
+                            pdfPageThumbnailTile(index: idx, isActive: idx == currentIdx)
+                                .id(idx)
+                        }
+                    }
+                    .padding(12)
+                }
+                .frame(maxHeight: max(180, maxPopoverHeight - 185))
+                .onAppear {
+                    proxy.scrollTo(currentIdx, anchor: .center)
+                }
+            }
+        }
+        .frame(width: 316)
+        .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
+    }
+
+    private func pdfPageThumbnailTile(index: Int, isActive: Bool) -> some View {
+        let thumb = model.pdfPageThumbnail(for: index)
+        let aspect: CGFloat = {
+            if let sz = model.pdfDocument?.pageSizes, sz.indices.contains(index), sz[index].y > 0 {
+                return min(max(CGFloat(sz[index].x / sz[index].y), 0.55), 1.65)
+            }
+            return 0.77
+        }()
+
+        return Button(action: {
+            model.goToPDFPage(index)
+            showScenes = false
+        }) {
+            VStack(spacing: 5) {
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(model.pdfDocument?.appearance == .smartInvert ? Color(white: 0.12) : Color.white)
+                        .aspectRatio(aspect, contentMode: .fit)
+                        .overlay {
+                            if let thumb {
+                                #if os(macOS)
+                                Image(nsImage: thumb)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                #else
+                                Image(uiImage: thumb)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                #endif
+                            } else {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(isActive ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: isActive ? 2.2 : 0.75)
+                        )
+                        .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+
+                    Text("\(index + 1)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(isActive ? Color.accentColor : Color.black.opacity(0.62))
+                        .clipShape(Capsule())
+                        .padding(5)
+                }
+            }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isActive ? Color.accentColor.opacity(0.10) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointingHand()
     }
 
     private var scenesToolbarGroup: some View {
@@ -1361,6 +1726,8 @@ struct ContentView: View {
 
     private func dynamicIcon(for item: ToolbarItemID) -> String {
         switch item {
+        case .scenes:
+            return model.isPDFMode ? "doc.text" : item.systemImage
         case .darkMode:
             return model.appSettings.themeMode.systemImage
         case .warmPaper:
@@ -1396,6 +1763,7 @@ struct ContentView: View {
 
     private func moreMenuLabel(for item: ToolbarItemID) -> String {
         switch item {
+        case .scenes: return model.isPDFMode ? "Pages" : "Scenes"
         case .clear: return model.hasSelectedItems ? "Delete Selected" : "Clear Tissue"
         case .darkMode: return "Theme: \(model.appSettings.themeMode.rawValue)"
         case .warmPaper: return model.appSettings.isWarmPaper ? "Crisp Paper" : "Warm Paper"
@@ -1408,7 +1776,7 @@ struct ContentView: View {
         case .exportPNG: return "Export PNG"
         case .exportJPEG: return "Export JPEG"
         case .exportPDF: return "Export PDF"
-        case .fitContent: return "Fit Content"
+        case .fitContent: return model.isPDFMode ? "Fit Page" : "Fit Content"
         case .renameTissue: return "Rename Tissue"
         case .help: return "Help & Shortcuts"
         case .about: return "About"
@@ -1423,7 +1791,7 @@ struct ContentView: View {
         case .darkMode: return model.appSettings.themeMode.toggleTooltip
         case .warmPaper: return model.appSettings.isWarmPaper ? "Switch to Crisp White Paper" : "Switch to Warm Café Napkin Paper"
         case .renameTissue: return "Rename Tissue"
-        case .fitContent: return "Fit All Content"
+        case .fitContent: return model.isPDFMode ? "Fit Page" : "Fit All Content"
         case .singleTapOptions: return "Show Options on Single Tap"
         case .pencilOnly: return "Draw with Apple Pencil Only"
         case .importPhoto: return "Import from Photos"
@@ -1575,10 +1943,10 @@ struct ContentView: View {
                         ("trash", !model.hasSelectedItems ? "Clear Canvas" : "Delete", { !model.hasSelectedItems ? (model.showClearConfirmation = true) : model.deleteSelected() }, model.strokes.isEmpty && model.placedImages.isEmpty && model.fills.isEmpty && model.shapes.isEmpty && model.textLabels.isEmpty),
                         ("doc.on.doc", "Copy", { model.copySelected() }, !model.hasSelectedItems),
                         ("doc.on.clipboard", "Paste", { model.paste() }, false),
-                        ("photo", "Import Image", { showImporter = true }, false),
-                        ("viewfinder", "Center", { model.needsRecenter = true }, false),
+                        ("photo", "Import Image", { showImageImporter = true }, false),
+                        ("doc.badge.plus", "Import PDF", { showPDFImporter = true }, false),
                         ("house", "Home", { model.closeBoard() }, false),
-                    ])
+                    ] + (model.isPDFMode ? [] : [("viewfinder", "Center", { model.needsRecenter = true }, false)]))
 
                     Divider().padding(.horizontal)
 
@@ -1613,14 +1981,16 @@ struct ContentView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
 
-                    Picker("Background", selection: $model.appSettings.canvasBackground) {
-                        ForEach(CanvasBackground.allCases, id: \.self) { bg in
-                            Label(bg.rawValue.capitalized, systemImage: iconName(bg)).tag(bg)
+                    if !model.isPDFMode {
+                        Picker("Background", selection: $model.appSettings.canvasBackground) {
+                            ForEach(CanvasBackground.allCases, id: \.self) { bg in
+                                Label(bg.rawValue.capitalized, systemImage: iconName(bg)).tag(bg)
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                     }
-                    .pickerStyle(.menu)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
 
                     Divider().padding(.horizontal)
 
@@ -2076,10 +2446,14 @@ struct ContentView: View {
         ]
 
         let unpinnedSet = Set(model.unpinnedToolbarItems.filter { $0 != .home })
-        let actionOrder: [ToolbarItemID] = [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
+        let actionOrder: [ToolbarItemID] = model.isPDFMode
+            ? [.copy, .paste, .fitContent, .openFile, .renameTissue]
+            : [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
         let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
         let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportJPEG, .exportPDF]
-        let configTopOrder: [ToolbarItemID] = [.darkMode, .warmPaper, .singleTapOptions, .pencilOnly]
+        let configTopOrder: [ToolbarItemID] = model.isPDFMode
+            ? [.darkMode, .singleTapOptions, .pencilOnly]
+            : [.darkMode, .warmPaper, .singleTapOptions, .pencilOnly]
         let configInfoOrder: [ToolbarItemID] = [.help, .about]
 
         let actionItems = actionOrder.filter { unpinnedSet.contains($0) }
@@ -2118,29 +2492,31 @@ struct ContentView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 10) {
                     // 1. Actions
-                    if !actionItems.isEmpty {
-                        Text("ACTIONS")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 2)
+                    Text("ACTIONS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 2)
 
-                        LazyVGrid(columns: threeCols, spacing: 6) {
-                            ForEach(actionItems) { item in
-                                popoverMenuTile(
-                                    dynamicIcon(for: item),
-                                    label: moreMenuLabel(for: item),
-                                    shortcut: shortcutLabel(for: item),
-                                    isActive: isToolbarItemActive(item),
-                                    role: item == .clear ? .destructive : nil,
-                                    disabled: isToolbarItemDisabled(item)
-                                ) {
-                                    performToolbarAction(for: item, closePopover: true)
-                                }
+                    LazyVGrid(columns: threeCols, spacing: 6) {
+                        ForEach(actionItems) { item in
+                            popoverMenuTile(
+                                dynamicIcon(for: item),
+                                label: moreMenuLabel(for: item),
+                                shortcut: shortcutLabel(for: item),
+                                isActive: isToolbarItemActive(item),
+                                role: item == .clear ? .destructive : nil,
+                                disabled: isToolbarItemDisabled(item)
+                            ) {
+                                performToolbarAction(for: item, closePopover: true)
                             }
                         }
-
-                        Divider()
+                        popoverMenuTile("doc.badge.plus", label: "Import PDF") {
+                            showSettings = false
+                            showPDFImporter = true
+                        }
                     }
+
+                    Divider()
 
                     // 2. Tools
                     if !toolItems.isEmpty {
@@ -2213,21 +2589,23 @@ struct ContentView: View {
                         }
                     }
 
-                    // Background sub-group inside Configuration
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Background")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(.secondary.opacity(0.85))
-                            .padding(.horizontal, 2)
+                    // Background sub-group inside Configuration (hidden in bounded PDF mode)
+                    if !model.isPDFMode {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Background")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(.secondary.opacity(0.85))
+                                .padding(.horizontal, 2)
 
-                        LazyVGrid(columns: fourCols, spacing: 6) {
-                            ForEach(CanvasBackground.allCases, id: \.self) { bg in
-                                popoverMenuTile(
-                                    iconName(bg),
-                                    label: bg == .none ? "Plain" : bg.rawValue.capitalized,
-                                    isActive: model.appSettings.canvasBackground == bg
-                                ) {
-                                    model.appSettings.canvasBackground = bg
+                            LazyVGrid(columns: fourCols, spacing: 6) {
+                                ForEach(CanvasBackground.allCases, id: \.self) { bg in
+                                    popoverMenuTile(
+                                        iconName(bg),
+                                        label: bg == .none ? "Plain" : bg.rawValue.capitalized,
+                                        isActive: model.appSettings.canvasBackground == bg
+                                    ) {
+                                        model.appSettings.canvasBackground = bg
+                                    }
                                 }
                             }
                         }
@@ -2342,7 +2720,8 @@ struct ContentView: View {
                 accepted = true
                 _ = provider.loadObject(ofClass: URL.self) { fileURL, _ in
                     guard let fileURL else { return }
-                    if fileURL.pathExtension.lowercased() == "wb" {
+                    let ext = fileURL.pathExtension.lowercased()
+                    if ext == "wb" || ext == "pdf" {
                         Task { @MainActor in
                             model.openExternalFile(url: fileURL)
                         }

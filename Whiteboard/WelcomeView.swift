@@ -148,12 +148,20 @@ struct WelcomeView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             var handled = false
+            let targetFolderId = activeFolderId
             for provider in providers where provider.canLoadObject(ofClass: URL.self) {
                 handled = true
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url, url.pathExtension.lowercased() == "wb" else { return }
-                    Task { @MainActor in
-                        model.openExternalFile(url: url)
+                    guard let url else { return }
+                    let ext = url.pathExtension.lowercased()
+                    if ext == "pdf" {
+                        Task { @MainActor in
+                            _ = model.importPDFFile(url: url, folderId: targetFolderId)
+                        }
+                    } else if ext == "wb" {
+                        Task { @MainActor in
+                            model.openExternalFile(url: url)
+                        }
                     }
                 }
             }
@@ -677,6 +685,14 @@ struct WelcomeView: View {
                 .pointingHand()
             }
 
+            ToolbarItem(placement: .automatic) {
+                Button(action: { model.pendingAction = .importPDF }) {
+                    Image(systemName: "doc.badge.plus")
+                }
+                .help("Import PDF…")
+                .pointingHand()
+            }
+
             #if compiler(>=6.2)
             if #available(macOS 26.0, iOS 26.0, *) {
                 DefaultToolbarItem(kind: .search, placement: .automatic)
@@ -825,6 +841,12 @@ struct WelcomeView: View {
                         .background(.ultraThinMaterial, in: Circle())
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+
+                if let pages = board.pdfPageCount {
+                    pdfBadgePill(pageCount: pages)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
 
                 // Clean overflow menu (revealed on hover on macOS, always subtly visible on iOS)
@@ -994,6 +1016,10 @@ struct WelcomeView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+                if let pages = board.pdfPageCount {
+                    pdfBadgePill(pageCount: pages)
+                }
+
                 if let folderBadge {
                     folderPill(folderBadge)
                 }
@@ -1052,6 +1078,27 @@ struct WelcomeView: View {
         }
         .pointingHand()
         .contextMenu { boardContextMenu(board) }
+    }
+
+    private func pdfBadgePill(pageCount: Int) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "doc.richtext")
+                .font(.system(size: 9, weight: .semibold))
+            Text(pageCount == 1 ? "PDF · 1p" : "PDF · \(pageCount)p")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundColor(isDark ? .white : Color(red: 0.75, green: 0.14, blue: 0.14))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(isDark ? Color(red: 0.78, green: 0.22, blue: 0.22).opacity(0.85) : Color.white.opacity(0.92))
+        )
+        .overlay(
+            Capsule()
+                .stroke(Color.red.opacity(isDark ? 0.35 : 0.25), lineWidth: 0.5)
+        )
     }
 
     private func folderPill(_ name: String) -> some View {
@@ -1191,8 +1238,10 @@ struct WelcomeView: View {
             Button { exportBoard(board, kind: .pdf) } label: {
                 Label("PDF", systemImage: "doc.richtext")
             }
-            Button { exportBoard(board, kind: .scenesPDF) } label: {
-                Label("Scenes (PDF)", systemImage: "rectangle.stack")
+            if board.pdfPageCount == nil {
+                Button { exportBoard(board, kind: .scenesPDF) } label: {
+                    Label("Scenes (PDF)", systemImage: "rectangle.stack")
+                }
             }
             Button { exportBoard(board, kind: .wb) } label: {
                 Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
@@ -1331,6 +1380,15 @@ struct WelcomeView: View {
                     .pointingHand()
 
                     if selection == .all {
+                        Button(action: { model.pendingAction = .importPDF }) {
+                            Label("Import PDF…", systemImage: "doc.badge.plus")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
+
                         Button(action: { model.pendingAction = .open }) {
                             Label("Open File…", systemImage: "folder")
                                 .font(.system(size: 13, weight: .medium))

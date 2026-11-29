@@ -1862,6 +1862,19 @@ final class DrawingModel {
     var activeSceneId: UUID?
     var pendingSceneNavigation: CanvasScene?
 
+    // Bounded PDF Document Canvas Mode
+    var pdfDocument: PDFCanvasDocument? = nil {
+        didSet { committedRevision &+= 1 }
+    }
+    var currentPDFPageIndex: Int = 0
+    var activeDrawingPDFPageIndex: Int? = nil
+    var pendingPDFPageNavigation: Int? = nil
+    var needsPDFFit: Bool = false
+    private(set) var pdfRenderRevision: Int = 0
+    @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
+
+    var isPDFMode: Bool { pdfDocument != nil }
+
     var selectionLasso: [CGPoint] = []
     var selectionBoundary: [CGPoint] = []
     var selectedStrokeIds: Set<UUID> = []
@@ -2009,6 +2022,7 @@ final class DrawingModel {
         case open
         case export(ExportFormat)
         case importImage
+        case importPDF
     }
 
     enum ExportFormat: String { case png, jpeg, pdf }
@@ -2899,7 +2913,13 @@ final class DrawingModel {
         do {
             let restored = try store.restoreBoard(id: id, newBoardId: newId)
             let now = Date()
-            let meta = BoardMeta(id: newId, name: restored.name, created: now, modified: now)
+            let meta = BoardMeta(
+                id: newId,
+                name: restored.name,
+                created: now,
+                modified: now,
+                pdfPageCount: restored.saveData.pdfDocument?.pageCount
+            )
             boards.insert(meta, at: 0)
             saveBoards()
             trashedBoards = restored.remainingTrash
@@ -2931,6 +2951,17 @@ final class DrawingModel {
             shapes = save.shapes
             textLabels = save.textLabels
             scenes = save.scenes
+            pdfDocument = save.pdfDocument
+            rebuildPDFCache()
+            if let pdf = save.pdfDocument {
+                currentPDFPageIndex = 0
+                needsPDFFit = true
+                if let idx = boards.firstIndex(where: { $0.id == id }),
+                   boards[idx].pdfPageCount != pdf.pageCount {
+                    boards[idx].pdfPageCount = pdf.pageCount
+                    saveBoards()
+                }
+            }
             currentBoardId = id
             openFileURL = store.boardURL(for: id)
             migratePresetIndices()
@@ -2969,10 +3000,19 @@ final class DrawingModel {
         saveWorkItem = nil
         pendingAutoSaveBoardId = nil
 
-        let snapshot = SaveData(strokes: strokes, placedImages: placedImages, fills: fills, scenes: scenes, shapes: shapes, textLabels: textLabels)
+        let snapshot = SaveData(
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            scenes: scenes,
+            shapes: shapes,
+            textLabels: textLabels,
+            pdfDocument: pdfDocument
+        )
         invalidateThumbnail(for: boardId)
         if let idx = boards.firstIndex(where: { $0.id == boardId }) {
             boards[idx].modified = Date()
+            boards[idx].pdfPageCount = pdfDocument?.pageCount
             saveBoards()
         }
 
@@ -2991,10 +3031,19 @@ final class DrawingModel {
         pendingAutoSaveBoardId = nil
 
         if let boardId, currentBoardId == boardId {
-            let snapshot = SaveData(strokes: strokes, placedImages: placedImages, fills: fills, scenes: scenes, shapes: shapes, textLabels: textLabels)
+            let snapshot = SaveData(
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                scenes: scenes,
+                shapes: shapes,
+                textLabels: textLabels,
+                pdfDocument: pdfDocument
+            )
             invalidateThumbnail(for: boardId)
             if let idx = boards.firstIndex(where: { $0.id == boardId }) {
                 boards[idx].modified = Date()
+                boards[idx].pdfPageCount = pdfDocument?.pageCount
                 saveBoards()
             }
             do {
@@ -3398,11 +3447,19 @@ final class DrawingModel {
     /// Returns `true` if a closed region was found and filled, `false` if open/unbounded.
     @discardableResult
     func floodFill(at point: CGPoint) -> Bool {
+        var clipBounds: CGRect? = nil
+        if let pdf = pdfDocument {
+            guard let pageIdx = pdf.pageIndex(at: point, activeSinglePage: currentPDFPageIndex) else {
+                return false
+            }
+            clipBounds = pdf.pageRect(at: pageIdx)
+        }
         guard let contours = FloodFillEngine.computeContours(
             at: point,
             strokes: strokes,
             shapes: shapes,
-            gapTolerance: fillSettings.gapTolerance
+            gapTolerance: fillSettings.gapTolerance,
+            clipBounds: clipBounds
         ) else {
             return false
         }
@@ -3471,6 +3528,13 @@ final class DrawingModel {
         scenes.removeAll()
         activeSceneId = nil
         pendingSceneNavigation = nil
+        pdfDocument = nil
+        pdfCache?.clearCaches()
+        pdfCache = nil
+        currentPDFPageIndex = 0
+        activeDrawingPDFPageIndex = nil
+        pendingPDFPageNavigation = nil
+        needsPDFFit = false
         currentViewportCenter = .zero
         currentViewportScale = 1.0
         needsDefaultSceneCapture = false
@@ -3805,6 +3869,13 @@ final class DrawingModel {
     }
 
     func beginShape(at point: CGPoint, scale: CGFloat = 1.0) {
+        if let pdf = pdfDocument {
+            guard let pageIdx = pdf.pageIndex(at: point, activeSinglePage: currentPDFPageIndex) else {
+                activeDrawingPDFPageIndex = nil
+                return
+            }
+            activeDrawingPDFPageIndex = pageIdx
+        }
         let isLine = shapeSettings.kind.isLineLike
         let startSnap = isLine ? findConnectorSnapTarget(near: point, scale: scale) : nil
         activeSnapTarget = startSnap
@@ -3858,6 +3929,7 @@ final class DrawingModel {
         let wasQuickConnecting = isQuickConnecting
         isQuickConnecting = false
         activeSnapTarget = nil
+        activeDrawingPDFPageIndex = nil
         guard let shape = currentShape else { return }
         currentShape = nil
         let dx = shape.cgEnd.x - shape.cgStart.x
@@ -3921,6 +3993,10 @@ final class DrawingModel {
             editingTextSelectionRevision &+= 1
             isEditingText = true
         } else {
+            if let pdf = pdfDocument,
+               pdf.pageIndex(at: point, activeSinglePage: currentPDFPageIndex) == nil {
+                return
+            }
             editingTextId = nil
             editingTextPosition = point
             editingTextDraft = ""
@@ -4005,6 +4081,17 @@ final class DrawingModel {
     // MARK: - Strokes
 
     func beginStroke(at point: CGPoint, isEraser: Bool) {
+        if let pdf = pdfDocument {
+            if !isEraser {
+                guard let pageIdx = pdf.pageIndex(at: point, activeSinglePage: currentPDFPageIndex) else {
+                    activeDrawingPDFPageIndex = nil
+                    return
+                }
+                activeDrawingPDFPageIndex = pageIdx
+            } else {
+                activeDrawingPDFPageIndex = nil
+            }
+        }
         let isSharpie = currentTool == .sharpie
         let pIdx: Int
         if isEraser { pIdx = -1 }
@@ -4054,6 +4141,7 @@ final class DrawingModel {
     }
 
     func endStroke() {
+        activeDrawingPDFPageIndex = nil
         guard let stroke = currentStroke else { return }
         currentStroke = nil
 
@@ -6067,7 +6155,13 @@ final class DrawingModel {
         #endif
 
         let stagger = CGFloat(staggerIndex) * 24
-        let anchor = centerPoint ?? currentViewportCenter
+        var anchor = centerPoint ?? currentViewportCenter
+        if let pdf = pdfDocument, pdf.pageCount > 0 {
+            if pdf.pageIndex(at: anchor, activeSinglePage: currentPDFPageIndex) == nil {
+                let pr = pdf.pageRect(at: pdf.clampedPageIndex(currentPDFPageIndex))
+                anchor = CGPoint(x: pr.midX, y: pr.midY)
+            }
+        }
         let pos = CGPoint(
             x: anchor.x - finalSize.width / 2 + stagger,
             y: anchor.y - finalSize.height / 2 + stagger
@@ -6336,12 +6430,184 @@ final class DrawingModel {
         scheduleAutoSave()
     }
 
+    // MARK: - Bounded PDF Document Canvas Mode
+
+    func rebuildPDFCache() {
+        pdfCache?.clearCaches()
+        if let pdf = pdfDocument {
+            pdfCache = PDFCanvasCache(pdfData: pdf.pdfData, pageSizes: pdf.pageSizes)
+        } else {
+            pdfCache = nil
+        }
+    }
+
+    func notifyPDFTileRendered() {
+        pdfRenderRevision &+= 1
+    }
+
+    func activePDFPageRect() -> CGRect? {
+        guard let pdf = pdfDocument,
+              let idx = activeDrawingPDFPageIndex,
+              pdf.pageSizes.indices.contains(idx) else {
+            return nil
+        }
+        return pdf.pageRect(at: idx)
+    }
+
+    func pdfPageIndex(at point: CGPoint) -> Int? {
+        pdfDocument?.pageIndex(at: point, activeSinglePage: currentPDFPageIndex)
+    }
+
+    func goToPDFPage(_ index: Int) {
+        guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let clamped = pdf.clampedPageIndex(index)
+        currentPDFPageIndex = clamped
+        pendingPDFPageNavigation = clamped
+    }
+
+    func nextPDFPage() {
+        guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let next = min(currentPDFPageIndex + 1, pdf.pageCount - 1)
+        guard next != currentPDFPageIndex else { return }
+        goToPDFPage(next)
+    }
+
+    func previousPDFPage() {
+        guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let prev = max(currentPDFPageIndex - 1, 0)
+        guard prev != currentPDFPageIndex else { return }
+        goToPDFPage(prev)
+    }
+
+    func setPDFScrollMode(_ mode: PDFScrollMode) {
+        guard var pdf = pdfDocument, pdf.scrollMode != mode else { return }
+        pdf.scrollMode = mode
+        pdfDocument = pdf
+        needsPDFFit = true
+        scheduleAutoSave()
+    }
+
+    func togglePDFScrollMode() {
+        guard let pdf = pdfDocument else { return }
+        setPDFScrollMode(pdf.scrollMode == .continuous ? .singlePage : .continuous)
+    }
+
+    func setPDFAppearance(_ appearance: PDFPageAppearance) {
+        guard var pdf = pdfDocument, pdf.appearance != appearance else { return }
+        pdf.appearance = appearance
+        pdfDocument = pdf
+        pdfRenderRevision &+= 1
+        scheduleAutoSave()
+    }
+
+    func pdfPageThumbnail(for pageIndex: Int) -> PlatformImage? {
+        guard let pdf = pdfDocument, let cache = pdfCache else { return nil }
+        return cache.thumbnail(for: pageIndex, appearance: pdf.appearance) { [weak self] in
+            self?.notifyPDFTileRendered()
+        }
+    }
+
+    /// Imports a PDF file (fast metadata-only page size extraction) into a new bounded PDF Tissue and opens it.
+    @discardableResult
+    func importPDFFile(data: Data, suggestedName: String? = nil, folderId: String? = nil) -> Bool {
+        if isEditingText { commitTextEditing() }
+        guard let pageSizes = PDFCanvasCache.extractPageSizes(from: data), !pageSizes.isEmpty else {
+            reportError("Could not read PDF document. The file may be encrypted, empty, or corrupted.")
+            return false
+        }
+
+        flushAutoSave()
+
+        let rawBase = (suggestedName ?? "Imported PDF")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = rawBase.isEmpty ? "Imported PDF" : rawBase
+        let existingNames = Set(boards.map(\.name))
+        var candidate = base
+        var n = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(base) \(n)"
+            n += 1
+        }
+
+        let pdfDoc = PDFCanvasDocument(
+            pdfData: data,
+            pageSizes: pageSizes,
+            pageGap: 24.0,
+            scrollMode: .continuous,
+            appearance: .original
+        )
+
+        let id = String(UUID().uuidString.prefix(8).lowercased())
+        let meta = BoardMeta(
+            id: id,
+            name: candidate,
+            created: Date(),
+            modified: Date(),
+            pdfPageCount: pdfDoc.pageCount
+        )
+        boards.insert(meta, at: 0)
+        if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+            folders[idx].boardIds.insert(id, at: 0)
+        }
+        saveBoards()
+
+        currentBoardId = meta.id
+        openFileURL = store.boardURL(for: meta.id)
+        resetCanvasState()
+        pdfDocument = pdfDoc
+        rebuildPDFCache()
+        currentPDFPageIndex = 0
+        needsPDFFit = true
+
+        let persisted = SaveData(
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            scenes: [],
+            shapes: [],
+            textLabels: [],
+            pdfDocument: pdfDoc
+        )
+        do {
+            try store.saveBoardSync(id: meta.id, saveData: persisted)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+        invalidateThumbnail(for: meta.id)
+
+        showWelcome = false
+        updateUndoRedo()
+        return true
+    }
+
+    @discardableResult
+    func importPDFFile(url: URL, folderId: String? = nil) -> Bool {
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let name = url.deletingPathExtension().lastPathComponent
+            return importPDFFile(data: data, suggestedName: name, folderId: folderId)
+        } catch {
+            reportError("Could not import PDF: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     // MARK: - Save / Load / Export
 
     /// Lossless, image-optimized binary `.wb` v2 export payload (`TBWB`, single-file portable).
     func saveData() -> Data? {
         if isEditingText { commitTextEditing() }
-        let data = SaveData(strokes: strokes, placedImages: placedImages, fills: fills, scenes: scenes, shapes: shapes, textLabels: textLabels)
+        let data = SaveData(
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            scenes: scenes,
+            shapes: shapes,
+            textLabels: textLabels,
+            pdfDocument: pdfDocument
+        )
         return try? WBBinaryCodec.encode(data)
     }
 
@@ -6371,11 +6637,18 @@ final class DrawingModel {
             shapes = save.shapes
             textLabels = save.textLabels
             scenes = save.scenes
+            pdfDocument = save.pdfDocument
+            rebuildPDFCache()
+            currentPDFPageIndex = 0
             activeSceneId = nil
             imageCache.removeAll()
             migratePresetIndices()
             spatialGrid.rebuild(with: strokes)
-            needsRecenter = true
+            if pdfDocument != nil {
+                needsPDFFit = true
+            } else {
+                needsRecenter = true
+            }
             updateUndoRedo()
             if currentBoardId != nil {
                 scheduleAutoSave()
@@ -6405,7 +6678,13 @@ final class DrawingModel {
             }
 
             let id = String(UUID().uuidString.prefix(8).lowercased())
-            let meta = BoardMeta(id: id, name: candidate, created: Date(), modified: Date())
+            let meta = BoardMeta(
+                id: id,
+                name: candidate,
+                created: Date(),
+                modified: Date(),
+                pdfPageCount: save.pdfDocument?.pageCount
+            )
             boards.insert(meta, at: 0)
             if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
                 folders[idx].boardIds.insert(id, at: 0)
@@ -6421,6 +6700,9 @@ final class DrawingModel {
             shapes = save.shapes
             textLabels = save.textLabels
             scenes = save.scenes
+            pdfDocument = save.pdfDocument
+            rebuildPDFCache()
+            currentPDFPageIndex = 0
             activeSceneId = save.scenes.first?.id
             migratePresetIndices()
             spatialGrid.rebuild(with: strokes)
@@ -6431,13 +6713,18 @@ final class DrawingModel {
                 fills: fills,
                 scenes: scenes,
                 shapes: shapes,
-                textLabels: textLabels
+                textLabels: textLabels,
+                pdfDocument: pdfDocument
             )
             try store.saveBoardSync(id: meta.id, saveData: persisted)
             invalidateThumbnail(for: meta.id)
 
             showWelcome = false
-            needsRecenter = true
+            if pdfDocument != nil {
+                needsPDFFit = true
+            } else {
+                needsRecenter = true
+            }
             updateUndoRedo()
             return true
         } catch {
@@ -6446,13 +6733,19 @@ final class DrawingModel {
         }
     }
 
-    /// Opens a `.wb` file (or image) from an external file URL (Finder, Open dialog, drag & drop).
+    /// Opens a `.wb` file, `.pdf` file, or image from an external file URL (Finder, Open dialog, drag & drop).
     func openExternalFile(url: URL) {
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
 
-        if url.pathExtension.lowercased() != "wb",
-           let utType = UTType(filenameExtension: url.pathExtension),
+        let ext = url.pathExtension.lowercased()
+        if ext == "pdf" || UTType(filenameExtension: ext)?.conforms(to: .pdf) == true {
+            _ = importPDFFile(url: url)
+            return
+        }
+
+        if ext != "wb",
+           let utType = UTType(filenameExtension: ext),
            utType.conforms(to: .image) {
             if !showWelcome {
                 addImage(url: url)
@@ -6518,6 +6811,7 @@ final class DrawingModel {
     // MARK: - Menu command helpers
 
     func openCmd() { pendingAction = .open }
+    func importPDFCmd() { pendingAction = .importPDF }
     func closeBoard() {
         flushAutoSave()
         showPencilSqueezePalette = false
@@ -6556,7 +6850,25 @@ final class DrawingModel {
     }
 
     func pngData(size: CGSize, offset: CGPoint = .zero, scale: CGFloat = 3) -> Data? {
-        StrokeRenderer.pngData(
+        if let pdf = pdfDocument {
+            return StrokeRenderer.renderPDFPageImageData(
+                pdfDocument: pdf,
+                pageIndex: currentPDFPageIndex,
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                shapes: shapes,
+                textLabels: textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets,
+                scale: min(scale, 3),
+                asJPEG: false
+            )
+        }
+        return StrokeRenderer.pngData(
             strokes: strokes,
             placedImages: placedImages,
             fills: fills,
@@ -6575,7 +6887,26 @@ final class DrawingModel {
     }
 
     func jpegData(size: CGSize, offset: CGPoint = .zero, scale: CGFloat = 3, quality: CGFloat = 0.92) -> Data? {
-        StrokeRenderer.jpegData(
+        if let pdf = pdfDocument {
+            return StrokeRenderer.renderPDFPageImageData(
+                pdfDocument: pdf,
+                pageIndex: currentPDFPageIndex,
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                shapes: shapes,
+                textLabels: textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets,
+                scale: min(scale, 3),
+                asJPEG: true,
+                quality: quality
+            )
+        }
+        return StrokeRenderer.jpegData(
             strokes: strokes,
             placedImages: placedImages,
             fills: fills,
@@ -6604,7 +6935,8 @@ final class DrawingModel {
                 fills: fills,
                 scenes: scenes,
                 shapes: shapes,
-                textLabels: textLabels
+                textLabels: textLabels,
+                pdfDocument: pdfDocument
             )
         }
         return store.loadBoardData(id: id)
@@ -6617,6 +6949,24 @@ final class DrawingModel {
 
     func pngData(forBoardId id: String) -> Data? {
         guard let save = saveData(forBoardId: id) else { return nil }
+        if let pdf = save.pdfDocument {
+            return StrokeRenderer.renderPDFPageImageData(
+                pdfDocument: pdf,
+                pageIndex: 0,
+                strokes: save.strokes,
+                placedImages: save.placedImages,
+                fills: save.fills,
+                shapes: save.shapes,
+                textLabels: save.textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets,
+                scale: 2.0,
+                asJPEG: false
+            )
+        }
         guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
             return nil
         }
@@ -6640,6 +6990,25 @@ final class DrawingModel {
 
     func jpegData(forBoardId id: String, quality: CGFloat = 0.92) -> Data? {
         guard let save = saveData(forBoardId: id) else { return nil }
+        if let pdf = save.pdfDocument {
+            return StrokeRenderer.renderPDFPageImageData(
+                pdfDocument: pdf,
+                pageIndex: 0,
+                strokes: save.strokes,
+                placedImages: save.placedImages,
+                fills: save.fills,
+                shapes: save.shapes,
+                textLabels: save.textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets,
+                scale: 2.0,
+                asJPEG: true,
+                quality: quality
+            )
+        }
         guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
             return nil
         }
@@ -6665,6 +7034,21 @@ final class DrawingModel {
 
     func pdfData(forBoardId id: String) -> Data? {
         guard let save = saveData(forBoardId: id) else { return nil }
+        if let pdf = save.pdfDocument {
+            return StrokeRenderer.annotatedPDFData(
+                pdfDocument: pdf,
+                strokes: save.strokes,
+                placedImages: save.placedImages,
+                fills: save.fills,
+                shapes: save.shapes,
+                textLabels: save.textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets
+            )
+        }
         guard let box = GeometryEngine.boundingBox(of: save.strokes, images: save.placedImages, fills: save.fills, shapes: save.shapes, textLabels: save.textLabels, padding: 40) else {
             return nil
         }
@@ -6706,7 +7090,22 @@ final class DrawingModel {
     }
 
     func pdfData(size: CGSize, offset: CGPoint = .zero) -> Data? {
-        StrokeRenderer.pdfData(
+        if let pdf = pdfDocument {
+            return StrokeRenderer.annotatedPDFData(
+                pdfDocument: pdf,
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                shapes: shapes,
+                textLabels: textLabels,
+                penPresets: penSettings.lightPresets,
+                sharpiePresets: sharpieSettings.lightPresets,
+                fillPresets: fillSettings.lightPresets,
+                shapePresets: shapeSettings.lightPresets,
+                textPresets: textSettings.lightPresets
+            )
+        }
+        return StrokeRenderer.pdfData(
             strokes: strokes,
             placedImages: placedImages,
             fills: fills,
@@ -6827,8 +7226,13 @@ final class DrawingModel {
         let fillP = fillPresets
         let shapeP = shapePresets
         let textP = textPresets
+        let lightPenP = penSettings.lightPresets
+        let lightSharpieP = sharpieSettings.lightPresets
+        let lightFillP = fillSettings.lightPresets
+        let lightShapeP = shapeSettings.lightPresets
+        let lightTextP = textSettings.lightPresets
         let inMemorySave: SaveData? = (boardId == currentBoardId)
-            ? SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels)
+            ? SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels, pdfDocument: pdfDocument)
             : nil
         let boardStore = self.store
         let renderSize = CGSize(width: 320, height: 240)
@@ -6844,7 +7248,26 @@ final class DrawingModel {
             } else {
                 // 2. Render from board data and persist PNG thumbnail to disk
                 let save = inMemorySave ?? boardStore.loadBoardData(id: boardId)
-                if let save, (!save.strokes.isEmpty || !save.placedImages.isEmpty || !save.fills.isEmpty || !save.shapes.isEmpty || !save.textLabels.isEmpty) {
+                if let save, let pdf = save.pdfDocument {
+                    rendered = StrokeRenderer.renderPDFThumbnail(
+                        pdfDocument: pdf,
+                        strokes: save.strokes,
+                        placedImages: save.placedImages,
+                        fills: save.fills,
+                        shapes: save.shapes,
+                        textLabels: save.textLabels,
+                        penPresets: lightPenP,
+                        sharpiePresets: lightSharpieP,
+                        fillPresets: lightFillP,
+                        shapePresets: lightShapeP,
+                        textPresets: lightTextP,
+                        isDarkMode: isDark,
+                        size: renderSize
+                    )
+                    if let rendered, let png = StrokeRenderer.encodeThumbnailPNG(rendered) {
+                        boardStore.saveDiskThumbnail(for: boardId, isDark: isDark, pngData: png)
+                    }
+                } else if let save, (!save.strokes.isEmpty || !save.placedImages.isEmpty || !save.fills.isEmpty || !save.shapes.isEmpty || !save.textLabels.isEmpty) {
                     rendered = StrokeRenderer.renderThumbnail(
                         strokes: save.strokes,
                         placedImages: save.placedImages,

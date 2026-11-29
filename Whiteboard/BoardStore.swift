@@ -1,4 +1,341 @@
+import CoreGraphics
+import CryptoKit
 import Foundation
+
+/// Scroll mode for bounded PDF document canvas mode.
+nonisolated enum PDFScrollMode: String, Codable, CaseIterable, Sendable {
+    case continuous
+    case singlePage
+
+    var title: String {
+        switch self {
+        case .continuous: return "Continuous"
+        case .singlePage: return "Single Page"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .continuous: return "rectangle.split.1x2"
+        case .singlePage: return "doc"
+        }
+    }
+}
+
+/// Visual reading appearance for PDF pages (non-destructive; lossless PDF export always uses original pages).
+nonisolated enum PDFPageAppearance: String, Codable, CaseIterable, Sendable {
+    case original
+    case dim
+    case smartInvert
+
+    var title: String {
+        switch self {
+        case .original: return "Original"
+        case .dim: return "Dim"
+        case .smartInvert: return "Smart Invert"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .original: return "sun.max"
+        case .dim: return "circle.lefthalf.filled"
+        case .smartInvert: return "moon.stars"
+        }
+    }
+}
+
+/// Backing PDF document and deterministic vertical page-stack geometry for Bounded PDF Canvas Mode.
+nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
+    var pdfData: Data
+    var pageSizes: [CodablePoint]
+    var pageGap: Double
+    var scrollMode: PDFScrollMode
+    var appearance: PDFPageAppearance
+
+    enum CodingKeys: String, CodingKey {
+        case pdfData, pageSizes, pageGap, scrollMode, appearance
+    }
+
+    init(
+        pdfData: Data,
+        pageSizes: [CodablePoint],
+        pageGap: Double = 24.0,
+        scrollMode: PDFScrollMode = .continuous,
+        appearance: PDFPageAppearance = .original
+    ) {
+        self.pdfData = pdfData
+        self.pageSizes = pageSizes
+        self.pageGap = pageGap
+        self.scrollMode = scrollMode
+        self.appearance = appearance
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let rawData = try? c.decode(Data.self, forKey: .pdfData) {
+            pdfData = rawData
+        } else if let str = try? c.decode(String.self, forKey: .pdfData) {
+            let b64: String
+            if str.hasPrefix("data:"), let comma = str.firstIndex(of: ",") {
+                b64 = String(str[str.index(after: comma)...])
+            } else {
+                b64 = str
+            }
+            pdfData = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) ?? Data()
+        } else {
+            pdfData = Data()
+        }
+        pageSizes = try c.decodeIfPresent([CodablePoint].self, forKey: .pageSizes) ?? []
+        pageGap = try c.decodeIfPresent(Double.self, forKey: .pageGap) ?? 24.0
+        scrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .scrollMode) ?? .continuous
+        appearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .appearance) ?? .original
+    }
+
+    var pageCount: Int { pageSizes.count }
+
+    func clampedPageIndex(_ index: Int) -> Int {
+        guard !pageSizes.isEmpty else { return 0 }
+        return min(max(index, 0), pageSizes.count - 1)
+    }
+
+    /// Deterministic canvas-space rect for page `index` (0-based):
+    /// `minX = -width / 2`, `minY = sum_{k=0..<index}(height_k + pageGap)`.
+    func pageRect(at index: Int) -> CGRect {
+        guard pageSizes.indices.contains(index) else { return .zero }
+        var minY: Double = 0
+        for k in 0..<index {
+            minY += pageSizes[k].y + pageGap
+        }
+        let w = pageSizes[index].x
+        let h = pageSizes[index].y
+        return CGRect(x: -w / 2.0, y: minY, width: w, height: h)
+    }
+
+    /// Bounding box enclosing the entire vertical page stack.
+    var totalBounds: CGRect {
+        guard !pageSizes.isEmpty else { return .zero }
+        var maxW: Double = 0
+        var totalH: Double = 0
+        for (idx, sz) in pageSizes.enumerated() {
+            if sz.x > maxW { maxW = sz.x }
+            totalH += sz.y
+            if idx + 1 < pageSizes.count {
+                totalH += pageGap
+            }
+        }
+        return CGRect(x: -maxW / 2.0, y: 0, width: maxW, height: totalH)
+    }
+
+    /// Active viewport bounding region: full stack in `.continuous` mode, single page in `.singlePage` mode.
+    func activeBounds(currentPageIndex: Int) -> CGRect {
+        guard !pageSizes.isEmpty else { return .zero }
+        switch scrollMode {
+        case .continuous:
+            return totalBounds
+        case .singlePage:
+            return pageRect(at: clampedPageIndex(currentPageIndex))
+        }
+    }
+
+    /// Returns the page index containing `point`, or `nil` if `point` lies in dead gutter / desk backdrop.
+    func pageIndex(at point: CGPoint, activeSinglePage: Int? = nil) -> Int? {
+        guard !pageSizes.isEmpty else { return nil }
+        if scrollMode == .singlePage {
+            let idx = clampedPageIndex(activeSinglePage ?? 0)
+            return pageRect(at: idx).contains(point) ? idx : nil
+        }
+        let py = Double(point.y)
+        let px = Double(point.x)
+        var y: Double = 0
+        for i in 0..<pageSizes.count {
+            let w = pageSizes[i].x
+            let h = pageSizes[i].y
+            if py < y { return nil }
+            if py < y + h {
+                let minX = -w / 2.0
+                return (px >= minX && px < minX + w) ? i : nil
+            }
+            y += h + pageGap
+        }
+        return nil
+    }
+
+    /// Fast visibility query returning all page indices intersecting `rect`.
+    func visiblePageIndices(in rect: CGRect, activeSinglePage: Int? = nil) -> [Int] {
+        guard !pageSizes.isEmpty, !rect.isNull, !rect.isEmpty else { return [] }
+        if scrollMode == .singlePage {
+            let idx = clampedPageIndex(activeSinglePage ?? 0)
+            return pageRect(at: idx).intersects(rect) ? [idx] : []
+        }
+
+        // Compute cumulative page Y offsets and binary-search first potentially intersecting page.
+        let count = pageSizes.count
+        var minYs = [Double](repeating: 0, count: count)
+        var acc: Double = 0
+        for i in 0..<count {
+            minYs[i] = acc
+            acc += pageSizes[i].y + pageGap
+        }
+
+        let targetMinY = Double(rect.minY)
+        let targetMaxY = Double(rect.maxY)
+        var lo = 0
+        var hi = count - 1
+        var firstIdx = count
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let pageMaxY = minYs[mid] + pageSizes[mid].y
+            if pageMaxY > targetMinY {
+                firstIdx = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        guard firstIdx < count else { return [] }
+
+        var result: [Int] = []
+        for i in firstIdx..<count {
+            let minY = minYs[i]
+            if minY >= targetMaxY { break }
+            let w = pageSizes[i].x
+            let h = pageSizes[i].y
+            let pageRect = CGRect(x: -w / 2.0, y: minY, width: w, height: h)
+            if pageRect.intersects(rect) {
+                result.append(i)
+            }
+        }
+        return result
+    }
+
+    /// Page index closest vertically to `centerY` (used to live-track current page while scrolling).
+    func closestPageIndex(toCenterY centerY: CGFloat) -> Int {
+        guard !pageSizes.isEmpty else { return 0 }
+        let cy = Double(centerY)
+        var bestIdx = 0
+        var bestDist = Double.greatestFiniteMagnitude
+        var y: Double = 0
+        for i in 0..<pageSizes.count {
+            let h = pageSizes[i].y
+            if cy >= y && cy <= y + h {
+                return i
+            }
+            let midY = y + h / 2.0
+            let dist = abs(cy - midY)
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = i
+            }
+            y += h + pageGap
+        }
+        return bestIdx
+    }
+
+    /// Scale that fits one complete page (at `pageIndex`) inside `viewportSize` with comfortable margins.
+    func pageFitScale(for viewportSize: CGSize, pageIndex: Int) -> CGFloat {
+        guard !pageSizes.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else { return 1.0 }
+        let pr = pageRect(at: clampedPageIndex(pageIndex))
+        guard pr.width > 0, pr.height > 0 else { return 1.0 }
+        let padX = min(CGFloat(48), viewportSize.width * 0.15)
+        let padY = min(CGFloat(120), viewportSize.height * 0.25)
+        let availW = max(viewportSize.width - padX, 40)
+        let availH = max(viewportSize.height - padY, 40)
+        return min(availW / pr.width, availH / pr.height)
+    }
+
+    /// Comfortable initial / "Fit Page" scale for the current scroll mode.
+    func defaultDisplayScale(for viewportSize: CGSize, pageIndex: Int) -> CGFloat {
+        let safeIdx = clampedPageIndex(pageIndex)
+        let fullPageFit = pageFitScale(for: viewportSize, pageIndex: safeIdx)
+        let minScale = max(0.15, fullPageFit * 0.85)
+        switch scrollMode {
+        case .singlePage:
+            return min(max(fullPageFit, minScale), 6.0)
+        case .continuous:
+            let pr = pageRect(at: safeIdx)
+            guard pr.width > 0 else { return min(max(fullPageFit, minScale), 6.0) }
+            let padX = min(CGFloat(64), viewportSize.width * 0.16)
+            let widthFit = max(viewportSize.width - padX, 40) / pr.width
+            // On wide screens keep comfortable reading zoom (~1.25x max) while never smaller than fullPageFit
+            let preferred = max(fullPageFit, min(widthFit, 1.25))
+            return min(max(preferred, minScale), 6.0)
+        }
+    }
+
+    /// Tightly clamps `(offset, scale)` to the bounded document region so users never wander into empty void.
+    func clampedViewport(
+        offset: CGSize,
+        scale: CGFloat,
+        viewportSize: CGSize,
+        currentPageIndex: Int
+    ) -> (offset: CGSize, scale: CGFloat) {
+        guard !pageSizes.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else {
+            return (offset, min(max(scale, 0.15), 6.0))
+        }
+        let safeIdx = clampedPageIndex(currentPageIndex)
+        let fitScale = pageFitScale(for: viewportSize, pageIndex: safeIdx)
+        let minScale = max(0.15, fitScale * 0.85)
+        let maxScale: CGFloat = 6.0
+        let s = min(max(scale, minScale), maxScale)
+
+        let bounds = activeBounds(currentPageIndex: safeIdx)
+        let marginX = min(CGFloat(24), viewportSize.width * 0.08)
+        let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
+        let bottomMargin = min(CGFloat(48), viewportSize.height * 0.10)
+
+        let scaledW = bounds.width * s
+        let clampedX: CGFloat
+        if scaledW + marginX * 2 <= viewportSize.width {
+            clampedX = viewportSize.width / 2 - bounds.midX * s
+        } else {
+            let minOffX = (viewportSize.width - marginX) - bounds.maxX * s
+            let maxOffX = marginX - bounds.minX * s
+            clampedX = min(max(offset.width, minOffX), maxOffX)
+        }
+
+        let scaledH = bounds.height * s
+        let clampedY: CGFloat
+        if scaledH + topMargin + bottomMargin <= viewportSize.height {
+            let centerY = (topMargin + (viewportSize.height - bottomMargin)) / 2
+            clampedY = centerY - bounds.midY * s
+        } else {
+            let minOffY = (viewportSize.height - bottomMargin) - bounds.maxY * s
+            let maxOffY = topMargin - bounds.minY * s
+            clampedY = min(max(offset.height, minOffY), maxOffY)
+        }
+
+        return (CGSize(width: clampedX, height: clampedY), s)
+    }
+
+    /// Computes a clamped viewport framing page `index` (top-aligned in continuous mode, centered in single-page mode).
+    func viewportForPage(
+        _ index: Int,
+        scale: CGFloat? = nil,
+        viewportSize: CGSize
+    ) -> (offset: CGSize, scale: CGFloat) {
+        let safeIdx = clampedPageIndex(index)
+        let targetScale = scale ?? defaultDisplayScale(for: viewportSize, pageIndex: safeIdx)
+        let pr = pageRect(at: safeIdx)
+        let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
+        let rawOffset: CGSize
+        switch scrollMode {
+        case .singlePage:
+            let bottomMargin = min(CGFloat(48), viewportSize.height * 0.10)
+            let centerY = (topMargin + (viewportSize.height - bottomMargin)) / 2
+            rawOffset = CGSize(
+                width: viewportSize.width / 2 - pr.midX * targetScale,
+                height: centerY - pr.midY * targetScale
+            )
+        case .continuous:
+            rawOffset = CGSize(
+                width: viewportSize.width / 2 - pr.midX * targetScale,
+                height: topMargin - pr.minY * targetScale
+            )
+        }
+        return clampedViewport(offset: rawOffset, scale: targetScale, viewportSize: viewportSize, currentPageIndex: safeIdx)
+    }
+}
 
 /// A bookmarked viewport region ("Scene") on the infinite canvas, stored as the
 /// canvas-space center point and zoom scale so it frames the same area across
@@ -57,9 +394,10 @@ nonisolated struct SaveData: Codable, Sendable {
     let scenes: [CanvasScene]
     let shapes: [CanvasShape]
     let textLabels: [TextLabel]
+    var pdfDocument: PDFCanvasDocument?
 
     enum CodingKeys: String, CodingKey {
-        case strokes, placedImages, fills, scenes, shapes, textLabels
+        case strokes, placedImages, fills, scenes, shapes, textLabels, pdfDocument
     }
 
     init(
@@ -68,7 +406,8 @@ nonisolated struct SaveData: Codable, Sendable {
         fills: [FillShape] = [],
         scenes: [CanvasScene] = [],
         shapes: [CanvasShape] = [],
-        textLabels: [TextLabel] = []
+        textLabels: [TextLabel] = [],
+        pdfDocument: PDFCanvasDocument? = nil
     ) {
         self.strokes = strokes
         self.placedImages = placedImages
@@ -76,6 +415,7 @@ nonisolated struct SaveData: Codable, Sendable {
         self.scenes = scenes
         self.shapes = shapes
         self.textLabels = textLabels
+        self.pdfDocument = pdfDocument
     }
 
     init(from decoder: Decoder) throws {
@@ -86,6 +426,7 @@ nonisolated struct SaveData: Codable, Sendable {
         scenes = try c.decodeIfPresent([CanvasScene].self, forKey: .scenes) ?? []
         shapes = try c.decodeIfPresent([CanvasShape].self, forKey: .shapes) ?? []
         textLabels = try c.decodeIfPresent([TextLabel].self, forKey: .textLabels) ?? []
+        pdfDocument = try c.decodeIfPresent(PDFCanvasDocument.self, forKey: .pdfDocument)
     }
 }
 
@@ -134,6 +475,14 @@ private nonisolated struct StoredImageRef: Codable, Sendable {
     }
 }
 
+private nonisolated struct StoredPDFRef: Codable, Sendable {
+    let assetName: String
+    let pageSizes: [CodablePoint]
+    let pageGap: Double
+    let scrollMode: PDFScrollMode
+    let appearance: PDFPageAppearance
+}
+
 private nonisolated struct BinaryBoardData: Codable, Sendable {
     let version: Int
     let strokes: [Stroke]
@@ -142,9 +491,10 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
     let scenes: [CanvasScene]
     let shapes: [CanvasShape]
     let textLabels: [TextLabel]
+    let pdfRef: StoredPDFRef?
 
     enum CodingKeys: String, CodingKey {
-        case version, strokes, imageRefs, fills, scenes, shapes, textLabels
+        case version, strokes, imageRefs, fills, scenes, shapes, textLabels, pdfRef
     }
 
     init(
@@ -154,7 +504,8 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         fills: [FillShape] = [],
         scenes: [CanvasScene] = [],
         shapes: [CanvasShape] = [],
-        textLabels: [TextLabel] = []
+        textLabels: [TextLabel] = [],
+        pdfRef: StoredPDFRef? = nil
     ) {
         self.version = version
         self.strokes = strokes
@@ -163,6 +514,7 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         self.scenes = scenes
         self.shapes = shapes
         self.textLabels = textLabels
+        self.pdfRef = pdfRef
     }
 
     init(from decoder: Decoder) throws {
@@ -174,6 +526,7 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         scenes = try c.decodeIfPresent([CanvasScene].self, forKey: .scenes) ?? []
         shapes = try c.decodeIfPresent([CanvasShape].self, forKey: .shapes) ?? []
         textLabels = try c.decodeIfPresent([TextLabel].self, forKey: .textLabels) ?? []
+        pdfRef = try c.decodeIfPresent(StoredPDFRef.self, forKey: .pdfRef)
     }
 }
 
@@ -183,17 +536,19 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
     var created: Date
     var modified: Date
     var isPinned: Bool
+    var pdfPageCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, created, modified, isPinned
+        case id, name, created, modified, isPinned, pdfPageCount
     }
 
-    init(id: String, name: String, created: Date, modified: Date, isPinned: Bool = false) {
+    init(id: String, name: String, created: Date, modified: Date, isPinned: Bool = false, pdfPageCount: Int? = nil) {
         self.id = id
         self.name = name
         self.created = created
         self.modified = modified
         self.isPinned = isPinned
+        self.pdfPageCount = pdfPageCount
     }
 
     init(from decoder: Decoder) throws {
@@ -203,6 +558,7 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         created = try c.decode(Date.self, forKey: .created)
         modified = try c.decode(Date.self, forKey: .modified)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        pdfPageCount = try c.decodeIfPresent(Int.self, forKey: .pdfPageCount)
     }
 }
 
@@ -462,7 +818,14 @@ nonisolated final class BoardStore: @unchecked Sendable {
 
     private static let binaryPlistMagic = Data("bplist00".utf8)
 
+    private func pdfAssetURL(named assetName: String) -> URL {
+        assetsDirectory.appendingPathComponent(assetName)
+    }
+
     private func decodeBoardData(_ data: Data) throws -> SaveData {
+        if WBBinaryCodec.isBinaryWB(data) {
+            return try WBBinaryCodec.decode(data)
+        }
         if data.starts(with: Self.binaryPlistMagic) {
             let binary = try PropertyListDecoder().decode(BinaryBoardData.self, from: data)
             var images: [PlacedImage] = []
@@ -482,27 +845,58 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     ))
                 }
             }
+            var pdfDocument: PDFCanvasDocument? = nil
+            if let pdfRef = binary.pdfRef {
+                let pdfURL = pdfAssetURL(named: pdfRef.assetName)
+                if let rawPDF = try? Data(contentsOf: pdfURL) {
+                    pdfDocument = PDFCanvasDocument(
+                        pdfData: rawPDF,
+                        pageSizes: pdfRef.pageSizes,
+                        pageGap: pdfRef.pageGap,
+                        scrollMode: pdfRef.scrollMode,
+                        appearance: pdfRef.appearance
+                    )
+                }
+            }
             return SaveData(
                 strokes: binary.strokes,
                 placedImages: images,
                 fills: binary.fills,
                 scenes: binary.scenes,
                 shapes: binary.shapes,
-                textLabels: binary.textLabels
+                textLabels: binary.textLabels,
+                pdfDocument: pdfDocument
             )
         }
         return try JSONDecoder().decode(SaveData.self, from: data)
     }
 
     private func encodeBoardData(_ saveData: SaveData) throws -> Data {
-        if !saveData.placedImages.isEmpty {
+        if !saveData.placedImages.isEmpty || saveData.pdfDocument != nil {
             ensureDirectoryExists(assetsDirectory)
-            for img in saveData.placedImages {
-                let url = assetURL(for: img.id)
-                if !fileManager.fileExists(atPath: url.path) {
-                    try img.imageData.write(to: url, options: .atomic)
-                }
+        }
+        for img in saveData.placedImages {
+            let url = assetURL(for: img.id)
+            if !fileManager.fileExists(atPath: url.path) {
+                try img.imageData.write(to: url, options: .atomic)
             }
+        }
+        var pdfRef: StoredPDFRef? = nil
+        if let pdf = saveData.pdfDocument {
+            let digest = SHA256.hash(data: pdf.pdfData)
+            let hex = digest.map { String(format: "%02x", $0) }.joined()
+            let assetName = "pdf_\(hex).pdf"
+            let pdfURL = pdfAssetURL(named: assetName)
+            if !fileManager.fileExists(atPath: pdfURL.path) {
+                try pdf.pdfData.write(to: pdfURL, options: .atomic)
+            }
+            pdfRef = StoredPDFRef(
+                assetName: assetName,
+                pageSizes: pdf.pageSizes,
+                pageGap: pdf.pageGap,
+                scrollMode: pdf.scrollMode,
+                appearance: pdf.appearance
+            )
         }
         let refs = saveData.placedImages.map {
             StoredImageRef(
@@ -516,13 +910,14 @@ nonisolated final class BoardStore: @unchecked Sendable {
             )
         }
         let payload = BinaryBoardData(
-            version: 5,
+            version: 6,
             strokes: saveData.strokes,
             imageRefs: refs,
             fills: saveData.fills,
             scenes: saveData.scenes,
             shapes: saveData.shapes,
-            textLabels: saveData.textLabels
+            textLabels: saveData.textLabels,
+            pdfRef: pdfRef
         )
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

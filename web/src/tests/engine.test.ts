@@ -25,7 +25,9 @@ import {
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
 import { applyColorTag, isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
+import { PDFDocument, degrees } from 'pdf-lib';
 import {
+  bytesToBase64,
   decodeWBFile,
   decodeWBJson,
   decodeWBBinary,
@@ -33,7 +35,19 @@ import {
   encodeWBJson,
   isBinaryWB,
 } from '../engine/wbCodec';
-import { exportCanvasPDFBytes, exportScenesPDFBytes } from '../engine/pdfExport';
+import {
+  exportAnnotatedPDFBytes,
+  exportCanvasPDFBytes,
+  exportScenesPDFBytes,
+} from '../engine/pdfExport';
+import {
+  clampPDFViewport,
+  pdfPageIndexAtPoint,
+  pdfPageRect,
+  pdfTotalBounds,
+  pdfVisiblePageIndices,
+} from '../engine/pdfLayout';
+import { extractPDFPageSizes } from '../engine/pdfRenderer';
 import { createStarterTissueSaveData } from '../engine/starterTissue';
 import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
@@ -43,6 +57,7 @@ import {
   generateId,
   type CanvasShape,
   type FillShape,
+  type PDFCanvasDocument,
   type PlacedImage,
   type Point,
   type SaveData,
@@ -1689,5 +1704,330 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     store.setAppSettings({ exportThemeMode: 'alwaysLight' });
     expect(store.exportIsDarkMode).toBe(false);
     expect(store.exportIsWarmPaper).toBe(false);
+  });
+});
+
+describe('Bounded PDF Document Canvas Mode', () => {
+  const sampleDoc: PDFCanvasDocument = {
+    pdfDataBase64: '',
+    pageSizes: [
+      { width: 600, height: 800 },
+      { width: 800, height: 600 },
+      { width: 600, height: 800 },
+    ],
+    pageGap: 24,
+    scrollMode: 'continuous',
+    appearance: 'original',
+  };
+
+  it('computes pdfPageRect, pdfTotalBounds, pdfPageIndexAtPoint, pdfVisiblePageIndices, and clampPDFViewport in continuous & singlePage modes', () => {
+    // Page rects centered on x = 0 and stacked vertically with pageGap
+    expect(pdfPageRect(sampleDoc, 0)).toEqual({ x: -300, y: 0, width: 600, height: 800 });
+    expect(pdfPageRect(sampleDoc, 1)).toEqual({ x: -400, y: 824, width: 800, height: 600 });
+    expect(pdfPageRect(sampleDoc, 2)).toEqual({ x: -300, y: 1448, width: 600, height: 800 });
+
+    // Total stacked bounds
+    expect(pdfTotalBounds(sampleDoc)).toEqual({ x: -400, y: 0, width: 800, height: 2248 });
+
+    // Continuous hit-testing (inside pages vs gutter/desk)
+    expect(pdfPageIndexAtPoint(sampleDoc, { x: 0, y: 400 }, 0)).toBe(0);
+    expect(pdfPageIndexAtPoint(sampleDoc, { x: 0, y: 812 }, 0)).toBeNull(); // inside 24pt gutter
+    expect(pdfPageIndexAtPoint(sampleDoc, { x: -350, y: 400 }, 0)).toBeNull(); // desk outside page 0 width
+    expect(pdfPageIndexAtPoint(sampleDoc, { x: -350, y: 1000 }, 0)).toBe(1); // inside wider page 1
+    expect(pdfPageIndexAtPoint(sampleDoc, { x: 100, y: 1600 }, 0)).toBe(2);
+
+    // Single-page hit-testing ONLY accepts activeSinglePage
+    const singleDoc: PDFCanvasDocument = { ...sampleDoc, scrollMode: 'singlePage' };
+    expect(pdfPageIndexAtPoint(singleDoc, { x: 0, y: 400 }, 1)).toBeNull(); // page 0 inactive
+    expect(pdfPageIndexAtPoint(singleDoc, { x: -350, y: 1000 }, 1)).toBe(1); // page 1 active
+    expect(pdfPageIndexAtPoint(singleDoc, { x: 100, y: 1600 }, 1)).toBeNull(); // page 2 inactive
+
+    // Visible page indices
+    expect(
+      pdfVisiblePageIndices(sampleDoc, { x: -500, y: 700, width: 1000, height: 300 }, 0)
+    ).toEqual([0, 1]);
+    expect(
+      pdfVisiblePageIndices(singleDoc, { x: -500, y: 0, width: 1000, height: 2500 }, 2)
+    ).toEqual([2]);
+
+    // Viewport clamping in continuous mode
+    const canvasSize = { width: 1000, height: 800 };
+    const clampedCont = clampPDFViewport(
+      sampleDoc,
+      { offsetX: 5000, offsetY: 5000, scale: 0.02 },
+      canvasSize,
+      0
+    );
+    expect(clampedCont.scale).toBeGreaterThanOrEqual(0.15);
+    expect(clampedCont.scale).toBeLessThanOrEqual(6.0);
+    expect(clampedCont.offsetX).toBeCloseTo(500, 1); // centered horizontally when narrower than viewport
+
+    const clampedMaxZoom = clampPDFViewport(
+      sampleDoc,
+      { offsetX: -99999, offsetY: -99999, scale: 20 },
+      canvasSize,
+      0
+    );
+    expect(clampedMaxZoom.scale).toBe(6.0);
+    // Clamped to bottom-right edge of total bounds rather than drifting into infinite void
+    expect(clampedMaxZoom.offsetX).toBeGreaterThan(-5000);
+    expect(clampedMaxZoom.offsetY).toBeGreaterThan(-20000);
+
+    // Viewport clamping in singlePage mode locks to active page rect only
+    const clampedSingle = clampPDFViewport(
+      singleDoc,
+      { offsetX: 0, offsetY: 9999, scale: 1.0 },
+      canvasSize,
+      1
+    );
+    const page1 = pdfPageRect(singleDoc, 1);
+    const screenCenterY = (page1.y + page1.height / 2) * clampedSingle.scale + clampedSingle.offsetY;
+    expect(screenCenterY).toBeGreaterThan(0);
+    expect(screenCenterY).toBeLessThan(canvasSize.height);
+  });
+
+  it('round-trips pdfDocument through TBWB v2 binary (TBWB_FLAG_PDF_DOCUMENT = 0x0004) and JSON codecs', async () => {
+    const rawPdf = await PDFDocument.create();
+    rawPdf.addPage([612, 792]);
+    rawPdf.addPage([595, 842]);
+    const pdfBytes = await rawPdf.save();
+    const pdfB64 = bytesToBase64(pdfBytes);
+
+    const saveData: SaveData = {
+      strokes: [makeStroke([{ x: -50, y: 100 }, { x: 50, y: 120 }], { isSharpie: true })],
+      placedImages: [
+        {
+          id: generateId(),
+          position: { x: 10, y: 20 },
+          size: { width: 100, height: 80 },
+          imageDataBase64: 'AQIDBA==',
+          rotation: 0,
+          hasBorder: true,
+          caption: 'Figure 1',
+        },
+      ],
+      fills: [],
+      scenes: [],
+      shapes: [],
+      textLabels: [],
+      pdfDocument: {
+        pdfDataBase64: pdfB64,
+        pageSizes: [
+          { width: 612, height: 792 },
+          { width: 595, height: 842 },
+        ],
+        pageGap: 24,
+        scrollMode: 'singlePage',
+        appearance: 'smartInvert',
+      },
+    };
+
+    // TBWB v2 Binary round-trip (with both TBWB_FLAG_IMAGE_STYLES and TBWB_FLAG_PDF_DOCUMENT set!)
+    const binary = await encodeWBBinary(saveData);
+    expect(isBinaryWB(binary)).toBe(true);
+    const headerFlags = new DataView(binary.buffer, binary.byteOffset, binary.byteLength).getUint16(6, true);
+    expect(headerFlags & 0x0004).toBe(0x0004);
+    expect(headerFlags & 0x0002).toBe(0x0002);
+
+    const decodedBin = await decodeWBBinary(binary);
+    expect(decodedBin.pdfDocument).toBeDefined();
+    expect(decodedBin.pdfDocument!.pdfDataBase64).toBe(pdfB64);
+    expect(decodedBin.pdfDocument!.pageGap).toBe(24);
+    expect(decodedBin.pdfDocument!.scrollMode).toBe('singlePage');
+    expect(decodedBin.pdfDocument!.appearance).toBe('smartInvert');
+    expect(decodedBin.pdfDocument!.pageSizes).toEqual([
+      { width: 612, height: 792 },
+      { width: 595, height: 842 },
+    ]);
+    expect(decodedBin.placedImages[0].hasBorder).toBe(true);
+    expect(decodedBin.placedImages[0].caption).toBe('Figure 1');
+
+    // Auto-dispatch decodeWBFile
+    const decodedAuto = await decodeWBFile(binary);
+    expect(decodedAuto.pdfDocument?.pageSizes.length).toBe(2);
+
+    // JSON round-trip (Swift {x,y} encoding + accepting both {x,y} and {width,height} on decode)
+    const jsonText = encodeWBJson(saveData);
+    const parsedJson = JSON.parse(jsonText);
+    expect(parsedJson.pdfDocument.pdfData).toBe(pdfB64);
+    expect(parsedJson.pdfDocument.pageSizes[0]).toEqual({ x: 612, y: 792 });
+
+    const decodedFromSwiftJson = decodeWBJson(jsonText);
+    expect(decodedFromSwiftJson.pdfDocument?.pageSizes).toEqual([
+      { width: 612, height: 792 },
+      { width: 595, height: 842 },
+    ]);
+    expect(decodedFromSwiftJson.pdfDocument?.appearance).toBe('smartInvert');
+
+    // Also accepts {width, height} on JSON decode
+    const altJson = JSON.stringify({
+      ...parsedJson,
+      pdfDocument: {
+        ...parsedJson.pdfDocument,
+        pageSizes: [
+          { width: 400, height: 500 },
+          { width: 500, height: 400 },
+        ],
+      },
+    });
+    const decodedAlt = decodeWBJson(altJson);
+    expect(decodedAlt.pdfDocument?.pageSizes).toEqual([
+      { width: 400, height: 500 },
+      { width: 500, height: 400 },
+    ]);
+  });
+
+  it('extracts PDF page sizes (respecting rotation) and exports lossless multi-page annotated PDF', async () => {
+    const srcPdf = await PDFDocument.create();
+    const p1 = srcPdf.addPage([600, 800]);
+    p1.drawText('Original Page 1 Text', { x: 50, y: 720, size: 18 });
+    const p2 = srcPdf.addPage([600, 800]);
+    p2.setRotation(degrees(90));
+    p2.drawText('Original Page 2 Rotated', { x: 50, y: 720, size: 18 });
+    const srcBytes = await srcPdf.save();
+
+    const pageSizes = await extractPDFPageSizes(srcBytes);
+    expect(pageSizes).toEqual([
+      { width: 600, height: 800 },
+      { width: 800, height: 600 }, // swapped due to 90-degree rotation
+    ]);
+
+    const pdfDoc: PDFCanvasDocument = {
+      pdfDataBase64: bytesToBase64(srcBytes),
+      pageSizes,
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+
+    // Annotate page 1 (stroke + sharpie + shape + text) and page 2 (stroke)
+    const p1Rect = pdfPageRect(pdfDoc, 0);
+    const p2Rect = pdfPageRect(pdfDoc, 1);
+
+    const outBytes = await exportAnnotatedPDFBytes({
+      pdfDocument: pdfDoc,
+      strokes: [
+        makeStroke([
+          { x: p1Rect.x + 40, y: p1Rect.y + 60 },
+          { x: p1Rect.x + 200, y: p1Rect.y + 60 },
+        ]),
+        makeStroke(
+          [
+            { x: p1Rect.x + 40, y: p1Rect.y + 100 },
+            { x: p1Rect.x + 220, y: p1Rect.y + 100 },
+          ],
+          { isSharpie: true, presetIndex: 3 }
+        ),
+        makeStroke([
+          { x: p2Rect.x + 50, y: p2Rect.y + 50 },
+          { x: p2Rect.x + 250, y: p2Rect.y + 150 },
+        ]),
+      ],
+      placedImages: [],
+      fills: [],
+      shapes: [
+        {
+          id: generateId(),
+          kind: 'rectangle',
+          start: { x: p1Rect.x + 100, y: p1Rect.y + 200 },
+          end: { x: p1Rect.x + 240, y: p1Rect.y + 300 },
+          color: black,
+          presetIndex: 0,
+          lineWidth: 2,
+          isFilled: false,
+          rotation: 0,
+        },
+      ],
+      textLabels: [
+        {
+          id: generateId(),
+          text: 'Margin note',
+          position: { x: p1Rect.x + 60, y: p1Rect.y + 340 },
+          fontSize: 16,
+          color: black,
+          presetIndex: 0,
+          isBold: false,
+          rotation: 0,
+        },
+      ],
+      penPresets: DEFAULT_LIGHT_PRESETS,
+      sharpiePresets: DEFAULT_LIGHT_PRESETS,
+      fillPresets: DEFAULT_LIGHT_PRESETS,
+      shapePresets: DEFAULT_LIGHT_PRESETS,
+      textPresets: DEFAULT_LIGHT_PRESETS,
+      isDarkMode: false,
+      isWarmPaper: false,
+    });
+
+    expect(outBytes).not.toBeNull();
+    expect(new TextDecoder().decode(outBytes!.slice(0, 5))).toBe('%PDF-');
+    expect(outBytes!.byteLength).toBeGreaterThan(srcBytes.byteLength);
+
+    // Reload annotated PDF and confirm page count & dimensions are preserved intact
+    const reloadedSizes = await extractPDFPageSizes(outBytes!);
+    expect(reloadedSizes).toEqual(pageSizes);
+  });
+
+  it('enforces strict PDF page containment for drawing, shapes, text, and bounded flood fill in DrawingStore', () => {
+    const store = new DrawingStore(false);
+    store.loadSaveData({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      shapes: [],
+      textLabels: [],
+      pdfDocument: { ...sampleDoc },
+    });
+
+    // Stroke outside page (desk gutter) is ignored
+    store.beginStroke({ x: -500, y: 100 }, false);
+    expect(store.getSnapshot().currentStroke).toBeNull();
+    expect(store.getSnapshot().activeDrawingPDFPageIndex).toBeNull();
+
+    // Stroke inside page 0 succeeds and tracks activeDrawingPDFPageIndex = 0
+    store.beginStroke({ x: 0, y: 100 }, false);
+    expect(store.getSnapshot().currentStroke).not.toBeNull();
+    expect(store.getSnapshot().activeDrawingPDFPageIndex).toBe(0);
+    store.addStrokePoint({ x: 100, y: 100 });
+    store.endStroke(1);
+    expect(store.getSnapshot().strokes.length).toBe(1);
+    expect(store.getSnapshot().activeDrawingPDFPageIndex).toBeNull();
+
+    // Shape & Text outside page ignored; inside page accepted
+    store.selectTool('shape');
+    store.beginShape({ x: 0, y: 812 }, 1); // gutter
+    expect(store.getSnapshot().currentShape).toBeNull();
+    store.beginShape({ x: -100, y: 200 }, 1);
+    store.updateShape({ x: 100, y: 350 }, false, 1);
+    store.endShape();
+    expect(store.getSnapshot().shapes.length).toBe(1);
+
+    store.selectTool('text');
+    store.beginTextEditing({ x: 0, y: 812 }); // gutter
+    expect(store.getSnapshot().isEditingText).toBe(false);
+    store.beginTextEditing({ x: 0, y: 250 });
+    expect(store.getSnapshot().isEditingText).toBe(true);
+    store.setEditingTextDraft('Note');
+    store.commitTextEditing();
+    expect(store.getSnapshot().textLabels.length).toBe(1);
+
+    // Flood fill outside page ignored; inside closed rectangle on page 0 succeeds
+    expect(store.floodFill({ x: 0, y: 812 })).toBe(false);
+    expect(store.floodFill({ x: 0, y: 275 })).toBe(true);
+    expect(store.getSnapshot().fills.length).toBe(1);
+
+    // Page navigation, scrollMode, appearance & clearCanvas preserving pdfDocument
+    store.nextPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(1);
+    store.setPDFScrollMode('singlePage');
+    expect(store.getSnapshot().pdfDocument?.scrollMode).toBe('singlePage');
+    store.setPDFAppearance('dim');
+    expect(store.getSnapshot().pdfDocument?.appearance).toBe('dim');
+    store.clearCanvas();
+    expect(store.getSnapshot().strokes.length).toBe(0);
+    expect(store.getSnapshot().fills.length).toBe(0);
+    expect(store.getSnapshot().pdfDocument).not.toBeNull();
+    expect(store.getSnapshot().pdfDocument?.pageSizes.length).toBe(3);
   });
 });

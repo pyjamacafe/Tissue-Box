@@ -92,6 +92,12 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.needsFitToContent
         let _ = model.needsResetZoom
         let _ = model.pendingSceneNavigation?.id
+        let _ = model.pdfDocument?.scrollMode
+        let _ = model.pdfDocument?.appearance
+        let _ = model.pdfRenderRevision
+        let _ = model.currentPDFPageIndex
+        let _ = model.pendingPDFPageNavigation
+        let _ = model.needsPDFFit
         uiView.refresh()
     }
 }
@@ -117,6 +123,11 @@ class CanvasGridView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), let model = model, scale > 0 else { return }
 
         let isDark = model.appSettings.isDarkMode
+        if model.isPDFMode {
+            ctx.setFillColor(PDFCanvasRenderer.deskBackdropCGColor(isDarkMode: isDark))
+            ctx.fill(rect)
+            return
+        }
         let isWarm = model.appSettings.isWarmPaper
         let bg: UIColor = isDark ? UIColor.black : (isWarm ? UIColor(red: 250/255, green: 245/255, blue: 235/255, alpha: 1) : .white)
         let fg: UIColor = isDark
@@ -238,6 +249,20 @@ class CommittedLayerView: UIView {
         ctx.translateBy(x: offset.width, y: offset.height)
         ctx.scaleBy(x: scale, y: scale)
 
+        if let pdf = model.pdfDocument {
+            PDFCanvasRenderer.drawCommittedPDFScene(
+                in: ctx,
+                model: model,
+                pdf: pdf,
+                visibleCanvasRect: visibleCanvasRect,
+                scale: scale,
+                displayScale: contentScaleFactor,
+                pathCache: pathCache
+            )
+            ctx.restoreGState()
+            return
+        }
+
         for img in model.placedImages {
             let imgRect = img.rotatedBoundingBox()
             guard imgRect.intersects(visibleCanvasRect) else { continue }
@@ -330,23 +355,53 @@ class LiveOverlayView: UIView {
         ctx.scaleBy(x: scale, y: scale)
 
         if let current = model.currentStroke, let path = GeometryEngine.makeCGPath(for: current) {
-            StrokeRenderer.drawStroke(
-                current,
-                in: ctx,
-                penPresets: model.penPresets,
-                sharpiePresets: model.sharpiePresets,
-                isDarkMode: model.appSettings.isDarkMode,
-                eraserWidthOverride: current.isEraser ? (model.eraserSettings.size / scale) : nil,
-                cachedPath: path
-            )
+            ctx.saveGState()
+            if let pageRect = model.activePDFPageRect() {
+                ctx.clip(to: pageRect)
+            }
+            if current.isSharpie && model.isPDFMode {
+                let highlightColor = StrokeRenderer.resolveDisplayColor(
+                    for: current,
+                    penPresets: model.penPresets,
+                    sharpiePresets: model.sharpiePresets
+                )
+                ctx.setBlendMode(.normal)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.setStrokeColor(StrokeRenderer.cgColor(from: highlightColor.opacity(0.36)))
+                ctx.setLineWidth(max(current.lineWidth * 3.2, 10))
+                ctx.addPath(path)
+                ctx.strokePath()
+            } else {
+                StrokeRenderer.drawStroke(
+                    current,
+                    in: ctx,
+                    penPresets: model.penPresets,
+                    sharpiePresets: model.sharpiePresets,
+                    isDarkMode: model.appSettings.isDarkMode,
+                    eraserWidthOverride: current.isEraser ? (model.eraserSettings.size / scale) : nil,
+                    cachedPath: path
+                )
+            }
+            ctx.restoreGState()
         }
 
         if let currentShape = model.currentShape {
-            let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
-                isDarkMode: model.appSettings.isDarkMode,
-                isWarmPaper: model.appSettings.isWarmPaper
-            )
+            ctx.saveGState()
+            if let pageRect = model.activePDFPageRect() {
+                ctx.clip(to: pageRect)
+            }
+            let shapeBg: CGColor = {
+                if let pdf = model.pdfDocument {
+                    return PDFCanvasRenderer.pagePaperCGColor(for: pdf.appearance)
+                }
+                return StrokeRenderer.canvasBackgroundCGColor(
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper
+                )
+            }()
             StrokeRenderer.drawShape(currentShape, in: ctx, shapePresets: model.shapePresets, canvasBackgroundColor: shapeBg)
+            ctx.restoreGState()
         }
 
         // Magnetic connector snap target highlight + anchor dots (iOS)
@@ -693,7 +748,61 @@ class DrawingCanvasView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
+            if model.needsPDFFit {
+                model.needsPDFFit = false
+                let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+                scale = target.scale
+                offset = target.offset
+                gridView.setNeedsDisplay()
+                committedLayer.setNeedsDisplay()
+                liveOverlay.setNeedsDisplay()
+            } else {
+                applyPDFClampIfNeeded()
+            }
+        }
         reportViewport()
+    }
+
+    private func applyPDFClampIfNeeded(updateCurrentPage: Bool = true) {
+        guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else { return }
+        let clamped = pdf.clampedViewport(
+            offset: offset,
+            scale: scale,
+            viewportSize: bounds.size,
+            currentPageIndex: model.currentPDFPageIndex
+        )
+        if abs(clamped.scale - scale) > 0.0001 {
+            scale = clamped.scale
+        }
+        if abs(clamped.offset.width - offset.width) > 0.01 || abs(clamped.offset.height - offset.height) > 0.01 {
+            offset = clamped.offset
+        }
+        if updateCurrentPage && pdf.scrollMode == .continuous && sceneAnimLink == nil {
+            let safeScale = max(scale, 0.01)
+            let centerY = (bounds.height / 2 - offset.height) / safeScale
+            let nearest = pdf.closestPageIndex(toCenterY: centerY)
+            if nearest != model.currentPDFPageIndex {
+                model.currentPDFPageIndex = nearest
+            }
+        }
+    }
+
+    private func animateToViewport(offset targetOffset: CGSize, scale targetScale: CGFloat) {
+        stopSceneAnimation()
+        guard window != nil else {
+            scale = targetScale
+            offset = targetOffset
+            return
+        }
+        sceneAnimFromOffset = offset
+        sceneAnimToOffset = targetOffset
+        sceneAnimFromScale = scale
+        sceneAnimToScale = targetScale
+        sceneAnimStart = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(stepSceneAnimation(_:)))
+        link.add(to: .main, forMode: .common)
+        sceneAnimLink = link
     }
 
     private let gridView = CanvasGridView()
@@ -918,14 +1027,44 @@ class DrawingCanvasView: UIView {
     }
 
     func refresh() {
+        if let model = model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
+            if model.needsPDFFit {
+                model.needsPDFFit = false
+                stopSceneAnimation()
+                let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+                scale = target.scale
+                offset = target.offset
+            }
+            if let targetPage = model.pendingPDFPageNavigation {
+                model.pendingPDFPageNavigation = nil
+                let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
+                let target = pdf.viewportForPage(targetPage, scale: targetScale, viewportSize: bounds.size)
+                if pdf.scrollMode == .singlePage {
+                    stopSceneAnimation()
+                    scale = target.scale
+                    offset = target.offset
+                } else {
+                    animateToViewport(offset: target.offset, scale: target.scale)
+                }
+            }
+        }
         if let model = model, model.needsRecenter {
             centerOnContent()
             model.needsRecenter = false
         }
         if let model = model, model.needsResetZoom {
             model.needsResetZoom = false
-            let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
-            animateToScene(target)
+            if let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
+                let rawOff = CGSize(
+                    width: bounds.width / 2 - model.currentViewportCenter.x * 1.0,
+                    height: bounds.height / 2 - model.currentViewportCenter.y * 1.0
+                )
+                let clamped = pdf.clampedViewport(offset: rawOff, scale: 1.0, viewportSize: bounds.size, currentPageIndex: model.currentPDFPageIndex)
+                animateToViewport(offset: clamped.offset, scale: clamped.scale)
+            } else {
+                let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
+                animateToScene(target)
+            }
         }
         if let model = model, model.needsFitToContent {
             model.needsFitToContent = false
@@ -1013,6 +1152,11 @@ class DrawingCanvasView: UIView {
 
     private func fitContentToViewport() {
         guard let model, bounds.width > 0, bounds.height > 0 else { return }
+        if let pdf = model.pdfDocument {
+            let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+            animateToViewport(offset: target.offset, scale: target.scale)
+            return
+        }
         guard let box = GeometryEngine.boundingBox(of: model.strokes, images: model.placedImages, fills: model.fills, shapes: model.shapes, textLabels: model.textLabels, padding: 60),
               box.width > 0, box.height > 0 else {
             centerOnContent()
@@ -1597,7 +1741,25 @@ class DrawingCanvasView: UIView {
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         guard gesture.state == .changed else { return }
-        scale = min(max(scale * gesture.scale, 0.3), 5.0)
+        stopSceneAnimation()
+        let oldScale = max(scale, 0.01)
+        let loc = gesture.location(in: self)
+        if let pdf = model?.pdfDocument {
+            let proposedScale = oldScale * gesture.scale
+            let canvasX = (loc.x - offset.width) / oldScale
+            let canvasY = (loc.y - offset.height) / oldScale
+            let clamped = pdf.clampedViewport(
+                offset: CGSize(width: loc.x - canvasX * proposedScale, height: loc.y - canvasY * proposedScale),
+                scale: proposedScale,
+                viewportSize: bounds.size,
+                currentPageIndex: model?.currentPDFPageIndex ?? 0
+            )
+            scale = clamped.scale
+            offset = clamped.offset
+            applyPDFClampIfNeeded()
+        } else {
+            scale = min(max(oldScale * gesture.scale, 0.3), 5.0)
+        }
         gesture.scale = 1
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
@@ -1624,8 +1786,10 @@ class DrawingCanvasView: UIView {
                 guard hypot(t.x, t.y) >= 10 else { return }
                 fingerPanMovedPastDeadzone = true
             }
+            stopSceneAnimation()
             offset.width += t.x
             offset.height += t.y
+            applyPDFClampIfNeeded()
             gesture.setTranslation(.zero, in: self)
             gridView.setNeedsDisplay()
             committedLayer.setNeedsDisplay()
@@ -1634,9 +1798,11 @@ class DrawingCanvasView: UIView {
         }
 
         guard gesture.state == .changed else { return }
+        stopSceneAnimation()
         let t = gesture.translation(in: self)
         offset.width += t.x
         offset.height += t.y
+        applyPDFClampIfNeeded()
         gesture.setTranslation(.zero, in: self)
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
@@ -1788,11 +1954,19 @@ private struct BackgroundGridCanvas: View {
     let background: CanvasBackground
     let isDarkMode: Bool
     let isWarmPaper: Bool
+    let isPDFMode: Bool
     let offset: CGSize
     let scale: CGFloat
 
     var body: some View {
         Canvas { context, size in
+            if isPDFMode {
+                context.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .color(PDFCanvasRenderer.deskBackdropColor(isDarkMode: isDarkMode))
+                )
+                return
+            }
             let safeScale = max(scale, 0.01)
             let spacing: CGFloat = 30 * safeScale
             let bg = isDarkMode
@@ -1877,6 +2051,8 @@ private struct CommittedStrokesCanvas: View {
     let model: DrawingModel
     let pathCache: StrokePathCache
     let committedRevision: Int
+    let pdfRenderRevision: Int
+    let currentPDFPageIndex: Int
     let isDarkMode: Bool
     let isWarmPaper: Bool
     let editingTextId: UUID?
@@ -1887,6 +2063,8 @@ private struct CommittedStrokesCanvas: View {
     var body: some View {
         Canvas { context, size in
             let _ = committedRevision
+            let _ = pdfRenderRevision
+            let _ = currentPDFPageIndex
             let safeScale = max(scale, 0.01)
             let visibleCanvasRect = CGRect(
                 x: -offset.width / safeScale,
@@ -1898,6 +2076,22 @@ private struct CommittedStrokesCanvas: View {
             // Apply viewport transform once on the GPU GraphicsContext
             context.translateBy(x: offset.width, y: offset.height)
             context.scaleBy(x: safeScale, y: safeScale)
+
+            if let pdf = model.pdfDocument {
+                let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+                context.withCGContext { cgCtx in
+                    PDFCanvasRenderer.drawCommittedPDFScene(
+                        in: cgCtx,
+                        model: model,
+                        pdf: pdf,
+                        visibleCanvasRect: visibleCanvasRect,
+                        scale: safeScale,
+                        displayScale: backingScale,
+                        pathCache: pathCache
+                    )
+                }
+                return
+            }
 
             // Placed images (rendered via shared StrokeRenderer for border, feathered edges & caption parity)
             for img in model.placedImages {
@@ -2042,12 +2236,21 @@ private struct LiveInteractionCanvas: View {
                     context.drawLayer { layerCtx in
                         layerCtx.translateBy(x: offset.width, y: offset.height)
                         layerCtx.scaleBy(x: safeScale, y: safeScale)
+                        if let pageRect = model.activePDFPageRect() {
+                            layerCtx.clip(to: Path(pageRect))
+                        }
                         let path = Path(cgPath)
                         if current.isEraser {
                             layerCtx.stroke(
                                 path,
                                 with: .color(.red.opacity(0.25)),
                                 style: StrokeStyle(lineWidth: model.eraserSettings.size / safeScale, lineCap: .round, lineJoin: .round)
+                            )
+                        } else if current.isSharpie && model.isPDFMode {
+                            layerCtx.stroke(
+                                path,
+                                with: .color(current.displayColor(for: model).opacity(0.36)),
+                                style: StrokeStyle(lineWidth: max(current.lineWidth * 3.2, 10), lineCap: .round, lineJoin: .round)
                             )
                         } else if current.isSharpie {
                             layerCtx.stroke(
@@ -2076,6 +2279,9 @@ private struct LiveInteractionCanvas: View {
                     context.drawLayer { layerCtx in
                         layerCtx.translateBy(x: offset.width, y: offset.height)
                         layerCtx.scaleBy(x: safeScale, y: safeScale)
+                        if let pageRect = model.activePDFPageRect() {
+                            layerCtx.clip(to: Path(pageRect))
+                        }
                         let color = currentShape.displayColor(for: model)
                         if currentShape.kind.isLineLike {
                             let shaft = Path(currentShape.makeShaftCGPath())
@@ -2341,6 +2547,7 @@ struct CanvasView: View {
 
     @State private var keyMonitor: Any?
     @State private var scrollMonitor: Any?
+    @State private var magnifyMonitor: Any?
     @State private var changeModeMonitor: Any?
     @State private var sceneAnimTimer: Timer?
     @State private var shapeHoldWorkItem: DispatchWorkItem?
@@ -2370,6 +2577,7 @@ struct CanvasView: View {
             onPan: { delta in
                 offset.width += delta.width
                 offset.height += delta.height
+                clampMacPDFViewportIfNeeded()
             }
         )
     }
@@ -2399,6 +2607,7 @@ struct CanvasView: View {
                 background: model.appSettings.canvasBackground,
                 isDarkMode: model.appSettings.isDarkMode,
                 isWarmPaper: model.appSettings.isWarmPaper,
+                isPDFMode: model.isPDFMode,
                 offset: offset,
                 scale: scale
             )
@@ -2407,6 +2616,8 @@ struct CanvasView: View {
                 model: model,
                 pathCache: pathCache,
                 committedRevision: model.committedRevision,
+                pdfRenderRevision: model.pdfRenderRevision,
+                currentPDFPageIndex: model.currentPDFPageIndex,
                 isDarkMode: model.appSettings.isDarkMode,
                 isWarmPaper: model.appSettings.isWarmPaper,
                 editingTextId: model.editingTextId,
@@ -2482,7 +2693,34 @@ struct CanvasView: View {
             }
             reportMacViewport()
         }
-        .onChange(of: viewSize) { _, _ in reportMacViewport() }
+        .onChange(of: viewSize) { _, newSize in
+            if let size = newSize, model.needsPDFFit {
+                applyInitialMacPDFFit(size: size)
+            } else {
+                clampMacPDFViewportIfNeeded(size: newSize, updateCurrentPage: false)
+            }
+            reportMacViewport()
+        }
+        .onChange(of: model.needsPDFFit) { _, needs in
+            if needs, let size = viewSize {
+                applyInitialMacPDFFit(size: size)
+            }
+        }
+        .onChange(of: model.pendingPDFPageNavigation) { _, targetPage in
+            guard let targetPage, let pdf = model.pdfDocument else { return }
+            model.pendingPDFPageNavigation = nil
+            let size = viewSize ?? CGSize(width: 1000, height: 700)
+            let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
+            let target = pdf.viewportForPage(targetPage, scale: targetScale, viewportSize: size)
+            if pdf.scrollMode == .singlePage {
+                sceneAnimTimer?.invalidate()
+                sceneAnimTimer = nil
+                scale = target.scale
+                offset = target.offset
+            } else {
+                animateMacToViewport(offset: target.offset, scale: target.scale)
+            }
+        }
         .onChange(of: model.needsRecenter) { _, needs in
             if needs, let size = viewSize {
                 centerOnContent(canvasSize: size)
@@ -2492,8 +2730,17 @@ struct CanvasView: View {
         .onChange(of: model.needsResetZoom) { _, needs in
             if needs {
                 model.needsResetZoom = false
-                let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
-                animateMacToScene(target)
+                if let pdf = model.pdfDocument, let size = viewSize {
+                    let rawOff = CGSize(
+                        width: size.width / 2 - model.currentViewportCenter.x,
+                        height: size.height / 2 - model.currentViewportCenter.y
+                    )
+                    let clamped = pdf.clampedViewport(offset: rawOff, scale: 1.0, viewportSize: size, currentPageIndex: model.currentPDFPageIndex)
+                    animateMacToViewport(offset: clamped.offset, scale: clamped.scale)
+                } else {
+                    let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
+                    animateMacToScene(target)
+                }
             }
         }
         .onChange(of: model.needsFitToContent) { _, needs in
@@ -2510,6 +2757,9 @@ struct CanvasView: View {
         }
         .onAppear {
             installMonitors()
+            if let size = viewSize, model.needsPDFFit {
+                applyInitialMacPDFFit(size: size)
+            }
             reportMacViewport()
         }
         .onDisappear {
@@ -2604,7 +2854,7 @@ struct CanvasView: View {
                         return nil
                     }
                 case "b" where !hasShift:
-                    if !model.showWelcome && !model.showAbout && !model.isEditingText {
+                    if !model.showWelcome && !model.showAbout && !model.isEditingText && !model.isPDFMode {
                         model.cycleCanvasBackground()
                         return nil
                     }
@@ -2634,13 +2884,23 @@ struct CanvasView: View {
                     }
                     return nil
                 case "x" where hasShift:
-                    model.addScene()
-                    return nil
+                    if !model.isPDFMode {
+                        model.addScene()
+                        return nil
+                    }
                 case "," where !hasShift:
-                    model.goToPreviousScene()
+                    if model.isPDFMode {
+                        model.previousPDFPage()
+                    } else {
+                        model.goToPreviousScene()
+                    }
                     return nil
                 case "." where !hasShift:
-                    model.goToNextScene()
+                    if model.isPDFMode {
+                        model.nextPDFPage()
+                    } else {
+                        model.goToNextScene()
+                    }
                     return nil
                 case "0":
                     if model.currentTool == .eraser {
@@ -2685,7 +2945,7 @@ struct CanvasView: View {
         }
 
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            // Only pan the canvas when scrolling on the main canvas window itself —
+            // Only pan/zoom the canvas when scrolling on the main canvas window itself —
             // ignore sheets (sheetParent != nil), popovers (parent != nil), and windows with an active sheet.
             guard let win = event.window,
                   win === NSApp.keyWindow,
@@ -2695,8 +2955,42 @@ struct CanvasView: View {
                   !model.showAbout else {
                 return event
             }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags.contains(.command) || flags.contains(.control) {
+                // Pinch-equivalent zoom via Cmd+scroll or Ctrl+scroll around cursor
+                let factor = max(0.5, min(2.0, 1.0 + event.scrollingDeltaY * 0.01))
+                let contentH = win.contentView?.bounds.height ?? (viewSize?.height ?? 700)
+                let cursorInView = CGPoint(
+                    x: event.locationInWindow.x,
+                    y: contentH - event.locationInWindow.y
+                )
+                applyMacZoom(factor: factor, anchorInView: cursorInView)
+                return nil
+            }
+            sceneAnimTimer?.invalidate()
+            sceneAnimTimer = nil
             offset.width += event.scrollingDeltaX
             offset.height += event.scrollingDeltaY
+            clampMacPDFViewportIfNeeded()
+            return event
+        }
+
+        magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { event in
+            guard let win = event.window,
+                  win === NSApp.keyWindow,
+                  win.attachedSheet == nil,
+                  win.sheetParent == nil,
+                  win.parent == nil,
+                  !model.showAbout else {
+                return event
+            }
+            let factor = max(0.5, min(2.0, 1.0 + event.magnification))
+            let contentH = win.contentView?.bounds.height ?? (viewSize?.height ?? 700)
+            let cursorInView = CGPoint(
+                x: event.locationInWindow.x,
+                y: contentH - event.locationInWindow.y
+            )
+            applyMacZoom(factor: factor, anchorInView: cursorInView)
             return event
         }
 
@@ -2717,10 +3011,104 @@ struct CanvasView: View {
     private func removeMonitors() {
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         if let m = scrollMonitor { NSEvent.removeMonitor(m) }
+        if let m = magnifyMonitor { NSEvent.removeMonitor(m) }
         if let m = changeModeMonitor { NSEvent.removeMonitor(m) }
         keyMonitor = nil
         scrollMonitor = nil
+        magnifyMonitor = nil
         changeModeMonitor = nil
+    }
+
+    private func applyMacZoom(factor: CGFloat, anchorInView: CGPoint) {
+        sceneAnimTimer?.invalidate()
+        sceneAnimTimer = nil
+        let oldScale = max(scale, 0.01)
+        let canvasX = (anchorInView.x - offset.width) / oldScale
+        let canvasY = (anchorInView.y - offset.height) / oldScale
+        if let pdf = model.pdfDocument, let size = viewSize, size.width > 0, size.height > 0 {
+            let proposedScale = oldScale * factor
+            let proposedOffset = CGSize(
+                width: anchorInView.x - canvasX * proposedScale,
+                height: anchorInView.y - canvasY * proposedScale
+            )
+            let clamped = pdf.clampedViewport(
+                offset: proposedOffset,
+                scale: proposedScale,
+                viewportSize: size,
+                currentPageIndex: model.currentPDFPageIndex
+            )
+            scale = clamped.scale
+            offset = clamped.offset
+            clampMacPDFViewportIfNeeded(size: size)
+        } else {
+            let newScale = min(max(oldScale * factor, 0.3), 5.0)
+            scale = newScale
+            offset = CGSize(
+                width: anchorInView.x - canvasX * newScale,
+                height: anchorInView.y - canvasY * newScale
+            )
+        }
+    }
+
+    private func applyInitialMacPDFFit(size: CGSize) {
+        guard let pdf = model.pdfDocument, size.width > 0, size.height > 0 else { return }
+        model.needsPDFFit = false
+        sceneAnimTimer?.invalidate()
+        sceneAnimTimer = nil
+        let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: size)
+        scale = target.scale
+        offset = target.offset
+    }
+
+    private func clampMacPDFViewportIfNeeded(size: CGSize? = nil, updateCurrentPage: Bool = true) {
+        guard let pdf = model.pdfDocument,
+              let sz = size ?? viewSize,
+              sz.width > 0, sz.height > 0 else { return }
+        let clamped = pdf.clampedViewport(
+            offset: offset,
+            scale: scale,
+            viewportSize: sz,
+            currentPageIndex: model.currentPDFPageIndex
+        )
+        if abs(clamped.scale - scale) > 0.0001 {
+            scale = clamped.scale
+        }
+        if abs(clamped.offset.width - offset.width) > 0.01 || abs(clamped.offset.height - offset.height) > 0.01 {
+            offset = clamped.offset
+        }
+        if updateCurrentPage && pdf.scrollMode == .continuous && sceneAnimTimer == nil {
+            let safeScale = max(scale, 0.01)
+            let centerY = (sz.height / 2 - offset.height) / safeScale
+            let nearest = pdf.closestPageIndex(toCenterY: centerY)
+            if nearest != model.currentPDFPageIndex {
+                model.currentPDFPageIndex = nearest
+            }
+        }
+    }
+
+    private func animateMacToViewport(offset toOffset: CGSize, scale toScale: CGFloat) {
+        sceneAnimTimer?.invalidate()
+        sceneAnimTimer = nil
+        let fromOffset = offset
+        let fromScale = scale
+        let startTime = CACurrentMediaTime()
+        let duration: CFTimeInterval = 0.28
+        sceneAnimTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { timer in
+            let rawT = min(max((CACurrentMediaTime() - startTime) / duration, 0), 1)
+            let t = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - pow(-2 * rawT + 2, 3) / 2
+            let f = CGFloat(t)
+            MainActor.assumeIsolated {
+                scale = fromScale + (toScale - fromScale) * f
+                offset = CGSize(
+                    width: fromOffset.width + (toOffset.width - fromOffset.width) * f,
+                    height: fromOffset.height + (toOffset.height - fromOffset.height) * f
+                )
+                if rawT >= 1 {
+                    timer.invalidate()
+                    sceneAnimTimer = nil
+                }
+            }
+        }
     }
 
     private func centerOnContent(canvasSize: CGSize) {
@@ -2764,6 +3152,11 @@ struct CanvasView: View {
 
     private func fitMacContentToViewport() {
         let size = viewSize ?? CGSize(width: 1000, height: 700)
+        if let pdf = model.pdfDocument {
+            let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: size)
+            animateMacToViewport(offset: target.offset, scale: target.scale)
+            return
+        }
         guard let box = GeometryEngine.boundingBox(of: model.strokes, images: model.placedImages, fills: model.fills, shapes: model.shapes, textLabels: model.textLabels, padding: 60),
               box.width > 0, box.height > 0 else {
             centerOnContent(canvasSize: size)
@@ -3430,9 +3823,9 @@ struct CanvasPointerHandler {
             return
         }
 
-        if model.currentStroke == nil {
+        if drawing {
             model.beginStroke(at: canvas, isEraser: model.currentTool == .eraser)
-        } else {
+        } else if model.currentStroke != nil {
             model.addPoint(canvas)
         }
         onPoint(model.currentStroke?.points.count ?? 0)

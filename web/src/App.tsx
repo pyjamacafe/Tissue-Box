@@ -3,6 +3,7 @@ import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
+import { PagesPopover } from './components/PagesPopover';
 import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
@@ -11,11 +12,18 @@ import { Toolbar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
-import { downloadBlob, exportCanvasPDFBytes, exportScenesPDFBytes } from './engine/pdfExport';
+import {
+  downloadBlob,
+  exportAnnotatedPDFBytes,
+  exportCanvasPDFBytes,
+  exportScenesPDFBytes,
+} from './engine/pdfExport';
 import { isLineLikeShape } from './engine/geometry';
+import { PDF_DEFAULT_PAGE_GAP } from './engine/pdfLayout';
+import { extractPDFPageSizes } from './engine/pdfRenderer';
 import { renderBoardThumbnailDataUrl, renderJPEGBlob, renderPNGBlob } from './engine/renderer';
 import { createStarterTissueSaveData } from './engine/starterTissue';
-import { decodeWBFile, encodeWBBinary } from './engine/wbCodec';
+import { bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
@@ -23,6 +31,7 @@ import {
   generateId,
   type BoardFolder,
   type BoardMeta,
+  type PDFCanvasDocument,
   type SaveData,
   type Tool,
   type TrashEntry,
@@ -66,6 +75,7 @@ export const App: React.FC = () => {
   const zoomHideTimer = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const wbInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
   const currentBoardIdRef = useRef<string | null>(null);
   currentBoardIdRef.current = currentBoardId;
 
@@ -155,6 +165,7 @@ export const App: React.FC = () => {
           fills: data.fills,
           shapes: data.shapes ?? [],
           textLabels: data.textLabels ?? [],
+          pdfDocument: data.pdfDocument ?? null,
           penPresets: drawingStore.penPresets,
           sharpiePresets: drawingStore.sharpiePresets,
           fillPresets: drawingStore.fillPresets,
@@ -190,7 +201,17 @@ export const App: React.FC = () => {
       const now = Date.now();
       boardStore.saveBoard(id, data).then(() => boardStore.invalidateThumbnails(id));
       const updated = boardsRef.current
-        .map((b) => (b.id === id ? { ...b, modified: now } : b))
+        .map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                modified: now,
+                ...(data.pdfDocument
+                  ? { isPDF: true, pdfPageCount: data.pdfDocument.pageSizes.length }
+                  : {}),
+              }
+            : b
+        )
         .sort((a, b) => b.modified - a.modified);
       persistIndex(updated, foldersRef.current);
     });
@@ -223,7 +244,15 @@ export const App: React.FC = () => {
     const defaultName =
       customName?.trim() ||
       `Tissue ${boardsRef.current.length + 1}`;
-    const meta: BoardMeta = { id, name: defaultName, created: now, modified: now, isPinned: false };
+    const pdfDoc = initialData?.pdfDocument ?? null;
+    const meta: BoardMeta = {
+      id,
+      name: defaultName,
+      created: now,
+      modified: now,
+      isPinned: false,
+      ...(pdfDoc ? { isPDF: true, pdfPageCount: pdfDoc.pageSizes.length } : {}),
+    };
     const defaultScene = {
       id: generateId(),
       name: 'Scene 1',
@@ -277,7 +306,9 @@ export const App: React.FC = () => {
     setShowScenes(false);
     setShowMore(false);
     setIsCustomizing(false);
-    if (data.scenes && data.scenes.length > 0) {
+    if (data.pdfDocument) {
+      drawingStore.requestFitPDFPage();
+    } else if (data.scenes && data.scenes.length > 0) {
       drawingStore.navigateToScene(data.scenes[0].id);
     } else {
       drawingStore.requestRecenter();
@@ -382,7 +413,15 @@ export const App: React.FC = () => {
     if (!res) return;
     setTrashedBoards(res.remaining);
     const now = Date.now();
-    const meta: BoardMeta = { id: newId, name: res.name, created: now, modified: now, isPinned: false };
+    const pdfDoc = res.data.pdfDocument ?? null;
+    const meta: BoardMeta = {
+      id: newId,
+      name: res.name,
+      created: now,
+      modified: now,
+      isPinned: false,
+      ...(pdfDoc ? { isPDF: true, pdfPageCount: pdfDoc.pageSizes.length } : {}),
+    };
     await persistIndex([meta, ...boardsRef.current], foldersRef.current);
   };
 
@@ -421,6 +460,40 @@ export const App: React.FC = () => {
       await createBoard(undefined, decoded, baseName);
     } catch {
       drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
+    }
+  };
+
+  const handleImportPDFFile = async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const pageSizes = await extractPDFPageSizes(bytes);
+      if (pageSizes.length === 0) {
+        drawingStore.setError('This PDF contains no pages.');
+        return;
+      }
+      const pdfDocument: PDFCanvasDocument = {
+        pdfDataBase64: bytesToBase64(bytes),
+        pageSizes,
+        pageGap: PDF_DEFAULT_PAGE_GAP,
+        scrollMode: 'continuous',
+        appearance: 'original',
+      };
+      const baseName = file.name.replace(/\.pdf$/i, '') || 'PDF Tissue';
+      await createBoard(
+        undefined,
+        {
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          shapes: [],
+          textLabels: [],
+          scenes: [],
+          pdfDocument,
+        },
+        baseName
+      );
+    } catch {
+      drawingStore.setError('Could not read PDF file. Ensure it is a valid, unencrypted PDF.');
     }
   };
 
@@ -504,16 +577,28 @@ export const App: React.FC = () => {
       return;
     }
     const expPresets = drawingStore.exportPresets;
-    const bytes = await exportCanvasPDFBytes({
-      strokes: data.strokes,
-      placedImages: data.placedImages,
-      fills: data.fills,
-      shapes: data.shapes ?? [],
-      textLabels: data.textLabels ?? [],
-      ...expPresets,
-      isDarkMode: drawingStore.exportIsDarkMode,
-      isWarmPaper: drawingStore.exportIsWarmPaper,
-    });
+    const bytes = data.pdfDocument
+      ? await exportAnnotatedPDFBytes({
+          pdfDocument: data.pdfDocument,
+          strokes: data.strokes,
+          placedImages: data.placedImages,
+          fills: data.fills,
+          shapes: data.shapes ?? [],
+          textLabels: data.textLabels ?? [],
+          ...expPresets,
+          isDarkMode: drawingStore.exportIsDarkMode,
+          isWarmPaper: drawingStore.exportIsWarmPaper,
+        })
+      : await exportCanvasPDFBytes({
+          strokes: data.strokes,
+          placedImages: data.placedImages,
+          fills: data.fills,
+          shapes: data.shapes ?? [],
+          textLabels: data.textLabels ?? [],
+          ...expPresets,
+          isDarkMode: drawingStore.exportIsDarkMode,
+          isWarmPaper: drawingStore.exportIsWarmPaper,
+        });
     if (!bytes) {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
@@ -740,7 +825,9 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'b' && !e.shiftKey && !state.isEditingText) {
-          drawingStore.cycleCanvasBackground();
+          if (!state.pdfDocument) {
+            drawingStore.cycleCanvasBackground();
+          }
           return;
         }
         if (key === 'q' && !e.shiftKey && !state.isEditingText) {
@@ -787,15 +874,19 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'x' && e.shiftKey) {
-          drawingStore.addScene();
+          if (!state.pdfDocument) {
+            drawingStore.addScene();
+          }
           return;
         }
         if (e.key === ',' && !e.shiftKey) {
-          drawingStore.goToPreviousScene();
+          if (state.pdfDocument) drawingStore.previousPDFPage();
+          else drawingStore.goToPreviousScene();
           return;
         }
         if (e.key === '.' && !e.shiftKey) {
-          drawingStore.goToNextScene();
+          if (state.pdfDocument) drawingStore.nextPDFPage();
+          else drawingStore.goToNextScene();
           return;
         }
         if (key === '0' && state.currentTool === 'eraser') {
@@ -838,6 +929,7 @@ export const App: React.FC = () => {
     state.appSettings.revealSettingsOnSingleTap,
     state.selectedImageIds,
     state.showQuickMenu,
+    state.pdfDocument,
     showScenes,
     showMore,
     isCustomizing,
@@ -877,6 +969,18 @@ export const App: React.FC = () => {
         }}
       />
 
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        className="sr-only"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file) await handleImportPDFFile(file);
+          e.target.value = '';
+        }}
+      />
+
       {isResolvingInitialUrl ? null : showWelcome ? (
         <WelcomeScreen
           boards={boards}
@@ -888,7 +992,9 @@ export const App: React.FC = () => {
           onCreateBoard={(folderId) => createBoard(folderId)}
           onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => wbInputRef.current?.click()}
+          onImportPDF={() => pdfInputRef.current?.click()}
           onDropWBFile={handleImportWBFile}
+          onDropPDFFile={handleImportPDFFile}
           onRenameBoard={renameBoard}
           onTogglePinBoard={togglePinBoard}
           onMoveBoardToFolder={moveBoardToFolder}
@@ -950,6 +1056,7 @@ export const App: React.FC = () => {
                 hasActiveBoard={currentBoardId !== null}
                 onHome={closeBoard}
                 onImportImage={() => imageInputRef.current?.click()}
+                onImportPDF={() => pdfInputRef.current?.click()}
                 onOpenWB={() => wbInputRef.current?.click()}
                 onExportWB={() => handleExportWB()}
                 onExportPNG={() => handleExportPNG()}
@@ -969,11 +1076,18 @@ export const App: React.FC = () => {
                 <ToolSettingsPill tool={settingsTool} />
               )}
               {showScenes && !isCustomizing && (
-                <ScenesPopover
-                  onClose={() => setShowScenes(false)}
-                  onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
-                  onExportScenesPDF={() => handleExportScenesPDF()}
-                />
+                state.pdfDocument ? (
+                  <PagesPopover
+                    onClose={() => setShowScenes(false)}
+                    onExportAnnotatedPDF={() => handleExportPDF()}
+                  />
+                ) : (
+                  <ScenesPopover
+                    onClose={() => setShowScenes(false)}
+                    onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
+                    onExportScenesPDF={() => handleExportScenesPDF()}
+                  />
+                )
               )}
             </div>
           )}
@@ -997,7 +1111,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="zoom-icon-btn"
-                title="Fit All Content"
+                title={state.pdfDocument ? 'Fit Page' : 'Fit All Content'}
                 onClick={() => drawingStore.requestFitToContent()}
               >
                 <Icon name="fit" size={13} />
@@ -1046,8 +1160,12 @@ export const App: React.FC = () => {
 
       {showClearConfirm && (
         <ConfirmModal
-          title="Clear Canvas?"
-          message="This will permanently remove all strokes, fills, and images from this tissue (undoable with Ctrl/⌘Z)."
+          title={state.pdfDocument ? 'Clear Annotations?' : 'Clear Canvas?'}
+          message={
+            state.pdfDocument
+              ? 'This will remove all annotations on this PDF while keeping the original PDF pages intact (undoable with Ctrl/⌘Z).'
+              : 'This will permanently remove all strokes, fills, and images from this tissue (undoable with Ctrl/⌘Z).'
+          }
           confirmLabel="Clear"
           onConfirm={() => {
             drawingStore.clearCanvas();

@@ -108,15 +108,30 @@ nonisolated enum FloodFillEngine {
     private static let maxGridDimension: CGFloat = 1024
 
     /// Computes closed vector contours enclosing `tapPoint` bounded by `strokes` (and optional `shapes`).
+    /// When `clipBounds` is provided (e.g. a PDF page rect), restricts seed & barriers to that page
+    /// and clamps output contours cleanly inside `clipBounds`.
     /// Returns `nil` if `tapPoint` is not inside an enclosed region.
     static func computeContours(
         at tapPoint: CGPoint,
         strokes: [Stroke],
         shapes: [CanvasShape] = [],
-        gapTolerance: CGFloat = 2.5
+        gapTolerance: CGFloat = 2.5,
+        clipBounds: CGRect? = nil
     ) -> [[CGPoint]]? {
-        let barrierStrokes = strokes.filter { !$0.isEraser && $0.points.count >= 2 }
-        guard !barrierStrokes.isEmpty || !shapes.isEmpty else { return nil }
+        if let clipBounds, !clipBounds.contains(tapPoint) {
+            return nil
+        }
+        let barrierStrokes = strokes.filter { s in
+            guard !s.isEraser && s.points.count >= 2 else { return false }
+            if let clipBounds {
+                return GeometryEngine.strokeBounds(s).intersects(clipBounds)
+            }
+            return true
+        }
+        let barrierShapes = clipBounds.map { cb in
+            shapes.filter { $0.rotatedBoundingBox().intersects(cb) }
+        } ?? shapes
+        guard !barrierStrokes.isEmpty || !barrierShapes.isEmpty else { return nil }
 
         // Gather strokes & shapes in a local neighborhood around tapPoint, expanding iteratively
         // to include connected elements up to a reasonable canvas span.
@@ -138,7 +153,7 @@ nonisolated enum FloodFillEngine {
                 unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
             }
         }
-        for sh in shapes {
+        for sh in barrierShapes {
             let b = sh.rotatedBoundingBox()
             if b.intersects(searchRect) {
                 localShapes.append(sh)
@@ -160,7 +175,7 @@ nonisolated enum FloodFillEngine {
                     unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
                 }
             }
-            for sh in shapes {
+            for sh in barrierShapes {
                 let b = sh.rotatedBoundingBox()
                 if b.intersects(searchRect) {
                     localShapes.append(sh)
@@ -337,6 +352,14 @@ nonisolated enum FloodFillEngine {
                     simplified.removeLast()
                 }
                 pts = simplified
+            }
+            if let cb = clipBounds {
+                pts = pts.map { p in
+                    CGPoint(
+                        x: min(max(p.x, cb.minX), cb.maxX),
+                        y: min(max(p.y, cb.minY), cb.maxY)
+                    )
+                }
             }
             if pts.count >= 3 {
                 contours.append(pts)

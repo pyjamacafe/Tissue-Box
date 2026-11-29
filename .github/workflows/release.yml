@@ -105,27 +105,129 @@ jobs:
 
           (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" "$IPA_NAME" > SHA256SUMS.txt)
 
+      - name: Generate Release Notes
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          CURRENT_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, textwrap
+
+          def git(*args):
+              res = subprocess.run(["git", *args], capture_output=True, text=True)
+              return res.stdout.strip() if res.returncode == 0 else ""
+
+          current_tag = os.environ["CURRENT_TAG"]
+          repo = os.environ["REPO"]
+          prev_tag = git("describe", "--tags", "--abbrev=0", f"{current_tag}^", "--match", "v*")
+
+          # Check if the annotated tag carries curated multi-line notes after its subject line
+          tag_msg = git("for-each-ref", "--format=%(contents)", f"refs/tags/{current_tag}")
+          tag_lines = [l.rstrip() for l in tag_msg.splitlines()]
+          tag_body_lines = []
+          if len(tag_lines) > 1:
+              body_started = False
+              for line in tag_lines[1:]:
+                  if not body_started and not line.strip():
+                      continue
+                  body_started = True
+                  tag_body_lines.append(line)
+
+          # Collect commits since previous tag
+          rev_range = f"{prev_tag}..{current_tag}" if prev_tag else current_tag
+          raw_log = git("log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", rev_range)
+
+          features = []
+          fixes = []
+          seen = set()
+
+          fix_re = re.compile(r"^(fix(es|ed)?|bug|hotfix|patch)\b", re.IGNORECASE)
+          release_prefix_re = re.compile(r"^Release\s+v[\d.]+(?:-[\w.]+)?\s*[:\-–—]\s*", re.IGNORECASE)
+
+          for entry in raw_log.split("\x1e"):
+              entry = entry.strip()
+              if not entry:
+                  continue
+              parts = entry.split("\x1f")
+              if len(parts) < 2:
+                  continue
+              sha = parts[0][:7]
+              subject = release_prefix_re.sub("", parts[1].strip()).strip()
+              body = parts[2].strip() if len(parts) > 2 else ""
+
+              if not subject or subject.lower().startswith("release v"):
+                  continue
+              key = subject.lower()
+              if key in seen:
+                  continue
+              seen.add(key)
+
+              item_lines = [f"- {subject} (`{sha}`)"]
+              # Include bullet lines from commit body if author wrote detailed notes
+              for bline in body.splitlines():
+                  s = bline.strip()
+                  if s.startswith(("- ", "* ")):
+                      item_lines.append(f"  - {s[2:].strip()}")
+
+              block = "\n".join(item_lines)
+              if fix_re.search(subject):
+                  fixes.append(block)
+              else:
+                  features.append(block)
+
+          sections = []
+          sections.append("## What's New & Improvements")
+
+          if tag_body_lines:
+              sections.append("\n".join(tag_body_lines))
+          else:
+              if features:
+                  sections.append("\n".join(features))
+              if fixes:
+                  sections.append("### Bug Fixes\n" + "\n".join(fixes))
+              if not features and not fixes:
+                  sections.append(f"- Maintenance and polish for {current_tag}.")
+
+          if prev_tag:
+              sections.append(
+                  f"**Full Changelog:** https://github.com/{repo}/compare/{prev_tag}...{current_tag}"
+              )
+
+          sections.append(
+              textwrap.dedent("""\
+                  ## Web App
+                  Try Tissue Box directly in your browser (PWA): https://pyjamacafe.github.io/Tissue-Box/
+
+                  ## Installation
+
+                  ### macOS 27+ (Apple Silicon)
+                  1. Download the `.dmg` (or `.zip`) below and copy **Tissue Box.app** to `/Applications`.
+                  2. Because this build is ad-hoc signed (not notarized with an Apple Developer ID), macOS Gatekeeper may block it on first launch. To allow it, either:
+                     - Run:
+                       ```bash
+                       xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
+                       ```
+                     - Or open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+                  ### iOS / iPadOS 27+
+                  1. Download the unsigned `.ipa` below.
+                  2. Install it onto your iPad or iPhone using Xcode (**Window → Devices and Simulators**), AltStore, SideStore, or Sideloadly (which re-signs the `.ipa` with your Apple ID).""")
+          )
+
+          os.makedirs("build", exist_ok=True)
+          out_path = "build/release-notes.md"
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write("\n\n".join(sections) + "\n")
+          print(open(out_path, encoding="utf-8").read())
+          PY
+
       - name: Upload assets to GitHub Release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name || github.ref_name }}
-          generate_release_notes: true
-          body: |
-            ## Installation
-
-            ### macOS 27+ (Apple Silicon)
-            1. Download the `.dmg` (or `.zip`) below and copy **Tissue Box.app** to `/Applications`.
-            2. Because this build is ad-hoc signed (not notarized with an Apple Developer ID), macOS Gatekeeper may block it on first launch. To allow it, either:
-               - Run:
-                 ```bash
-                 xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
-                 ```
-               - Or open **System Settings → Privacy & Security** and click **Open Anyway**.
-
-            ### iOS / iPadOS 27+
-            1. Download the unsigned `.ipa` below.
-            2. Install it onto your iPad or iPhone using Xcode (**Window → Devices and Simulators**), AltStore, SideStore, or Sideloadly (which re-signs the `.ipa` with your Apple ID).
+          body_path: build/release-notes.md
           files: |
             build/dist/*.dmg
             build/dist/*.zip

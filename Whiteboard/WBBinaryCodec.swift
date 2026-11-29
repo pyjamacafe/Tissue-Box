@@ -36,6 +36,7 @@ nonisolated enum WBBinaryCodec {
     static let headerSize = 16
     static let flagVectorDeflate: UInt16 = 0x0001
     static let flagImageStyles: UInt16 = 0x0002
+    static let flagPDFDocument: UInt16 = 0x0004
     static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
     private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
 
@@ -78,23 +79,27 @@ nonisolated enum WBBinaryCodec {
         var imageBlobIndices: [UInt32] = []
         imageBlobIndices.reserveCapacity(saveData.placedImages.count)
 
-        for img in saveData.placedImages {
-            let raw = img.imageData
+        func internBlob(_ raw: Data) -> UInt32 {
             if raw.isEmpty {
-                imageBlobIndices.append(emptyBlobIndex)
-                continue
+                return emptyBlobIndex
             }
             let digest = Data(SHA256.hash(data: raw))
             if let candidates = hashToIndices[digest],
                let matchedIdx = candidates.first(where: { uniqueBlobs[$0] == raw }) {
-                imageBlobIndices.append(UInt32(matchedIdx))
+                return UInt32(matchedIdx)
             } else {
                 let newIdx = uniqueBlobs.count
                 uniqueBlobs.append(raw)
                 hashToIndices[digest, default: []].append(newIdx)
-                imageBlobIndices.append(UInt32(newIdx))
+                return UInt32(newIdx)
             }
         }
+
+        for img in saveData.placedImages {
+            imageBlobIndices.append(internBlob(img.imageData))
+        }
+
+        let pdfBlobIndex: UInt32? = saveData.pdfDocument.map { internBlob($0.pdfData) }
 
         // 2. Pack vector & metadata section losslessly (Float64 little-endian).
         var writer = BinaryWriter()
@@ -229,11 +234,27 @@ nonisolated enum WBBinaryCodec {
             }
         }
 
+        // Optional trailing PDF document section (when flagPDFDocument is set)
+        if let pdf = saveData.pdfDocument, let pdfIdx = pdfBlobIndex {
+            writer.writeUInt32(pdfIdx)
+            writer.writeFloat64(pdf.pageGap)
+            writer.writeUInt8(pdfScrollModeCode(pdf.scrollMode))
+            writer.writeUInt8(pdfAppearanceCode(pdf.appearance))
+            writer.writeUInt32(UInt32(pdf.pageSizes.count))
+            for sz in pdf.pageSizes {
+                writer.writeFloat64(sz.x)
+                writer.writeFloat64(sz.y)
+            }
+        }
+
         let uncompressedVector = writer.data
         let uncompressedLen = uncompressedVector.count
 
         // 3. Compress vector section with raw RFC 1951 deflate if it reduces size.
         var headerFlags: UInt16 = hasImageStyles ? flagImageStyles : 0
+        if saveData.pdfDocument != nil {
+            headerFlags |= flagPDFDocument
+        }
         let vectorPayload: Data
         if !uncompressedVector.isEmpty,
            let compressed = try? (uncompressedVector as NSData).compressed(using: .zlib) as Data,
@@ -557,14 +578,81 @@ nonisolated enum WBBinaryCodec {
             }
         }
 
+        // Optional trailing PDF document section (when flagPDFDocument is set)
+        var pdfDocument: PDFCanvasDocument? = nil
+        if (headerFlags & flagPDFDocument) != 0 {
+            let pdfBlobIdx = try reader.readUInt32()
+            let pageGap = try reader.readFloat64()
+            let scrollMode = decodePDFScrollMode(try reader.readUInt8())
+            let appearance = decodePDFAppearance(try reader.readUInt8())
+            let pageCount = Int(try reader.readUInt32())
+            var pageSizes: [CodablePoint] = []
+            pageSizes.reserveCapacity(min(pageCount, 4096))
+            for _ in 0..<pageCount {
+                let w = try reader.readFloat64()
+                let h = try reader.readFloat64()
+                pageSizes.append(CodablePoint(CGPoint(x: w, y: h)))
+            }
+            let rawPDF: Data
+            if pdfBlobIdx == emptyBlobIndex {
+                rawPDF = Data()
+            } else {
+                let idx = Int(pdfBlobIdx)
+                guard idx >= 0 && idx < blobs.count else {
+                    throw CodecError.invalidBlobIndex
+                }
+                rawPDF = blobs[idx]
+            }
+            pdfDocument = PDFCanvasDocument(
+                pdfData: rawPDF,
+                pageSizes: pageSizes,
+                pageGap: pageGap,
+                scrollMode: scrollMode,
+                appearance: appearance
+            )
+        }
+
         return SaveData(
             strokes: strokes,
             placedImages: placedImages,
             fills: fills,
             scenes: scenes,
             shapes: shapes,
-            textLabels: textLabels
+            textLabels: textLabels,
+            pdfDocument: pdfDocument
         )
+    }
+
+    // MARK: - PDF Enum Mapping
+
+    private static func pdfScrollModeCode(_ mode: PDFScrollMode) -> UInt8 {
+        switch mode {
+        case .continuous: return 0
+        case .singlePage: return 1
+        }
+    }
+
+    private static func decodePDFScrollMode(_ code: UInt8) -> PDFScrollMode {
+        switch code {
+        case 1: return .singlePage
+        default: return .continuous
+        }
+    }
+
+    private static func pdfAppearanceCode(_ appearance: PDFPageAppearance) -> UInt8 {
+        switch appearance {
+        case .original: return 0
+        case .dim: return 1
+        case .smartInvert: return 2
+        }
+    }
+
+    private static func decodePDFAppearance(_ code: UInt8) -> PDFPageAppearance {
+        switch code {
+        case 1: return .dim
+        case 2: return .smartInvert
+        default: return .original
+        }
     }
 
     // MARK: - Shape Kind Mapping

@@ -60,6 +60,10 @@ export type IconName =
   | 'exportPNG'
   | 'exportJPEG'
   | 'exportPDF'
+  | 'importPDF'
+  | 'pages'
+  | 'scrollContinuous'
+  | 'scrollSingle'
   | 'openFile'
   | 'help'
   | 'about'
@@ -575,6 +579,38 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M14.5 3.5V7.5H18.5" />
           <path d="M9 12H15.5" />
           <path d="M9 15.5H13.5" />
+        </svg>
+      );
+    case 'importPDF':
+      return (
+        <svg {...common}>
+          <path d="M6 3.5H14.5L18.5 7.5V20.5H6V3.5Z" />
+          <path d="M14.5 3.5V7.5H18.5" />
+          <path d="M12 16.5V10.5" />
+          <path d="M9.5 13L12 10.5L14.5 13" />
+        </svg>
+      );
+    case 'pages':
+      return (
+        <svg {...common}>
+          <rect x="6.5" y="3.5" width="12.5" height="15" rx="1.8" />
+          <path d="M4.5 7.5V19C4.5 19.8 5.2 20.5 6 20.5H15.5" />
+          <path d="M9.5 8.5H16" />
+          <path d="M9.5 12H14.5" />
+        </svg>
+      );
+    case 'scrollContinuous':
+      return (
+        <svg {...common}>
+          <rect x="6" y="3.5" width="12" height="7" rx="1.5" />
+          <rect x="6" y="13.5" width="12" height="7" rx="1.5" />
+        </svg>
+      );
+    case 'scrollSingle':
+      return (
+        <svg {...common}>
+          <rect x="5.5" y="4" width="13" height="16" rx="2" />
+          <path d="M9 9.5H15M9 13.5H13" />
         </svg>
       );
     case 'openFile':
