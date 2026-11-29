@@ -25,7 +25,6 @@ struct ContentView: View {
     @State private var renameSceneText: String = ""
     @State private var showImporter = false
     @State private var showImageImporter = false
-    @State private var showPDFImporter = false
     #if os(iOS)
     @State private var showPhotosPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -285,8 +284,6 @@ struct ContentView: View {
                     showImporter = true
                 case .importImage:
                     showImageImporter = true
-                case .importPDF:
-                    showPDFImporter = true
                 case .export(let format):
                     switch format {
                     case .png: exportFormat = .png
@@ -307,7 +304,7 @@ struct ContentView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [ExportDocument.wbType, .json, .data, .item]
+                allowedContentTypes: [ExportDocument.wbType, .pdf, .json, .data, .item]
             ) { result in
                 switch result {
                 case .success(let url):
@@ -326,14 +323,6 @@ struct ContentView: View {
                     }
                 case .failure(let error):
                     model.lastErrorMessage = "Image import failed: \(error.localizedDescription)"
-                }
-            }
-            .fileImporter(isPresented: $showPDFImporter, allowedContentTypes: [.pdf]) { result in
-                switch result {
-                case .success(let url):
-                    _ = model.importPDFFile(url: url)
-                case .failure(let error):
-                    model.lastErrorMessage = "PDF import failed: \(error.localizedDescription)"
                 }
             }
             #if os(iOS)
@@ -1944,7 +1933,6 @@ struct ContentView: View {
                         ("doc.on.doc", "Copy", { model.copySelected() }, !model.hasSelectedItems),
                         ("doc.on.clipboard", "Paste", { model.paste() }, false),
                         ("photo", "Import Image", { showImageImporter = true }, false),
-                        ("doc.badge.plus", "Import PDF", { showPDFImporter = true }, false),
                         ("house", "Home", { model.closeBoard() }, false),
                     ] + (model.isPDFMode ? [] : [("viewfinder", "Center", { model.needsRecenter = true }, false)]))
 
@@ -2509,10 +2497,6 @@ struct ContentView: View {
                             ) {
                                 performToolbarAction(for: item, closePopover: true)
                             }
-                        }
-                        popoverMenuTile("doc.badge.plus", label: "Import PDF") {
-                            showSettings = false
-                            showPDFImporter = true
                         }
                     }
 

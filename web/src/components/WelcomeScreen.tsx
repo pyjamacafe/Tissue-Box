@@ -22,7 +22,6 @@ interface WelcomeScreenProps {
   onCreateBoard: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
   onOpenWBFile: () => void;
-  onImportPDF: () => void;
   onDropWBFile: (file: File) => void;
   onDropPDFFile: (file: File) => void;
   onRenameBoard: (id: string, name: string) => void;
@@ -489,18 +488,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 </button>
                 <button
                   type="button"
-                  className="secondary-pill-btn titlebar-pdf-btn"
-                  title="Import PDF to Annotate"
-                  onClick={props.onImportPDF}
-                >
-                  <Icon name="importPDF" size={15} />
-                  <span>Import PDF</span>
-                </button>
-                <button
-                  type="button"
                   className="titlebar-icon-btn"
-                  title="Open .wb File (Ctrl/⌘O)"
-                  aria-label="Open .wb File"
+                  title="Open .wb or .pdf File (Ctrl/⌘O)"
+                  aria-label="Open .wb or .pdf File"
                   onClick={props.onOpenWBFile}
                 >
                   <Icon name="openFile" size={17} />
@@ -634,13 +624,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       <Icon name="plus" size={14} />
                       <span>New Tissue</span>
                     </button>
-                    <button type="button" className="secondary-pill-btn" onClick={props.onImportPDF}>
-                      <Icon name="importPDF" size={14} />
-                      <span>Import PDF</span>
-                    </button>
                     <button type="button" className="secondary-pill-btn" onClick={props.onOpenWBFile}>
                       <Icon name="openFile" size={14} />
-                      <span>Open .wb File</span>
+                      <span>Open File</span>
                     </button>
                   </>
                 )}

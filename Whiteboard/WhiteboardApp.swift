@@ -54,7 +54,6 @@ struct WhiteboardApp: App {
             CommandGroup(after: .saveItem) {
                 Button("Open…") { model.openCmd() }
                     .keyboardShortcut("o", modifiers: .command)
-                Button("Import PDF…") { model.importPDFCmd() }
                 Button("Close Tissue") { model.closeBoard() }
                     .keyboardShortcut("w", modifiers: .command)
             }

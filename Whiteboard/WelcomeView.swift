@@ -681,15 +681,7 @@ struct WelcomeView: View {
                 Button(action: { model.pendingAction = .open }) {
                     Image(systemName: "folder")
                 }
-                .help("Open .wb File…")
-                .pointingHand()
-            }
-
-            ToolbarItem(placement: .automatic) {
-                Button(action: { model.pendingAction = .importPDF }) {
-                    Image(systemName: "doc.badge.plus")
-                }
-                .help("Import PDF…")
+                .help("Open .wb or .pdf File…")
                 .pointingHand()
             }
 
@@ -1380,15 +1372,6 @@ struct WelcomeView: View {
                     .pointingHand()
 
                     if selection == .all {
-                        Button(action: { model.pendingAction = .importPDF }) {
-                            Label("Import PDF…", systemImage: "doc.badge.plus")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                        }
-                        .liquidGlassButton()
-                        .pointingHand()
-
                         Button(action: { model.pendingAction = .open }) {
                             Label("Open File…", systemImage: "folder")
                                 .font(.system(size: 13, weight: .medium))

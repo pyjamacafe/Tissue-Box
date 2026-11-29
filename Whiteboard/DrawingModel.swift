@@ -2022,7 +2022,6 @@ final class DrawingModel {
         case open
         case export(ExportFormat)
         case importImage
-        case importPDF
     }
 
     enum ExportFormat: String { case png, jpeg, pdf }
@@ -6811,7 +6810,6 @@ final class DrawingModel {
     // MARK: - Menu command helpers
 
     func openCmd() { pendingAction = .open }
-    func importPDFCmd() { pendingAction = .importPDF }
     func closeBoard() {
         flushAutoSave()
         showPencilSqueezePalette = false

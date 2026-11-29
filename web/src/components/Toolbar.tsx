@@ -20,7 +20,6 @@ interface ToolbarProps {
   hasActiveBoard: boolean;
   onHome: () => void;
   onImportImage: () => void;
-  onImportPDF: () => void;
   onOpenWB: () => void;
   onExportWB: () => void;
   onExportPNG: () => void;
@@ -619,22 +618,11 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
         return (
           <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
-            {(actionItems.length > 0 || true) && (
+            {actionItems.length > 0 && (
               <div className="more-section">
                 <span className="more-section-label">Actions</span>
                 <div className="more-grid">
                   {actionItems.map(renderTile)}
-                  <button
-                    type="button"
-                    className="more-tile"
-                    onClick={() => {
-                      props.setShowMore(false);
-                      props.onImportPDF();
-                    }}
-                  >
-                    <Icon name="importPDF" size={15} className="more-tile-icon" />
-                    <span className="more-tile-text">Import PDF…</span>
-                  </button>
                 </div>
               </div>
             )}

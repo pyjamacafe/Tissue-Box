@@ -75,7 +75,6 @@ export const App: React.FC = () => {
   const zoomHideTimer = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const wbInputRef = useRef<HTMLInputElement>(null);
-  const pdfInputRef = useRef<HTMLInputElement>(null);
   const currentBoardIdRef = useRef<string | null>(null);
   currentBoardIdRef.current = currentBoardId;
 
@@ -960,23 +959,17 @@ export const App: React.FC = () => {
       <input
         ref={wbInputRef}
         type="file"
-        accept=".wb,application/octet-stream,application/json"
+        accept=".wb,.pdf,application/pdf,application/octet-stream,application/json"
         className="sr-only"
         onChange={async (e) => {
           const file = e.target.files?.[0];
-          if (file) await handleImportWBFile(file);
-          e.target.value = '';
-        }}
-      />
-
-      <input
-        ref={pdfInputRef}
-        type="file"
-        accept=".pdf,application/pdf"
-        className="sr-only"
-        onChange={async (e) => {
-          const file = e.target.files?.[0];
-          if (file) await handleImportPDFFile(file);
+          if (file) {
+            if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+              await handleImportPDFFile(file);
+            } else {
+              await handleImportWBFile(file);
+            }
+          }
           e.target.value = '';
         }}
       />
@@ -992,7 +985,6 @@ export const App: React.FC = () => {
           onCreateBoard={(folderId) => createBoard(folderId)}
           onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => wbInputRef.current?.click()}
-          onImportPDF={() => pdfInputRef.current?.click()}
           onDropWBFile={handleImportWBFile}
           onDropPDFFile={handleImportPDFFile}
           onRenameBoard={renameBoard}
@@ -1056,7 +1048,6 @@ export const App: React.FC = () => {
                 hasActiveBoard={currentBoardId !== null}
                 onHome={closeBoard}
                 onImportImage={() => imageInputRef.current?.click()}
-                onImportPDF={() => pdfInputRef.current?.click()}
                 onOpenWB={() => wbInputRef.current?.click()}
                 onExportWB={() => handleExportWB()}
                 onExportPNG={() => handleExportPNG()}

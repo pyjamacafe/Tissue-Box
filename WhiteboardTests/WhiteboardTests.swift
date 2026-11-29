@@ -2676,4 +2676,61 @@ final class WhiteboardTests: XCTestCase {
         )
         XCTAssertNotNil(thumb)
     }
+
+    func testPDFPageUpscalingFillsFullBitmapWithoutShrinking() throws {
+        // Create a 200x300 PDF page filled edge-to-edge with solid blue.
+        let cfData = NSMutableData()
+        guard let consumer = CGDataConsumer(data: cfData as CFMutableData) else {
+            XCTFail("Failed to create PDF consumer")
+            return
+        }
+        var box = CGRect(x: 0, y: 0, width: 200, height: 300)
+        guard let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+            XCTFail("Failed to create PDF context")
+            return
+        }
+        pdfCtx.beginPDFPage(nil)
+        pdfCtx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        pdfCtx.fill(box)
+        pdfCtx.endPDFPage()
+        pdfCtx.closePDF()
+
+        let provider = try XCTUnwrap(CGDataProvider(data: cfData as CFData))
+        let doc = try XCTUnwrap(CGPDFDocument(provider))
+        let page = try XCTUnwrap(doc.page(at: 1))
+
+        // Render at 3x resolution (600x900 px). Previously `getDrawingTransform` clamped scale to 1.0,
+        // leaving a 200x300 blue rectangle centered inside a 600x900 white bitmap!
+        let cgImg = try XCTUnwrap(
+            PDFCanvasCache.renderPageCGImage(page: page, pixelWidth: 600, pixelHeight: 900, smartInvert: false)
+        )
+        XCTAssertEqual(cgImg.width, 600)
+        XCTAssertEqual(cgImg.height, 900)
+
+        var rgba = [UInt8](repeating: 0, count: 600 * 900 * 4)
+        let readCtx = try XCTUnwrap(
+            CGContext(
+                data: &rgba,
+                width: 600,
+                height: 900,
+                bitsPerComponent: 8,
+                bytesPerRow: 600 * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        readCtx.draw(cgImg, in: CGRect(x: 0, y: 0, width: 600, height: 900))
+
+        func pixelRGB(x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let off = (y * 600 + x) * 4
+            return (rgba[off], rgba[off + 1], rgba[off + 2])
+        }
+
+        // Corners and center must all be blue (R≈0, B≈255), NOT white padding!
+        for (px, py) in [(4, 4), (595, 4), (4, 895), (595, 895), (300, 450)] {
+            let c = pixelRGB(x: px, y: py)
+            XCTAssertLessThan(c.r, 20, "Corner/pixel (\(px),\(py)) should be blue, not white margin")
+            XCTAssertGreaterThan(c.b, 235, "Corner/pixel (\(px),\(py)) should be blue, not white margin")
+        }
+    }
 }

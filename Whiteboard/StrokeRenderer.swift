@@ -853,7 +853,6 @@ enum StrokeRenderer {
 
         for pageIndex in 0..<sourceDoc.numberOfPages {
             guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
-            let boxType = PDFCanvasCache.effectiveBoxType(for: pdfPage)
             let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
             var mediaBox = CGRect(origin: .zero, size: outSize)
             let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
@@ -862,11 +861,7 @@ enum StrokeRenderer {
             pdf.beginPDFPage(pageInfo)
 
             // 1. Draw original PDF page natively as lossless vectors
-            pdf.saveGState()
-            let drawTransform = pdfPage.getDrawingTransform(boxType, rect: mediaBox, rotate: 0, preserveAspectRatio: true)
-            pdf.concatenate(drawTransform)
-            pdf.drawPDFPage(pdfPage)
-            pdf.restoreGState()
+            PDFCanvasCache.drawPDFPage(pdfPage, into: mediaBox, in: pdf)
 
             // 2. Overlay all user annotations intersecting this page as true vectors, clipped to page bounds
             let pageRect = pageIndex < pdfDocument.pageCount
@@ -959,13 +954,8 @@ enum StrokeRenderer {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         ctx.fill(fullRect)
 
-        // Draw PDF page
-        let boxType = PDFCanvasCache.effectiveBoxType(for: pdfPage)
-        ctx.saveGState()
-        ctx.concatenate(pdfPage.getDrawingTransform(boxType, rect: fullRect, rotate: 0, preserveAspectRatio: true))
-        ctx.interpolationQuality = .high
-        ctx.drawPDFPage(pdfPage)
-        ctx.restoreGState()
+        // Draw PDF page (scales cleanly at any Retina / export multiplier)
+        PDFCanvasCache.drawPDFPage(pdfPage, into: fullRect, in: ctx)
 
         // Draw page annotations
         ctx.saveGState()
@@ -1077,13 +1067,7 @@ enum StrokeRenderer {
         ctx.restoreGState()
 
         // Draw Page 1 content
-        let boxType = PDFCanvasCache.effectiveBoxType(for: page1)
-        ctx.saveGState()
-        ctx.clip(to: targetRect)
-        ctx.concatenate(page1.getDrawingTransform(boxType, rect: targetRect, rotate: 0, preserveAspectRatio: true))
-        ctx.interpolationQuality = .high
-        ctx.drawPDFPage(page1)
-        ctx.restoreGState()
+        PDFCanvasCache.drawPDFPage(page1, into: targetRect, in: ctx)
 
         // Overlay Page 1 annotations (canvas y-down -> CGImage y-up)
         ctx.saveGState()

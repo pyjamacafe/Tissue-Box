@@ -360,6 +360,35 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
 
     // MARK: - Low-Level CoreGraphics PDF Page Rasterizer
 
+    /// Draws `page` scaled to fill `targetRect` (preserving aspect ratio, centered if aspect differs).
+    /// Unlike `CGPDFPage.getDrawingTransform` alone—which Apple's CoreGraphics clamps to scale ≤ 1.0
+    /// (causing Retina/zoomed bitmaps to shrink toward the center!)—this computes the 1:1 natural-size
+    /// box/rotation transform first and then scales explicitly to `targetRect` at any magnification.
+    static func drawPDFPage(_ page: CGPDFPage, into targetRect: CGRect, in ctx: CGContext) {
+        let boxType = effectiveBoxType(for: page)
+        let natSize = effectivePageSize(for: page)
+        guard natSize.width > 0, natSize.height > 0,
+              targetRect.width > 0, targetRect.height > 0 else { return }
+
+        let natRect = CGRect(origin: .zero, size: natSize)
+        let unitTransform = page.getDrawingTransform(boxType, rect: natRect, rotate: 0, preserveAspectRatio: true)
+
+        let scale = min(targetRect.width / natSize.width, targetRect.height / natSize.height)
+        let fittedW = natSize.width * scale
+        let fittedH = natSize.height * scale
+        let dx = targetRect.minX + (targetRect.width - fittedW) / 2
+        let dy = targetRect.minY + (targetRect.height - fittedH) / 2
+
+        ctx.saveGState()
+        ctx.clip(to: targetRect)
+        ctx.translateBy(x: dx, y: dy)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.concatenate(unitTransform)
+        ctx.interpolationQuality = .high
+        ctx.drawPDFPage(page)
+        ctx.restoreGState()
+    }
+
     static func renderPageCGImage(
         page: CGPDFPage,
         pixelWidth: Int,
@@ -384,13 +413,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         ctx.setFillColor(CGColor(gray: 1.0, alpha: 1.0))
         ctx.fill(targetRect)
 
-        let boxType = effectiveBoxType(for: page)
-        let transform = page.getDrawingTransform(boxType, rect: targetRect, rotate: 0, preserveAspectRatio: true)
-        ctx.saveGState()
-        ctx.concatenate(transform)
-        ctx.interpolationQuality = .high
-        ctx.drawPDFPage(page)
-        ctx.restoreGState()
+        drawPDFPage(page, into: targetRect, in: ctx)
 
         guard let baseImage = ctx.makeImage() else { return nil }
         if !smartInvert {
