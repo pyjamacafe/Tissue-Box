@@ -376,6 +376,8 @@ struct WelcomeView: View {
                         action: { model.showAbout = true }
                     )
                 }
+                Divider()
+                    .padding(.horizontal, 2)
                 Text("v\(appShortVersion)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundColor(.secondary.opacity(0.65))

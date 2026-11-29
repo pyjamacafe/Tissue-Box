@@ -70,7 +70,7 @@ import {
   textLabelSize,
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
-import { applyColorTag } from '../engine/markdown';
+import { applyColorTag, toggleMarkdownWrap } from '../engine/markdown';
 import { CanvasHistory, type CanvasSnapshot } from '../engine/history';
 import { stripDataUrlPrefix } from '../engine/wbCodec';
 
@@ -1055,6 +1055,13 @@ export class DrawingStore {
   }
 
   toggleTextBold(): void {
+    if (
+      this.state.isEditingText &&
+      this.state.editingTextSelection.end > this.state.editingTextSelection.start
+    ) {
+      this.applyTextMarkdownFormat('**', '**');
+      return;
+    }
     const nextBold = !this.activeTextIsBold;
     if (!this.state.isEditingText && this.state.selectedTextIds.length > 0) {
       const selSet = new Set(this.state.selectedTextIds);
@@ -1078,6 +1085,17 @@ export class DrawingStore {
       ...(this.state.isEditingText ? { editingTextIsBold: nextBold } : {}),
     });
     this.persistSettings();
+  }
+
+  applyTextMarkdownFormat(open: string, close: string): void {
+    if (!this.state.isEditingText) return;
+    const sel = this.state.editingTextSelection;
+    const res = toggleMarkdownWrap(this.state.editingTextDraft, sel.start, sel.end, open, close);
+    this.emit({
+      editingTextDraft: res.text,
+      editingTextSelection: { start: res.selectionStart, end: res.selectionEnd },
+      editingTextSelectionRevision: this.state.editingTextSelectionRevision + 1,
+    });
   }
 
   // MARK: - Shapes & Text Creation
@@ -2354,6 +2372,40 @@ export class DrawingStore {
     for (let i = this.state.textLabels.length - 1; i >= 0; i--) {
       const lbl = this.state.textLabels[i];
       if (textLabelContainsPoint(lbl, point, 6)) return lbl;
+    }
+    return null;
+  }
+
+  /**
+   * Hit-tests currently selected text labels and distinguishes between hovering near the border
+   * ('edge' -> move) versus over the text content ('interior' -> I-beam / edit).
+   */
+  hitTestSelectedTextZone(
+    point: Point,
+    scale = 1
+  ): { label: TextLabel; zone: 'edge' | 'interior' } | null {
+    if (this.state.selectedTextIds.length === 0) return null;
+    const selSet = new Set(this.state.selectedTextIds);
+    const safeScale = Math.max(scale, 0.2);
+    const outerPad = Math.max(10, 12 / safeScale);
+    const innerBandX = Math.max(5, 6 / safeScale);
+    const innerBandY = Math.max(4, 5 / safeScale);
+    for (let i = this.state.textLabels.length - 1; i >= 0; i--) {
+      const lbl = this.state.textLabels[i];
+      if (!selSet.has(lbl.id)) continue;
+      const s = textLabelSize(lbl);
+      const c = textLabelCenter(lbl);
+      const localPt = lbl.rotation ? rotatePoint(point, c, -lbl.rotation) : point;
+      const dx = Math.abs(localPt.x - c.x);
+      const dy = Math.abs(localPt.y - c.y);
+      if (dx <= s.width / 2 + outerPad && dy <= s.height / 2 + outerPad) {
+        const insetX = Math.min(innerBandX, s.width * 0.22);
+        const insetY = Math.min(innerBandY, s.height * 0.24);
+        if (dx <= Math.max(0, s.width / 2 - insetX) && dy <= Math.max(0, s.height / 2 - insetY)) {
+          return { label: lbl, zone: 'interior' };
+        }
+        return { label: lbl, zone: 'edge' };
+      }
     }
     return null;
   }

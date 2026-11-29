@@ -24,6 +24,8 @@ struct MarkdownSpan: Equatable, Sendable {
     var isUnderline: Bool = false
     var isStrikethrough: Bool = false
     var isCode: Bool = false
+    var isSuperscript: Bool = false
+    var isSubscript: Bool = false
     var colorPresetIndex: Int? = nil
 }
 
@@ -498,6 +500,8 @@ enum MarkdownTextEngine {
         italic: Bool = false,
         underline: Bool = false,
         strikethrough: Bool = false,
+        superscript: Bool = false,
+        subscriptText: Bool = false,
         colorPresetIndex: Int? = nil
     ) -> [MarkdownSpan] {
         var result: [MarkdownSpan] = []
@@ -512,6 +516,8 @@ enum MarkdownTextEngine {
                     isUnderline: underline,
                     isStrikethrough: strikethrough,
                     isCode: false,
+                    isSuperscript: superscript,
+                    isSubscript: subscriptText,
                     colorPresetIndex: colorPresetIndex
                 ))
                 buffer = ""
@@ -555,6 +561,10 @@ enum MarkdownTextEngine {
 
         let uOpen: [Character] = ["<", "u", ">"]
         let uClose: [Character] = ["<", "/", "u", ">"]
+        let supOpen: [Character] = ["<", "s", "u", "p", ">"]
+        let supClose: [Character] = ["<", "/", "s", "u", "p", ">"]
+        let subOpen: [Character] = ["<", "s", "u", "b", ">"]
+        let subClose: [Character] = ["<", "/", "s", "u", "b", ">"]
         let cClose: [Character] = ["<", "/", "c", ">"]
         let tripleStar: [Character] = ["*", "*", "*"]
         let doubleStar: [Character] = ["*", "*"]
@@ -620,6 +630,8 @@ enum MarkdownTextEngine {
                         italic: italic,
                         underline: underline,
                         strikethrough: strikethrough,
+                        superscript: superscript,
+                        subscriptText: subscriptText,
                         colorPresetIndex: presetIdx
                     ))
                 }
@@ -639,6 +651,8 @@ enum MarkdownTextEngine {
                         isUnderline: underline,
                         isStrikethrough: strikethrough,
                         isCode: true,
+                        isSuperscript: superscript,
+                        isSubscript: subscriptText,
                         colorPresetIndex: colorPresetIndex
                     ))
                     i = closeIdx + 1
@@ -658,9 +672,51 @@ enum MarkdownTextEngine {
                     italic: italic,
                     underline: true,
                     strikethrough: strikethrough,
+                    superscript: superscript,
+                    subscriptText: subscriptText,
                     colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 4
+                continue
+            }
+
+            // Superscript: <sup>...</sup>
+            if matchesCaseInsensitive(supOpen, at: i),
+               let closeIdx = findClosing(supClose, from: i + 5, caseInsensitive: true),
+               closeIdx > i + 5 {
+                flushBuffer()
+                let inner = String(chars[(i + 5)..<closeIdx])
+                result.append(contentsOf: parseInline(
+                    inner,
+                    bold: bold,
+                    italic: italic,
+                    underline: underline,
+                    strikethrough: strikethrough,
+                    superscript: true,
+                    subscriptText: false,
+                    colorPresetIndex: colorPresetIndex
+                ))
+                i = closeIdx + 6
+                continue
+            }
+
+            // Subscript: <sub>...</sub>
+            if matchesCaseInsensitive(subOpen, at: i),
+               let closeIdx = findClosing(subClose, from: i + 5, caseInsensitive: true),
+               closeIdx > i + 5 {
+                flushBuffer()
+                let inner = String(chars[(i + 5)..<closeIdx])
+                result.append(contentsOf: parseInline(
+                    inner,
+                    bold: bold,
+                    italic: italic,
+                    underline: underline,
+                    strikethrough: strikethrough,
+                    superscript: false,
+                    subscriptText: true,
+                    colorPresetIndex: colorPresetIndex
+                ))
+                i = closeIdx + 6
                 continue
             }
 
@@ -676,6 +732,8 @@ enum MarkdownTextEngine {
                     italic: true,
                     underline: underline,
                     strikethrough: strikethrough,
+                    superscript: superscript,
+                    subscriptText: subscriptText,
                     colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 3
@@ -694,6 +752,8 @@ enum MarkdownTextEngine {
                     italic: italic,
                     underline: underline,
                     strikethrough: strikethrough,
+                    superscript: superscript,
+                    subscriptText: subscriptText,
                     colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 2
@@ -712,6 +772,8 @@ enum MarkdownTextEngine {
                     italic: italic,
                     underline: underline,
                     strikethrough: true,
+                    superscript: superscript,
+                    subscriptText: subscriptText,
                     colorPresetIndex: colorPresetIndex
                 ))
                 i = closeIdx + 2
@@ -748,6 +810,8 @@ enum MarkdownTextEngine {
                         italic: true,
                         underline: underline,
                         strikethrough: strikethrough,
+                        superscript: superscript,
+                        subscriptText: subscriptText,
                         colorPresetIndex: colorPresetIndex
                     ))
                     i = closeIdx + 1
@@ -784,6 +848,8 @@ enum MarkdownTextEngine {
                             italic: true,
                             underline: underline,
                             strikethrough: strikethrough,
+                            superscript: superscript,
+                            subscriptText: subscriptText,
                             colorPresetIndex: colorPresetIndex
                         ))
                         i = closeIdx + 1
@@ -995,7 +1061,8 @@ enum MarkdownTextEngine {
                 for span in line.spans {
                     let isBold = baseBold || line.forcesBold || span.isBold
                     let isItalic = line.defaultsItalic || span.isItalic
-                    let w = measureRunWidth(span.text, fontSize: lineFontSize, bold: isBold, italic: isItalic)
+                    let spanFontSize = (span.isSuperscript || span.isSubscript) ? max(7, lineFontSize * 0.72) : lineFontSize
+                    let w = measureRunWidth(span.text, fontSize: spanFontSize, bold: isBold, italic: isItalic)
                     lineW += w + (span.isCode ? codePaddingX * 2 : 0)
                 }
             }
@@ -1245,17 +1312,20 @@ enum MarkdownTextEngine {
             for span in line.spans {
                 let isBold = label.isBold || line.forcesBold || span.isBold
                 let isItalic = line.defaultsItalic || span.isItalic
-                let font = monospaceFont(size: lineFontSize, bold: isBold, italic: isItalic)
+                let spanFontSize = (span.isSuperscript || span.isSubscript) ? max(7, lineFontSize * 0.72) : lineFontSize
+                let scriptOffsetY: CGFloat = span.isSuperscript ? -lineFontSize * 0.14 : (span.isSubscript ? lineFontSize * 0.34 : 0)
+                let drawY = cursorY + scriptOffsetY
+                let font = monospaceFont(size: spanFontSize, bold: isBold, italic: isItalic)
                 let spanText = span.text as NSString
                 let runSize = spanText.size(withAttributes: [.font: font])
 
                 if span.isCode {
                     // Wrap both top ascenders and bottom descenders comfortably inside the pill
-                    let padY: CGFloat = max(1.5, lineFontSize * 0.06)
-                    let pillH = max(runSize.height, lineFontSize * 1.18) + padY * 2
+                    let padY: CGFloat = max(1.5, spanFontSize * 0.06)
+                    let pillH = max(runSize.height, spanFontSize * 1.18) + padY * 2
                     let pillRect = CGRect(
                         x: cursorX,
-                        y: cursorY - padY,
+                        y: drawY - padY,
                         width: runSize.width + codePaddingX * 2,
                         height: pillH
                     )
@@ -1291,7 +1361,7 @@ enum MarkdownTextEngine {
                     attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 }
 
-                spanText.draw(at: CGPoint(x: cursorX, y: cursorY), withAttributes: attrs)
+                spanText.draw(at: CGPoint(x: cursorX, y: drawY), withAttributes: attrs)
                 cursorX += runSize.width + (span.isCode ? codePaddingX : 0)
             }
 

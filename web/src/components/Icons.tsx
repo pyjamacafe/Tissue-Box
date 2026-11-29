@@ -15,6 +15,12 @@ export type IconName =
   | 'lineShape'
   | 'arrowShape'
   | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strikethrough'
+  | 'code'
+  | 'superscript'
+  | 'subscript'
   | 'shapeFillOn'
   | 'shapeFillOff'
   | 'scenes'
@@ -187,6 +193,53 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common} strokeWidth={2.3}>
           <path d="M7 5H13C15 5 16.5 6.3 16.5 8.2C16.5 10 15.2 11.2 13.5 11.5C15.6 11.8 17 13.2 17 15.2C17 17.4 15.4 19 13 19H7V5Z" />
           <path d="M7 11.7H13.2" />
+        </svg>
+      );
+    case 'italic':
+      return (
+        <svg {...common} strokeWidth={2}>
+          <path d="M10 5H17" />
+          <path d="M7 19H14" />
+          <path d="M13.5 5L10.5 19" />
+        </svg>
+      );
+    case 'underline':
+      return (
+        <svg {...common} strokeWidth={2}>
+          <path d="M7 4.5V11C7 13.8 9.2 16 12 16C14.8 16 17 13.8 17 11V4.5" />
+          <path d="M5.5 19.5H18.5" />
+        </svg>
+      );
+    case 'strikethrough':
+      return (
+        <svg {...common} strokeWidth={2}>
+          <path d="M4.5 12H19.5" />
+          <path d="M16 7.8C16 6 14.3 4.8 12 4.8C9.7 4.8 8 6 8 7.7C8 9.2 9.1 10.1 11.4 10.8" />
+          <path d="M14.2 14.6C15.4 15.2 16.2 16 16.2 17.1C16.2 18.7 14.4 19.8 12 19.8C9.6 19.8 7.8 18.6 7.8 16.9" />
+        </svg>
+      );
+    case 'code':
+      return (
+        <svg {...common} strokeWidth={2}>
+          <path d="M8.5 7L4 12L8.5 17" />
+          <path d="M15.5 7L20 12L15.5 17" />
+          <path d="M13.5 5.5L10.5 18.5" />
+        </svg>
+      );
+    case 'superscript':
+      return (
+        <svg {...common} strokeWidth={1.9}>
+          <path d="M4.5 9L11.5 17.5" />
+          <path d="M11.5 9L4.5 17.5" />
+          <path d="M15 6.8C15 5.5 16 4.7 17.3 4.7C18.5 4.7 19.4 5.4 19.4 6.5C19.4 7.5 18.6 8.2 17.2 9.1L15 10.7H19.6" />
+        </svg>
+      );
+    case 'subscript':
+      return (
+        <svg {...common} strokeWidth={1.9}>
+          <path d="M4.5 6.5L11.5 15" />
+          <path d="M11.5 6.5L4.5 15" />
+          <path d="M15 14.6C15 13.3 16 12.5 17.3 12.5C18.5 12.5 19.4 13.2 19.4 14.3C19.4 15.3 18.6 16 17.2 16.9L15 18.5H19.6" />
         </svg>
       );
     case 'shapeFillOn':

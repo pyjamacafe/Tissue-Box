@@ -29,6 +29,7 @@ struct ContentView: View {
     #endif
     @State private var showingExporter = false
     @State private var showSettingsSidebar = false
+    @State private var windowWidth: CGFloat = 1120
     @State private var windowHeight: CGFloat = 700
     @State private var showRenameTissue = false
     @State private var renameTissueText = ""
@@ -58,8 +59,14 @@ struct ContentView: View {
                 ZStack {
                     GeometryReader { geo in
                         Color.clear
-                            .onAppear { windowHeight = geo.size.height }
-                            .onChange(of: geo.size.height) { _, h in windowHeight = h }
+                            .onAppear {
+                                windowWidth = geo.size.width
+                                windowHeight = geo.size.height
+                            }
+                            .onChange(of: geo.size) { _, newSize in
+                                windowWidth = newSize.width
+                                windowHeight = newSize.height
+                            }
                     }
                     .allowsHitTesting(false)
 
@@ -80,6 +87,30 @@ struct ContentView: View {
                     #endif
 
                     dockedToolbarOverlay
+
+                    // Floating Text Editing Bar directly above the active textbox (only while editing)
+                    if model.isEditingText && model.editingTextScreenRect != .zero {
+                        let rect = model.editingTextScreenRect
+                        let barHalfW: CGFloat = 175
+                        let barHalfH: CGFloat = 42
+                        let clampedX = min(
+                            max(rect.midX, barHalfW + 12),
+                            max(barHalfW + 12, windowWidth - barHalfW - 12)
+                        )
+                        let showBelow = rect.minY < (barHalfH * 2 + 26)
+                        let rawY = showBelow
+                            ? rect.maxY + barHalfH + 12
+                            : rect.minY - barHalfH - 12
+                        let clampedY = min(
+                            max(rawY, barHalfH + 12),
+                            max(barHalfH + 12, windowHeight - barHalfH - 12)
+                        )
+                        ToolSettingsView(model: model, tool: .text)
+                            .onTapGesture { }
+                            .position(x: clampedX, y: clampedY)
+                            .zIndex(30)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
 
                     // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
                     if showZoomPill && model.isToolbarVisible {
@@ -449,11 +480,33 @@ struct ContentView: View {
     private let toolbarSpacing: CGFloat = 8
     #endif
 
+    private var toolbarTooltipEdge: Edge {
+        switch model.appSettings.toolbarDockEdge {
+        case .top: return .bottom
+        case .bottom: return .top
+        case .left: return .trailing
+        case .right: return .leading
+        }
+    }
+
+    private func toolTooltipInfo(for tool: Tool) -> (name: String, shortcut: String) {
+        switch tool {
+        case .pen: return ("Pen", "P")
+        case .sharpie: return ("Sharpie", "S")
+        case .fill: return ("Fill", "F")
+        case .shape: return ("Shapes", "R")
+        case .text: return ("Text", "T")
+        case .eraser: return ("Eraser", "E")
+        case .select: return ("Select", "⇧S")
+        }
+    }
+
     private func toolButton(systemName: String, tool: Tool) -> some View {
         let isSelected = model.currentTool == tool
         let isHovered = hoveredTool == systemName
         let bg: Color = isSelected ? toolColor(tool) : isHovered ? Color.primary.opacity(0.12) : .clear
         let fg: Color = isSelected ? contrastingColor(for: bg) : isHovered ? .primary : .secondary
+        let tip = toolTooltipInfo(for: tool)
         return Button(action: {}) {
             Image(systemName: systemName)
                 .font(toolbarIconFont)
@@ -471,16 +524,18 @@ struct ContentView: View {
         .onHover { hovering in
             hoveredTool = hovering ? systemName : nil
         }
+        .fastTooltip(tip.name, shortcut: tip.shortcut, edge: toolbarTooltipEdge)
         .pointingHand()
         .highPriorityGesture(
             TapGesture().onEnded {
                 let wasSelected = (model.currentTool == tool)
                 showSettings = false
+                let hasSubOptions = (tool != .select && tool != .text)
                 if wasSelected {
-                    settingsTool = (settingsTool == tool || tool == .select) ? nil : tool
+                    settingsTool = (settingsTool == tool || !hasSubOptions) ? nil : tool
                 } else {
                     model.selectTool(tool)
-                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && tool != .select) ? tool : nil
+                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasSubOptions) ? tool : nil
                 }
             }
         )
@@ -493,25 +548,14 @@ struct ContentView: View {
     @ViewBuilder
     private var dockedToolbarOverlay: some View {
         let edge = model.appSettings.toolbarDockEdge
-        let showTextOptions = model.isToolbarVisible && !isCustomizingToolbar && (model.isEditingText || !model.selectedTextIds.isEmpty)
         let secondaryPanel: some View = Group {
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection {
-                VStack(spacing: 6) {
-                    selectionActionPill
-                    if showTextOptions {
-                        ToolSettingsView(model: model, tool: .text)
-                            .onTapGesture { }
-                    }
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if showTextOptions {
-                ToolSettingsView(model: model, tool: .text)
-                    .onTapGesture { }
+            } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection && !model.isEditingText {
+                selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible, let tool = settingsTool, tool != .select {
+            } else if model.isToolbarVisible, let tool = settingsTool, tool != .select, tool != .text {
                 ToolSettingsView(model: model, tool: tool)
                     .onTapGesture { }
             }
@@ -697,7 +741,11 @@ struct ContentView: View {
             : AnyLayout(HStackLayout(spacing: toolbarSpacing))
 
         return layout {
-            ForEach(model.pinnedToolbarItems) { item in
+            ForEach(Array(model.pinnedToolbarItems.enumerated()), id: \.element.id) { idx, item in
+                if item == .scenes && idx > 0 {
+                    Divider()
+                        .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+                }
                 if isCustomizingToolbar {
                     customizingToolbarChip(for: item)
                 } else {
@@ -734,6 +782,7 @@ struct ContentView: View {
         .padding(.horizontal, isVertical ? toolbarPadV : toolbarPadH)
         .padding(.vertical, isVertical ? toolbarPadH : toolbarPadV)
         .liquidGlassCapsule()
+        .defaultPointerOnContainer()
         .overlay(
             Capsule()
                 .stroke(
@@ -782,7 +831,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.scenes.isEmpty)
-            .help("Previous Scene")
+            .fastTooltip("Previous Scene", shortcut: ",", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "prevScene" : nil }
             .pointingHand()
 
@@ -802,7 +851,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.scenes.isEmpty)
-            .help("Next Scene")
+            .fastTooltip("Next Scene", shortcut: ".", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "nextScene" : nil }
             .pointingHand()
         }
@@ -837,7 +886,7 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .help(dynamicTooltip(for: item))
+        .fastTooltip(dynamicTooltip(for: item), shortcut: shortcutLabel(for: item), edge: toolbarTooltipEdge)
         .onHover { hovering in
             hoveredTool = hovering ? item.rawValue : nil
         }
@@ -995,6 +1044,49 @@ struct ContentView: View {
             return model.appSettings.revealSettingsOnSingleTap ? "hand.tap.fill" : "hand.tap"
         default:
             return item.systemImage
+        }
+    }
+
+    private func shortcutLabel(for item: ToolbarItemID) -> String? {
+        switch item {
+        case .pen: return "P"
+        case .sharpie: return "S"
+        case .fill: return "F"
+        case .shape: return "R"
+        case .text: return "T"
+        case .eraser: return "E"
+        case .select: return "⇧S"
+        case .home: return "H"
+        case .undo: return "⌘Z"
+        case .redo: return "⌘⇧Z"
+        case .copy: return "⌘C"
+        case .paste: return "⌘V"
+        case .importImage: return "⌘I"
+        case .exportWB: return "⌘S"
+        case .openFile: return "⌘O"
+        case .clear: return model.hasSelectedItems ? "⌫" : nil
+        default: return nil
+        }
+    }
+
+    private func moreMenuLabel(for item: ToolbarItemID) -> String {
+        switch item {
+        case .clear: return model.hasSelectedItems ? "Delete Selected" : "Clear Tissue"
+        case .darkMode: return "Theme: \(model.appSettings.themeMode.rawValue)"
+        case .warmPaper: return model.appSettings.isWarmPaper ? "Crisp Paper" : "Warm Paper"
+        case .singleTapOptions: return "Single-Tap Options"
+        case .pencilOnly: return "Pencil Only"
+        case .importPhoto: return "Import Photo"
+        case .importImage: return "Import Image"
+        case .openFile: return "Open .wb"
+        case .exportWB: return "Save .wb"
+        case .exportPNG: return "Export PNG"
+        case .exportPDF: return "Export PDF"
+        case .fitContent: return "Fit Content"
+        case .renameTissue: return "Rename Tissue"
+        case .help: return "Help & Shortcuts"
+        case .about: return "About"
+        default: return item.title
         }
     }
 
@@ -1329,7 +1421,7 @@ struct ContentView: View {
             }
         }
         .buttonStyle(.plain)
-        .help("Scenes")
+        .fastTooltip("Scenes", shortcut: "⇧X", edge: toolbarTooltipEdge)
         .onHover { hovering in
             hoveredTool = hovering ? "scenes" : nil
         }
@@ -1554,8 +1646,11 @@ struct ContentView: View {
     }
 
     private var settingsMenu: some View {
-        let maxPopoverHeight = max(200, windowHeight - 110)
-        let cols = [GridItem(.fixed(38), spacing: 6), GridItem(.fixed(38), spacing: 6), GridItem(.fixed(38), spacing: 6), GridItem(.fixed(38), spacing: 6)]
+        let maxPopoverHeight = max(240, windowHeight - 110)
+        let twoCols = [
+            GridItem(.flexible(minimum: 136), spacing: 6),
+            GridItem(.flexible(minimum: 136), spacing: 6),
+        ]
 
         #if os(iOS)
         let popoverArrowEdge: Edge = .top
@@ -1578,7 +1673,7 @@ struct ContentView: View {
                 .pencilHoverEffect()
         }
         .buttonStyle(.plain)
-        .help("More")
+        .fastTooltip("More Tools & Settings", edge: toolbarTooltipEdge)
         .onHover { hovering in
             hoveredTool = hovering ? "settings" : nil
         }
@@ -1588,11 +1683,17 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     // Unpinned tools & actions
                     if !model.unpinnedToolbarItems.isEmpty {
-                        LazyVGrid(columns: cols, spacing: 6) {
+                        Text("TOOLS & ACTIONS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 2)
+
+                        LazyVGrid(columns: twoCols, spacing: 6) {
                             ForEach(model.unpinnedToolbarItems) { item in
-                                popoverIcon(
+                                popoverMenuTile(
                                     dynamicIcon(for: item),
-                                    tooltip: dynamicTooltip(for: item),
+                                    label: moreMenuLabel(for: item),
+                                    shortcut: shortcutLabel(for: item),
                                     isActive: isToolbarItemActive(item),
                                     role: item == .clear ? .destructive : nil,
                                     disabled: isToolbarItemDisabled(item)
@@ -1606,11 +1707,16 @@ struct ContentView: View {
                     }
 
                     // Canvas Background
-                    LazyVGrid(columns: cols, spacing: 6) {
+                    Text("CANVAS BACKGROUND")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 2)
+
+                    LazyVGrid(columns: twoCols, spacing: 6) {
                         ForEach(CanvasBackground.allCases, id: \.self) { bg in
-                            popoverIcon(
+                            popoverMenuTile(
                                 iconName(bg),
-                                tooltip: "\(bg.rawValue.capitalized) Background",
+                                label: bg == .none ? "Plain" : bg.rawValue.capitalized,
                                 isActive: model.appSettings.canvasBackground == bg
                             ) {
                                 model.appSettings.canvasBackground = bg
@@ -1620,68 +1726,92 @@ struct ContentView: View {
 
                     Divider()
 
-                    // Defaults, Settings & Customize Toolbar
-                    LazyVGrid(columns: cols, spacing: 6) {
-                        popoverIcon("gearshape", tooltip: "Settings… (⌘,)") {
+                    // Workspace, Defaults & Settings
+                    Text("WORKSPACE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 2)
+
+                    LazyVGrid(columns: twoCols, spacing: 6) {
+                        popoverMenuTile("gearshape", label: "Settings", shortcut: "⌘,") {
                             showSettings = false
                             model.showSettingsSheet = true
                         }
-                        popoverIcon("slider.horizontal.3", tooltip: "Customize Toolbar…") {
+                        popoverMenuTile("slider.horizontal.3", label: "Customize Toolbar") {
                             showSettings = false
                             settingsTool = nil
                             withAnimation(.easeOut(duration: 0.18)) {
                                 isCustomizingToolbar = true
                             }
                         }
-                        popoverIcon("bookmark", tooltip: "Save Current as Defaults") {
+                        popoverMenuTile("rectangle.bottomthird.inset.filled", label: "Dock: \(model.appSettings.toolbarDockEdge.rawValue)") {
+                            cycleToolbarDockEdge()
+                        }
+                        popoverMenuTile("bookmark", label: "Save Defaults") {
                             model.saveDefaults(); showSettings = false
                         }
                         if model.hasDefaults {
-                            popoverIcon("bookmark.fill", tooltip: "Restore Defaults") {
+                            popoverMenuTile("bookmark.fill", label: "Restore Defaults") {
                                 model.loadDefaults(); showSettings = false
                             }
-                            popoverIcon("arrow.counterclockwise", tooltip: "Reset to Factory Defaults") {
+                            popoverMenuTile("arrow.counterclockwise", label: "Factory Reset") {
                                 model.resetToFactory(); showSettings = false
                             }
                         }
                     }
                 }
-                .padding(10)
+                .padding(12)
             }
+            .frame(width: 318)
             .frame(maxHeight: maxPopoverHeight)
             .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
             .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         }
     }
 
-    private func popoverIcon(
+    private func popoverMenuTile(
         _ icon: String,
-        tooltip: String,
+        label: String,
+        shortcut: String? = nil,
         isActive: Bool = false,
         role: ButtonRole? = nil,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(role: role, action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15))
-                .frame(width: 36, height: 34)
-                .background(
-                    isActive ? Color.accentColor :
-                    Color.primary.opacity(0.06)
-                )
-                .foregroundColor(
-                    disabled ? .secondary.opacity(0.45) :
-                    isActive ? .white :
-                    role == .destructive ? .red : .primary
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .contentShape(RoundedRectangle(cornerRadius: 8))
-                .pencilHoverEffect()
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 18, alignment: .center)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 2)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 10, weight: .medium).monospaced())
+                        .foregroundColor(isActive ? .white.opacity(0.8) : .secondary.opacity(0.75))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isActive ? Color.accentColor :
+                Color.primary.opacity(0.06)
+            )
+            .foregroundColor(
+                disabled ? .secondary.opacity(0.45) :
+                isActive ? .white :
+                role == .destructive ? .red : .primary
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .pencilHoverEffect()
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .help(tooltip)
         .pointingHand()
     }
 
@@ -1846,6 +1976,135 @@ extension View {
         #else
         self.buttonStyle(.bordered)
         #endif
+    }
+
+    @ViewBuilder
+    func defaultPointerOnContainer() -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(.default)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    func fastTooltip(_ label: String, shortcut: String? = nil, edge: Edge = .top) -> some View {
+        modifier(FastTooltipModifier(label: label, shortcut: shortcut, edge: edge))
+    }
+}
+
+/// Fast hover tooltip showing tool name and optional keyboard shortcut badge (~120ms delay).
+private struct FastTooltipModifier: ViewModifier {
+    let label: String
+    let shortcut: String?
+    let edge: Edge
+
+    #if os(macOS)
+    @State private var isVisible = false
+    @State private var pendingWork: DispatchWorkItem?
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .onHover { hovering in
+                pendingWork?.cancel()
+                pendingWork = nil
+                if hovering {
+                    let work = DispatchWorkItem {
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            isVisible = true
+                        }
+                    }
+                    pendingWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+                } else {
+                    isVisible = false
+                }
+            }
+            .onDisappear {
+                pendingWork?.cancel()
+                pendingWork = nil
+                isVisible = false
+            }
+            .overlay(alignment: overlayAlignment) {
+                if isVisible {
+                    tooltipPill
+                        .alignmentGuide(horizontalGuide) { d in
+                            switch edge {
+                            case .leading: return d[.trailing] + 8
+                            case .trailing: return d[.leading] - 8
+                            default: return d[HorizontalAlignment.center]
+                            }
+                        }
+                        .alignmentGuide(verticalGuide) { d in
+                            switch edge {
+                            case .top: return d[.bottom] + 8
+                            case .bottom: return d[.top] - 8
+                            default: return d[VerticalAlignment.center]
+                            }
+                        }
+                        .allowsHitTesting(false)
+                        .zIndex(100)
+                        .transition(.opacity)
+                }
+            }
+        #else
+        content
+        #endif
+    }
+
+    private var tooltipPill: some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(.primary)
+            if let shortcut, !shortcut.isEmpty {
+                Text(shortcut)
+                    .font(.system(size: 10, weight: .semibold).monospaced())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+    }
+
+    private var overlayAlignment: Alignment {
+        switch edge {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .leading: return .leading
+        case .trailing: return .trailing
+        }
+    }
+
+    private var horizontalGuide: HorizontalAlignment {
+        switch edge {
+        case .leading: return .leading
+        case .trailing: return .trailing
+        default: return .center
+        }
+    }
+
+    private var verticalGuide: VerticalAlignment {
+        switch edge {
+        case .top: return .top
+        case .bottom: return .bottom
+        default: return .center
+        }
     }
 }
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
+import { FastTooltipLayer } from './components/FastTooltipLayer';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
@@ -812,12 +813,9 @@ export const App: React.FC = () => {
               />
 
               {!isCustomizing && <SelectionPill />}
-              {!isCustomizing &&
-                (() => {
-                  const effectiveTool: Tool | null =
-                    state.isEditingText || state.selectedTextIds.length > 0 ? 'text' : settingsTool;
-                  return effectiveTool ? <ToolSettingsPill tool={effectiveTool} /> : null;
-                })()}
+              {!isCustomizing && settingsTool && settingsTool !== 'text' && (
+                <ToolSettingsPill tool={settingsTool} />
+              )}
               {showScenes && !isCustomizing && (
                 <ScenesPopover
                   onClose={() => setShowScenes(false)}
@@ -899,6 +897,8 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+
+      <FastTooltipLayer />
     </div>
   );
 };

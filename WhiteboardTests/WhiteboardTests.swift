@@ -1759,4 +1759,31 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertTrue(fromWeb.textLabels[0].isBold)
         XCTAssertEqual(fromWeb.textLabels[0].rotation, -0.125)
     }
+
+    @MainActor
+    func testSuperscriptSubscriptAndSelectedTextHitZones() {
+        let lines = MarkdownTextEngine.parse("E = mc<sup>2</sup> + H<sub>2</sub>O")
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines[0].spans.contains(where: { $0.text == "2" && $0.isSuperscript && !$0.isSubscript }))
+        XCTAssertTrue(lines[0].spans.contains(where: { $0.text == "2" && $0.isSubscript && !$0.isSuperscript }))
+
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.beginTextEditing(at: CGPoint(x: 100, y: 100))
+        model.editingTextDraft = "x2 + y0"
+        model.editingTextSelection = NSRange(location: 1, length: 1)
+        model.applyTextFormat(open: "<sup>", close: "</sup>")
+        XCTAssertEqual(model.editingTextDraft, "x<sup>2</sup> + y0")
+        model.commitTextEditing()
+
+        guard let lbl = model.textLabels.first else {
+            XCTFail("Expected committed text label")
+            return
+        }
+        model.selectedTextIds = [lbl.id]
+        let size = lbl.measuredSize()
+        let centerPt = CGPoint(x: lbl.cgPosition.x + size.width / 2, y: lbl.cgPosition.y + size.height / 2)
+        let edgePt = CGPoint(x: lbl.cgPosition.x - 3, y: lbl.cgPosition.y + size.height / 2)
+        XCTAssertEqual(model.hitTestSelectedTextZone(at: centerPt, scale: 1)?.zone, .interior)
+        XCTAssertEqual(model.hitTestSelectedTextZone(at: edgePt, scale: 1)?.zone, .edge)
+    }
 }

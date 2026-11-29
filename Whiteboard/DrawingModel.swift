@@ -1139,6 +1139,7 @@ final class DrawingModel {
     var editingTextRotation: Double = 0
     var editingTextSelection: NSRange = NSRange(location: 0, length: 0)
     var editingTextSelectionRevision: Int = 0
+    var editingTextScreenRect: CGRect = .zero
 
     var currentShape: CanvasShape?
 
@@ -2498,6 +2499,10 @@ final class DrawingModel {
     }
 
     func toggleTextBold() {
+        if isEditingText && editingTextSelection.length > 0 {
+            applyTextFormat(open: "**", close: "**")
+            return
+        }
         let nextBold = !activeTextIsBold
         textSettings.isBold = nextBold
         if isEditingText {
@@ -2510,6 +2515,21 @@ final class DrawingModel {
             updateUndoRedo()
             scheduleAutoSave()
         }
+    }
+
+    /// Wraps or unwraps the active inline text editor selection with Markdown markers
+    /// (e.g. `**`, `*`, `<u>`/`</u>`, `~~`, `` ` ``, `<sup>`/`</sup>`, `<sub>`/`</sub>`).
+    func applyTextFormat(open: String, close: String) {
+        guard isEditingText else { return }
+        let res = MarkdownTextEngine.toggleWrap(
+            in: editingTextDraft,
+            selection: editingTextSelection,
+            open: open,
+            close: close
+        )
+        editingTextDraft = res.text
+        editingTextSelection = NSRange(location: res.selectionLocation, length: res.selectionLength)
+        editingTextSelectionRevision &+= 1
     }
 
     // MARK: - Flood Fill
@@ -2997,10 +3017,43 @@ final class DrawingModel {
         return false
     }
 
+    enum TextHitZone: Equatable {
+        case edge
+        case interior
+    }
+
     func hitTestTextLabel(at point: CGPoint) -> TextLabel? {
         for lbl in textLabels.reversed() {
             if lbl.containsPoint(point, padding: 6) {
                 return lbl
+            }
+        }
+        return nil
+    }
+
+    /// Hit-tests currently selected text labels and distinguishes between hovering near the border
+    /// (`.edge` -> move) versus over the text content (`.interior` -> I-beam / edit).
+    func hitTestSelectedTextZone(at point: CGPoint, scale: CGFloat = 1.0) -> (label: TextLabel, zone: TextHitZone)? {
+        guard !selectedTextIds.isEmpty else { return nil }
+        let safeScale = max(scale, 0.2)
+        let outerPad = max(10, 12 / safeScale)
+        let innerBandX = max(5, 6 / safeScale)
+        let innerBandY = max(4, 5 / safeScale)
+        for lbl in textLabels.reversed() where selectedTextIds.contains(lbl.id) {
+            let s = lbl.measuredSize()
+            let c = lbl.cgCenter
+            let localPt = lbl.rotation != 0
+                ? GeometryEngine.rotatePoint(point, around: c, by: -lbl.cgRotation)
+                : point
+            let dx = abs(localPt.x - c.x)
+            let dy = abs(localPt.y - c.y)
+            if dx <= s.width / 2 + outerPad && dy <= s.height / 2 + outerPad {
+                let insetX = min(innerBandX, s.width * 0.22)
+                let insetY = min(innerBandY, s.height * 0.24)
+                if dx <= max(0, s.width / 2 - insetX) && dy <= max(0, s.height / 2 - insetY) {
+                    return (lbl, .interior)
+                }
+                return (lbl, .edge)
             }
         }
         return nil

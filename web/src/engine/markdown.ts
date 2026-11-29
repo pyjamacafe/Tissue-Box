@@ -284,6 +284,8 @@ export interface MarkdownSpan {
   isUnderline: boolean;
   isStrikethrough: boolean;
   isCode: boolean;
+  isSuperscript?: boolean;
+  isSubscript?: boolean;
   colorPresetIndex?: number | null;
 }
 
@@ -350,7 +352,9 @@ function parseInline(
   italic = false,
   underline = false,
   strikethrough = false,
-  colorPresetIndex: number | null = null
+  colorPresetIndex: number | null = null,
+  superscript = false,
+  subscript = false
 ): MarkdownSpan[] {
   const input = rawInput.replace(/\t/g, '    ');
   const result: MarkdownSpan[] = [];
@@ -365,6 +369,8 @@ function parseInline(
         isUnderline: underline,
         isStrikethrough: strikethrough,
         isCode: false,
+        isSuperscript: superscript,
+        isSubscript: subscript,
         colorPresetIndex,
       });
       buffer = '';
@@ -454,7 +460,9 @@ function parseInline(
               italic,
               underline,
               strikethrough,
-              colorOpenIdx
+              colorOpenIdx,
+              superscript,
+              subscript
             )
           );
         }
@@ -475,6 +483,8 @@ function parseInline(
           isUnderline: underline,
           isStrikethrough: strikethrough,
           isCode: true,
+          isSuperscript: superscript,
+          isSubscript: subscript,
           colorPresetIndex,
         });
         i = closeIdx + 1;
@@ -488,9 +498,62 @@ function parseInline(
       if (closeIdx > i + 3) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 3, closeIdx), bold, italic, true, strikethrough, colorPresetIndex)
+          ...parseInline(
+            input.slice(i + 3, closeIdx),
+            bold,
+            italic,
+            true,
+            strikethrough,
+            colorPresetIndex,
+            superscript,
+            subscript
+          )
         );
         i = closeIdx + 4;
+        continue;
+      }
+    }
+
+    // Superscript: <sup>...</sup>
+    if (input.slice(i, i + 5).toLowerCase() === '<sup>') {
+      const closeIdx = findClosing('</sup>', i + 5, true);
+      if (closeIdx > i + 5) {
+        flush();
+        result.push(
+          ...parseInline(
+            input.slice(i + 5, closeIdx),
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            colorPresetIndex,
+            true,
+            false
+          )
+        );
+        i = closeIdx + 6;
+        continue;
+      }
+    }
+
+    // Subscript: <sub>...</sub>
+    if (input.slice(i, i + 5).toLowerCase() === '<sub>') {
+      const closeIdx = findClosing('</sub>', i + 5, true);
+      if (closeIdx > i + 5) {
+        flush();
+        result.push(
+          ...parseInline(
+            input.slice(i + 5, closeIdx),
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            colorPresetIndex,
+            false,
+            true
+          )
+        );
+        i = closeIdx + 6;
         continue;
       }
     }
@@ -501,7 +564,16 @@ function parseInline(
       if (closeIdx > i + 3) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 3, closeIdx), true, true, underline, strikethrough, colorPresetIndex)
+          ...parseInline(
+            input.slice(i + 3, closeIdx),
+            true,
+            true,
+            underline,
+            strikethrough,
+            colorPresetIndex,
+            superscript,
+            subscript
+          )
         );
         i = closeIdx + 3;
         continue;
@@ -514,7 +586,16 @@ function parseInline(
       if (closeIdx > i + 2) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 2, closeIdx), true, italic, underline, strikethrough, colorPresetIndex)
+          ...parseInline(
+            input.slice(i + 2, closeIdx),
+            true,
+            italic,
+            underline,
+            strikethrough,
+            colorPresetIndex,
+            superscript,
+            subscript
+          )
         );
         i = closeIdx + 2;
         continue;
@@ -527,7 +608,16 @@ function parseInline(
       if (closeIdx > i + 2) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 2, closeIdx), bold, italic, underline, true, colorPresetIndex)
+          ...parseInline(
+            input.slice(i + 2, closeIdx),
+            bold,
+            italic,
+            underline,
+            true,
+            colorPresetIndex,
+            superscript,
+            subscript
+          )
         );
         i = closeIdx + 2;
         continue;
@@ -558,7 +648,16 @@ function parseInline(
       if (closeIdx > i + 1) {
         flush();
         result.push(
-          ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough, colorPresetIndex)
+          ...parseInline(
+            input.slice(i + 1, closeIdx),
+            bold,
+            true,
+            underline,
+            strikethrough,
+            colorPresetIndex,
+            superscript,
+            subscript
+          )
         );
         i = closeIdx + 1;
         continue;
@@ -588,7 +687,16 @@ function parseInline(
         if (closeIdx > i + 1) {
           flush();
           result.push(
-            ...parseInline(input.slice(i + 1, closeIdx), bold, true, underline, strikethrough, colorPresetIndex)
+            ...parseInline(
+              input.slice(i + 1, closeIdx),
+              bold,
+              true,
+              underline,
+              strikethrough,
+              colorPresetIndex,
+              superscript,
+              subscript
+            )
           );
           i = closeIdx + 1;
           continue;

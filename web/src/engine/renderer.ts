@@ -379,35 +379,43 @@ export function drawTextLabel(
     for (const span of line.spans) {
       const isBold = label.isBold || line.forcesBold || span.isBold;
       const isItalic = line.defaultsItalic || span.isItalic;
-      ctx.font = monospaceCanvasFont(lineFontSize, isBold, isItalic);
+      const spanFontSize =
+        span.isSuperscript || span.isSubscript ? Math.max(7, lineFontSize * 0.72) : lineFontSize;
+      const scriptOffsetY = span.isSuperscript
+        ? -lineFontSize * 0.14
+        : span.isSubscript
+          ? lineFontSize * 0.34
+          : 0;
+      const drawY = cursorY + scriptOffsetY;
+      ctx.font = monospaceCanvasFont(spanFontSize, isBold, isItalic);
       const metrics = ctx.measureText(span.text);
       const runW = metrics.width;
 
       if (span.isCode) {
         // Measure actual glyph box when supported so ascenders never poke above the pill
-        const padY = Math.max(2, lineFontSize * 0.08);
+        const padY = Math.max(2, spanFontSize * 0.08);
         const topOffset =
           typeof metrics.actualBoundingBoxAscent === 'number' &&
           Number.isFinite(metrics.actualBoundingBoxAscent) &&
           typeof metrics.actualBoundingBoxDescent === 'number' &&
           Number.isFinite(metrics.actualBoundingBoxDescent)
             ? -metrics.actualBoundingBoxAscent - padY
-            : -lineFontSize * 0.08;
+            : -spanFontSize * 0.08;
         const pillH =
           typeof metrics.actualBoundingBoxAscent === 'number' &&
           Number.isFinite(metrics.actualBoundingBoxAscent) &&
           typeof metrics.actualBoundingBoxDescent === 'number' &&
           Number.isFinite(metrics.actualBoundingBoxDescent)
             ? Math.max(
-                lineFontSize * 1.18,
+                spanFontSize * 1.18,
                 metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent + padY * 2
               )
-            : lineFontSize * 1.24;
+            : spanFontSize * 1.24;
         ctx.fillStyle = codeBgColor;
         traceRoundedRect(
           ctx,
           cursorX,
-          cursorY + topOffset,
+          drawY + topOffset,
           runW + MARKDOWN_CODE_PADDING_X * 2,
           pillH,
           4
@@ -431,13 +439,13 @@ export function drawTextLabel(
             : fullColor
           : colorToCss(spanColor, isMuted ? 0.75 : 1);
       ctx.fillStyle = ink;
-      ctx.fillText(span.text, cursorX, cursorY);
+      ctx.fillText(span.text, cursorX, drawY);
 
       if (span.isUnderline) {
         ctx.save();
         ctx.strokeStyle = ink;
-        ctx.lineWidth = Math.max(1, lineFontSize * 0.065);
-        const uy = cursorY + lineFontSize * 1.06;
+        ctx.lineWidth = Math.max(1, spanFontSize * 0.065);
+        const uy = drawY + spanFontSize * 1.06;
         ctx.beginPath();
         ctx.moveTo(cursorX, uy);
         ctx.lineTo(cursorX + runW, uy);
@@ -448,8 +456,8 @@ export function drawTextLabel(
       if (span.isStrikethrough || isCheckedChecklist) {
         ctx.save();
         ctx.strokeStyle = ink;
-        ctx.lineWidth = Math.max(1, lineFontSize * 0.065);
-        const sy = cursorY + lineFontSize * 0.56;
+        ctx.lineWidth = Math.max(1, spanFontSize * 0.065);
+        const sy = drawY + spanFontSize * 0.56;
         ctx.beginPath();
         ctx.moveTo(cursorX, sy);
         ctx.lineTo(cursorX + runW, sy);

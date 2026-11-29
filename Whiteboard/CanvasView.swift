@@ -971,10 +971,14 @@ class DrawingCanvasView: UIView {
         let fitting = inlineTextView.sizeThatFits(CGSize(width: max(200, bounds.width - origin.x - 20), height: .greatestFiniteMagnitude))
         let w = max(90 * safeScale, ceil(fitting.width) + 12)
         let h = max(model.editingTextFontSize * 1.35 * safeScale, ceil(fitting.height) + 4)
+        let frame = CGRect(x: origin.x, y: origin.y, width: w, height: h)
         inlineTextView.transform = .identity
-        inlineTextView.frame = CGRect(x: origin.x, y: origin.y, width: w, height: h)
+        inlineTextView.frame = frame
         if model.editingTextRotation != 0 {
             inlineTextView.transform = CGAffineTransform(rotationAngle: CGFloat(model.editingTextRotation))
+        }
+        if model.editingTextScreenRect != frame {
+            model.editingTextScreenRect = frame
         }
     }
 
@@ -1168,6 +1172,20 @@ class DrawingCanvasView: UIView {
                     liveOverlay.setNeedsDisplay()
                     return
                 }
+                if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: scale) {
+                    if hitZone.zone == .interior {
+                        Self.lastSelectTap = .distantPast
+                        model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
+                        syncInlineTextEditor()
+                        committedLayer.setNeedsDisplay()
+                        liveOverlay.setNeedsDisplay()
+                        return
+                    }
+                    Self.lastSelectTap = Date()
+                    model.beginMove(at: cp, scale: scale)
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
                 let onSelected = model.isPointOnSelectedItem(cp) || (!model.selectionBoundary.isEmpty && model.isPointInSelectionBoundary(cp))
                 if onSelected {
                     let now = Date()
@@ -1252,6 +1270,23 @@ class DrawingCanvasView: UIView {
             let cp = toCanvas(touch.location(in: self))
             if !model.selectedTextIds.isEmpty, model.hitTestRotateHandle(cp, scale: scale) {
                 model.beginRotate(at: cp, scale: scale)
+                liveOverlay.setNeedsDisplay()
+                return
+            }
+            if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: scale) {
+                if hitZone.zone == .interior {
+                    Self.lastTextTapId = nil
+                    Self.lastTextTap = .distantPast
+                    model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
+                    syncInlineTextEditor()
+                    committedLayer.setNeedsDisplay()
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
+                Self.lastTextTapId = hitZone.label.id
+                Self.lastTextTap = Date()
+                model.beginMove(at: cp, scale: scale)
+                syncDashAnimationState()
                 liveOverlay.setNeedsDisplay()
                 return
             }
@@ -2235,6 +2270,18 @@ struct CanvasView: View {
         )
     }
 
+    private var macCursorSignature: String {
+        let tool = model.currentTool.rawValue
+        let dark = model.appSettings.isDarkMode ? "d" : "l"
+        switch model.currentTool {
+        case .pen: return "\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
+        case .sharpie: return "\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
+        case .eraser: return "\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
+        case .fill: return "\(tool)-\(model.fillPresetIndex)-\(dark)"
+        default: return "\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
+        }
+    }
+
     var body: some View {
         ZStack {
             GeometryReader { geo in
@@ -2271,7 +2318,7 @@ struct CanvasView: View {
                 scale: scale
             )
         }
-        .overlay(DrawingInputOverlay(handler: pointerHandler, currentTool: model.currentTool))
+        .overlay(DrawingInputOverlay(handler: pointerHandler, cursorSignature: macCursorSignature))
         .overlay(alignment: .topLeading) {
             if model.isEditingText {
                 let safeScale = max(scale, 0.1)
@@ -2287,6 +2334,7 @@ struct CanvasView: View {
                 }
                 let editorW = max(110 * safeScale, ceil(maxLineW) + 28)
                 let editorH = max(scaledFont * 1.4, CGFloat(max(draftLines.count, 1)) * scaledFont * 1.28 + 12)
+                let screenRect = CGRect(x: originX, y: originY, width: editorW, height: editorH)
                 MacInlineTextEditor(
                     text: Binding(
                         get: { model.editingTextDraft },
@@ -2314,6 +2362,12 @@ struct CanvasView: View {
                 )
                 .rotationEffect(Angle(radians: model.editingTextRotation))
                 .offset(x: originX, y: originY)
+                .onAppear { model.editingTextScreenRect = screenRect }
+                .onChange(of: screenRect) { _, newRect in
+                    if model.editingTextScreenRect != newRect {
+                        model.editingTextScreenRect = newRect
+                    }
+                }
             }
         }
         .onChange(of: offset) { _, _ in reportMacViewport() }
@@ -2646,11 +2700,11 @@ struct CanvasView: View {
     }
 }
 
-// MARK: - Pointer Input + GPU Hover Indicator (macOS)
+// MARK: - Pointer Input + Zero-Lag Hardware Tool Cursors (macOS)
 
 struct DrawingInputOverlay: NSViewRepresentable {
     let handler: CanvasPointerHandler
-    let currentTool: Tool
+    let cursorSignature: String
 
     static var debugInputLogging = false
 
@@ -2662,7 +2716,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
     func updateNSView(_ nsView: InputView, context: Context) {
         nsView.handler = handler
-        nsView.refreshHoverDot()
+        nsView.refreshCursorIfOverCanvas()
     }
 
     final class InputView: NSView {
@@ -2671,26 +2725,65 @@ struct DrawingInputOverlay: NSViewRepresentable {
         private var hasUsedPencil: Bool = false
         private var isFingerPanning: Bool = false
         private var lastPanPoint: CGPoint = .zero
-        private var isShowingCustomCursor: Bool = false
+        private var wasOverCanvas: Bool = false
 
-        /// GPU-composited hover dot — moving the mouse updates this CALayer directly
-        /// with ZERO SwiftUI state mutations or Canvas redraws!
-        private let hoverDotLayer: CALayer = {
-            let layer = CALayer()
-            layer.isHidden = true
-            return layer
+        // Hardware NSCursor caches (zero WindowServer frame lag)
+        private static var toolCursorCache: [String: NSCursor] = [:]
+        private static let moveHandleCursor: NSCursor = {
+            let dim: CGFloat = 24
+            let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { rect in
+                guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                let cx = rect.midX
+                let cy = rect.midY
+                let arm: CGFloat = 8.5
+                let head: CGFloat = 3.2
+
+                func drawArrows(strokeColor: NSColor, width: CGFloat) {
+                    ctx.saveGState()
+                    ctx.setStrokeColor(strokeColor.cgColor)
+                    ctx.setLineWidth(width)
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    // Cross shafts
+                    ctx.move(to: CGPoint(x: cx - arm, y: cy))
+                    ctx.addLine(to: CGPoint(x: cx + arm, y: cy))
+                    ctx.move(to: CGPoint(x: cx, y: cy - arm))
+                    ctx.addLine(to: CGPoint(x: cx, y: cy + arm))
+                    // Left arrow head
+                    ctx.move(to: CGPoint(x: cx - arm + head, y: cy + head))
+                    ctx.addLine(to: CGPoint(x: cx - arm, y: cy))
+                    ctx.addLine(to: CGPoint(x: cx - arm + head, y: cy - head))
+                    // Right arrow head
+                    ctx.move(to: CGPoint(x: cx + arm - head, y: cy + head))
+                    ctx.addLine(to: CGPoint(x: cx + arm, y: cy))
+                    ctx.addLine(to: CGPoint(x: cx + arm - head, y: cy - head))
+                    // Top arrow head
+                    ctx.move(to: CGPoint(x: cx - head, y: cy + arm - head))
+                    ctx.addLine(to: CGPoint(x: cx, y: cy + arm))
+                    ctx.addLine(to: CGPoint(x: cx + head, y: cy + arm - head))
+                    // Bottom arrow head
+                    ctx.move(to: CGPoint(x: cx - head, y: cy - arm + head))
+                    ctx.addLine(to: CGPoint(x: cx, y: cy - arm))
+                    ctx.addLine(to: CGPoint(x: cx + head, y: cy - arm + head))
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                }
+                // Crisp outer white halo + dark interior so visible on light & dark backgrounds
+                drawArrows(strokeColor: .white, width: 3.4)
+                drawArrows(strokeColor: .black, width: 1.6)
+                return true
+            }
+            return NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
         }()
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             wantsLayer = true
-            layer?.addSublayer(hoverDotLayer)
         }
 
         required init?(coder: NSCoder) {
             super.init(coder: coder)
             wantsLayer = true
-            layer?.addSublayer(hoverDotLayer)
         }
 
         override var acceptsFirstResponder: Bool { true }
@@ -2701,15 +2794,29 @@ struct DrawingInputOverlay: NSViewRepresentable {
             for area in trackingAreas { removeTrackingArea(area) }
             addTrackingArea(NSTrackingArea(
                 rect: .zero,
-                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
                 owner: self,
                 userInfo: nil
             ))
         }
 
-        func refreshHoverDot() {
-            guard let point = lastHoverPoint else { return }
-            updateHoverDot(at: point)
+        private func isWindowPointOverCanvas(_ windowPoint: CGPoint) -> Bool {
+            guard let window, let contentView = window.contentView else { return false }
+            let hit = contentView.hitTest(windowPoint)
+            return hit === self || (hit != nil && hit!.isDescendant(of: self))
+        }
+
+        func refreshCursorIfOverCanvas() {
+            guard let window else { return }
+            let winPt = window.mouseLocationOutsideOfEventStream
+            guard isWindowPointOverCanvas(winPt) else {
+                wasOverCanvas = false
+                return
+            }
+            let localPt = convert(winPt, from: nil)
+            lastHoverPoint = localPt
+            wasOverCanvas = true
+            activeCanvasCursor(at: localPt).set()
         }
 
         private func resizeCursor(forCorner corner: Int, rotation: CGFloat) -> NSCursor {
@@ -2742,135 +2849,180 @@ struct DrawingInputOverlay: NSViewRepresentable {
             )
         }
 
-        /// Updates the pointer cursor on macOS when hovering or dragging resize handles,
-        /// the selection rotation handle, or using Shape / Text tools. Returns true when a custom cursor is active.
-        @discardableResult
-        private func updateSelectCursor(at point: CGPoint?) -> Bool {
-            guard !isFingerPanning else { return false }
-            guard let point, let h = handler else {
-                if isShowingCustomCursor {
-                    NSCursor.arrow.set()
-                    isShowingCustomCursor = false
+        private func cachedToolCursor(for model: DrawingModel) -> NSCursor {
+            let isDark = model.appSettings.isDarkMode
+            switch model.currentTool {
+            case .shape:
+                return NSCursor.crosshair
+            case .text:
+                return NSCursor.iBeam
+            case .select:
+                return NSCursor.arrow
+            case .eraser:
+                let diameter = min(max(model.eraserSettings.size, 10), 120)
+                let key = "eraser-\(Int(diameter.rounded()))-\(isDark ? 1 : 0)"
+                if let cached = Self.toolCursorCache[key] { return cached }
+                let dim = ceil(diameter + 6)
+                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { rect in
+                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
+                    ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.22).cgColor)
+                    ctx.fillEllipse(in: circleRect)
+                    ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.82).cgColor)
+                    ctx.setLineWidth(1.25)
+                    ctx.strokeEllipse(in: circleRect)
+                    let dotR: CGFloat = 1.5
+                    ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.9).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: rect.midX - dotR, y: rect.midY - dotR, width: dotR * 2, height: dotR * 2))
+                    return true
                 }
-                return false
+                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
+                Self.toolCursorCache[key] = cursor
+                return cursor
+            case .pen, .sharpie:
+                let thickness = model.currentTool == .pen ? model.penSettings.thickness : model.sharpieSettings.thickness
+                let diameter = max(thickness * 1.6, model.currentTool == .sharpie ? 8 : 7)
+                let key = "\(model.currentTool.rawValue)-\(Int((diameter * 2).rounded()))-\(isDark ? 1 : 0)"
+                if let cached = Self.toolCursorCache[key] { return cached }
+                let dim = ceil(diameter + 8)
+                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { _ in
+                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
+                    let outerStroke = (isDark ? NSColor.black : NSColor.white).withAlphaComponent(0.9).cgColor
+                    let fillCol = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.55).cgColor
+                    let ringCol = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.9).cgColor
+                    ctx.setStrokeColor(outerStroke)
+                    ctx.setLineWidth(2.4)
+                    ctx.strokeEllipse(in: circleRect)
+                    ctx.setFillColor(fillCol)
+                    ctx.fillEllipse(in: circleRect)
+                    ctx.setStrokeColor(ringCol)
+                    ctx.setLineWidth(1.1)
+                    ctx.strokeEllipse(in: circleRect)
+                    return true
+                }
+                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
+                Self.toolCursorCache[key] = cursor
+                return cursor
+            case .fill:
+                let fillNS = NSColor(model.fillColor)
+                let rgb = fillNS.usingColorSpace(.deviceRGB) ?? fillNS
+                let key = String(format: "fill-%.2f-%.2f-%.2f-%d", rgb.redComponent, rgb.greenComponent, rgb.blueComponent, isDark ? 1 : 0)
+                if let cached = Self.toolCursorCache[key] { return cached }
+                let dim: CGFloat = 22
+                let diameter: CGFloat = 12
+                let image = NSImage(size: NSSize(width: dim, height: dim), flipped: false) { _ in
+                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                    let circleRect = CGRect(x: (dim - diameter) / 2, y: (dim - diameter) / 2, width: diameter, height: diameter)
+                    let halo = (isDark ? NSColor.black : NSColor.white).withAlphaComponent(0.92).cgColor
+                    let ring = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.85).cgColor
+                    ctx.setStrokeColor(halo)
+                    ctx.setLineWidth(2.6)
+                    ctx.strokeEllipse(in: circleRect)
+                    ctx.setFillColor(rgb.withAlphaComponent(0.85).cgColor)
+                    ctx.fillEllipse(in: circleRect)
+                    ctx.setStrokeColor(ring)
+                    ctx.setLineWidth(1.1)
+                    ctx.strokeEllipse(in: circleRect)
+                    return true
+                }
+                let cursor = NSCursor(image: image, hotSpot: NSPoint(x: dim / 2, y: dim / 2))
+                Self.toolCursorCache[key] = cursor
+                return cursor
             }
+        }
 
+        /// Computes the exact zero-lag hardware `NSCursor` for the canvas point.
+        private func activeCanvasCursor(at point: CGPoint) -> NSCursor {
+            if isFingerPanning { return NSCursor.closedHand }
+            guard let h = handler else { return NSCursor.arrow }
             let model = h.model
-            if model.currentTool == .shape {
-                NSCursor.crosshair.set()
-                isShowingCustomCursor = true
-                return true
-            }
-            if model.currentTool == .text {
-                NSCursor.iBeam.set()
-                isShowingCustomCursor = true
-                return true
-            }
-            guard model.currentTool == .select else {
-                if isShowingCustomCursor {
-                    NSCursor.arrow.set()
-                    isShowingCustomCursor = false
-                }
-                return false
-            }
+            if model.isEditingText { return NSCursor.arrow }
 
             let cp = canvasPoint(forViewPoint: point)
             let safeScale = max(h.scale, 0.01)
 
-            if model.isResizing {
-                if let imgId = model.resizeImageId,
-                   let img = model.placedImages.first(where: { $0.id == imgId }) {
-                    resizeCursor(forCorner: model.resizeCorner, rotation: img.cgRotation).set()
-                    isShowingCustomCursor = true
-                    return true
+            // Text tool or Select tool with selected textboxes:
+            // Show move cursor near edge, I-beam over interior text, grab on rotate handle.
+            if model.currentTool == .text {
+                if model.isRotating { return NSCursor.closedHand }
+                if model.isMoving { return Self.moveHandleCursor }
+                if !model.selectedTextIds.isEmpty, model.hitTestRotateHandle(cp, scale: safeScale) {
+                    return NSCursor.openHand
                 }
-                if let shapeId = model.resizeShapeId,
-                   let sh = model.shapes.first(where: { $0.id == shapeId }) {
-                    if sh.kind.isLineLike {
-                        NSCursor.crosshair.set()
-                    } else {
-                        resizeCursor(forCorner: model.resizeCorner, rotation: sh.cgRotation).set()
-                    }
-                    isShowingCustomCursor = true
-                    return true
+                if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: safeScale) {
+                    return hitZone.zone == .edge ? Self.moveHandleCursor : NSCursor.iBeam
                 }
-            }
-            if model.isRotating {
-                NSCursor.closedHand.set()
-                isShowingCustomCursor = true
-                return true
-            }
-            if let hit = model.hitTestResizeHandle(cp, scale: safeScale),
-               let img = model.placedImages.first(where: { $0.id == hit.imgId }) {
-                resizeCursor(forCorner: hit.corner, rotation: img.cgRotation).set()
-                isShowingCustomCursor = true
-                return true
-            }
-            if let hit = model.hitTestShapeHandle(cp, scale: safeScale),
-               let sh = model.shapes.first(where: { $0.id == hit.shapeId }) {
-                if sh.kind.isLineLike {
-                    NSCursor.crosshair.set()
-                } else {
-                    resizeCursor(forCorner: hit.handleIndex, rotation: sh.cgRotation).set()
-                }
-                isShowingCustomCursor = true
-                return true
-            }
-            if model.hitTestRotateHandle(cp, scale: safeScale) {
-                NSCursor.openHand.set()
-                isShowingCustomCursor = true
-                return true
+                return NSCursor.iBeam
             }
 
-            if isShowingCustomCursor {
-                NSCursor.arrow.set()
-                isShowingCustomCursor = false
+            if model.currentTool == .select {
+                if model.isResizing {
+                    if let imgId = model.resizeImageId,
+                       let img = model.placedImages.first(where: { $0.id == imgId }) {
+                        return resizeCursor(forCorner: model.resizeCorner, rotation: img.cgRotation)
+                    }
+                    if let shapeId = model.resizeShapeId,
+                       let sh = model.shapes.first(where: { $0.id == shapeId }) {
+                        return sh.kind.isLineLike
+                            ? NSCursor.crosshair
+                            : resizeCursor(forCorner: model.resizeCorner, rotation: sh.cgRotation)
+                    }
+                }
+                if model.isRotating { return NSCursor.closedHand }
+                if model.isMoving { return Self.moveHandleCursor }
+
+                if let hit = model.hitTestResizeHandle(cp, scale: safeScale),
+                   let img = model.placedImages.first(where: { $0.id == hit.imgId }) {
+                    return resizeCursor(forCorner: hit.corner, rotation: img.cgRotation)
+                }
+                if let hit = model.hitTestShapeHandle(cp, scale: safeScale),
+                   let sh = model.shapes.first(where: { $0.id == hit.shapeId }) {
+                    return sh.kind.isLineLike
+                        ? NSCursor.crosshair
+                        : resizeCursor(forCorner: hit.handleIndex, rotation: sh.cgRotation)
+                }
+                if model.hitTestRotateHandle(cp, scale: safeScale) {
+                    return NSCursor.openHand
+                }
+                if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: safeScale) {
+                    return hitZone.zone == .edge ? Self.moveHandleCursor : NSCursor.iBeam
+                }
+                if model.hasSelectedItems && (
+                    model.isPointOnSelectedItem(cp) ||
+                    (!model.selectionBoundary.isEmpty && model.isPointInSelectionBoundary(cp))
+                ) {
+                    return Self.moveHandleCursor
+                }
+                return NSCursor.arrow
             }
-            return false
+
+            return cachedToolCursor(for: model)
         }
 
         private func updateHoverDot(at point: CGPoint?) {
             lastHoverPoint = point
-            let handleCursorActive = updateSelectCursor(at: point)
-            guard let point, let model = handler?.model, !handleCursorActive else {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                hoverDotLayer.isHidden = true
-                CATransaction.commit()
+            guard let point else {
+                if wasOverCanvas {
+                    wasOverCanvas = false
+                    NSCursor.arrow.set()
+                }
                 return
             }
-            let size: CGFloat
-            let color: CGColor
-            switch model.currentTool {
-            case .eraser:
-                size = max(model.eraserSettings.size, 4)
-                color = NSColor.systemRed.withAlphaComponent(0.25).cgColor
-            case .pen:
-                size = max(model.penSettings.thickness * 1.5, 4)
-                color = (model.appSettings.isDarkMode ? NSColor.white : NSColor.black).withAlphaComponent(0.4).cgColor
-            case .sharpie:
-                size = max(model.sharpieSettings.thickness * 1.5, 4)
-                color = (model.appSettings.isDarkMode ? NSColor.white : NSColor.black).withAlphaComponent(0.4).cgColor
-            case .fill:
-                size = 10
-                color = StrokeRenderer.cgColor(from: model.fillColor.opacity(0.6))
-            case .shape:
-                size = 6
-                color = StrokeRenderer.cgColor(from: model.shapeColor.opacity(0.6))
-            case .text:
-                size = 6
-                color = StrokeRenderer.cgColor(from: model.textColor.opacity(0.6))
-            case .select:
-                size = 4
-                color = (model.appSettings.isDarkMode ? NSColor.white : NSColor.black).withAlphaComponent(0.4).cgColor
+            wasOverCanvas = true
+            activeCanvasCursor(at: point).set()
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            if isWindowPointOverCanvas(event.locationInWindow) {
+                let p = convert(event.locationInWindow, from: nil)
+                lastHoverPoint = p
+                wasOverCanvas = true
+                activeCanvasCursor(at: p).set()
+            } else {
+                wasOverCanvas = false
+                super.cursorUpdate(with: event)
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            hoverDotLayer.frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-            hoverDotLayer.cornerRadius = size / 2
-            hoverDotLayer.backgroundColor = color
-            hoverDotLayer.isHidden = false
-            CATransaction.commit()
         }
 
         private func log(_ event: NSEvent, _ phase: String) {
@@ -2966,7 +3118,11 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
         override func mouseMoved(with event: NSEvent) {
             if isPencil(event) { hasUsedPencil = true }
-            updateHoverDot(at: convert(event.locationInWindow, from: nil))
+            if isWindowPointOverCanvas(event.locationInWindow) {
+                updateHoverDot(at: convert(event.locationInWindow, from: nil))
+            } else {
+                wasOverCanvas = false
+            }
         }
 
         override func mouseExited(with event: NSEvent) {
@@ -3034,6 +3190,16 @@ struct CanvasPointerHandler {
                     return
                 }
                 if model.hitTestResizeHandle(canvas, scale: scale) != nil || model.hitTestShapeHandle(canvas, scale: scale) != nil {
+                    model.beginMove(at: canvas, scale: scale)
+                    return
+                }
+                if let hitZone = model.hitTestSelectedTextZone(at: canvas, scale: scale) {
+                    if hitZone.zone == .interior {
+                        CanvasView.lastSelectTap = .distantPast
+                        model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
+                        return
+                    }
+                    CanvasView.lastSelectTap = Date()
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
@@ -3113,6 +3279,18 @@ struct CanvasPointerHandler {
             if drawing {
                 if !model.selectedTextIds.isEmpty, model.hitTestRotateHandle(canvas, scale: scale) {
                     model.beginRotate(at: canvas, scale: scale)
+                    return
+                }
+                if let hitZone = model.hitTestSelectedTextZone(at: canvas, scale: scale) {
+                    if hitZone.zone == .interior {
+                        CanvasView.lastTextTapId = nil
+                        CanvasView.lastTextTap = .distantPast
+                        model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
+                        return
+                    }
+                    CanvasView.lastTextTapId = hitZone.label.id
+                    CanvasView.lastTextTap = Date()
+                    model.beginMove(at: canvas, scale: scale)
                     return
                 }
                 if let existing = model.hitTestTextLabel(at: canvas) {
@@ -3337,6 +3515,12 @@ private struct MacInlineTextEditor: NSViewRepresentable {
                     return true
                 case "e" where !hasShift, "`" where !hasShift:
                     applyMarkdownWrap(open: "`", close: "`")
+                    return true
+                case "." where hasShift, ">" where hasShift:
+                    applyMarkdownWrap(open: "<sup>", close: "</sup>")
+                    return true
+                case "," where hasShift, "<" where hasShift:
+                    applyMarkdownWrap(open: "<sub>", close: "</sub>")
                     return true
                 default:
                     break

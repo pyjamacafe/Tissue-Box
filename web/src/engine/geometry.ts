@@ -720,7 +720,9 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
       for (const span of line.spans) {
         const isBold = label.isBold || line.forcesBold || span.isBold;
         const isItalic = line.defaultsItalic || span.isItalic;
-        const w = measureText(span.text, lineFontSize, isBold, isItalic);
+        const spanFontSize =
+          span.isSuperscript || span.isSubscript ? Math.max(7, lineFontSize * 0.72) : lineFontSize;
+        const w = measureText(span.text, spanFontSize, isBold, isItalic);
         lineW += w + (span.isCode ? MARKDOWN_CODE_PADDING_X * 2 : 0);
       }
     }

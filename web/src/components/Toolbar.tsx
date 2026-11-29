@@ -90,6 +90,33 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     return ITEM_META[id].icon;
   };
 
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+
+  const getShortcut = (id: ToolbarItemID): string | undefined => {
+    switch (id) {
+      case 'pen': return 'P';
+      case 'sharpie': return 'S';
+      case 'fill': return 'F';
+      case 'shape': return 'R';
+      case 'text': return 'T';
+      case 'eraser': return 'E';
+      case 'select': return '⇧S';
+      case 'scenes': return '⇧X';
+      case 'home': return 'H';
+      case 'undo': return `${modKey}Z`;
+      case 'redo': return `${modKey}⇧Z`;
+      case 'copy': return `${modKey}C`;
+      case 'paste': return `${modKey}V`;
+      case 'importImage': return `${modKey}I`;
+      case 'exportWB': return `${modKey}S`;
+      case 'openFile': return `${modKey}O`;
+      case 'clear': return hasSelection ? '⌫' : undefined;
+      default: return undefined;
+    }
+  };
+
   const getTooltip = (id: ToolbarItemID): string => {
     if (id === 'clear') return hasSelection ? 'Delete Selected' : 'Clear Tissue';
     if (id === 'darkMode') {
@@ -104,7 +131,17 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       return state.appSettings.isWarmPaper
         ? 'Switch to Crisp White Paper'
         : 'Switch to Warm Café Napkin Paper';
-    return ITEM_META[id].title;
+    return ITEM_META[id].title.replace(/\s*\(.*\)$/, '');
+  };
+
+  const getMoreLabel = (id: ToolbarItemID): string => {
+    if (id === 'clear') return hasSelection ? 'Delete Selected' : 'Clear Tissue';
+    if (id === 'darkMode') {
+      const m = state.appSettings.themeMode;
+      return `Theme: ${m.charAt(0).toUpperCase() + m.slice(1)}`;
+    }
+    if (id === 'warmPaper') return state.appSettings.isWarmPaper ? 'Crisp Paper' : 'Warm Paper';
+    return ITEM_META[id].title.replace(/\s*\(.*\)$/, '');
   };
 
   const isActive = (id: ToolbarItemID): boolean => {
@@ -155,7 +192,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     const tool = ITEM_META[id].tool;
     if (tool) {
       props.setShowScenes(false);
-      const hasOptions = tool !== 'select';
+      const hasOptions = tool !== 'select' && tool !== 'text';
       const isInMoreMenu = closeMore || !state.pinnedToolbarItems.includes(id);
       if (isInMoreMenu) {
         if (state.currentTool !== tool) {
@@ -279,77 +316,92 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           }
         }}
       >
-        {state.pinnedToolbarItems.map((item) => {
+        {state.pinnedToolbarItems.map((item, idx) => {
+          const scenesDivider =
+            item === 'scenes' && idx > 0 ? <div key={`${item}-div`} className="toolbar-divider" /> : null;
           if (props.isCustomizing) {
             return (
-              <div
-                key={item}
-                className="customizing-chip"
-                draggable
-                title="Drag to reorder or drop in tray to move to More"
-                onDragStart={() => setDraggedItem(item)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.stopPropagation();
-                  if (draggedItem && draggedItem !== item) {
-                    drawingStore.pinToolbarItem(draggedItem, item);
-                  }
-                  setDraggedItem(null);
-                }}
-              >
-                <Icon name={getIcon(item)} size={17} />
-                <button
-                  type="button"
-                  className="chip-remove-btn"
-                  title={`Move ${ITEM_META[item].title} to More`}
-                  onClick={() => drawingStore.unpinToolbarItem(item)}
+              <React.Fragment key={item}>
+                {scenesDivider}
+                <div
+                  className="customizing-chip"
+                  draggable
+                  data-tooltip="Drag to reorder or drop in tray to move to More"
+                  onDragStart={() => setDraggedItem(item)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.stopPropagation();
+                    if (draggedItem && draggedItem !== item) {
+                      drawingStore.pinToolbarItem(draggedItem, item);
+                    }
+                    setDraggedItem(null);
+                  }}
                 >
-                  −
-                </button>
-              </div>
+                  <Icon name={getIcon(item)} size={17} />
+                  <button
+                    type="button"
+                    className="chip-remove-btn"
+                    data-tooltip={`Move ${ITEM_META[item].title.replace(/\s*\(.*\)$/, '')} to More`}
+                    onClick={() => drawingStore.unpinToolbarItem(item)}
+                  >
+                    −
+                  </button>
+                </div>
+              </React.Fragment>
             );
           }
 
           if (item === 'scenes') {
             return (
-              <div key={item} className={`scenes-group ${isVertical ? 'vertical' : ''}`}>
-                <button
-                  type="button"
-                  className="toolbar-btn compact"
-                  disabled={state.scenes.length === 0}
-                  title="Previous Scene (,)"
-                  onClick={() => drawingStore.goToPreviousScene()}
-                >
-                  <Icon name="chevronLeft" size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`toolbar-btn ${props.showScenes ? 'subtle-active' : ''}`}
-                  title="Scenes"
-                  onClick={() => {
-                    props.setSettingsTool(null);
-                    props.setShowMore(false);
-                    props.setShowScenes((v) => !v);
-                  }}
-                >
-                  <Icon name="scenes" size={17} />
-                  {state.scenes.length > 0 && (
-                    <span className="count-badge">{state.scenes.length}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="toolbar-btn compact"
-                  disabled={state.scenes.length === 0}
-                  title="Next Scene (.)"
-                  onClick={() => drawingStore.goToNextScene()}
-                >
-                  <Icon name="chevronRight" size={14} />
-                </button>
-              </div>
+              <React.Fragment key={item}>
+                {scenesDivider}
+                <div className={`scenes-group ${isVertical ? 'vertical' : ''}`}>
+                  <button
+                    type="button"
+                    className="toolbar-btn compact"
+                    disabled={state.scenes.length === 0}
+                    data-tooltip="Previous Scene"
+                    data-shortcut=","
+                    aria-label="Previous Scene (,)"
+                    onClick={() => drawingStore.goToPreviousScene()}
+                  >
+                    <Icon name="chevronLeft" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`toolbar-btn ${props.showScenes ? 'subtle-active' : ''}`}
+                    data-tooltip="Scenes"
+                    data-shortcut="⇧X"
+                    aria-label="Scenes (⇧X)"
+                    onClick={() => {
+                      props.setSettingsTool(null);
+                      props.setShowMore(false);
+                      props.setShowScenes((v) => !v);
+                    }}
+                  >
+                    <Icon name="scenes" size={17} />
+                    {state.scenes.length > 0 && (
+                      <span className="count-badge">{state.scenes.length}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn compact"
+                    disabled={state.scenes.length === 0}
+                    data-tooltip="Next Scene"
+                    data-shortcut="."
+                    aria-label="Next Scene (.)"
+                    onClick={() => drawingStore.goToNextScene()}
+                  >
+                    <Icon name="chevronRight" size={14} />
+                  </button>
+                </div>
+              </React.Fragment>
             );
           }
 
+          const tipLabel = getTooltip(item);
+          const tipKey = getShortcut(item);
           return (
             <button
               key={item}
@@ -359,7 +411,9 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               }`}
               style={activeStyle(item)}
               disabled={isDisabled(item)}
-              title={getTooltip(item)}
+              data-tooltip={tipLabel}
+              data-shortcut={tipKey}
+              aria-label={tipKey ? `${tipLabel} (${tipKey})` : tipLabel}
               onClick={() => performAction(item)}
             >
               <Icon name={getIcon(item)} size={18} />
@@ -381,7 +435,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           <button
             type="button"
             className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
-            title="More Tools & Settings"
+            data-tooltip="More Tools & Settings"
+            aria-label="More Tools & Settings"
             onClick={() => {
               props.setSettingsTool(null);
               props.setShowScenes(false);
@@ -396,23 +451,31 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       {/* More Popover */}
       {props.showMore && !props.isCustomizing && (
         <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="more-grid">
-            {unpinned.map((item) => (
-              <button
-                key={item}
-                type="button"
-                className={`more-tile ${isActive(item) ? 'active' : ''} ${
-                  item === 'clear' ? 'destructive' : ''
-                }`}
-                disabled={isDisabled(item)}
-                title={getTooltip(item)}
-                onClick={() => performAction(item, true)}
-              >
-                <Icon name={getIcon(item)} size={16} />
-                <span>{ITEM_META[item].title.replace(/\s*\(.*\)$/, '')}</span>
-              </button>
-            ))}
-          </div>
+          {unpinned.length > 0 && (
+            <div className="more-section">
+              <span className="more-section-label">Tools &amp; Actions</span>
+              <div className="more-grid">
+                {unpinned.map((item) => {
+                  const sc = getShortcut(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      className={`more-tile ${isActive(item) ? 'active' : ''} ${
+                        item === 'clear' ? 'destructive' : ''
+                      }`}
+                      disabled={isDisabled(item)}
+                      onClick={() => performAction(item, true)}
+                    >
+                      <Icon name={getIcon(item)} size={15} className="more-tile-icon" />
+                      <span className="more-tile-text">{getMoreLabel(item)}</span>
+                      {sc && <span className="more-tile-key">{sc}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="more-section">
             <span className="more-section-label">Canvas Background</span>
@@ -422,51 +485,52 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   key={bg}
                   type="button"
                   className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
-                  title={bg.charAt(0).toUpperCase() + bg.slice(1)}
                   onClick={() => drawingStore.setCanvasBackground(bg)}
                 >
                   <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
-                  <span>{bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
+                  <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="more-footer">
-            <button
-              type="button"
-              className="more-footer-btn"
-              title="Settings (Ctrl/⌘,)"
-              onClick={() => {
-                props.setShowMore(false);
-                props.onShowSettings();
-              }}
-            >
-              <Icon name="settings" size={14} />
-              <span>Settings</span>
-            </button>
-            <button
-              type="button"
-              className="more-footer-btn"
-              onClick={() => {
-                props.setShowMore(false);
-                props.setIsCustomizing(true);
-              }}
-            >
-              <Icon name="sliders" size={14} />
-              <span>Customize</span>
-            </button>
-            <button
-              type="button"
-              className="more-footer-btn"
-              title="Dock Toolbar: Top / Bottom / Left / Right"
-              onClick={() => drawingStore.cycleToolbarDockEdge()}
-            >
-              <Icon name="dock" size={14} />
-              <span>
-                Dock: {state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() + state.appSettings.toolbarDockEdge.slice(1)}
-              </span>
-            </button>
+          <div className="more-section">
+            <span className="more-section-label">Workspace</span>
+            <div className="more-footer">
+              <button
+                type="button"
+                className="more-footer-btn"
+                onClick={() => {
+                  props.setShowMore(false);
+                  props.onShowSettings();
+                }}
+              >
+                <Icon name="settings" size={14} />
+                <span>Settings</span>
+                <span className="more-tile-key">{modKey},</span>
+              </button>
+              <button
+                type="button"
+                className="more-footer-btn"
+                onClick={() => {
+                  props.setShowMore(false);
+                  props.setIsCustomizing(true);
+                }}
+              >
+                <Icon name="sliders" size={14} />
+                <span>Customize Toolbar</span>
+              </button>
+              <button
+                type="button"
+                className="more-footer-btn"
+                onClick={() => drawingStore.cycleToolbarDockEdge()}
+              >
+                <Icon name="dock" size={14} />
+                <span>
+                  Dock: {state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() + state.appSettings.toolbarDockEdge.slice(1)}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

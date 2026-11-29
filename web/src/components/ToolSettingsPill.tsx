@@ -97,9 +97,12 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
       ? 'sharpie'
       : 'fill';
 
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+
   return (
     <div
-      className="glass-capsule tool-settings-pill"
+      className={tool === 'text' ? 'glass-surface tool-settings-pill text-floating-bar' : 'glass-capsule tool-settings-pill'}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => {
         if (tool === 'text') e.preventDefault();
@@ -263,36 +266,103 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
       )}
 
       {tool === 'text' && (
-        <>
-          {renderPresetRow('text', drawingStore.textPresets, state.textPresetIndex, (i) =>
-            drawingStore.selectTextPreset(i)
-          )}
-          <div className="pill-divider" />
-          <div className="eraser-mode-row">
-            {state.textSettings.sizeOptions.map((sz, idx) => (
-              <button
-                key={sz}
-                type="button"
-                className={`mini-icon-btn text-size-btn ${
-                  Math.abs(drawingStore.activeTextFontSize - sz) < 0.5 ? 'active' : ''
-                }`}
-                title={`Font Size ${sz}pt`}
-                onClick={() => drawingStore.setTextFontSize(sz)}
-              >
-                {TEXT_SIZE_LABELS[idx] ?? sz}
-              </button>
-            ))}
+        <div className="text-floating-rows">
+          <div className="text-floating-row">
+            {renderPresetRow('text', drawingStore.textPresets, state.textPresetIndex, (i) =>
+              drawingStore.selectTextPreset(i)
+            )}
+            <div className="pill-divider" />
+            <div className="eraser-mode-row">
+              {state.textSettings.sizeOptions.map((sz, idx) => (
+                <button
+                  key={sz}
+                  type="button"
+                  className={`mini-icon-btn text-size-btn ${
+                    Math.abs(drawingStore.activeTextFontSize - sz) < 0.5 ? 'active' : ''
+                  }`}
+                  data-tooltip={`Font Size ${sz}pt`}
+                  onClick={() => drawingStore.setTextFontSize(sz)}
+                >
+                  {TEXT_SIZE_LABELS[idx] ?? sz}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="pill-divider" />
-          <button
-            type="button"
-            className={`mini-icon-btn ${drawingStore.activeTextIsBold ? 'active' : ''}`}
-            title="Toggle Bold"
-            onClick={() => drawingStore.toggleTextBold()}
-          >
-            <Icon name="bold" size={14} />
-          </button>
-        </>
+
+          <div className="text-floating-divider" />
+
+          <div className="text-floating-row text-format-row">
+            <button
+              type="button"
+              className={`mini-icon-btn ${
+                drawingStore.activeTextIsBold &&
+                state.editingTextSelection.end === state.editingTextSelection.start
+                  ? 'active'
+                  : ''
+              }`}
+              data-tooltip="Bold"
+              data-shortcut={`${modKey}B`}
+              onClick={() => drawingStore.toggleTextBold()}
+            >
+              <Icon name="bold" size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Italic"
+              data-shortcut={`${modKey}I`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('*', '*')}
+            >
+              <Icon name="italic" size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Underline"
+              data-shortcut={`${modKey}U`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('<u>', '</u>')}
+            >
+              <Icon name="underline" size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Strikethrough"
+              data-shortcut={`${modKey}⇧X`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('~~', '~~')}
+            >
+              <Icon name="strikethrough" size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Inline Code"
+              data-shortcut={`${modKey}E`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('`', '`')}
+            >
+              <Icon name="code" size={14} />
+            </button>
+            <div className="pill-divider short" />
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Superscript"
+              data-shortcut={`${modKey}⇧.`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('<sup>', '</sup>')}
+            >
+              <Icon name="superscript" size={15} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Subscript"
+              data-shortcut={`${modKey}⇧,`}
+              onClick={() => drawingStore.applyTextMarkdownFormat('<sub>', '</sub>')}
+            >
+              <Icon name="subscript" size={15} />
+            </button>
+          </div>
+        </div>
       )}
 
       {tool === 'eraser' && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   drawBackgroundGrid,
@@ -24,9 +24,32 @@ import {
 } from '../engine/geometry';
 import { colorToCss, type Point } from '../types/model';
 import { toggleMarkdownWrap } from '../engine/markdown';
+import { ToolSettingsPill } from './ToolSettingsPill';
 
 interface CanvasStageProps {
   onBeginDraw?: () => void;
+}
+
+function buildSvgDotCursor(
+  diameter: number,
+  fill: string,
+  stroke: string,
+  halo: string,
+  centerDot?: string
+): string {
+  const clamped = Math.max(6, Math.min(Math.round(diameter), 116));
+  const pad = 4;
+  const dim = clamped + pad * 2;
+  const c = dim / 2;
+  const r = clamped / 2;
+  const dotSvg = centerDot ? `<circle cx='${c}' cy='${c}' r='1.5' fill='${centerDot}'/>` : '';
+  const haloSvg = halo
+    ? `<circle cx='${c}' cy='${c}' r='${r}' fill='none' stroke='${halo}' stroke-width='2.4'/>`
+    : '';
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${dim}' height='${dim}' viewBox='0 0 ${dim} ${dim}'>${haloSvg}<circle cx='${c}' cy='${c}' r='${r}' fill='${fill}' stroke='${stroke}' stroke-width='1.2'/>${dotSvg}</svg>`;
+  const encoded = encodeURIComponent(svg);
+  const hot = Math.round(c);
+  return `url("data:image/svg+xml,${encoded}") ${hot} ${hot}, crosshair`;
 }
 
 function resizeCssCursor(corner: number, rotation: number): string {
@@ -74,9 +97,70 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
   const canvasSizeRef = useRef(canvasSize);
   canvasSizeRef.current = canvasSize;
 
-  const [hoverPos, setHoverPos] = useState<Point | null>(null);
-  const [cursorStyle, setCursorStyle] = useState<string>('default');
-  const [hideHoverDot, setHideHoverDot] = useState(false);
+  const lastCursorRef = useRef<string>('default');
+  const applyCursor = (next: string) => {
+    if (lastCursorRef.current === next) return;
+    lastCursorRef.current = next;
+    if (containerRef.current) {
+      containerRef.current.style.cursor = next;
+    }
+  };
+
+  const defaultToolCursor = useMemo(() => {
+    const isDark = state.appSettings.isDarkMode;
+    switch (state.currentTool) {
+      case 'shape':
+        return 'crosshair';
+      case 'text':
+        return 'text';
+      case 'select':
+        return 'default';
+      case 'eraser':
+        return buildSvgDotCursor(
+          Math.max(state.eraserSettings.size, 10),
+          'rgba(255,59,48,0.22)',
+          'rgba(255,59,48,0.85)',
+          '',
+          'rgba(255,59,48,0.9)'
+        );
+      case 'pen':
+      case 'sharpie': {
+        const thickness =
+          state.currentTool === 'pen'
+            ? state.penSettings.thickness
+            : state.sharpieSettings.thickness;
+        const size = Math.max(thickness * 1.6, state.currentTool === 'sharpie' ? 8 : 7);
+        const fill = isDark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.55)';
+        const stroke = isDark ? 'rgba(255,255,255,0.92)' : 'rgba(0,0,0,0.92)';
+        const halo = isDark ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.92)';
+        return buildSvgDotCursor(size, fill, stroke, halo);
+      }
+      case 'fill': {
+        const fillCol = colorToCss(drawingStore.activeFillColor, 0.85);
+        const stroke = isDark ? 'rgba(255,255,255,0.88)' : 'rgba(0,0,0,0.85)';
+        const halo = isDark ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.92)';
+        return buildSvgDotCursor(12, fillCol, stroke, halo);
+      }
+    }
+  }, [
+    state.currentTool,
+    state.appSettings.isDarkMode,
+    state.penSettings.thickness,
+    state.sharpieSettings.thickness,
+    state.eraserSettings.size,
+    state.fillPresetIndex,
+    state.fillSettings.lightPresets,
+    state.fillSettings.darkPresets,
+  ]);
+
+  const defaultToolCursorRef = useRef(defaultToolCursor);
+  defaultToolCursorRef.current = defaultToolCursor;
+
+  useEffect(() => {
+    if (!isPanning.current && !spaceHeld.current) {
+      applyCursor(defaultToolCursor);
+    }
+  }, [defaultToolCursor]);
 
   const activePointerId = useRef<number | null>(null);
   const activePointerTypeRef = useRef<string | null>(null);
@@ -124,13 +208,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     const onDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
         spaceHeld.current = true;
-        setCursorStyle('grab');
+        applyCursor('grab');
       }
     };
     const onUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         spaceHeld.current = false;
-        if (!isPanning.current) setCursorStyle('default');
+        if (!isPanning.current) applyCursor(defaultToolCursorRef.current);
       }
     };
     const onBlur = () => {
@@ -720,40 +804,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
 
   const updateDynamicCursor = (clientX: number, clientY: number) => {
     if (isPanning.current) {
-      setCursorStyle('grabbing');
-      setHideHoverDot(true);
+      applyCursor('grabbing');
       return;
     }
     if (spaceHeld.current) {
-      setCursorStyle('grab');
-      setHideHoverDot(true);
+      applyCursor('grab');
+      return;
+    }
+    if (state.isEditingText) {
+      applyCursor('default');
       return;
     }
     if (state.currentTool === 'text') {
       const cpText = toCanvas(clientX, clientY);
       const scaleText = Math.max(viewportRef.current.scale, 0.01);
       if (state.isRotating) {
-        setCursorStyle('grabbing');
+        applyCursor('grabbing');
       } else if (drawingStore.isMoving) {
-        setCursorStyle('move');
+        applyCursor('move');
       } else if (state.selectedTextIds.length > 0 && drawingStore.hitTestRotateHandle(cpText, scaleText)) {
-        setCursorStyle('grab');
-      } else if (drawingStore.hitTestTextLabel(cpText)) {
-        setCursorStyle('move');
+        applyCursor('grab');
       } else {
-        setCursorStyle('text');
+        const textZone = drawingStore.hitTestSelectedTextZone(cpText, scaleText);
+        if (textZone) {
+          applyCursor(textZone.zone === 'edge' ? 'move' : 'text');
+        } else {
+          applyCursor('text');
+        }
       }
-      setHideHoverDot(true);
-      return;
-    }
-    if (state.currentTool === 'shape') {
-      setCursorStyle('default');
-      setHideHoverDot(false);
       return;
     }
     if (state.currentTool !== 'select') {
-      setCursorStyle('default');
-      setHideHoverDot(false);
+      applyCursor(defaultToolCursorRef.current);
       return;
     }
 
@@ -763,32 +845,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     if (drawingStore.isResizing) {
       if (drawingStore.resizeImageId) {
         const img = state.placedImages.find((im) => im.id === drawingStore.resizeImageId);
-        setCursorStyle(resizeCssCursor(drawingStore.resizeCorner, img?.rotation ?? 0));
-        setHideHoverDot(true);
+        applyCursor(resizeCssCursor(drawingStore.resizeCorner, img?.rotation ?? 0));
         return;
       }
       if (drawingStore.resizeShapeId) {
         const sh = state.shapes.find((x) => x.id === drawingStore.resizeShapeId);
         if (sh) {
-          setCursorStyle(
+          applyCursor(
             isLineLikeShape(sh.kind) ? 'move' : resizeCssCursor(drawingStore.resizeCorner, sh.rotation ?? 0)
           );
-          setHideHoverDot(true);
           return;
         }
       }
     }
     if (state.isRotating) {
-      setCursorStyle('grabbing');
-      setHideHoverDot(true);
+      applyCursor('grabbing');
+      return;
+    }
+    if (drawingStore.isMoving) {
+      applyCursor('move');
       return;
     }
 
     const resizeHit = drawingStore.hitTestResizeHandle(cp, scale);
     if (resizeHit) {
       const img = state.placedImages.find((im) => im.id === resizeHit.imgId);
-      setCursorStyle(resizeCssCursor(resizeHit.corner, img?.rotation ?? 0));
-      setHideHoverDot(true);
+      applyCursor(resizeCssCursor(resizeHit.corner, img?.rotation ?? 0));
       return;
     }
 
@@ -796,17 +878,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     if (shapeHit) {
       const sh = state.shapes.find((x) => x.id === shapeHit.shapeId);
       if (sh) {
-        setCursorStyle(
+        applyCursor(
           isLineLikeShape(sh.kind) ? 'move' : resizeCssCursor(shapeHit.handleIndex, sh.rotation ?? 0)
         );
-        setHideHoverDot(true);
         return;
       }
     }
 
     if (drawingStore.hitTestRotateHandle(cp, scale)) {
-      setCursorStyle('grab');
-      setHideHoverDot(true);
+      applyCursor('grab');
+      return;
+    }
+
+    const textZone = drawingStore.hitTestSelectedTextZone(cp, scale);
+    if (textZone) {
+      applyCursor(textZone.zone === 'edge' ? 'move' : 'text');
       return;
     }
 
@@ -815,13 +901,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       (drawingStore.isPointOnSelectedItem(cp) ||
         (state.selectionBoundary.length > 0 && drawingStore.isPointInSelectionBoundary(cp)))
     ) {
-      setCursorStyle('move');
-      setHideHoverDot(false);
+      applyCursor('move');
       return;
     }
 
-    setCursorStyle('default');
-    setHideHoverDot(false);
+    applyCursor('default');
   };
 
   const PALM_CONTACT_THRESHOLD = 100; // CSS px — iPadOS fingertips report ~40-65px; only reject giant palm slabs
@@ -946,8 +1030,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       if (e.pointerType === 'touch') {
         activeTouchStartTimeRef.current = nowMs;
       }
-      setCursorStyle('grabbing');
-      setHideHoverDot(true);
+      applyCursor('grabbing');
       return;
     }
 
@@ -994,6 +1077,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
           drawingStore.hitTestResizeHandle(cp, scale) !== null ||
           drawingStore.hitTestShapeHandle(cp, scale) !== null
         ) {
+          drawingStore.beginMove(cp, scale);
+          updateDynamicCursor(e.clientX, e.clientY);
+          return;
+        }
+        const selectedTextZone = drawingStore.hitTestSelectedTextZone(cp, scale);
+        if (selectedTextZone) {
+          if (selectedTextZone.zone === 'interior') {
+            lastSelectTapRef.current = 0;
+            lastTextTapRef.current = { id: '', time: 0 };
+            drawingStore.beginTextEditing(selectedTextZone.label.position, selectedTextZone.label.id);
+            activePointerId.current = null;
+            return;
+          }
+          const now = Date.now();
+          lastSelectTapRef.current = now;
+          lastTextTapRef.current = { id: selectedTextZone.label.id, time: now };
           drawingStore.beginMove(cp, scale);
           updateDynamicCursor(e.clientX, e.clientY);
           return;
@@ -1080,6 +1179,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         updateDynamicCursor(e.clientX, e.clientY);
         return;
       }
+      const selectedTextZone = drawingStore.hitTestSelectedTextZone(cp, scale);
+      if (selectedTextZone) {
+        if (selectedTextZone.zone === 'interior') {
+          lastTextTapRef.current = { id: '', time: 0 };
+          activePointerId.current = null;
+          drawingStore.beginTextEditing(selectedTextZone.label.position, selectedTextZone.label.id);
+          return;
+        }
+        lastTextTapRef.current = { id: selectedTextZone.label.id, time: Date.now() };
+        drawingStore.beginMove(cp, scale);
+        updateDynamicCursor(e.clientX, e.clientY);
+        return;
+      }
       const existing = drawingStore.hitTestTextLabel(cp);
       if (existing) {
         const now = Date.now();
@@ -1148,9 +1260,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
 
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect && e.pointerType !== 'touch') {
-      setHoverPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-    }
 
     if (e.pointerType === 'touch' && touchPoints.current.has(e.pointerId)) {
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1373,29 +1482,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
     }
   };
 
-  const hoverDotSize =
-    state.currentTool === 'eraser'
-      ? Math.max(state.eraserSettings.size, 6)
-      : state.currentTool === 'fill'
-      ? 10
-      : state.currentTool === 'pen'
-      ? Math.max(state.penSettings.thickness * 1.5, 4)
-      : state.currentTool === 'sharpie'
-      ? Math.max(state.sharpieSettings.thickness * 1.5, 4)
-      : 4;
-
-  const hoverDotColor =
-    state.currentTool === 'eraser'
-      ? 'rgba(255, 59, 48, 0.25)'
-      : state.appSettings.isDarkMode
-      ? 'rgba(255, 255, 255, 0.4)'
-      : 'rgba(0, 0, 0, 0.4)';
-
   return (
     <div
       ref={containerRef}
       className="canvas-stage"
-      style={{ cursor: cursorStyle }}
+      style={{ cursor: defaultToolCursor }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -1416,8 +1507,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         }
       }}
       onPointerLeave={() => {
-        setHoverPos(null);
-        setCursorStyle('default');
+        applyCursor(defaultToolCursorRef.current);
       }}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -1434,8 +1524,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         const minH = Math.max(scaledFont * 1.4, lines.length * scaledFont * 1.28 + 10);
         const left = state.editingTextPosition.x * safeScale + viewport.offsetX;
         const top = state.editingTextPosition.y * safeScale + viewport.offsetY;
+        const approxBarHalfW = 190;
+        const barCenterX = Math.max(
+          approxBarHalfW + 12,
+          Math.min(left + minW / 2, canvasSize.width - approxBarHalfW - 12)
+        );
+        const showBelow = top < 108;
+        const barTop = showBelow ? Math.min(top + minH + 10, canvasSize.height - 92) : top - 10;
         return (
-          <textarea
+          <>
+            <div
+              className={`floating-text-toolbar-anchor ${showBelow ? 'below' : 'above'}`}
+              style={{ left: barCenterX, top: barTop }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+            >
+              <ToolSettingsPill tool="text" />
+            </div>
+            <textarea
             ref={inlineTextRef}
             className="inline-text-editor"
             value={state.editingTextDraft}
@@ -1494,6 +1603,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
                 else if (k === 'u' && !e.shiftKey) markers = ['<u>', '</u>'];
                 else if (k === 'x' && e.shiftKey) markers = ['~~', '~~'];
                 else if ((k === 'e' || k === '`') && !e.shiftKey) markers = ['`', '`'];
+                else if ((k === '.' || k === '>') && e.shiftKey) markers = ['<sup>', '</sup>'];
+                else if ((k === ',' || k === '<') && e.shiftKey) markers = ['<sub>', '</sub>'];
                 if (markers) {
                   e.preventDefault();
                   const el = e.currentTarget;
@@ -1534,19 +1645,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
               }
             }}
           />
+          </>
         );
       })()}
-      {hoverPos && !hideHoverDot && !state.isEditingText && (
-        <div
-          className="hover-dot"
-          style={{
-            width: hoverDotSize,
-            height: hoverDotSize,
-            backgroundColor: hoverDotColor,
-            transform: `translate(${hoverPos.x - hoverDotSize / 2}px, ${hoverPos.y - hoverDotSize / 2}px)`,
-          }}
-        />
-      )}
     </div>
   );
 };

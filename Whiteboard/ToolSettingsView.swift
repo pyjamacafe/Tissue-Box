@@ -5,20 +5,29 @@ struct ToolSettingsView: View {
     let tool: Tool
 
     var body: some View {
-        HStack(spacing: 8) {
-            switch tool {
-            case .pen: penSettings
-            case .sharpie: sharpieSettings
-            case .fill: fillSettings
-            case .shape: shapeSettings
-            case .text: textSettings
-            case .eraser: eraserSettings
-            case .select: EmptyView()
+        Group {
+            if tool == .text {
+                textSettings
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .liquidGlassSurface(cornerRadius: 16)
+            } else {
+                HStack(spacing: 8) {
+                    switch tool {
+                    case .pen: penSettings
+                    case .sharpie: sharpieSettings
+                    case .fill: fillSettings
+                    case .shape: shapeSettings
+                    case .text: EmptyView()
+                    case .eraser: eraserSettings
+                    case .select: EmptyView()
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCapsule()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .liquidGlassCapsule()
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         .fixedSize()
     }
@@ -369,54 +378,98 @@ struct ToolSettingsView: View {
 
     private var textSettings: some View {
         let labels = ["S", "M", "L", "XL"]
-        return HStack(spacing: 12) {
-            squarePresetRow(
-                presets: model.appSettings.isDarkMode ? $model.textSettings.darkPresets : $model.textSettings.lightPresets,
-                selected: model.appSettings.isDarkMode ? $model.textSettings.darkColor : $model.textSettings.lightColor,
-                selectedIndex: $model.textPresetIndex,
-                lastTapIndex: $lastTextTapIndex,
-                onSingleSelect: { idx in
-                    model.selectTextPreset(idx)
-                }
-            )
-
-            Divider().frame(height: 24)
-
-            HStack(spacing: 4) {
-                ForEach(Array(model.textSettings.sizeOptions.enumerated()), id: \.offset) { idx, sz in
-                    let isSelected = abs(model.activeTextFontSize - sz) < 0.5
-                    Button(action: { model.setTextFontSize(sz) }) {
-                        Text(idx < labels.count ? labels[idx] : "\(Int(sz))")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 26, height: 24)
-                            .background(isSelected ? Color.accentColor : Color.primary.opacity(0.08))
-                            .foregroundColor(isSelected ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+        return VStack(spacing: 7) {
+            // Row 1: Color presets + Font Size
+            HStack(spacing: 10) {
+                squarePresetRow(
+                    presets: model.appSettings.isDarkMode ? $model.textSettings.darkPresets : $model.textSettings.lightPresets,
+                    selected: model.appSettings.isDarkMode ? $model.textSettings.darkColor : $model.textSettings.lightColor,
+                    selectedIndex: $model.textPresetIndex,
+                    lastTapIndex: $lastTextTapIndex,
+                    onSingleSelect: { idx in
+                        model.selectTextPreset(idx)
                     }
-                    .buttonStyle(.plain)
-                    .help("Font Size: \(Int(sz))pt")
-                    .pointingHand()
+                )
+
+                Divider().frame(height: 20)
+
+                HStack(spacing: 4) {
+                    ForEach(Array(model.textSettings.sizeOptions.enumerated()), id: \.offset) { idx, sz in
+                        let isSelected = abs(model.activeTextFontSize - sz) < 0.5
+                        Button(action: { model.setTextFontSize(sz) }) {
+                            Text(idx < labels.count ? labels[idx] : "\(Int(sz))")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 26, height: 24)
+                                .background(isSelected ? Color.accentColor : Color.primary.opacity(0.08))
+                                .foregroundColor(isSelected ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
+                                .pencilHoverEffect()
+                        }
+                        .buttonStyle(.plain)
+                        .fastTooltip("Font Size \(Int(sz))pt")
+                        .pointingHand()
+                    }
                 }
             }
 
-            Divider().frame(height: 24)
+            Divider()
 
-            Button(action: { model.toggleTextBold() }) {
-                Image(systemName: "bold")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 26, height: 24)
-                    .background(model.activeTextIsBold ? Color.accentColor : Color.primary.opacity(0.08))
-                    .foregroundColor(model.activeTextIsBold ? .white : .primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+            // Row 2: Inline Markdown formatting buttons
+            HStack(spacing: 5) {
+                textFormatButton(
+                    systemImage: "bold",
+                    tooltip: "Bold",
+                    shortcut: "⌘B",
+                    isActive: model.activeTextIsBold && model.editingTextSelection.length == 0
+                ) {
+                    model.toggleTextBold()
+                }
+                textFormatButton(systemImage: "italic", tooltip: "Italic", shortcut: "⌘I") {
+                    model.applyTextFormat(open: "*", close: "*")
+                }
+                textFormatButton(systemImage: "underline", tooltip: "Underline", shortcut: "⌘U") {
+                    model.applyTextFormat(open: "<u>", close: "</u>")
+                }
+                textFormatButton(systemImage: "strikethrough", tooltip: "Strikethrough", shortcut: "⌘⇧X") {
+                    model.applyTextFormat(open: "~~", close: "~~")
+                }
+                textFormatButton(systemImage: "chevron.left.forwardslash.chevron.right", tooltip: "Inline Code", shortcut: "⌘E") {
+                    model.applyTextFormat(open: "`", close: "`")
+                }
+
+                Divider().frame(height: 18).padding(.horizontal, 2)
+
+                textFormatButton(systemImage: "textformat.superscript", tooltip: "Superscript", shortcut: "⌘⇧.") {
+                    model.applyTextFormat(open: "<sup>", close: "</sup>")
+                }
+                textFormatButton(systemImage: "textformat.subscript", tooltip: "Subscript", shortcut: "⌘⇧,") {
+                    model.applyTextFormat(open: "<sub>", close: "</sub>")
+                }
             }
-            .buttonStyle(.plain)
-            .help("Toggle Bold")
-            .pointingHand()
         }
+    }
+
+    private func textFormatButton(
+        systemImage: String,
+        tooltip: String,
+        shortcut: String,
+        isActive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: .semibold))
+                .frame(width: 28, height: 24)
+                .background(isActive ? Color.accentColor : Color.primary.opacity(0.08))
+                .foregroundColor(isActive ? .white : .primary)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(tooltip, shortcut: shortcut)
+        .pointingHand()
     }
 
     // MARK: - Eraser

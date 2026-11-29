@@ -1128,4 +1128,30 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     // Truncated binary rejects cleanly
     await expect(decodeWBBinary(binary.slice(0, 20))).rejects.toThrow();
   });
+
+  it('parses superscript/subscript Markdown, applies inline formats, and distinguishes selected textbox edge vs interior', () => {
+    const parsed = parseMarkdown('E = mc<sup>2</sup> + H<sub>2</sub>O');
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].spans.some((s) => s.text === '2' && s.isSuperscript && !s.isSubscript)).toBe(true);
+    expect(parsed[0].spans.some((s) => s.text === '2' && s.isSubscript && !s.isSuperscript)).toBe(true);
+
+    const store = new DrawingStore();
+    store.beginTextEditing({ x: 100, y: 100 });
+    store.setEditingTextDraft('x2 + y0');
+    store.setEditingTextSelection(1, 2);
+    store.applyTextMarkdownFormat('<sup>', '</sup>');
+    expect(store.getSnapshot().editingTextDraft).toBe('x<sup>2</sup> + y0');
+    store.commitTextEditing();
+
+    const lbl = store.getSnapshot().textLabels[0];
+    expect(lbl).toBeDefined();
+    store.selectElement({ x: lbl.position.x + 20, y: lbl.position.y + 10 }, 1);
+    expect(store.getSnapshot().selectedTextIds).toEqual([lbl.id]);
+
+    const size = textLabelSize(lbl);
+    const centerPt = { x: lbl.position.x + size.width / 2, y: lbl.position.y + size.height / 2 };
+    const edgePt = { x: lbl.position.x - 3, y: lbl.position.y + size.height / 2 };
+    expect(store.hitTestSelectedTextZone(centerPt, 1)?.zone).toBe('interior');
+    expect(store.hitTestSelectedTextZone(edgePt, 1)?.zone).toBe('edge');
+  });
 });

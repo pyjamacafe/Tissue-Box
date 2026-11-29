@@ -671,8 +671,16 @@ async function drawPageContent(
           if (!safeSpan) continue;
           const isBold = lbl.isBold || line.forcesBold || span.isBold;
           const isItalic = line.defaultsItalic || span.isItalic;
+          const spanFontSize =
+            span.isSuperscript || span.isSubscript ? Math.max(7, lineFontSize * 0.72) : lineFontSize;
+          const scriptOffsetY = span.isSuperscript
+            ? -lineFontSize * 0.14
+            : span.isSubscript
+              ? lineFontSize * 0.34
+              : 0;
+          const drawY = cursorY + scriptOffsetY;
           const font = pickFont(isBold, isItalic);
-          const runW = font.widthOfTextAtSize(safeSpan, lineFontSize);
+          const runW = font.widthOfTextAtSize(safeSpan, spanFontSize);
           let spanInk = baseInk;
           if (
             typeof span.colorPresetIndex === 'number' &&
@@ -688,20 +696,20 @@ async function drawPageContent(
           if (span.isCode) {
             drawCanvasRect(
               cursorX,
-              cursorY - lineFontSize * 0.04,
+              drawY - spanFontSize * 0.04,
               runW + MARKDOWN_CODE_PADDING_X * 2,
-              lineFontSize * 1.24,
+              spanFontSize * 1.24,
               codeBgColor
             );
             cursorX += MARKDOWN_CODE_PADDING_X;
           }
 
-          const basePt = xformPt({ x: cursorX, y: cursorY + lineFontSize * 0.88 });
+          const basePt = xformPt({ x: cursorX, y: drawY + spanFontSize * 0.88 });
           try {
             page.drawText(safeSpan, {
               x: mapX(basePt.x),
               y: mapY(basePt.y),
-              size: lineFontSize * scale,
+              size: spanFontSize * scale,
               font,
               color: spanInk,
               rotate: degrees(pdfRotDeg),
@@ -711,12 +719,12 @@ async function drawPageContent(
           }
 
           if (span.isUnderline) {
-            const uy = cursorY + lineFontSize * 1.06;
-            drawCanvasLine({ x: cursorX, y: uy }, { x: cursorX + runW, y: uy }, Math.max(1, lineFontSize * 0.065), spanInk);
+            const uy = drawY + spanFontSize * 1.06;
+            drawCanvasLine({ x: cursorX, y: uy }, { x: cursorX + runW, y: uy }, Math.max(1, spanFontSize * 0.065), spanInk);
           }
           if (span.isStrikethrough || isCheckedChecklist) {
-            const sy = cursorY + lineFontSize * 0.56;
-            drawCanvasLine({ x: cursorX, y: sy }, { x: cursorX + runW, y: sy }, Math.max(1, lineFontSize * 0.065), spanInk);
+            const sy = drawY + spanFontSize * 0.56;
+            drawCanvasLine({ x: cursorX, y: sy }, { x: cursorX + runW, y: sy }, Math.max(1, spanFontSize * 0.065), spanInk);
           }
 
           cursorX += runW + (span.isCode ? MARKDOWN_CODE_PADDING_X : 0);
