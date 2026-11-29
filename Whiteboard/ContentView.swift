@@ -12,6 +12,8 @@ struct ContentView: View {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.preferredPencilSqueezeAction) private var preferredPencilSqueezeAction
+    @Environment(\.preferredPencilDoubleTapAction) private var preferredPencilDoubleTapAction
     @State private var hoveredTool: String?
     @State private var settingsTool: Tool?
     @State private var showSettings: Bool = false
@@ -76,21 +78,19 @@ struct ContentView: View {
                     }
                     .allowsHitTesting(false)
 
-                    #if os(iOS)
-                    CanvasView(model: model, onBeginDraw: { showSettings = false; showScenes = false; isCustomizingToolbar = false })
-                        .ignoresSafeArea()
-                        .onPencilDoubleTap { _ in
-                            model.toggleEraserFromPencil()
-                        }
-                        .onPencilSqueeze { phase in
-                            if case .ended = phase, !model.showAbout {
-                                model.cycleToolFromPencil()
-                            }
-                        }
-                    #else
-                    CanvasView(model: model, onBeginDraw: { showSettings = false; showScenes = false; isCustomizingToolbar = false })
-                        .ignoresSafeArea()
-                    #endif
+                    CanvasView(model: model, onBeginDraw: {
+                        showSettings = false
+                        showScenes = false
+                        isCustomizingToolbar = false
+                        model.dismissPencilSqueezePalette()
+                    })
+                    .ignoresSafeArea()
+                    .onPencilDoubleTap { value in
+                        handlePencilDoubleTap(value)
+                    }
+                    .onPencilSqueeze { phase in
+                        handlePencilSqueeze(phase)
+                    }
 
                     dockedToolbarOverlay
 
@@ -226,7 +226,24 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         .onTapGesture { }  // prevent pass-through
                     }
+
+                    // Freeform-style Floating Pencil Squeeze Ribbon Palette (iPadOS + macOS Sidecar)
+                    if model.showPencilSqueezePalette {
+                        let clampedPos = PencilSqueezePaletteView.clampedCenter(
+                            for: model.pencilSqueezePaletteLocation,
+                            in: CGSize(width: windowWidth, height: windowHeight)
+                        )
+                        PencilSqueezePaletteView(model: model) {
+                            withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                                model.dismissPencilSqueezePalette()
+                            }
+                        }
+                        .position(clampedPos)
+                        .zIndex(32)
+                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                    }
                 }
+                .animation(.spring(response: 0.22, dampingFraction: 0.82), value: model.showPencilSqueezePalette)
                 .navigationTitle(canvasWindowTitle)
                 .onAppear {
                     model.notifyEnteredCanvasForWalkthrough()
@@ -2342,6 +2359,56 @@ struct ContentView: View {
             }
         }
         return accepted
+    }
+
+    private func handlePencilSqueeze(_ phase: PencilSqueezeGesturePhase) {
+        guard case .ended(let value) = phase else { return }
+        guard !model.showWelcome && !model.showAbout && !model.showHelp && !model.showSettingsSheet && !model.showCanvasWalkthrough else { return }
+        switch preferredPencilSqueezeAction {
+        case .ignore:
+            return
+        case .switchEraser:
+            model.dismissPencilSqueezePalette()
+            model.toggleEraserFromPencil()
+        case .switchPrevious:
+            model.dismissPencilSqueezePalette()
+            model.switchToPreviousToolFromPencil()
+        default:
+            showSettings = false
+            showScenes = false
+            isCustomizingToolbar = false
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                model.togglePencilSqueezePalette(
+                    at: value.hoverPose?.location,
+                    fallbackSize: CGSize(width: windowWidth, height: windowHeight)
+                )
+            }
+        }
+    }
+
+    private func handlePencilDoubleTap(_ value: PencilDoubleTapGestureValue) {
+        guard !model.showWelcome && !model.showAbout && !model.showHelp && !model.showSettingsSheet && !model.showCanvasWalkthrough else { return }
+        switch preferredPencilDoubleTapAction {
+        case .ignore:
+            return
+        case .switchPrevious:
+            model.switchToPreviousToolFromPencil()
+        case .showContextualPalette, .showColorPalette, .showInkAttributes:
+            showSettings = false
+            showScenes = false
+            isCustomizingToolbar = false
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                model.togglePencilSqueezePalette(
+                    at: value.hoverPose?.location,
+                    fallbackSize: CGSize(width: windowWidth, height: windowHeight)
+                )
+            }
+        default:
+            model.toggleEraserFromPencil()
+        }
     }
 
     private func exportAction() {

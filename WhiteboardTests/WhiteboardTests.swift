@@ -2347,4 +2347,55 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertGreaterThan(pureWhitePx.g, 248)
         XCTAssertGreaterThan(pureWhitePx.b, 248)
     }
+
+    func testPencilSqueezePaletteAnchoringClampingAndToolSwitch() {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let viewport = CGSize(width: 1000, height: 700)
+
+        // 1. Explicit hoverPose location opens palette at exact coordinates
+        XCTAssertFalse(model.showPencilSqueezePalette)
+        model.togglePencilSqueezePalette(at: CGPoint(x: 420, y: 310), fallbackSize: viewport)
+        XCTAssertTrue(model.showPencilSqueezePalette)
+        XCTAssertEqual(model.pencilSqueezePaletteLocation, CGPoint(x: 420, y: 310))
+
+        // Squeezing again toggles it closed
+        model.togglePencilSqueezePalette(at: CGPoint(x: 420, y: 310), fallbackSize: viewport)
+        XCTAssertFalse(model.showPencilSqueezePalette)
+
+        // 2. Sidecar nil hoverPose falls back to lastPencilHoverScreenPoint
+        model.lastPencilHoverScreenPoint = CGPoint(x: 640, y: 280)
+        model.togglePencilSqueezePalette(at: nil, fallbackSize: viewport)
+        XCTAssertTrue(model.showPencilSqueezePalette)
+        XCTAssertEqual(model.pencilSqueezePaletteLocation, CGPoint(x: 640, y: 280))
+        model.dismissPencilSqueezePalette()
+        XCTAssertFalse(model.showPencilSqueezePalette)
+
+        // 3. When both are nil, falls back to viewport center
+        model.lastPencilHoverScreenPoint = nil
+        model.togglePencilSqueezePalette(at: nil, fallbackSize: viewport)
+        XCTAssertEqual(model.pencilSqueezePaletteLocation, CGPoint(x: 500, y: 350))
+
+        // 4. Clamping keeps palette inside viewport bounds and flips below near top edge
+        let topCorner = PencilSqueezePaletteView.clampedCenter(
+            for: CGPoint(x: 20, y: 18),
+            in: viewport
+        )
+        XCTAssertGreaterThanOrEqual(topCorner.x, PencilSqueezePaletteView.estimatedSize.width / 2 + 14)
+        XCTAssertGreaterThan(topCorner.y, 18) // flipped below tip near top edge
+
+        let rightEdge = PencilSqueezePaletteView.clampedCenter(
+            for: CGPoint(x: 995, y: 400),
+            in: viewport
+        )
+        XCTAssertLessThanOrEqual(rightEdge.x, viewport.width - PencilSqueezePaletteView.estimatedSize.width / 2 - 14)
+        XCTAssertLessThan(rightEdge.y, 400) // floats above tip when room allows
+
+        // 5. switchToPreviousToolFromPencil toggles cleanly
+        model.selectTool(.pen)
+        model.selectTool(.shape)
+        model.switchToPreviousToolFromPencil()
+        XCTAssertEqual(model.currentTool, .pen)
+        model.switchToPreviousToolFromPencil()
+        XCTAssertEqual(model.currentTool, .shape)
+    }
 }

@@ -1895,6 +1895,9 @@ final class DrawingModel {
     var pendingAction: PendingAction?
     var showDeleteMenu: Bool = false
     var deleteMenuLocation: CGPoint = .zero
+    var showPencilSqueezePalette: Bool = false
+    var pencilSqueezePaletteLocation: CGPoint = .zero
+    @ObservationIgnored var lastPencilHoverScreenPoint: CGPoint?
     var showClearConfirmation: Bool = false
     var showHelp: Bool = false
     var showAbout: Bool = false
@@ -6132,13 +6135,46 @@ final class DrawingModel {
     }
 
     /// Cycles through drawing/selection tools (Pen → Sharpie → Fill → Select → Pen),
-    /// used by Apple Pencil Pro squeeze on iPadOS and macOS Sidecar.
+    /// used by Apple Pencil Pro squeeze when configured for cycling.
     func cycleToolFromPencil() {
         let order: [Tool] = [.pen, .sharpie, .fill, .select]
         if let idx = order.firstIndex(of: currentTool) {
             selectTool(order[(idx + 1) % order.count])
         } else {
             selectTool(.pen)
+        }
+    }
+
+    /// Switches between the current tool and the previously active tool (Apple Pencil `switchPrevious`).
+    func switchToPreviousToolFromPencil() {
+        let target = previousTool == currentTool ? (currentTool == .pen ? .eraser : .pen) : previousTool
+        selectTool(target)
+    }
+
+    /// Toggles the Freeform-style floating Pencil Squeeze Ribbon Palette at the Pencil tip
+    /// (falling back to the last tracked macOS/Sidecar or iPadOS hover point, then viewport center).
+    func togglePencilSqueezePalette(at location: CGPoint?, fallbackSize: CGSize) {
+        if showPencilSqueezePalette {
+            showPencilSqueezePalette = false
+            return
+        }
+        let resolved: CGPoint
+        if let loc = location, loc.x.isFinite, loc.y.isFinite, loc != .zero {
+            resolved = loc
+        } else if let hover = lastPencilHoverScreenPoint, hover.x.isFinite, hover.y.isFinite {
+            resolved = hover
+        } else {
+            resolved = CGPoint(x: max(1, fallbackSize.width) / 2, y: max(1, fallbackSize.height) / 2)
+        }
+        showDeleteMenu = false
+        showClearConfirmation = false
+        pencilSqueezePaletteLocation = resolved
+        showPencilSqueezePalette = true
+    }
+
+    func dismissPencilSqueezePalette() {
+        if showPencilSqueezePalette {
+            showPencilSqueezePalette = false
         }
     }
 
@@ -6484,6 +6520,7 @@ final class DrawingModel {
     func openCmd() { pendingAction = .open }
     func closeBoard() {
         flushAutoSave()
+        showPencilSqueezePalette = false
         showWelcome = true
     }
     func exportPNG() { pendingAction = .export(.png) }

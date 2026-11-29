@@ -884,6 +884,7 @@ class DrawingCanvasView: UIView {
         case .began, .changed:
             isPencilHovering = true
             let loc = gesture.location(in: self)
+            model?.lastPencilHoverScreenPoint = loc
             if !isTouchActive {
                 showHoverIndicator(at: loc)
             }
@@ -2564,6 +2565,10 @@ struct CanvasView: View {
 
             if !hasCmd && !hasCtrlOrOpt {
                 if event.keyCode == 53 || char == "\u{1B}" {
+                    if model.showPencilSqueezePalette {
+                        model.dismissPencilSqueezePalette()
+                        return nil
+                    }
                     if model.isEditingText {
                         model.commitTextEditing()
                         return nil
@@ -2927,6 +2932,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             let localPt = convert(winPt, from: nil)
             lastHoverPoint = localPt
+            handler?.model.lastPencilHoverScreenPoint = localPt
             wasOverCanvas = true
             activeCanvasCursor(at: localPt).set()
         }
@@ -3046,6 +3052,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
         private func updateHoverDot(at point: CGPoint?) {
             lastHoverPoint = point
+            if let point {
+                handler?.model.lastPencilHoverScreenPoint = point
+            }
             guard let point else {
                 if wasOverCanvas {
                     wasOverCanvas = false
@@ -3061,6 +3070,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if isWindowPointOverCanvas(event.locationInWindow) {
                 let p = convert(event.locationInWindow, from: nil)
                 lastHoverPoint = p
+                handler?.model.lastPencilHoverScreenPoint = p
                 wasOverCanvas = true
                 activeCanvasCursor(at: p).set()
             } else {
