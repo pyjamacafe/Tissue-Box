@@ -13,6 +13,15 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var showResetConfirm = false
     @State private var statusBanner: StatusBanner?
+    @State private var paletteEditDark: Bool = false
+
+    private static let paletteTools: [(tool: Tool, name: String, icon: String)] = [
+        (.pen, "Pen", "pencil.tip"),
+        (.sharpie, "Sharpie", "highlighter"),
+        (.fill, "Fill", "paint.bucket.classic"),
+        (.shape, "Shapes", "square.on.circle"),
+        (.text, "Text", "character.textbox"),
+    ]
 
     private struct StatusBanner: Equatable {
         let message: String
@@ -145,6 +154,23 @@ struct SettingsView: View {
                     }
                 }
 
+                // MARK: Color Palettes
+                Section {
+                    Picker("Palette Theme", selection: $paletteEditDark) {
+                        Text("Light Mode").tag(false)
+                        Text("Dark Mode").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    ForEach(Self.paletteTools, id: \.tool) { entry in
+                        paletteEditorRow(tool: entry.tool, name: entry.name, icon: entry.icon)
+                    }
+                } header: {
+                    Text("Color Palettes")
+                } footer: {
+                    Text("Customize the 8 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.")
+                }
+
                 #if os(macOS)
                 // MARK: Updates (macOS)
                 Section("Software Updates") {
@@ -264,6 +290,9 @@ struct SettingsView: View {
                 showStatus("Import failed: \(error.localizedDescription)", isError: true)
             }
         }
+        .onAppear {
+            paletteEditDark = model.appSettings.isDarkMode
+        }
         .confirmationDialog("Reset All Settings?", isPresented: $showResetConfirm, titleVisibility: .visible) {
             Button("Reset to Factory Defaults", role: .destructive) {
                 model.resetToFactory()
@@ -293,5 +322,50 @@ struct SettingsView: View {
 
     private func formatNumber(_ value: CGFloat) -> String {
         value.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(value))" : String(format: "%.1f", value)
+    }
+
+    private func paletteEditorRow(tool: Tool, name: String, icon: String) -> some View {
+        let colors = model.presetColors(for: tool, dark: paletteEditDark)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(name, systemImage: icon)
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button {
+                    model.resetPresets(for: tool, dark: paletteEditDark)
+                    showStatus("Reset \(name) \(paletteEditDark ? "Dark" : "Light") palette.")
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Reset \(name) palette to default colors")
+                .pointingHand()
+            }
+
+            HStack(spacing: 8) {
+                ForEach(colors.indices, id: \.self) { idx in
+                    ColorPicker(
+                        "",
+                        selection: Binding(
+                            get: {
+                                let current = model.presetColors(for: tool, dark: paletteEditDark)
+                                return current.indices.contains(idx) ? current[idx] : .black
+                            },
+                            set: { newColor in
+                                model.updatePresetColor(for: tool, index: idx, dark: paletteEditDark, to: newColor)
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .labelsHidden()
+                    .frame(width: 28, height: 28)
+                    .help("\(name) preset \(idx + 1)")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

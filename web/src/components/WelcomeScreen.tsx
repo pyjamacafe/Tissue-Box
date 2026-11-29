@@ -324,21 +324,23 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         <div className="sidebar-footer">
           <button
             type="button"
-            className="sidebar-footer-btn"
+            className="sidebar-footer-btn sidebar-footer-btn-full"
             title="Global Settings, Defaults & Backup"
             onClick={props.onShowSettings}
           >
-            <Icon name="settings" size={15} />
+            <Icon name="settings" size={16} />
             <span>Settings</span>
           </button>
-          <button type="button" className="sidebar-footer-btn" onClick={props.onShowHelp}>
-            <Icon name="help" size={15} />
-            <span>Help</span>
-          </button>
-          <button type="button" className="sidebar-footer-btn" onClick={props.onShowAbout}>
-            <Icon name="about" size={15} />
-            <span>About</span>
-          </button>
+          <div className="sidebar-footer-row">
+            <button type="button" className="sidebar-footer-btn" onClick={props.onShowHelp}>
+              <Icon name="help" size={16} />
+              <span>Help</span>
+            </button>
+            <button type="button" className="sidebar-footer-btn" onClick={props.onShowAbout}>
+              <Icon name="about" size={16} />
+              <span>About</span>
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -364,7 +366,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             {section.kind !== 'trash' ? (
               <>
                 <div className="search-field">
-                  <Icon name="search" size={14} className="muted-icon" />
+                  <Icon name="search" size={15} className="muted-icon" />
                   <input
                     ref={searchRef}
                     type="search"
@@ -379,7 +381,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   title="New Tissue (Ctrl/⌘N)"
                   onClick={() => props.onCreateBoard(section.kind === 'folder' ? section.id : undefined)}
                 >
-                  <Icon name="plus" size={14} />
+                  <Icon name="plus" size={15} />
                   <span>New Tissue</span>
                 </button>
                 <button
@@ -388,7 +390,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   title="Open .wb File (Ctrl/⌘O)"
                   onClick={props.onOpenWBFile}
                 >
-                  <Icon name="openFile" size={16} />
+                  <Icon name="openFile" size={17} />
                 </button>
                 <select
                   className="sort-select"
@@ -406,7 +408,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   title={viewMode === 'thumbnails' ? 'Switch to List View' : 'Switch to Grid View'}
                   onClick={() => setViewMode((v) => (v === 'thumbnails' ? 'list' : 'thumbnails'))}
                 >
-                  <Icon name={viewMode === 'thumbnails' ? 'list' : 'thumbnails'} size={16} />
+                  <Icon name={viewMode === 'thumbnails' ? 'list' : 'thumbnails'} size={17} />
                 </button>
               </>
             ) : (
@@ -416,7 +418,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   className="danger-pill-btn"
                   onClick={() => setShowEmptyTrashConfirm(true)}
                 >
-                  <Icon name="trash" size={14} />
+                  <Icon name="trash" size={15} />
                   <span>Empty Trash</span>
                 </button>
               )
@@ -427,7 +429,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               title={props.isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               onClick={props.onToggleDarkMode}
             >
-              <Icon name={props.isDarkMode ? 'sun' : 'moon'} size={16} />
+              <Icon name={props.isDarkMode ? 'sun' : 'moon'} size={17} />
             </button>
           </div>
         </header>

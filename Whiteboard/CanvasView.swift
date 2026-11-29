@@ -1622,11 +1622,11 @@ final class InlineCanvasUITextView: UITextView {
         codeTick.wantsPriorityOverSystemBehavior = true
         let cmdCommit = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturnCommit))
         cmdCommit.wantsPriorityOverSystemBehavior = true
-        let commit = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(handleReturnCommit))
-        commit.wantsPriorityOverSystemBehavior = true
-        let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeCancel))
-        cancel.wantsPriorityOverSystemBehavior = true
-        cmds.append(contentsOf: [strike, code, codeTick, cmdCommit, commit, cancel])
+        let tabInsert = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabInsert))
+        tabInsert.wantsPriorityOverSystemBehavior = true
+        let escCommit = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeCommit))
+        escCommit.wantsPriorityOverSystemBehavior = true
+        cmds.append(contentsOf: [strike, code, codeTick, cmdCommit, tabInsert, escCommit])
         return cmds
     }
 
@@ -1642,16 +1642,12 @@ final class InlineCanvasUITextView: UITextView {
         onCommit?()
     }
 
-    @objc private func handleReturnCommit() {
-        if MarkdownTextEngine.isInsideUnclosedCodeFence(text ?? "") {
-            insertText("\n")
-            return
-        }
-        onCommit?()
+    @objc private func handleTabInsert() {
+        insertText("\t")
     }
 
-    @objc private func handleEscapeCancel() {
-        onCancel?()
+    @objc private func handleEscapeCommit() {
+        onCommit?()
     }
 }
 
@@ -2267,7 +2263,8 @@ struct CanvasView: View {
                 let scaledFont = max(10, model.editingTextFontSize * safeScale)
                 let nsFont = MarkdownTextEngine.monospaceFont(size: scaledFont, bold: model.editingTextIsBold, italic: false)
                 let maxLineW = draftLines.reduce(CGFloat(0)) { acc, line in
-                    let str = line.isEmpty ? " " : String(line)
+                    let expanded = String(line).replacingOccurrences(of: "\t", with: "    ")
+                    let str = expanded.isEmpty ? " " : expanded
                     return max(acc, (str as NSString).size(withAttributes: [.font: nsFont]).width)
                 }
                 let editorW = max(110 * safeScale, ceil(maxLineW) + 28)
@@ -2386,6 +2383,10 @@ struct CanvasView: View {
 
             if !hasCmd && !hasCtrlOrOpt {
                 if event.keyCode == 53 || char == "\u{1B}" {
+                    if model.isEditingText {
+                        model.commitTextEditing()
+                        return nil
+                    }
                     if model.currentTool == .select && (model.hasAnySelectionOrLasso || model.showDeleteMenu) {
                         model.clearLassoSelection()
                         return nil
@@ -2398,8 +2399,11 @@ struct CanvasView: View {
                 }
 
                 if event.keyCode == 48 || char == "\t" {
-                    model.isToolbarVisible.toggle()
-                    return nil
+                    if !model.isEditingText {
+                        model.isToolbarVisible.toggle()
+                        return nil
+                    }
+                    return event
                 }
 
                 if char == "\u{7F}" || event.keyCode == 51 || event.keyCode == 117 {
@@ -3191,7 +3195,14 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.isHorizontallyResizable = true
         tv.isVerticallyResizable = true
-        tv.font = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
+        let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
+        tv.font = targetFont
+        let tabStyle = NSMutableParagraphStyle()
+        let spaceW = ("    " as NSString).size(withAttributes: [.font: targetFont]).width
+        tabStyle.tabStops = []
+        tabStyle.defaultTabInterval = max(spaceW, 12)
+        tv.defaultParagraphStyle = tabStyle
+        tv.typingAttributes[.paragraphStyle] = tabStyle
         tv.textColor = color
         tv.insertionPointColor = color
         tv.string = text
@@ -3214,6 +3225,12 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
         if tv.font != targetFont {
             tv.font = targetFont
+            let tabStyle = NSMutableParagraphStyle()
+            let spaceW = ("    " as NSString).size(withAttributes: [.font: targetFont]).width
+            tabStyle.tabStops = []
+            tabStyle.defaultTabInterval = max(spaceW, 12)
+            tv.defaultParagraphStyle = tabStyle
+            tv.typingAttributes[.paragraphStyle] = tabStyle
         }
         if tv.textColor != color {
             tv.textColor = color
@@ -3253,6 +3270,11 @@ private struct MacInlineTextEditor: NSViewRepresentable {
             let hasCmd = flags.contains(.command)
             let hasShift = flags.contains(.shift)
             let hasCtrlOrOpt = flags.contains(.control) || flags.contains(.option)
+            // Intercept Tab before macOS menu bar shortcut ("Hide Toolbar") can steal it
+            if !hasCmd && !hasCtrlOrOpt && !hasShift && (event.keyCode == 48 || event.charactersIgnoringModifiers == "\t") {
+                insertText("\t", replacementRange: selectedRange())
+                return true
+            }
             if hasCmd && !hasCtrlOrOpt, let ch = event.charactersIgnoringModifiers?.lowercased() {
                 switch ch {
                 case "b" where !hasShift:
@@ -3278,23 +3300,18 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { // Escape
-                onCancel?()
+            if event.keyCode == 53 { // Escape saves and exits editing
+                onCommit?()
                 return
             }
-            if (event.keyCode == 36 || event.keyCode == 76) {
-                if event.modifierFlags.contains(.command) {
-                    onCommit?()
-                    return
-                }
-                if !event.modifierFlags.contains(.shift) {
-                    if MarkdownTextEngine.isInsideUnclosedCodeFence(string) {
-                        super.keyDown(with: event)
-                        return
-                    }
-                    onCommit?()
-                    return
-                }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if event.keyCode == 48 && !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) {
+                insertText("\t", replacementRange: selectedRange())
+                return
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags.contains(.command) {
+                onCommit?()
+                return
             }
             super.keyDown(with: event)
         }

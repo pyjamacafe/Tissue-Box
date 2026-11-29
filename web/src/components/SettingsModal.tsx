@@ -1,16 +1,29 @@
 import React, { useRef, useState } from 'react';
 import { downloadBlob } from '../engine/pdfExport';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
-import type {
-  CanvasBackground,
-  EraserMode,
-  EraseTarget,
-  FillOverlapMode,
-  ShapeKind,
-  Tool,
-  ToolbarDockEdge,
+import {
+  colorToHex,
+  hexToColor,
+  type CanvasBackground,
+  type CodableColor,
+  type EraserMode,
+  type EraseTarget,
+  type FillOverlapMode,
+  type ShapeKind,
+  type Tool,
+  type ToolbarDockEdge,
 } from '../types/model';
-import { Icon } from './Icons';
+import { Icon, type IconName } from './Icons';
+
+type PaletteTool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
+
+const PALETTE_TOOLS: { tool: PaletteTool; label: string; icon: IconName }[] = [
+  { tool: 'pen', label: 'Pen', icon: 'pen' },
+  { tool: 'sharpie', label: 'Sharpie', icon: 'sharpie' },
+  { tool: 'fill', label: 'Fill', icon: 'fill' },
+  { tool: 'shape', label: 'Shapes', icon: 'shape' },
+  { tool: 'text', label: 'Text', icon: 'text' },
+];
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -21,6 +34,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [banner, setBanner] = useState<{ message: string; isError: boolean } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [paletteDark, setPaletteDark] = useState(state.appSettings.isDarkMode);
+
+  const getPresetsFor = (tool: PaletteTool): CodableColor[] => {
+    switch (tool) {
+      case 'pen':
+        return paletteDark ? state.penSettings.darkPresets : state.penSettings.lightPresets;
+      case 'sharpie':
+        return paletteDark ? state.sharpieSettings.darkPresets : state.sharpieSettings.lightPresets;
+      case 'fill':
+        return paletteDark ? state.fillSettings.darkPresets : state.fillSettings.lightPresets;
+      case 'shape':
+        return paletteDark ? state.shapeSettings.darkPresets : state.shapeSettings.lightPresets;
+      case 'text':
+        return paletteDark ? state.textSettings.darkPresets : state.textSettings.lightPresets;
+    }
+  };
 
   const handleExport = () => {
     try {
@@ -328,6 +357,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   <span>Reset Toolbar</span>
                 </button>
               </div>
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>Color Palettes</h3>
+            <div className="help-card settings-card">
+              <div className="settings-row">
+                <span>Palette Theme</span>
+                <div className="settings-segmented">
+                  <button
+                    type="button"
+                    className={`settings-seg-btn ${!paletteDark ? 'active' : ''}`}
+                    onClick={() => setPaletteDark(false)}
+                  >
+                    Light Mode
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-seg-btn ${paletteDark ? 'active' : ''}`}
+                    onClick={() => setPaletteDark(true)}
+                  >
+                    Dark Mode
+                  </button>
+                </div>
+              </div>
+
+              {PALETTE_TOOLS.map(({ tool, label, icon }) => {
+                const presets = getPresetsFor(tool);
+                return (
+                  <div key={tool} className="settings-palette-row">
+                    <div className="settings-palette-header">
+                      <span className="settings-palette-title">
+                        <Icon name={icon} size={14} />
+                        <span>{label}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="row-icon-btn"
+                        title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                        onClick={() => {
+                          drawingStore.resetToolPresets(tool, paletteDark);
+                          setBanner({
+                            message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
+                            isError: false,
+                          });
+                        }}
+                      >
+                        <Icon name="restore" size={13} />
+                      </button>
+                    </div>
+                    <div className="settings-palette-swatches">
+                      {presets.map((c, idx) => (
+                        <label
+                          key={idx}
+                          className="settings-swatch-picker"
+                          title={`${label} color ${idx + 1} (${colorToHex(c)})`}
+                          style={{ backgroundColor: colorToHex(c) }}
+                        >
+                          <input
+                            type="color"
+                            value={colorToHex(c)}
+                            onChange={(e) =>
+                              drawingStore.updateToolPresetColor(
+                                tool,
+                                idx,
+                                paletteDark,
+                                hexToColor(e.target.value)
+                              )
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+
+              <p className="settings-footnote">
+                Click any swatch to customize its color for Light or Dark mode. Custom palettes are saved automatically and included in exported settings files.
+              </p>
             </div>
           </section>
 

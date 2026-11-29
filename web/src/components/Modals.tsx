@@ -39,7 +39,7 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       color: '#32ade6',
       title: 'Text',
       key: 'T',
-      detail: `Click anywhere to add a monospace text label with Markdown support (# headings, **bold**, *italic*, ~~strike~~, \`code\`, lists, and checklists). While typing, use ${MOD}B / ${MOD}I / ${MOD}U / ${MOD}⇧X / ${MOD}E to format text; press Enter to commit or ⇧Enter for a new line.`,
+      detail: `Click anywhere to add a monospace text label with Markdown support (# headings, **bold**, *italic*, ~~strike~~, \`code\`, lists, and checklists). While typing, use ${MOD}B / ${MOD}I / ${MOD}U / ${MOD}⇧X / ${MOD}E to format text; press Enter for a new line, Tab to indent, and Esc (or ${MOD}Enter) to save and exit.`,
     },
     {
       icon: 'eraser',
@@ -70,6 +70,7 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     ['Eraser target (All / Pen / Sharpie / Fill)', 'E, 0–3'],
     ['Text Bold / Italic / Underline', `${MOD}B / ${MOD}I / ${MOD}U`],
     ['Text Strike / Inline code', `${MOD}⇧X / ${MOD}E`],
+    ['Text New line / Indent / Save', `↩ / Tab / Esc`],
     ['Add scene', '⇧X'],
     ['Previous / Next scene', ', / .'],
     ['Toggle toolbar', 'Tab'],
@@ -149,7 +150,7 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
       <div className="modal-body about-body">
         <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="about-logo" />
         <h1>Tissue Box</h1>
-        <div className="about-version">Version 2.2.0 (Web / PWA)</div>
+        <div className="about-version">Version 2.3.0 (Web / PWA)</div>
         <p className="about-tagline">
           Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.
         </p>

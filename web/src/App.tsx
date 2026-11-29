@@ -545,6 +545,11 @@ export const App: React.FC = () => {
 
       if (!mod && !e.altKey) {
         if (e.key === 'Escape') {
+          if (state.isEditingText) {
+            e.preventDefault();
+            drawingStore.commitTextEditing();
+            return;
+          }
           if (isCustomizing) {
             setIsCustomizing(false);
             return;
@@ -571,6 +576,7 @@ export const App: React.FC = () => {
           }
         }
         if (e.key === 'Tab') {
+          if (state.isEditingText) return;
           e.preventDefault();
           drawingStore.toggleToolbarVisible();
           return;

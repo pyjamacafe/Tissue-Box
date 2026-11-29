@@ -23,7 +23,7 @@ import {
   textLabelRotatedCorners,
 } from '../engine/geometry';
 import { colorToCss, type Point } from '../types/model';
-import { isInsideUnclosedCodeFence, toggleMarkdownWrap } from '../engine/markdown';
+import { toggleMarkdownWrap } from '../engine/markdown';
 
 interface CanvasStageProps {
   onBeginDraw?: () => void;
@@ -1414,7 +1414,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
         const safeScale = Math.max(viewport.scale, 0.1);
         const scaledFont = Math.max(10, state.editingTextFontSize * safeScale);
         const lines = state.editingTextDraft.split('\n');
-        const longest = lines.reduce((m, l) => Math.max(m, l.length), 0);
+        const longest = lines.reduce((m, l) => Math.max(m, l.replace(/\t/g, '    ').length), 0);
         const minW = Math.max(120 * safeScale, scaledFont * 6.8, (longest + 2) * scaledFont * 0.65 + 24);
         const minH = Math.max(scaledFont * 1.4, lines.length * scaledFont * 1.28 + 10);
         const left = state.editingTextPosition.x * safeScale + viewport.offsetX;
@@ -1473,15 +1473,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
               }
               if (e.key === 'Escape') {
                 e.preventDefault();
-                drawingStore.cancelTextEditing();
-              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
                 drawingStore.commitTextEditing();
-              } else if (e.key === 'Enter' && !e.shiftKey) {
-                if (isInsideUnclosedCodeFence(e.currentTarget.value)) {
-                  // Allow plain Enter to insert newlines while inside an unclosed ``` code block
-                  return;
-                }
+              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? el.value.length;
+                const end = el.selectionEnd ?? el.value.length;
+                const nextText = el.value.slice(0, start) + '\t' + el.value.slice(end);
+                drawingStore.setEditingTextDraft(nextText);
+                requestAnimationFrame(() => {
+                  if (inlineTextRef.current) {
+                    inlineTextRef.current.setSelectionRange(start + 1, start + 1);
+                  }
+                });
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 drawingStore.commitTextEditing();
               }

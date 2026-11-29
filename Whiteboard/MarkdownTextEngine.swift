@@ -392,7 +392,8 @@ enum MarkdownTextEngine {
                         spans: [MarkdownSpan(text: " ")]
                     ))
                 } else {
-                    for (idx, codeLine) in codeLines.enumerated() {
+                    for (idx, rawCodeLine) in codeLines.enumerated() {
+                        let codeLine = rawCodeLine.replacingOccurrences(of: "\t", with: "    ")
                         result.append(MarkdownLine(
                             kind: .codeBlock(
                                 language: idx == 0 ? lang : nil,
@@ -514,7 +515,8 @@ enum MarkdownTextEngine {
             }
         }
 
-        let chars = Array(input)
+        let normalizedInput = input.replacingOccurrences(of: "\t", with: "    ")
+        let chars = Array(normalizedInput)
         let n = chars.count
         var i = 0
 

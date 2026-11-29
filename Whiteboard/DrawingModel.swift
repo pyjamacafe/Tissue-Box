@@ -892,7 +892,7 @@ struct ShapeSettings {
 struct TextSettings {
     var lightColor: Color = .black
     var darkColor: Color = .white
-    var fontSize: CGFloat = 22
+    var fontSize: CGFloat = 16
     let sizeOptions: [CGFloat] = [16, 22, 30, 42]
     var isBold: Bool = false
     var lightPresets: [Color] = [
@@ -1008,7 +1008,7 @@ final class DrawingModel {
     var editingTextId: UUID?
     var editingTextPosition: CGPoint = .zero
     var editingTextDraft: String = ""
-    var editingTextFontSize: CGFloat = 22
+    var editingTextFontSize: CGFloat = 16
     var editingTextIsBold: Bool = false
     var editingTextPresetIndex: Int = 0
     var editingTextColor: CodableColor = CodableColor(.black)
@@ -2117,6 +2117,151 @@ final class DrawingModel {
             editingTextPresetIndex = index
             editingTextColor = CodableColor(textColor)
         }
+    }
+
+    func presetColors(for tool: Tool, dark: Bool) -> [Color] {
+        switch tool {
+        case .pen: return dark ? penSettings.darkPresets : penSettings.lightPresets
+        case .sharpie: return dark ? sharpieSettings.darkPresets : sharpieSettings.lightPresets
+        case .fill: return dark ? fillSettings.darkPresets : fillSettings.lightPresets
+        case .shape: return dark ? shapeSettings.darkPresets : shapeSettings.lightPresets
+        case .text: return dark ? textSettings.darkPresets : textSettings.lightPresets
+        default: return []
+        }
+    }
+
+    func updatePresetColor(for tool: Tool, index: Int, dark: Bool, to color: Color) {
+        switch tool {
+        case .pen:
+            if dark {
+                guard penSettings.darkPresets.indices.contains(index) else { return }
+                penSettings.darkPresets[index] = color
+                if penPresetIndex == index { penSettings.darkColor = color }
+            } else {
+                guard penSettings.lightPresets.indices.contains(index) else { return }
+                penSettings.lightPresets[index] = color
+                if penPresetIndex == index { penSettings.lightColor = color }
+            }
+        case .sharpie:
+            if dark {
+                guard sharpieSettings.darkPresets.indices.contains(index) else { return }
+                sharpieSettings.darkPresets[index] = color
+                if sharpiePresetIndex == index { sharpieSettings.darkColor = color }
+            } else {
+                guard sharpieSettings.lightPresets.indices.contains(index) else { return }
+                sharpieSettings.lightPresets[index] = color
+                if sharpiePresetIndex == index { sharpieSettings.lightColor = color }
+            }
+        case .fill:
+            if dark {
+                guard fillSettings.darkPresets.indices.contains(index) else { return }
+                fillSettings.darkPresets[index] = color
+                if fillPresetIndex == index { fillSettings.darkColor = color }
+            } else {
+                guard fillSettings.lightPresets.indices.contains(index) else { return }
+                fillSettings.lightPresets[index] = color
+                if fillPresetIndex == index { fillSettings.lightColor = color }
+            }
+        case .shape:
+            if dark {
+                guard shapeSettings.darkPresets.indices.contains(index) else { return }
+                shapeSettings.darkPresets[index] = color
+                if shapePresetIndex == index { shapeSettings.darkColor = color }
+            } else {
+                guard shapeSettings.lightPresets.indices.contains(index) else { return }
+                shapeSettings.lightPresets[index] = color
+                if shapePresetIndex == index { shapeSettings.lightColor = color }
+            }
+        case .text:
+            if dark {
+                guard textSettings.darkPresets.indices.contains(index) else { return }
+                textSettings.darkPresets[index] = color
+                if textPresetIndex == index { textSettings.darkColor = color }
+            } else {
+                guard textSettings.lightPresets.indices.contains(index) else { return }
+                textSettings.lightPresets[index] = color
+                if textPresetIndex == index { textSettings.lightColor = color }
+            }
+            if isEditingText && editingTextPresetIndex == index && appSettings.isDarkMode == dark {
+                editingTextColor = CodableColor(color)
+            }
+        default:
+            return
+        }
+        committedRevision &+= 1
+    }
+
+    func resetPresets(for tool: Tool, dark: Bool) {
+        switch tool {
+        case .pen:
+            let defaults = PenSettings()
+            if dark {
+                penSettings.darkPresets = defaults.darkPresets
+                if penSettings.darkPresets.indices.contains(penPresetIndex) {
+                    penSettings.darkColor = penSettings.darkPresets[penPresetIndex]
+                }
+            } else {
+                penSettings.lightPresets = defaults.lightPresets
+                if penSettings.lightPresets.indices.contains(penPresetIndex) {
+                    penSettings.lightColor = penSettings.lightPresets[penPresetIndex]
+                }
+            }
+        case .sharpie:
+            let defaults = SharpieSettings()
+            if dark {
+                sharpieSettings.darkPresets = defaults.darkPresets
+                if sharpieSettings.darkPresets.indices.contains(sharpiePresetIndex) {
+                    sharpieSettings.darkColor = sharpieSettings.darkPresets[sharpiePresetIndex]
+                }
+            } else {
+                sharpieSettings.lightPresets = defaults.lightPresets
+                if sharpieSettings.lightPresets.indices.contains(sharpiePresetIndex) {
+                    sharpieSettings.lightColor = sharpieSettings.lightPresets[sharpiePresetIndex]
+                }
+            }
+        case .fill:
+            let defaults = FillSettings()
+            if dark {
+                fillSettings.darkPresets = defaults.darkPresets
+                if fillSettings.darkPresets.indices.contains(fillPresetIndex) {
+                    fillSettings.darkColor = fillSettings.darkPresets[fillPresetIndex]
+                }
+            } else {
+                fillSettings.lightPresets = defaults.lightPresets
+                if fillSettings.lightPresets.indices.contains(fillPresetIndex) {
+                    fillSettings.lightColor = fillSettings.lightPresets[fillPresetIndex]
+                }
+            }
+        case .shape:
+            let defaults = ShapeSettings()
+            if dark {
+                shapeSettings.darkPresets = defaults.darkPresets
+                if shapeSettings.darkPresets.indices.contains(shapePresetIndex) {
+                    shapeSettings.darkColor = shapeSettings.darkPresets[shapePresetIndex]
+                }
+            } else {
+                shapeSettings.lightPresets = defaults.lightPresets
+                if shapeSettings.lightPresets.indices.contains(shapePresetIndex) {
+                    shapeSettings.lightColor = shapeSettings.lightPresets[shapePresetIndex]
+                }
+            }
+        case .text:
+            let defaults = TextSettings()
+            if dark {
+                textSettings.darkPresets = defaults.darkPresets
+                if textSettings.darkPresets.indices.contains(textPresetIndex) {
+                    textSettings.darkColor = textSettings.darkPresets[textPresetIndex]
+                }
+            } else {
+                textSettings.lightPresets = defaults.lightPresets
+                if textSettings.lightPresets.indices.contains(textPresetIndex) {
+                    textSettings.lightColor = textSettings.lightPresets[textPresetIndex]
+                }
+            }
+        default:
+            return
+        }
+        committedRevision &+= 1
     }
 
     func setTextFontSize(_ size: CGFloat) {

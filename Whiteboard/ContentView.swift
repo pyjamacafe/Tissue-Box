@@ -323,7 +323,11 @@ struct ContentView: View {
 
     private var shortcutButtons: some View {
         VStack(spacing: 0) {
-            Button("") { model.isToolbarVisible.toggle() }
+            Button("") {
+                if !model.isEditingText {
+                    model.isToolbarVisible.toggle()
+                }
+            }
                 .keyboardShortcut(.tab, modifiers: [])
             Button("") { model.undo() }
                 .keyboardShortcut("z", modifiers: .command)
@@ -333,7 +337,7 @@ struct ContentView: View {
                 .keyboardShortcut(.delete, modifiers: [])
             Button("") {
                 if model.isEditingText {
-                    model.cancelTextEditing()
+                    model.commitTextEditing()
                 } else if model.currentTool == .select {
                     model.clearLassoSelection()
                 }

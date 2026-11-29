@@ -926,11 +926,24 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(() => dest.importSettingsJson(JSON.stringify({ format: 'wrong', version: 1 }))).toThrow();
     expect(() => dest.importSettingsJson(JSON.stringify({ format: 'tissue-box-settings', version: 99 }))).toThrow();
 
-    // Factory reset restores defaults
+    // Factory reset restores defaults (including Small 16pt default text font size)
     dest.resetAllSettingsToFactory();
     expect(dest.getSnapshot().appSettings.isDarkMode).toBe(false);
     expect(dest.getSnapshot().appSettings.canvasBackground).toBe('grid');
     expect(dest.getSnapshot().appSettings.toolbarDockEdge).toBe('top');
     expect(dest.getSnapshot().currentTool).toBe('pen');
+    expect(dest.getSnapshot().textSettings.fontSize).toBe(16);
+
+    // Tabs expand cleanly to 4 spaces in Markdown paragraphs & code blocks
+    const tabParsed = parseMarkdown('col1\tcol2\n```\n\tindented\n```');
+    expect(tabParsed[0].spans[0].text).toBe('col1    col2');
+    expect(tabParsed[1].spans[0].text).toBe('    indented');
+
+    // Per-tool palette customization and reset (Light & Dark independently)
+    const customSwatch = { r: 0.2, g: 0.8, b: 0.4, a: 1 };
+    dest.updateToolPresetColor('shape', 1, true, customSwatch);
+    expect(dest.getSnapshot().shapeSettings.darkPresets[1]).toEqual(customSwatch);
+    dest.resetToolPresets('shape', true);
+    expect(dest.getSnapshot().shapeSettings.darkPresets[1]).not.toEqual(customSwatch);
   });
 });

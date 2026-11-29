@@ -75,7 +75,9 @@ struct WhiteboardApp: App {
                     .keyboardShortcut("s", modifiers: [.shift])
                 Divider()
                 Button(model.isToolbarVisible ? "Hide Toolbar" : "Show Toolbar") {
-                    model.isToolbarVisible.toggle()
+                    if !model.isEditingText {
+                        model.isToolbarVisible.toggle()
+                    }
                 }
                 .keyboardShortcut(.tab, modifiers: [])
             }

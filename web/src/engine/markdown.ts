@@ -344,12 +344,13 @@ function isWordChar(ch: string): boolean {
 }
 
 function parseInline(
-  input: string,
+  rawInput: string,
   bold = false,
   italic = false,
   underline = false,
   strikethrough = false
 ): MarkdownSpan[] {
+  const input = rawInput.replace(/\t/g, '    ');
   const result: MarkdownSpan[] = [];
   let buffer = '';
 
@@ -628,7 +629,7 @@ export function parseMarkdown(rawText: string): MarkdownLine[] {
         );
       } else {
         for (let idx = 0; idx < codeLines.length; idx++) {
-          const codeLine = codeLines[idx];
+          const codeLine = codeLines[idx].replace(/\t/g, '    ');
           result.push(
             makeLine(
               {

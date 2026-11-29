@@ -1426,5 +1426,19 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertThrowsError(try target.importSettingsData(Data("{}".utf8)))
         XCTAssertThrowsError(try target.importSettingsData(Data(#"{"format":"other-app","version":1}"#.utf8)))
         XCTAssertThrowsError(try target.importSettingsData(Data(#"{"format":"tissue-box-settings","version":99}"#.utf8)))
+
+        // Default text font size is Small (16 pt) and tabs expand cleanly to 4 spaces
+        let fresh = DrawingModel(store: store, userDefaults: UserDefaults(suiteName: "com.whiteboard.tests.fresh.\(UUID().uuidString)")!)
+        XCTAssertEqual(fresh.textSettings.fontSize, 16)
+        let tabLines = MarkdownTextEngine.parse("col1\tcol2\n```\n\tindented\n```")
+        XCTAssertEqual(tabLines[0].spans.first?.text, "col1    col2")
+        XCTAssertEqual(tabLines[1].spans.first?.text, "    indented")
+
+        // Per-tool palette customization and reset (Light & Dark independently)
+        let customColor = Color(.sRGB, red: 0.2, green: 0.8, blue: 0.4, opacity: 1)
+        fresh.updatePresetColor(for: .shape, index: 1, dark: true, to: customColor)
+        XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(customColor))
+        fresh.resetPresets(for: .shape, dark: true)
+        XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(ShapeSettings().darkPresets[1]))
     }
 }

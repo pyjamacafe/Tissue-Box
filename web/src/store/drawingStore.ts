@@ -218,7 +218,7 @@ export class DrawingStore {
       editingTextId: null,
       editingTextPosition: { x: 0, y: 0 },
       editingTextDraft: '',
-      editingTextFontSize: 22,
+      editingTextFontSize: 16,
       editingTextIsBold: false,
       editingTextPresetIndex: 0,
       editingTextColor: { r: 0.05, g: 0.05, b: 0.05, a: 1 },
@@ -1209,6 +1209,180 @@ export class DrawingStore {
     const edges: ToolbarDockEdge[] = ['top', 'bottom', 'left', 'right'];
     const idx = edges.indexOf(this.state.appSettings.toolbarDockEdge);
     this.setAppSettings({ toolbarDockEdge: edges[(idx + 1) % edges.length] });
+  }
+
+  updateToolPresetColor(
+    tool: 'pen' | 'sharpie' | 'fill' | 'shape' | 'text',
+    index: number,
+    dark: boolean,
+    color: CodableColor
+  ): void {
+    const updateList = (list: CodableColor[]) =>
+      list.map((c, i) => (i === index ? { ...color } : c));
+    const colorPatch = (activeIdx: number) =>
+      activeIdx === index ? (dark ? { darkColor: { ...color } } : { lightColor: { ...color } }) : {};
+
+    switch (tool) {
+      case 'pen': {
+        const s = this.state.penSettings;
+        const presets = dark ? updateList(s.darkPresets) : updateList(s.lightPresets);
+        this.emit(
+          {
+            penSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...colorPatch(this.state.penPresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'sharpie': {
+        const s = this.state.sharpieSettings;
+        const presets = dark ? updateList(s.darkPresets) : updateList(s.lightPresets);
+        this.emit(
+          {
+            sharpieSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...colorPatch(this.state.sharpiePresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'fill': {
+        const s = this.state.fillSettings;
+        const presets = dark ? updateList(s.darkPresets) : updateList(s.lightPresets);
+        this.emit(
+          {
+            fillSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...colorPatch(this.state.fillPresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'shape': {
+        const s = this.state.shapeSettings;
+        const presets = dark ? updateList(s.darkPresets) : updateList(s.lightPresets);
+        this.emit(
+          {
+            shapeSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...colorPatch(this.state.shapePresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'text': {
+        const s = this.state.textSettings;
+        const presets = dark ? updateList(s.darkPresets) : updateList(s.lightPresets);
+        this.emit(
+          {
+            textSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...colorPatch(this.state.textPresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+    }
+    this.persistSettings();
+  }
+
+  resetToolPresets(
+    tool: 'pen' | 'sharpie' | 'fill' | 'shape' | 'text',
+    dark: boolean
+  ): void {
+    const freshList = () =>
+      (dark ? defaultPenSettings().darkPresets : defaultPenSettings().lightPresets).map((c) => ({ ...c }));
+    const presets = freshList();
+
+    switch (tool) {
+      case 'pen': {
+        const s = this.state.penSettings;
+        const active = presets[this.state.penPresetIndex] ?? presets[0];
+        this.emit(
+          {
+            penSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'sharpie': {
+        const s = this.state.sharpieSettings;
+        const active = presets[this.state.sharpiePresetIndex] ?? presets[0];
+        this.emit(
+          {
+            sharpieSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'fill': {
+        const s = this.state.fillSettings;
+        const active = presets[this.state.fillPresetIndex] ?? presets[5] ?? presets[0];
+        this.emit(
+          {
+            fillSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'shape': {
+        const s = this.state.shapeSettings;
+        const active = presets[this.state.shapePresetIndex] ?? presets[0];
+        this.emit(
+          {
+            shapeSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'text': {
+        const s = this.state.textSettings;
+        const active = presets[this.state.textPresetIndex] ?? presets[0];
+        this.emit(
+          {
+            textSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+    }
+    this.persistSettings();
   }
 
   // MARK: - Portable Settings Export / Import & Factory Reset

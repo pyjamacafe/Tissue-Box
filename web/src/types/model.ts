@@ -365,7 +365,7 @@ export function defaultTextSettings(): TextSettings {
   return {
     lightColor: { ...DEFAULT_LIGHT_PRESETS[0] },
     darkColor: { ...DEFAULT_DARK_PRESETS[0] },
-    fontSize: 22,
+    fontSize: 16,
     sizeOptions: [16, 22, 30, 42],
     isBold: false,
     lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
