@@ -33,14 +33,17 @@ struct ContentView: View {
     @State private var windowHeight: CGFloat = 700
     @State private var showRenameTissue = false
     @State private var renameTissueText = ""
+    @State private var showImageCaptionPrompt = false
+    @State private var imageCaptionText = ""
     @State private var showZoomPill = false
     @State private var zoomHideWorkItem: DispatchWorkItem?
     @State private var exportFormat: ExportFormat = .wb
+    @State private var exportSceneTarget: CanvasScene? = nil
     @State private var exportData: Data?
     @State private var exportName = "Untitled"
     @State private var exportType: UTType = .data
 
-    enum ExportFormat: String { case wb, png, pdf, scenesPDF }
+    enum ExportFormat: String { case wb, png, pdf, scenesPDF, singleScenePDF }
 
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
@@ -341,6 +344,20 @@ struct ContentView: View {
                 }
                 Button("Cancel", role: .cancel) { }
             }
+            .alert("Image Caption", isPresented: $showImageCaptionPrompt) {
+                TextField("Caption (leave empty to remove)", text: $imageCaptionText)
+                Button("Save") {
+                    model.setSelectedImagesCaption(imageCaptionText)
+                }
+                if !model.selectedImageCaption.isEmpty {
+                    Button("Clear", role: .destructive) {
+                        model.setSelectedImagesCaption("")
+                    }
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Displayed in tiny monospace text below the image")
+            }
             .alert("Error", isPresented: Binding(
                 get: { model.lastErrorMessage != nil },
                 set: { if !$0 { model.lastErrorMessage = nil } }
@@ -388,11 +405,17 @@ struct ContentView: View {
             Button("") { model.closeBoard() }
                 .keyboardShortcut("w", modifiers: .command)
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.closeBoard()
                 }
             }
             .keyboardShortcut("h", modifiers: [])
+            Button("") {
+                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                    model.cycleCanvasBackground()
+                }
+            }
+            .keyboardShortcut("b", modifiers: [])
             Button("") { showImageImporter = true }
                 .keyboardShortcut("i", modifiers: .command)
             Button("") { model.addScene() }
@@ -676,6 +699,55 @@ struct ContentView: View {
                 }
             }
 
+            if !model.selectedImageIds.isEmpty {
+                Divider().frame(height: 18)
+
+                Button(action: { model.toggleSelectedImagesBorder() }) {
+                    Image(systemName: "square")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .background(model.selectedImagesHaveBorder ? Color.accentColor : .clear)
+                        .foregroundColor(model.selectedImagesHaveBorder ? .white : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip(model.selectedImagesHaveBorder ? "Remove 1pt Border" : "Add 1pt Border", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .pencilHoverEffect()
+
+                Button(action: { model.toggleSelectedImagesBlurEdges() }) {
+                    Image(systemName: "square.dashed")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .background(model.selectedImagesHaveBlurEdges ? Color.accentColor : .clear)
+                        .foregroundColor(model.selectedImagesHaveBlurEdges ? .white : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip(model.selectedImagesHaveBlurEdges ? "Disable Soft Edges" : "Blend / Blur Edges", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .pencilHoverEffect()
+
+                Button(action: {
+                    imageCaptionText = model.selectedImageCaption
+                    showImageCaptionPrompt = true
+                }) {
+                    Image(systemName: "captions.bubble")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .background(!model.selectedImageCaption.isEmpty ? Color.accentColor : .clear)
+                        .foregroundColor(!model.selectedImageCaption.isEmpty ? .white : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip(model.selectedImageCaption.isEmpty ? "Add Caption" : "Edit Caption", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .pencilHoverEffect()
+            }
+
             Divider().frame(height: 18)
 
             Button(action: { model.transformSelected(scale: 0.85, rotation: 0) }) {
@@ -817,7 +889,10 @@ struct ContentView: View {
 
     private var scenesToolbarGroup: some View {
         HStack(spacing: 2) {
-            Button(action: { model.goToPreviousScene() }) {
+            Button(action: {
+                showSettings = false
+                model.goToPreviousScene()
+            }) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
                     .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
@@ -837,7 +912,10 @@ struct ContentView: View {
 
             scenesMenu
 
-            Button(action: { model.goToNextScene() }) {
+            Button(action: {
+                showSettings = false
+                model.goToNextScene()
+            }) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
                     .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
@@ -863,7 +941,10 @@ struct ContentView: View {
         let isDisabled = isToolbarItemDisabled(item)
         let isDestructive = item == .clear
 
-        return Button(action: { performToolbarAction(for: item) }) {
+        return Button(action: {
+            showSettings = false
+            performToolbarAction(for: item)
+        }) {
             Image(systemName: dynamicIcon(for: item))
                 .font(toolbarIconFont)
                 .padding(.horizontal, 8)
@@ -1434,8 +1515,28 @@ struct ContentView: View {
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
                     if !model.scenes.isEmpty {
+                        if let active = model.activeScene {
+                            Button(action: {
+                                showScenes = false
+                                exportSceneTarget = active
+                                exportFormat = .singleScenePDF
+                                exportAction()
+                            }) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(width: 26, height: 24)
+                                    .background(Color.primary.opacity(0.08))
+                                    .foregroundColor(.primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Export Active Scene (\(active.name)) as PDF")
+                            .pointingHand()
+                        }
+
                         Button(action: {
                             showScenes = false
+                            exportSceneTarget = nil
                             exportFormat = .scenesPDF
                             exportAction()
                         }) {
@@ -1447,7 +1548,7 @@ struct ContentView: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help("Export Scenes as Multi-Page PDF")
+                        .help("Export All Scenes as Multi-Page PDF")
                         .pointingHand()
                     }
                     Button(action: { model.addScene() }) {
@@ -1595,6 +1696,14 @@ struct ContentView: View {
             }
 
             Menu {
+                Button {
+                    showScenes = false
+                    exportSceneTarget = scene
+                    exportFormat = .singleScenePDF
+                    exportAction()
+                } label: {
+                    Label("Export Scene as PDF", systemImage: "square.and.arrow.up")
+                }
                 Button {
                     model.updateSceneToCurrentView(id: scene.id)
                 } label: {
@@ -1869,6 +1978,16 @@ struct ContentView: View {
             exportData = model.scenesPDFData()
             exportType = .pdf
             exportName = baseName + "-Scenes.pdf"
+        case .singleScenePDF:
+            let target = exportSceneTarget ?? model.activeScene
+            if let target {
+                exportData = model.scenePDFData(for: target)
+                exportType = .pdf
+                let safeScene = target.name.replacingOccurrences(of: "/", with: "-")
+                exportName = "\(baseName)-\(safeScene).pdf"
+            } else {
+                exportData = nil
+            }
         }
         guard exportData != nil else {
             model.lastErrorMessage = "Failed to generate export data."

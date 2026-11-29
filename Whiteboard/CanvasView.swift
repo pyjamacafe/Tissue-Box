@@ -120,6 +120,9 @@ class CanvasGridView: UIView {
         let fg: UIColor = isDark
             ? UIColor(red: 56/255, green: 56/255, blue: 58/255, alpha: 1)
             : (isWarm ? UIColor(red: 214/255, green: 204/255, blue: 186/255, alpha: 1) : .systemGray5)
+        let gridFg: UIColor = isDark
+            ? UIColor(red: 74/255, green: 74/255, blue: 78/255, alpha: 1)
+            : (isWarm ? UIColor(red: 184/255, green: 170/255, blue: 146/255, alpha: 1) : .systemGray4)
         ctx.setFillColor(bg.cgColor)
         ctx.fill(rect)
 
@@ -137,7 +140,7 @@ class CanvasGridView: UIView {
 
         switch model.appSettings.canvasBackground {
         case .none: break
-        case .grid: drawGrid(in: ctx, spacing: spacing, canvasRect: canvasRect, color: fg)
+        case .grid: drawGrid(in: ctx, spacing: spacing, canvasRect: canvasRect, color: gridFg)
         case .dots: drawDots(in: ctx, spacing: spacing, canvasRect: canvasRect, color: fg)
         case .ruled: drawRuled(in: ctx, spacing: spacing, canvasRect: canvasRect, color: fg)
         }
@@ -147,7 +150,7 @@ class CanvasGridView: UIView {
 
     private func drawGrid(in ctx: CGContext, spacing: CGFloat, canvasRect: CGRect, color: UIColor) {
         ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(0.5 / scale)
+        ctx.setLineWidth(0.65 / scale)
         ctx.setLineDash(phase: 0, lengths: [3 / scale, 6 / scale])
         let startX = (canvasRect.minX / spacing).rounded(.down) * spacing
         let startY = (canvasRect.minY / spacing).rounded(.down) * spacing
@@ -244,7 +247,7 @@ class CommittedLayerView: UIView {
                 }
                 return nil
             }()
-            StrokeRenderer.drawPlacedImage(img, in: ctx, cachedImage: cached)
+            StrokeRenderer.drawPlacedImage(img, in: ctx, cachedImage: cached, isDarkMode: model.appSettings.isDarkMode)
         }
 
         for fill in model.fills {
@@ -1754,6 +1757,9 @@ private struct BackgroundGridCanvas: View {
             let fg = isDarkMode
                 ? Color(red: 56/255, green: 56/255, blue: 58/255)
                 : (isWarmPaper ? Color(red: 196/255, green: 184/255, blue: 164/255).opacity(0.45) : Color.gray.opacity(0.2))
+            let gridFg = isDarkMode
+                ? Color(red: 74/255, green: 74/255, blue: 78/255)
+                : (isWarmPaper ? Color(red: 170/255, green: 156/255, blue: 132/255).opacity(0.62) : Color.gray.opacity(0.32))
 
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(bg))
 
@@ -1761,7 +1767,7 @@ private struct BackgroundGridCanvas: View {
             case .none: break
             case .grid:
                 let gridPath = gridLines(spacing: spacing, size: size, offset: offset)
-                context.stroke(gridPath, with: .color(fg), style: StrokeStyle(lineWidth: 0.5, dash: [3, 6]))
+                context.stroke(gridPath, with: .color(gridFg), style: StrokeStyle(lineWidth: 0.65, dash: [3, 6]))
             case .dots:
                 let dotsPath = dotGrid(spacing: spacing, size: size, offset: offset)
                 context.fill(dotsPath, with: .color(fg))
@@ -1848,9 +1854,10 @@ private struct CommittedStrokesCanvas: View {
             context.translateBy(x: offset.width, y: offset.height)
             context.scaleBy(x: safeScale, y: safeScale)
 
-            // Placed images
+            // Placed images (rendered via shared StrokeRenderer for border, feathered edges & caption parity)
             for img in model.placedImages {
-                let canvasImgBounds = img.rotatedBoundingBox()
+                let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
+                let canvasImgBounds = img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad)
                 guard canvasImgBounds.intersects(visibleCanvasRect) else { continue }
                 let nsImage: NSImage? = {
                     if let cached = model.imageCache[img.id] { return cached }
@@ -1861,23 +1868,8 @@ private struct CommittedStrokesCanvas: View {
                     return nil
                 }()
                 if let nsImg = nsImage {
-                    let canvasImgRect = CGRect(origin: img.cgPosition, size: img.cgSize)
-                    if img.rotation != 0 {
-                        var imgCtx = context
-                        let center = img.cgCenter
-                        imgCtx.translateBy(x: center.x, y: center.y)
-                        imgCtx.rotate(by: Angle(radians: img.rotation))
-                        imgCtx.draw(
-                            Image(nsImage: nsImg),
-                            in: CGRect(
-                                x: -canvasImgRect.width / 2,
-                                y: -canvasImgRect.height / 2,
-                                width: canvasImgRect.width,
-                                height: canvasImgRect.height
-                            )
-                        )
-                    } else {
-                        context.draw(Image(nsImage: nsImg), in: canvasImgRect)
+                    context.withCGContext { cgCtx in
+                        StrokeRenderer.drawPlacedImage(img, in: cgCtx, cachedImage: nsImg, isDarkMode: isDarkMode)
                     }
                 }
             }
@@ -2492,6 +2484,11 @@ struct CanvasView: View {
                 case "h" where !hasShift:
                     if !model.showWelcome && !model.showAbout && !model.isEditingText {
                         model.closeBoard()
+                        return nil
+                    }
+                case "b" where !hasShift:
+                    if !model.showWelcome && !model.showAbout && !model.isEditingText {
+                        model.cycleCanvasBackground()
                         return nil
                     }
                 case "p":

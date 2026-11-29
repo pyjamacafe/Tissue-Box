@@ -1786,4 +1786,57 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.hitTestSelectedTextZone(at: centerPt, scale: 1)?.zone, .interior)
         XCTAssertEqual(model.hitTestSelectedTextZone(at: edgePt, scale: 1)?.zone, .edge)
     }
+
+    @MainActor
+    func testImageStylesBinaryRoundTripExportThemeAndBackgroundCycle() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+
+        // Background cycling order: none -> grid -> dots -> ruled -> none
+        model.appSettings.canvasBackground = .none
+        model.cycleCanvasBackground()
+        XCTAssertEqual(model.appSettings.canvasBackground, .grid)
+        model.cycleCanvasBackground()
+        XCTAssertEqual(model.appSettings.canvasBackground, .dots)
+        model.cycleCanvasBackground()
+        XCTAssertEqual(model.appSettings.canvasBackground, .ruled)
+        model.cycleCanvasBackground()
+        XCTAssertEqual(model.appSettings.canvasBackground, .none)
+
+        // Export theme mode: Match Theme vs Always Light
+        model.setThemeMode(.dark)
+        model.appSettings.exportThemeMode = .matchTheme
+        XCTAssertTrue(model.exportIsDarkMode)
+        model.appSettings.exportThemeMode = .alwaysLight
+        XCTAssertFalse(model.exportIsDarkMode)
+
+        // Image border, blurEdges, and caption round-trip through TBWB v2 binary codec
+        let styledImg = PlacedImage(
+            position: CGPoint(x: 10, y: 20),
+            size: CGSize(width: 120, height: 80),
+            imageData: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            rotation: 0.1,
+            hasBorder: true,
+            blurEdges: true,
+            caption: "fig 1. architecture"
+        )
+        let save = SaveData(
+            strokes: [],
+            placedImages: [styledImg],
+            fills: [],
+            scenes: [CanvasScene(name: "Overview", center: .zero, scale: 1)],
+            shapes: [],
+            textLabels: []
+        )
+        let encoded = try WBBinaryCodec.encode(save)
+        let decoded = try WBBinaryCodec.decode(encoded)
+        XCTAssertEqual(decoded.placedImages.count, 1)
+        XCTAssertTrue(decoded.placedImages[0].hasBorder)
+        XCTAssertTrue(decoded.placedImages[0].blurEdges)
+        XCTAssertEqual(decoded.placedImages[0].caption, "fig 1. architecture")
+
+        // Single-scene PDF export succeeds
+        let scenePDF = model.scenePDFData(for: save.scenes[0])
+        XCTAssertNotNil(scenePDF)
+        XCTAssertGreaterThan(scenePDF?.count ?? 0, 100)
+    }
 }

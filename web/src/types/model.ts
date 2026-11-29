@@ -44,6 +44,12 @@ export interface PlacedImage {
   imageDataBase64: string;
   /** Radians, clockwise in canvas (y-down) coordinates */
   rotation: number;
+  /** Optional 1pt theme-adaptive border (black in light mode, white in dark mode) */
+  hasBorder?: boolean;
+  /** Optional soft feathered edges blending into the canvas on all sides */
+  blurEdges?: boolean;
+  /** Optional tiny monospace caption rendered centered below the image */
+  caption?: string;
 }
 
 export interface CanvasScene {
@@ -194,6 +200,7 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
 ];
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type ExportThemeMode = 'matchTheme' | 'alwaysLight';
 
 export interface AppSettings {
   canvasBackground: CanvasBackground;
@@ -203,6 +210,7 @@ export interface AppSettings {
   toolbarDockEdge: ToolbarDockEdge;
   isDarkMode: boolean;
   themeMode: ThemeMode;
+  exportThemeMode: ExportThemeMode;
 }
 
 export interface PenSettings {
@@ -415,5 +423,6 @@ export function defaultAppSettings(): AppSettings {
     toolbarDockEdge: 'top',
     isDarkMode: false,
     themeMode: 'light',
+    exportThemeMode: 'matchTheme',
   };
 }

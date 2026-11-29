@@ -435,6 +435,11 @@ body,
   background: var(--hover-strong);
 }
 
+.sel-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
 .sel-btn:disabled {
   opacity: 0.32;
   cursor: default;
@@ -1862,7 +1867,28 @@ kbd {
 }
 
 .board-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 0 4px;
+}
+
+.board-card-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-delete-btn {
+  flex-shrink: 0;
+  color: var(--danger);
+  opacity: 0.65;
+  transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+.board-card:hover .card-delete-btn,
+.card-delete-btn:hover {
+  opacity: 1;
 }
 
 .board-card-name {

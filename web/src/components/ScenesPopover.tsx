@@ -5,10 +5,15 @@ import { Icon } from './Icons';
 
 interface ScenesPopoverProps {
   onClose: () => void;
+  onExportActiveScenePDF?: (sceneId?: string) => void;
   onExportScenesPDF?: () => void;
 }
 
-export const ScenesPopover: React.FC<ScenesPopoverProps> = ({ onClose, onExportScenesPDF }) => {
+export const ScenesPopover: React.FC<ScenesPopoverProps> = ({
+  onClose,
+  onExportActiveScenePDF,
+  onExportScenesPDF,
+}) => {
   const state = useDrawingState();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -54,11 +59,24 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({ onClose, onExportS
       <div className="popover-header">
         <span className="popover-title">Scenes</span>
         <div className="popover-header-actions">
+          {state.scenes.length > 0 && onExportActiveScenePDF && (
+            <button
+              type="button"
+              className="mini-icon-btn"
+              data-tooltip="Export Active Scene (PDF)"
+              onClick={() => {
+                onClose();
+                onExportActiveScenePDF();
+              }}
+            >
+              <Icon name="externalLink" size={14} />
+            </button>
+          )}
           {state.scenes.length > 0 && onExportScenesPDF && (
             <button
               type="button"
               className="mini-icon-btn"
-              title="Export Scenes as Multi-Page PDF"
+              data-tooltip="Export All Scenes (PDF)"
               onClick={() => {
                 onClose();
                 onExportScenesPDF();
@@ -152,6 +170,19 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({ onClose, onExportS
                 </div>
 
                 <div className="scene-row-actions" onClick={(e) => e.stopPropagation()}>
+                  {onExportActiveScenePDF && (
+                    <button
+                      type="button"
+                      className="row-icon-btn"
+                      data-tooltip="Export Scene as PDF"
+                      onClick={() => {
+                        onClose();
+                        onExportActiveScenePDF(scene.id);
+                      }}
+                    >
+                      <Icon name="exportPDF" size={13} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="row-icon-btn"

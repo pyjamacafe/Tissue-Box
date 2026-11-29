@@ -407,7 +407,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ onBeginDraw }) => {
       if (!rectsIntersect(imageRotatedBoundingBox(img), visibleRect)) continue;
       const cached = imageCacheRef.current.get(img.id);
       if (cached) {
-        drawPlacedImage(ctx, img, cached);
+        drawPlacedImage(ctx, img, cached, state.appSettings.isDarkMode);
       } else {
         loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
           .then((el) => {

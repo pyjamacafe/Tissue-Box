@@ -74,6 +74,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [renameFolder, setRenameFolder] = useState<BoardFolder | null>(null);
   const [renameBoard, setRenameBoard] = useState<BoardMeta | null>(null);
+  const [inlineRenameId, setInlineRenameId] = useState<string | null>(null);
+  const [inlineRenameText, setInlineRenameText] = useState('');
   const [showEmptyTrashConfirm, setShowEmptyTrashConfirm] = useState(false);
   const [permDeleteEntry, setPermDeleteEntry] = useState<TrashEntry | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -89,6 +91,40 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
   const searchRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const openClickTimerRef = useRef<{ id: string; timer: number } | null>(null);
+
+  const cancelPendingOpen = () => {
+    if (openClickTimerRef.current) {
+      window.clearTimeout(openClickTimerRef.current.timer);
+      openClickTimerRef.current = null;
+    }
+  };
+
+  const startInlineRename = (board: BoardMeta) => {
+    cancelPendingOpen();
+    setInlineRenameId(board.id);
+    setInlineRenameText(board.name);
+  };
+
+  const commitInlineRename = (boardId: string) => {
+    const trimmed = inlineRenameText.trim();
+    if (trimmed) props.onRenameBoard(boardId, trimmed);
+    setInlineRenameId(null);
+  };
+
+  const handleBoardCardClick = (board: BoardMeta) => {
+    if (inlineRenameId === board.id) return;
+    if (openClickTimerRef.current && openClickTimerRef.current.id === board.id) {
+      startInlineRename(board);
+      return;
+    }
+    cancelPendingOpen();
+    const timer = window.setTimeout(() => {
+      openClickTimerRef.current = null;
+      props.onOpenBoard(board.id);
+    }, 230);
+    openClickTimerRef.current = { id: board.id, timer };
+  };
 
   useEffect(() => {
     localStorage.setItem('tissuebox.viewMode', viewMode);
@@ -570,7 +606,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     setDraggedBoardId(null);
                     setDropTargetKey(null);
                   }}
-                  onClick={() => props.onOpenBoard(board.id)}
+                  onClick={() => handleBoardCardClick(board)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    startInlineRename(board);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -594,6 +634,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       title="Tissue Actions"
                       onClick={(e) => {
                         e.stopPropagation();
+                        cancelPendingOpen();
                         const rect = e.currentTarget.getBoundingClientRect();
                         if (contextMenu?.board.id === board.id) {
                           closeContextMenu();
@@ -607,8 +648,48 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   </div>
 
                   <div className="board-card-footer">
-                    <div className="board-card-name">{board.name}</div>
-                    <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
+                    <div className="board-card-meta">
+                      {inlineRenameId === board.id ? (
+                        <input
+                          autoFocus
+                          className="inline-rename-input"
+                          value={inlineRenameText}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setInlineRenameText(e.target.value)}
+                          onBlur={() => commitInlineRename(board.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitInlineRename(board.id);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setInlineRenameId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <>
+                          <div className="board-card-name">{board.name}</div>
+                          <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
+                        </>
+                      )}
+                    </div>
+                    {inlineRenameId !== board.id && (
+                      <button
+                        type="button"
+                        className="row-icon-btn destructive card-delete-btn"
+                        data-tooltip="Move to Trash"
+                        aria-label="Move to Trash"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          cancelPendingOpen();
+                          handleTrashWithToast(board);
+                        }}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -628,7 +709,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         setDraggedBoardId(null);
                         setDropTargetKey(null);
                       }}
-                      onClick={() => props.onOpenBoard(board.id)}
+                      onClick={() => handleBoardCardClick(board)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        startInlineRename(board);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -643,11 +728,34 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         )}
                       </div>
                       <div className="list-board-info">
-                        <div className="board-card-name">
-                          {board.isPinned && <Icon name="pin" size={12} className="inline-pin" />}
-                          {board.name}
-                        </div>
-                        <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
+                        {inlineRenameId === board.id ? (
+                          <input
+                            autoFocus
+                            className="inline-rename-input"
+                            value={inlineRenameText}
+                            onClick={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setInlineRenameText(e.target.value)}
+                            onBlur={() => commitInlineRename(board.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitInlineRename(board.id);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setInlineRenameId(null);
+                              }
+                            }}
+                          />
+                        ) : (
+                          <>
+                            <div className="board-card-name">
+                              {board.isPinned && <Icon name="pin" size={12} className="inline-pin" />}
+                              {board.name}
+                            </div>
+                            <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
+                          </>
+                        )}
                       </div>
                       <div className="list-board-actions" onClick={(e) => e.stopPropagation()}>
                         <button

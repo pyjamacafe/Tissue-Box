@@ -96,16 +96,30 @@ private nonisolated struct StoredImageRef: Codable, Sendable {
     let position: CodablePoint
     let size: CodablePoint
     let rotation: Double
+    let hasBorder: Bool
+    let blurEdges: Bool
+    let caption: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, position, size, rotation
+        case id, position, size, rotation, hasBorder, blurEdges, caption
     }
 
-    init(id: UUID, position: CodablePoint, size: CodablePoint, rotation: Double = 0) {
+    init(
+        id: UUID,
+        position: CodablePoint,
+        size: CodablePoint,
+        rotation: Double = 0,
+        hasBorder: Bool = false,
+        blurEdges: Bool = false,
+        caption: String? = nil
+    ) {
         self.id = id
         self.position = position
         self.size = size
         self.rotation = rotation
+        self.hasBorder = hasBorder
+        self.blurEdges = blurEdges
+        self.caption = caption
     }
 
     init(from decoder: Decoder) throws {
@@ -114,6 +128,9 @@ private nonisolated struct StoredImageRef: Codable, Sendable {
         position = try c.decode(CodablePoint.self, forKey: .position)
         size = try c.decode(CodablePoint.self, forKey: .size)
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        hasBorder = try c.decodeIfPresent(Bool.self, forKey: .hasBorder) ?? false
+        blurEdges = try c.decodeIfPresent(Bool.self, forKey: .blurEdges) ?? false
+        caption = try c.decodeIfPresent(String.self, forKey: .caption)
     }
 }
 
@@ -458,7 +475,10 @@ nonisolated final class BoardStore: @unchecked Sendable {
                         position: ref.position.cgPoint,
                         size: CGSize(width: ref.size.x, height: ref.size.y),
                         imageData: imgData,
-                        rotation: ref.rotation
+                        rotation: ref.rotation,
+                        hasBorder: ref.hasBorder,
+                        blurEdges: ref.blurEdges,
+                        caption: ref.caption
                     ))
                 }
             }
@@ -485,7 +505,15 @@ nonisolated final class BoardStore: @unchecked Sendable {
             }
         }
         let refs = saveData.placedImages.map {
-            StoredImageRef(id: $0.id, position: $0.position, size: $0.size, rotation: $0.rotation)
+            StoredImageRef(
+                id: $0.id,
+                position: $0.position,
+                size: $0.size,
+                rotation: $0.rotation,
+                hasBorder: $0.hasBorder,
+                blurEdges: $0.blurEdges,
+                caption: $0.caption
+            )
         }
         let payload = BinaryBoardData(
             version: 5,

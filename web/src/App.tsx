@@ -47,6 +47,7 @@ export const App: React.FC = () => {
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showRenameTissue, setShowRenameTissue] = useState(false);
+  const [showImageCaptionModal, setShowImageCaptionModal] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -391,18 +392,15 @@ export const App: React.FC = () => {
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
     if (!data) return;
+    const expPresets = drawingStore.exportPresets;
     const blob = await renderPNGBlob({
       strokes: data.strokes,
       placedImages: data.placedImages,
       fills: data.fills,
       shapes: data.shapes ?? [],
       textLabels: data.textLabels ?? [],
-      penPresets: drawingStore.penPresets,
-      sharpiePresets: drawingStore.sharpiePresets,
-      fillPresets: drawingStore.fillPresets,
-      shapePresets: drawingStore.shapePresets,
-      textPresets: drawingStore.textPresets,
-      isDarkMode: state.appSettings.isDarkMode,
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
     });
     if (!blob) {
       drawingStore.setError('Nothing on this tissue to export.');
@@ -422,19 +420,16 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
+    const expPresets = drawingStore.exportPresets;
     const bytes = await exportCanvasPDFBytes({
       strokes: data.strokes,
       placedImages: data.placedImages,
       fills: data.fills,
       shapes: data.shapes ?? [],
       textLabels: data.textLabels ?? [],
-      penPresets: drawingStore.penPresets,
-      sharpiePresets: drawingStore.sharpiePresets,
-      fillPresets: drawingStore.fillPresets,
-      shapePresets: drawingStore.shapePresets,
-      textPresets: drawingStore.textPresets,
-      isDarkMode: state.appSettings.isDarkMode,
-      isWarmPaper: state.appSettings.isWarmPaper,
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
     });
     if (!bytes) {
       drawingStore.setError('Nothing on this tissue to export.');
@@ -454,6 +449,7 @@ export const App: React.FC = () => {
       drawingStore.setError('Add at least one scene to export a slide deck PDF.');
       return;
     }
+    const expPresets = drawingStore.exportPresets;
     const bytes = await exportScenesPDFBytes({
       scenes: data.scenes,
       strokes: data.strokes,
@@ -461,19 +457,48 @@ export const App: React.FC = () => {
       fills: data.fills,
       shapes: data.shapes ?? [],
       textLabels: data.textLabels ?? [],
-      penPresets: drawingStore.penPresets,
-      sharpiePresets: drawingStore.sharpiePresets,
-      fillPresets: drawingStore.fillPresets,
-      shapePresets: drawingStore.shapePresets,
-      textPresets: drawingStore.textPresets,
-      isDarkMode: state.appSettings.isDarkMode,
-      isWarmPaper: state.appSettings.isWarmPaper,
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
     });
     if (!bytes) {
       drawingStore.setError('Add at least one scene to export a slide deck PDF.');
       return;
     }
     downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}-Scenes.pdf`);
+  };
+
+  const handleExportSingleScenePDF = async (sceneId?: string) => {
+    const data = drawingStore.exportSaveData();
+    const targetScene =
+      (sceneId ? data.scenes.find((s) => s.id === sceneId) : undefined) ??
+      (state.activeSceneId ? data.scenes.find((s) => s.id === state.activeSceneId) : undefined) ??
+      data.scenes[0];
+    if (!targetScene) {
+      drawingStore.setError('Add at least one scene to export.');
+      return;
+    }
+    const expPresets = drawingStore.exportPresets;
+    const bytes = await exportScenesPDFBytes({
+      scenes: [targetScene],
+      strokes: data.strokes,
+      placedImages: data.placedImages,
+      fills: data.fills,
+      shapes: data.shapes ?? [],
+      textLabels: data.textLabels ?? [],
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
+    });
+    if (!bytes) {
+      drawingStore.setError('Could not export scene.');
+      return;
+    }
+    const safeScene = targetScene.name.replace(/\//g, '-');
+    downloadBlob(
+      new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+      `${currentBoardName}-${safeScene}.pdf`
+    );
   };
 
   // System clipboard image paste (canvas mode only)
@@ -516,7 +541,7 @@ export const App: React.FC = () => {
 
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue) return;
+    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -622,13 +647,17 @@ export const App: React.FC = () => {
           drawingStore.selectTool(tool);
           const isUnpinned = !state.pinnedToolbarItems.includes(tool);
           setSettingsTool(
-            tool !== 'select' && (isUnpinned || state.appSettings.revealSettingsOnSingleTap)
+            tool !== 'select' && tool !== 'text' && (isUnpinned || state.appSettings.revealSettingsOnSingleTap)
               ? tool
               : null
           );
         };
         if (key === 'h' && !e.shiftKey && !state.isEditingText) {
           closeBoard();
+          return;
+        }
+        if (key === 'b' && !e.shiftKey && !state.isEditingText) {
+          drawingStore.cycleCanvasBackground();
           return;
         }
         if (key === 'p') {
@@ -812,13 +841,16 @@ export const App: React.FC = () => {
                 onShowSettings={() => setShowSettings(true)}
               />
 
-              {!isCustomizing && <SelectionPill />}
+              {!isCustomizing && (
+                <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
+              )}
               {!isCustomizing && settingsTool && settingsTool !== 'text' && (
                 <ToolSettingsPill tool={settingsTool} />
               )}
               {showScenes && !isCustomizing && (
                 <ScenesPopover
                   onClose={() => setShowScenes(false)}
+                  onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
                   onExportScenesPDF={() => handleExportScenesPDF()}
                 />
               )}
@@ -882,6 +914,21 @@ export const App: React.FC = () => {
             setShowRenameTissue(false);
           }}
           onCancel={() => setShowRenameTissue(false)}
+        />
+      )}
+
+      {showImageCaptionModal && (
+        <PromptModal
+          title="Image Caption"
+          placeholder="Caption (leave empty to remove)"
+          initialValue={drawingStore.selectedImageCaption}
+          submitLabel="Save"
+          allowEmpty
+          onSubmit={(caption) => {
+            drawingStore.setSelectedImagesCaption(caption);
+            setShowImageCaptionModal(false);
+          }}
+          onCancel={() => setShowImageCaptionModal(false)}
         />
       )}
 

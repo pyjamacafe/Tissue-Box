@@ -221,6 +221,7 @@ interface PromptModalProps {
   placeholder: string;
   initialValue: string;
   submitLabel: string;
+  allowEmpty?: boolean;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }
@@ -230,6 +231,7 @@ export const PromptModal: React.FC<PromptModalProps> = ({
   placeholder,
   initialValue,
   submitLabel,
+  allowEmpty = false,
   onSubmit,
   onCancel,
 }) => {
@@ -242,7 +244,7 @@ export const PromptModal: React.FC<PromptModalProps> = ({
         onSubmit={(e) => {
           e.preventDefault();
           const trimmed = value.trim();
-          if (trimmed) onSubmit(trimmed);
+          if (trimmed || allowEmpty) onSubmit(trimmed);
         }}
       >
         <h3>{title}</h3>
@@ -257,7 +259,7 @@ export const PromptModal: React.FC<PromptModalProps> = ({
           <button type="button" className="secondary-pill-btn" onClick={onCancel}>
             Cancel
           </button>
-          <button type="submit" className="primary-pill-btn" disabled={!value.trim()}>
+          <button type="submit" className="primary-pill-btn" disabled={!allowEmpty && !value.trim()}>
             {submitLabel}
           </button>
         </div>

@@ -39,6 +39,7 @@ import {
   type FillShape,
   type PlacedImage,
   type Point,
+  type SaveData,
   type Stroke,
   type TextLabel,
 } from '../types/model';
@@ -1153,5 +1154,50 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     const edgePt = { x: lbl.position.x - 3, y: lbl.position.y + size.height / 2 };
     expect(store.hitTestSelectedTextZone(centerPt, 1)?.zone).toBe('interior');
     expect(store.hitTestSelectedTextZone(edgePt, 1)?.zone).toBe('edge');
+  });
+
+  it('persists image border/blur/caption in TBWB v2, cycles background, and respects exportThemeMode', async () => {
+    const store = new DrawingStore();
+    expect(store.getSnapshot().appSettings.canvasBackground).toBe('grid');
+    store.cycleCanvasBackground();
+    expect(store.getSnapshot().appSettings.canvasBackground).toBe('dots');
+    store.cycleCanvasBackground();
+    expect(store.getSnapshot().appSettings.canvasBackground).toBe('ruled');
+    store.cycleCanvasBackground();
+    expect(store.getSnapshot().appSettings.canvasBackground).toBe('none');
+    store.cycleCanvasBackground();
+    expect(store.getSnapshot().appSettings.canvasBackground).toBe('grid');
+
+    // Export theme mode toggles dark export cleanly
+    store.setAppSettings({ themeMode: 'dark', isDarkMode: true, exportThemeMode: 'matchTheme' });
+    expect(store.exportIsDarkMode).toBe(true);
+    store.setAppSettings({ exportThemeMode: 'alwaysLight' });
+    expect(store.exportIsDarkMode).toBe(false);
+
+    // Image border, blurEdges, and caption round-trip cleanly through binary TBWB v2
+    const sample: SaveData = {
+      strokes: [],
+      placedImages: [
+        {
+          id: 'img-styled',
+          position: { x: 10, y: 20 },
+          size: { width: 120, height: 80 },
+          imageDataBase64: 'iVBORw0KGgo=',
+          rotation: 0,
+          hasBorder: true,
+          blurEdges: true,
+          caption: 'fig 1. architecture',
+        },
+      ],
+      fills: [],
+      scenes: [{ id: 'sc-1', name: 'Overview', centerX: 0, centerY: 0, scale: 1 }],
+      shapes: [],
+      textLabels: [],
+    };
+    const bin = await encodeWBBinary(sample);
+    const decoded = await decodeWBFile(bin);
+    expect(decoded.placedImages[0].hasBorder).toBe(true);
+    expect(decoded.placedImages[0].blurEdges).toBe(true);
+    expect(decoded.placedImages[0].caption).toBe('fig 1. architecture');
   });
 });

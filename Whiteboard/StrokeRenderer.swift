@@ -99,7 +99,77 @@ enum StrokeRenderer {
         ctx.restoreGState()
     }
 
-    static func drawPlacedImage(_ img: PlacedImage, in ctx: CGContext, cachedImage: PlatformImage? = nil) {
+    private static var featheredImageCache: [String: CGImage] = [:]
+
+    /// Produces a soft 4-sided alpha-feathered `CGImage` so the image blends smoothly into any canvas background.
+    static func featheredCGImage(from source: CGImage, cacheKey: String) -> CGImage {
+        if let cached = featheredImageCache[cacheKey] {
+            return cached
+        }
+        let maxDim = 1200
+        let scaleDown = min(1.0, CGFloat(maxDim) / CGFloat(max(source.width, source.height, 1)))
+        let w = max(2, Int((CGFloat(source.width) * scaleDown).rounded()))
+        let h = max(2, Int((CGFloat(source.height) * scaleDown).rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return source }
+
+        let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.draw(source, in: fullRect)
+
+        // Apply 4 smooth edge fade gradients with .destinationOut so all 4 edges feather to transparent
+        let feather = min(max(CGFloat(min(w, h)) * 0.12, 8), 48)
+        let colors = [
+            CGColor(gray: 0, alpha: 1),
+            CGColor(gray: 0, alpha: 0.45),
+            CGColor(gray: 0, alpha: 0),
+        ] as CFArray
+        let locations: [CGFloat] = [0.0, 0.45, 1.0]
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
+            ctx.setBlendMode(.destinationOut)
+            // Bottom edge (y=0 in CG coords)
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: 0, width: CGFloat(w), height: feather))
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: feather), options: [])
+            ctx.restoreGState()
+            // Top edge (y=h in CG coords)
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: CGFloat(h) - feather, width: CGFloat(w), height: feather))
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: CGFloat(h)), end: CGPoint(x: 0, y: CGFloat(h) - feather), options: [])
+            ctx.restoreGState()
+            // Left edge
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: 0, width: feather, height: CGFloat(h)))
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: feather, y: 0), options: [])
+            ctx.restoreGState()
+            // Right edge
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: CGFloat(w) - feather, y: 0, width: feather, height: CGFloat(h)))
+            ctx.drawLinearGradient(grad, start: CGPoint(x: CGFloat(w), y: 0), end: CGPoint(x: CGFloat(w) - feather, y: 0), options: [])
+            ctx.restoreGState()
+        }
+
+        guard let out = ctx.makeImage() else { return source }
+        if featheredImageCache.count > 48 {
+            featheredImageCache.removeAll()
+        }
+        featheredImageCache[cacheKey] = out
+        return out
+    }
+
+    static func drawPlacedImage(
+        _ img: PlacedImage,
+        in ctx: CGContext,
+        cachedImage: PlatformImage? = nil,
+        isDarkMode: Bool = false
+    ) {
         let rect = CGRect(origin: img.cgPosition, size: img.cgSize)
         guard rect.width > 0, rect.height > 0 else { return }
 
@@ -113,15 +183,66 @@ enum StrokeRenderer {
         cgImage = nsImage?.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
         #endif
 
-        guard let cgImage else { return }
+        guard let rawCGImage = cgImage else { return }
+        let drawImage: CGImage = img.blurEdges
+            ? featheredCGImage(from: rawCGImage, cacheKey: "\(img.id.uuidString)-\(rawCGImage.width)x\(rawCGImage.height)")
+            : rawCGImage
+
         ctx.saveGState()
         ctx.setBlendMode(.normal)
         ctx.translateBy(x: rect.midX, y: rect.midY)
         if img.rotation != 0 {
             ctx.rotate(by: img.cgRotation)
         }
+
+        // Draw image (CGImage is y-up, canvas is y-down)
+        ctx.saveGState()
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(cgImage, in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+        ctx.draw(drawImage, in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+        ctx.restoreGState()
+
+        // Optional 1pt theme-adaptive border (black in light mode, white in dark mode)
+        if img.hasBorder {
+            ctx.saveGState()
+            let borderColor = isDarkMode ? CGColor(gray: 1, alpha: 1) : CGColor(gray: 0, alpha: 1)
+            ctx.setStrokeColor(borderColor)
+            ctx.setLineWidth(1.0)
+            ctx.stroke(CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+            ctx.restoreGState()
+        }
+
+        // Optional tiny monospace caption centered below the image
+        if let rawCaption = img.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCaption.isEmpty {
+            let captionFontSize: CGFloat = 10.5
+            let font = MarkdownTextEngine.monospaceFont(size: captionFontSize, bold: false, italic: false)
+            #if os(iOS)
+            let captionColor = isDarkMode ? UIColor.white.withAlphaComponent(0.78) : UIColor.black.withAlphaComponent(0.75)
+            UIGraphicsPushContext(ctx)
+            #else
+            let captionColor = isDarkMode ? NSColor.white.withAlphaComponent(0.78) : NSColor.black.withAlphaComponent(0.75)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            #endif
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: captionColor,
+            ]
+            let lines = rawCaption.split(separator: "\n", omittingEmptySubsequences: false)
+            let lineH = captionFontSize * 1.32
+            var y = rect.height / 2 + 5
+            for lineSub in lines {
+                let nsLine = String(lineSub) as NSString
+                let sz = nsLine.size(withAttributes: attrs)
+                nsLine.draw(at: CGPoint(x: -sz.width / 2, y: y), withAttributes: attrs)
+                y += lineH
+            }
+            #if os(iOS)
+            UIGraphicsPopContext()
+            #else
+            NSGraphicsContext.restoreGraphicsState()
+            #endif
+        }
+
         ctx.restoreGState()
     }
 
@@ -206,7 +327,7 @@ enum StrokeRenderer {
         ctx.scaleBy(x: scale, y: -scale)
 
         for img in placedImages {
-            drawPlacedImage(img, in: ctx)
+            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
         }
         let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
         let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
@@ -273,7 +394,7 @@ enum StrokeRenderer {
         pdf.scaleBy(x: 1, y: -1)
 
         for img in placedImages {
-            drawPlacedImage(img, in: pdf)
+            drawPlacedImage(img, in: pdf, isDarkMode: isDarkMode)
         }
         let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
         let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
@@ -344,7 +465,7 @@ enum StrokeRenderer {
             )
             pdf.scaleBy(x: s, y: s)
 
-            for img in placedImages { drawPlacedImage(img, in: pdf) }
+            for img in placedImages { drawPlacedImage(img, in: pdf, isDarkMode: isDarkMode) }
             for f in fills { drawFill(f, in: pdf, fillPresets: resolvedFillPresets) }
             for sh in shapes { drawShape(sh, in: pdf, shapePresets: resolvedShapePresets) }
             for st in strokes {
@@ -410,7 +531,7 @@ enum StrokeRenderer {
         let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
         let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
         let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for img in placedImages { drawPlacedImage(img, in: ctx) }
+        for img in placedImages { drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode) }
         for f in fills { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
         for sh in shapes { drawShape(sh, in: ctx, shapePresets: resolvedShapePresets) }
         for st in strokes {
@@ -467,7 +588,7 @@ enum StrokeRenderer {
         ctx.scaleBy(x: sc, y: -sc)
 
         for img in placedImages {
-            drawPlacedImage(img, in: ctx)
+            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
         }
         let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
         let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets

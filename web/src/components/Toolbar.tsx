@@ -189,6 +189,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   };
 
   const performAction = (id: ToolbarItemID, closeMore = false) => {
+    props.setShowMore(false);
     const tool = ITEM_META[id].tool;
     if (tool) {
       props.setShowScenes(false);
@@ -363,7 +364,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     data-tooltip="Previous Scene"
                     data-shortcut=","
                     aria-label="Previous Scene (,)"
-                    onClick={() => drawingStore.goToPreviousScene()}
+                    onClick={() => {
+                      props.setShowMore(false);
+                      drawingStore.goToPreviousScene();
+                    }}
                   >
                     <Icon name="chevronLeft" size={14} />
                   </button>
@@ -391,7 +395,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     data-tooltip="Next Scene"
                     data-shortcut="."
                     aria-label="Next Scene (.)"
-                    onClick={() => drawingStore.goToNextScene()}
+                    onClick={() => {
+                      props.setShowMore(false);
+                      drawingStore.goToNextScene();
+                    }}
                   >
                     <Icon name="chevronRight" size={14} />
                   </button>

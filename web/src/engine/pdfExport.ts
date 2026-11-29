@@ -77,6 +77,10 @@ function blendRgbOnBg(c: CodableColor, alpha: number, bgR: number, bgG: number, 
   );
 }
 
+function sanitizePdfText(s: string): string {
+  return s.replace(/[^\x20-\xFF]/g, '?');
+}
+
 function base64ToUint8Array(b64: string): Uint8Array {
   const clean = stripDataUrlPrefix(b64);
   const bin = globalThis.atob(clean);
@@ -125,12 +129,30 @@ async function drawPageContent(
   const mapX = (cx: number) => cx * scale + offsetX;
   const mapY = (cy: number) => pageHeight - (cy * scale + offsetY);
 
-  // 1. Placed images (with rotation)
+  // 1. Placed images (with rotation, optional feathered edges, 1pt theme border & tiny monospace caption)
   for (const img of params.placedImages) {
     if (!img.imageDataBase64) continue;
     try {
-      const bytes = base64ToUint8Array(img.imageDataBase64);
-      const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+      let bytes = base64ToUint8Array(img.imageDataBase64);
+      let isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+      if (img.blurEdges && typeof document !== 'undefined') {
+        try {
+          const { loadHtmlImage, getFeatheredImageCanvas } = await import('./renderer');
+          const { imageBase64ToDataUrl } = await import('./wbCodec');
+          const htmlImg = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+          const feathered = getFeatheredImageCanvas(img.id, htmlImg);
+          if (feathered) {
+            const dataUrl = feathered.toDataURL('image/png');
+            const comma = dataUrl.indexOf(',');
+            if (comma >= 0) {
+              bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
+              isJpeg = false;
+            }
+          }
+        } catch {
+          // fallback to original bytes in headless / Node test environments
+        }
+      }
       const embedded = isJpeg ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
       const w = img.size.width * scale;
       const h = img.size.height * scale;
@@ -150,6 +172,67 @@ async function drawPageContent(
         height: h,
         rotate: degrees((rotRad * 180) / Math.PI),
       });
+
+      // Optional 1pt theme-adaptive border (black in light mode, white in dark mode)
+      if (img.hasBorder) {
+        const borderColor = params.isDarkMode ? rgb(1, 1, 1) : rgb(0, 0, 0);
+        const cornersLocal = [
+          { x: -w / 2, y: -h / 2 },
+          { x: w / 2, y: -h / 2 },
+          { x: w / 2, y: h / 2 },
+          { x: -w / 2, y: h / 2 },
+        ];
+        const pts = cornersLocal.map((p) => ({
+          x: centerX + p.x * cosA - p.y * sinA,
+          y: centerY + p.x * sinA + p.y * cosA,
+        }));
+        page.pushOperators(
+          pushGraphicsState(),
+          setStrokingColor(borderColor),
+          setLineWidth(1 * scale),
+          moveTo(pts[0].x, pts[0].y),
+          lineTo(pts[1].x, pts[1].y),
+          lineTo(pts[2].x, pts[2].y),
+          lineTo(pts[3].x, pts[3].y),
+          closePath(),
+          stroke(),
+          popGraphicsState()
+        );
+      }
+
+      // Optional tiny monospace caption centered below the image
+      const caption = img.caption?.trim();
+      if (caption) {
+        const captionFont = await doc.embedFont(StandardFonts.Courier);
+        const captionSize = 10.5 * scale;
+        const capColor = params.isDarkMode
+          ? rgb(0.78, 0.78, 0.78)
+          : rgb(0.25, 0.25, 0.25);
+        const lines = caption.split('\n');
+        const lineH = captionSize * 1.32;
+        lines.forEach((rawLine, lineIdx) => {
+          const safe = sanitizePdfText(rawLine);
+          if (!safe) return;
+          const tw = captionFont.widthOfTextAtSize(safe, captionSize);
+          // In PDF local coords (y-up), below bottom edge (-h/2) is negative y
+          const lx = -tw / 2;
+          const ly = -h / 2 - 5 * scale - captionSize * 0.85 - lineIdx * lineH;
+          const px = centerX + lx * cosA - ly * sinA;
+          const py = centerY + lx * sinA + ly * cosA;
+          try {
+            page.drawText(safe, {
+              x: px,
+              y: py,
+              size: captionSize,
+              font: captionFont,
+              color: capColor,
+              rotate: degrees((rotRad * 180) / Math.PI),
+            });
+          } catch {
+            // ignore unencodable glyphs
+          }
+        });
+      }
     } catch {
       // skip invalid image bytes
     }
@@ -400,8 +483,6 @@ async function drawPageContent(
       if (italic) return monoItalic;
       return monoRegular;
     };
-
-    const sanitizePdfText = (s: string) => s.replace(/[^\x20-\xFF]/g, '?');
 
     for (const lbl of textLabels) {
       if (!lbl.text) continue;

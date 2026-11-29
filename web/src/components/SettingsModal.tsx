@@ -186,6 +186,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   <option value="right">Right</option>
                 </select>
               </label>
+
+              <label className="settings-row">
+                <span>Export Theme</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.exportThemeMode ?? 'matchTheme'}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      exportThemeMode: e.target.value as 'matchTheme' | 'alwaysLight',
+                    })
+                  }
+                >
+                  <option value="matchTheme">Match Theme</option>
+                  <option value="alwaysLight">Always Light</option>
+                </select>
+              </label>
             </div>
           </section>
 

@@ -21,6 +21,9 @@ export type IconName =
   | 'code'
   | 'superscript'
   | 'subscript'
+  | 'imageBorder'
+  | 'blurEdges'
+  | 'caption'
   | 'shapeFillOn'
   | 'shapeFillOff'
   | 'scenes'
@@ -240,6 +243,27 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M4.5 6.5L11.5 15" />
           <path d="M11.5 6.5L4.5 15" />
           <path d="M15 14.6C15 13.3 16 12.5 17.3 12.5C18.5 12.5 19.4 13.2 19.4 14.3C19.4 15.3 18.6 16 17.2 16.9L15 18.5H19.6" />
+        </svg>
+      );
+    case 'imageBorder':
+      return (
+        <svg {...common} strokeWidth={1.9}>
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+        </svg>
+      );
+    case 'blurEdges':
+      return (
+        <svg {...common} strokeWidth={1.8}>
+          <rect x="4" y="4" width="16" height="16" rx="3" strokeDasharray="3 2.5" />
+          <rect x="7.5" y="7.5" width="9" height="9" rx="1.5" fill="currentColor" fillOpacity={0.22} stroke="none" />
+        </svg>
+      );
+    case 'caption':
+      return (
+        <svg {...common} strokeWidth={1.8}>
+          <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+          <path d="M7.5 13.5H16.5" />
+          <path d="M9.5 16H14.5" />
         </svg>
       );
     case 'shapeFillOn':

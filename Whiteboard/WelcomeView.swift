@@ -53,6 +53,8 @@ struct WelcomeView: View {
 
     @State private var renamingId: String?
     @State private var renameText = ""
+    @State private var pendingOpenBoardId: String?
+    @State private var pendingOpenTask: DispatchWorkItem?
 
     @State private var hoveredBoard: String?
     @State private var hoveredSidebar: SidebarSelection?
@@ -846,30 +848,48 @@ struct WelcomeView: View {
             Divider().opacity(0.45)
 
             // Metadata footer
-            VStack(alignment: .leading, spacing: 4) {
-                if renamingId == board.id {
-                    TextField("Name", text: $renameText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13))
-                        .focused($renameFocused)
-                        .onSubmit { finishRename(board.id) }
-                } else {
-                    Text(board.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-
-                    HStack(spacing: 6) {
-                        Text(relativeDate(board.modified))
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if renamingId == board.id {
+                        TextField("Name", text: $renameText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 13))
+                            .focused($renameFocused)
+                            .onSubmit { finishRename(board.id) }
+                    } else {
+                        Text(board.name)
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
 
-                        Spacer(minLength: 4)
+                        HStack(spacing: 6) {
+                            Text(relativeDate(board.modified))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
 
-                        if let folderBadge {
-                            folderPill(folderBadge)
+                            if let folderBadge {
+                                folderPill(folderBadge)
+                            }
                         }
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if renamingId != board.id {
+                    Button {
+                        trashBoards([board])
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
+                            .frame(width: 26, height: 26)
+                            .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Move to Trash")
+                    .pointingHand()
                 }
             }
             .padding(.horizontal, 11)
@@ -896,7 +916,7 @@ struct WelcomeView: View {
         .animation(.easeOut(duration: 0.15), value: isHovered)
         .contentShape(Rectangle())
         .onTapGesture {
-            openBoard(board)
+            handleBoardTap(board)
         }
         .draggable(board.id)
         .onHover { hovering in
@@ -993,6 +1013,21 @@ struct WelcomeView: View {
                     .fixedSize()
                     .pointingHand()
                 }
+
+                Button {
+                    trashBoards([board])
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
+                        .frame(width: 28, height: 28)
+                        .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Move to Trash")
+                .pointingHand()
             }
         }
         .padding(.vertical, 8)
@@ -1003,7 +1038,7 @@ struct WelcomeView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            openBoard(board)
+            handleBoardTap(board)
         }
         .draggable(board.id)
         .onHover { hovering in
@@ -1322,8 +1357,31 @@ struct WelcomeView: View {
     }
 
     private func openBoard(_ board: BoardMeta) {
+        pendingOpenTask?.cancel()
+        pendingOpenTask = nil
+        pendingOpenBoardId = nil
         model.loadBoard(id: board.id)
         onStart()
+    }
+
+    private func handleBoardTap(_ board: BoardMeta) {
+        if renamingId == board.id { return }
+        if pendingOpenBoardId == board.id {
+            pendingOpenTask?.cancel()
+            pendingOpenTask = nil
+            pendingOpenBoardId = nil
+            startRename(board)
+            return
+        }
+        pendingOpenTask?.cancel()
+        pendingOpenBoardId = board.id
+        let work = DispatchWorkItem {
+            pendingOpenTask = nil
+            pendingOpenBoardId = nil
+            openBoard(board)
+        }
+        pendingOpenTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
     }
 
     private func trashBoards(_ boardsToTrash: [BoardMeta]) {

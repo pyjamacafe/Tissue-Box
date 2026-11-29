@@ -87,6 +87,12 @@ struct SettingsView: View {
                             Text(edge.rawValue).tag(edge)
                         }
                     }
+
+                    Picker("Export Theme", selection: $model.appSettings.exportThemeMode) {
+                        ForEach(ExportThemeMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
                 }
 
                 // MARK: Tools & Input

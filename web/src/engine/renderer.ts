@@ -535,7 +535,11 @@ export function drawBackgroundGrid(
     }
     ctx.stroke();
   } else if (background === 'grid') {
-    ctx.strokeStyle = strokeColor;
+    ctx.strokeStyle = isDarkMode
+      ? 'rgba(255, 255, 255, 0.14)'
+      : isWarmPaper
+      ? 'rgba(118, 92, 58, 0.18)'
+      : 'rgba(0, 0, 0, 0.14)';
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
@@ -613,10 +617,72 @@ export function drawStroke(
   ctx.restore();
 }
 
+const featheredCanvasCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * Generates (and caches) a soft 4-sided alpha-feathered canvas for an image
+ * so it blends smoothly into any canvas background (light, warm paper, dark, or grid).
+ */
+export function getFeatheredImageCanvas(
+  cacheKey: string,
+  htmlImg: HTMLImageElement | ImageBitmap
+): HTMLCanvasElement | null {
+  const cached = featheredCanvasCache.get(cacheKey);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return null;
+
+  const srcW = 'naturalWidth' in htmlImg ? htmlImg.naturalWidth || htmlImg.width : htmlImg.width;
+  const srcH = 'naturalHeight' in htmlImg ? htmlImg.naturalHeight || htmlImg.height : htmlImg.height;
+  if (srcW <= 0 || srcH <= 0) return null;
+
+  const scaleDown = Math.min(1, 1200 / Math.max(srcW, srcH, 1));
+  const w = Math.max(2, Math.round(srcW * scaleDown));
+  const h = Math.max(2, Math.round(srcH * scaleDown));
+
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+
+  octx.drawImage(htmlImg, 0, 0, w, h);
+
+  const feather = Math.min(Math.max(Math.min(w, h) * 0.12, 8), 48);
+  octx.globalCompositeOperation = 'destination-out';
+
+  const makeGrad = (x0: number, y0: number, x1: number, y1: number) => {
+    const g = octx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(0.45, 'rgba(0,0,0,0.45)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    return g;
+  };
+
+  // Top
+  octx.fillStyle = makeGrad(0, 0, 0, feather);
+  octx.fillRect(0, 0, w, feather);
+  // Bottom
+  octx.fillStyle = makeGrad(0, h, 0, h - feather);
+  octx.fillRect(0, h - feather, w, feather);
+  // Left
+  octx.fillStyle = makeGrad(0, 0, feather, 0);
+  octx.fillRect(0, 0, feather, h);
+  // Right
+  octx.fillStyle = makeGrad(w, 0, w - feather, 0);
+  octx.fillRect(w - feather, 0, feather, h);
+
+  if (featheredCanvasCache.size > 48) {
+    featheredCanvasCache.clear();
+  }
+  featheredCanvasCache.set(cacheKey, off);
+  return off;
+}
+
 export function drawPlacedImage(
   ctx: CanvasRenderingContext2D,
   img: PlacedImage,
-  htmlImg: HTMLImageElement | ImageBitmap
+  htmlImg: HTMLImageElement | ImageBitmap,
+  isDarkMode = false
 ): void {
   const { width, height } = img.size;
   if (width <= 0 || height <= 0) return;
@@ -627,7 +693,38 @@ export function drawPlacedImage(
   if (img.rotation) {
     ctx.rotate(img.rotation);
   }
-  ctx.drawImage(htmlImg, -width / 2, -height / 2, width, height);
+
+  let drawSource: HTMLImageElement | ImageBitmap | HTMLCanvasElement = htmlImg;
+  if (img.blurEdges) {
+    const feathered = getFeatheredImageCanvas(`${img.id}`, htmlImg);
+    if (feathered) drawSource = feathered;
+  }
+  ctx.drawImage(drawSource, -width / 2, -height / 2, width, height);
+
+  // Optional 1pt theme-adaptive border (black in light mode, white in dark mode)
+  if (img.hasBorder) {
+    ctx.strokeStyle = isDarkMode ? '#ffffff' : '#000000';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-width / 2, -height / 2, width, height);
+  }
+
+  // Optional tiny monospace caption centered below the image
+  const caption = img.caption?.trim();
+  if (caption) {
+    const captionSize = 10.5;
+    ctx.font = monospaceCanvasFont(captionSize, false, false);
+    ctx.fillStyle = isDarkMode ? 'rgba(255, 255, 255, 0.78)' : 'rgba(0, 0, 0, 0.75)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const lines = caption.split('\n');
+    const lineH = captionSize * 1.32;
+    let y = height / 2 + 5;
+    for (const line of lines) {
+      ctx.fillText(line, 0, y);
+      y += lineH;
+    }
+  }
+
   ctx.restore();
 }
 
@@ -678,7 +775,7 @@ export async function renderPNGBlob(params: {
   for (const img of params.placedImages) {
     try {
       const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el);
+      drawPlacedImage(ctx, img, el, params.isDarkMode);
     } catch {
       // skip undecodable image
     }
@@ -750,7 +847,7 @@ export async function renderBoardThumbnailDataUrl(params: {
   for (const img of params.placedImages) {
     try {
       const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el);
+      drawPlacedImage(ctx, img, el, params.isDarkMode);
     } catch {
       // ignore
     }
@@ -825,7 +922,7 @@ export async function renderSceneThumbnailDataUrl(params: {
   for (const img of params.placedImages) {
     try {
       const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el);
+      drawPlacedImage(ctx, img, el, params.isDarkMode);
     } catch {
       // ignore
     }

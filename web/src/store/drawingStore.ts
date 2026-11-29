@@ -1054,6 +1054,106 @@ export class DrawingStore {
     this.persistSettings();
   }
 
+  get exportIsDarkMode(): boolean {
+    return this.state.appSettings.exportThemeMode === 'alwaysLight'
+      ? false
+      : this.state.appSettings.isDarkMode;
+  }
+
+  get exportIsWarmPaper(): boolean {
+    return this.exportIsDarkMode ? false : this.state.appSettings.isWarmPaper;
+  }
+
+  get exportPresets() {
+    const dark = this.exportIsDarkMode;
+    return {
+      penPresets: dark ? this.state.penSettings.darkPresets : this.state.penSettings.lightPresets,
+      sharpiePresets: dark
+        ? this.state.sharpieSettings.darkPresets
+        : this.state.sharpieSettings.lightPresets,
+      fillPresets: dark ? this.state.fillSettings.darkPresets : this.state.fillSettings.lightPresets,
+      shapePresets: dark
+        ? this.state.shapeSettings.darkPresets
+        : this.state.shapeSettings.lightPresets,
+      textPresets: dark ? this.state.textSettings.darkPresets : this.state.textSettings.lightPresets,
+    };
+  }
+
+  cycleCanvasBackground(): void {
+    const order: CanvasBackground[] = ['none', 'grid', 'dots', 'ruled'];
+    const idx = order.indexOf(this.state.appSettings.canvasBackground);
+    this.setCanvasBackground(order[(idx + 1) % order.length]);
+  }
+
+  get selectedImagesHaveBorder(): boolean {
+    if (this.state.selectedImageIds.length === 0) return false;
+    const set = new Set(this.state.selectedImageIds);
+    return this.state.placedImages.filter((i) => set.has(i.id)).every((i) => Boolean(i.hasBorder));
+  }
+
+  get selectedImagesHaveBlurEdges(): boolean {
+    if (this.state.selectedImageIds.length === 0) return false;
+    const set = new Set(this.state.selectedImageIds);
+    return this.state.placedImages.filter((i) => set.has(i.id)).every((i) => Boolean(i.blurEdges));
+  }
+
+  get selectedImageCaption(): string {
+    const firstId = this.state.selectedImageIds[0];
+    if (!firstId) return '';
+    return this.state.placedImages.find((i) => i.id === firstId)?.caption ?? '';
+  }
+
+  toggleSelectedImagesBorder(): void {
+    if (this.state.selectedImageIds.length === 0) return;
+    const set = new Set(this.state.selectedImageIds);
+    const next = !this.selectedImagesHaveBorder;
+    this.recordUndo();
+    this.emit(
+      {
+        placedImages: this.state.placedImages.map((img) =>
+          set.has(img.id) ? { ...img, hasBorder: next } : img
+        ),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  toggleSelectedImagesBlurEdges(): void {
+    if (this.state.selectedImageIds.length === 0) return;
+    const set = new Set(this.state.selectedImageIds);
+    const next = !this.selectedImagesHaveBlurEdges;
+    this.recordUndo();
+    this.emit(
+      {
+        placedImages: this.state.placedImages.map((img) =>
+          set.has(img.id) ? { ...img, blurEdges: next } : img
+        ),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  setSelectedImagesCaption(caption: string): void {
+    if (this.state.selectedImageIds.length === 0) return;
+    const set = new Set(this.state.selectedImageIds);
+    const trimmed = caption.trim();
+    this.recordUndo();
+    this.emit(
+      {
+        placedImages: this.state.placedImages.map((img) =>
+          set.has(img.id) ? { ...img, caption: trimmed || undefined } : img
+        ),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
   toggleTextBold(): void {
     if (
       this.state.isEditingText &&
@@ -1614,6 +1714,7 @@ export class DrawingStore {
         toolbarDockEdge: s.appSettings.toolbarDockEdge,
         revealSettingsOnSingleTap: s.appSettings.revealSettingsOnSingleTap,
         pencilOnly: s.appSettings.pencilOnly,
+        exportThemeMode: s.appSettings.exportThemeMode,
       },
       currentTool: s.currentTool,
       pen: {
@@ -1764,6 +1865,9 @@ export class DrawingStore {
         nextApp.revealSettingsOnSingleTap = a.revealSettingsOnSingleTap;
       }
       if (typeof a.pencilOnly === 'boolean') nextApp.pencilOnly = a.pencilOnly;
+      if (a.exportThemeMode === 'matchTheme' || a.exportThemeMode === 'alwaysLight') {
+        nextApp.exportThemeMode = a.exportThemeMode;
+      }
     }
 
     const nextPen: PenSettings = { ...this.state.penSettings };

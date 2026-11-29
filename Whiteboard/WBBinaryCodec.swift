@@ -35,6 +35,7 @@ nonisolated enum WBBinaryCodec {
     static let version: UInt16 = 2
     static let headerSize = 16
     static let flagVectorDeflate: UInt16 = 0x0001
+    static let flagImageStyles: UInt16 = 0x0002
     static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
     private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
 
@@ -186,11 +187,25 @@ nonisolated enum WBBinaryCodec {
             writer.writeFloat64(label.rotation)
         }
 
+        // Optional trailing image styles section (only emitted when any image uses border/blur/caption)
+        let hasImageStyles = saveData.placedImages.contains {
+            $0.hasBorder || $0.blurEdges || !($0.caption ?? "").isEmpty
+        }
+        if hasImageStyles {
+            for img in saveData.placedImages {
+                var imgFlags: UInt8 = 0
+                if img.hasBorder { imgFlags |= (1 << 0) }
+                if img.blurEdges { imgFlags |= (1 << 1) }
+                writer.writeUInt8(imgFlags)
+                writer.writeString(img.caption ?? "")
+            }
+        }
+
         let uncompressedVector = writer.data
         let uncompressedLen = uncompressedVector.count
 
         // 3. Compress vector section with raw RFC 1951 deflate if it reduces size.
-        var headerFlags: UInt16 = 0
+        var headerFlags: UInt16 = hasImageStyles ? flagImageStyles : 0
         let vectorPayload: Data
         if !uncompressedVector.isEmpty,
            let compressed = try? (uncompressedVector as NSData).compressed(using: .zlib) as Data,
@@ -455,6 +470,18 @@ nonisolated enum WBBinaryCodec {
                 isBold: isBold,
                 rotation: rotation
             ))
+        }
+
+        // Optional trailing image styles (when flagImageStyles is set)
+        if (headerFlags & flagImageStyles) != 0 {
+            for idx in placedImages.indices {
+                let imgFlags = try reader.readUInt8()
+                let rawCaption = try reader.readString()
+                placedImages[idx].hasBorder = (imgFlags & (1 << 0)) != 0
+                placedImages[idx].blurEdges = (imgFlags & (1 << 1)) != 0
+                let trimmed = rawCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+                placedImages[idx].caption = trimmed.isEmpty ? nil : trimmed
+            }
         }
 
         return SaveData(

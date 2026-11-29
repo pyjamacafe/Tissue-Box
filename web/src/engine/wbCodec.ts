@@ -70,6 +70,9 @@ export function encodeWBJson(data: SaveData): string {
       size: { x: img.size.width, y: img.size.height },
       imageData: stripDataUrlPrefix(img.imageDataBase64),
       rotation: img.rotation || 0,
+      ...(img.hasBorder ? { hasBorder: true } : {}),
+      ...(img.blurEdges ? { blurEdges: true } : {}),
+      ...(img.caption?.trim() ? { caption: img.caption.trim() } : {}),
     })),
     fills: data.fills.map((f) => ({
       id: f.id,
@@ -138,12 +141,16 @@ export function decodeWBJson(jsonText: string): SaveData {
     const pos = decodePoint(o.position);
     const sz = decodePoint(o.size);
     const rawData = typeof o.imageData === 'string' ? o.imageData : '';
+    const rawCaption = typeof o.caption === 'string' ? o.caption.trim() : '';
     return {
       id: typeof o.id === 'string' ? o.id : generateId(),
       position: pos,
       size: { width: sz.x, height: sz.y },
       imageDataBase64: stripDataUrlPrefix(rawData),
       rotation: typeof o.rotation === 'number' && Number.isFinite(o.rotation) ? o.rotation : 0,
+      ...(o.hasBorder ? { hasBorder: true } : {}),
+      ...(o.blurEdges ? { blurEdges: true } : {}),
+      ...(rawCaption ? { caption: rawCaption } : {}),
     };
   });
 
@@ -245,6 +252,7 @@ const TBWB_MAGIC = [0x54, 0x42, 0x57, 0x42] as const; // "TBWB"
 const TBWB_VERSION = 2;
 const TBWB_HEADER_SIZE = 16;
 const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
+const TBWB_FLAG_IMAGE_STYLES = 0x0002;
 const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
 const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
@@ -667,11 +675,25 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeFloat64(t.rotation || 0);
   }
 
+  // Optional trailing image styles section (only emitted when any image uses border/blur/caption)
+  const hasImageStyles = data.placedImages.some(
+    (img) => Boolean(img.hasBorder || img.blurEdges || (img.caption && img.caption.trim().length > 0))
+  );
+  if (hasImageStyles) {
+    for (const img of data.placedImages) {
+      let imgFlags = 0;
+      if (img.hasBorder) imgFlags |= 1 << 0;
+      if (img.blurEdges) imgFlags |= 1 << 1;
+      writer.writeUInt8(imgFlags);
+      writer.writeString(img.caption?.trim() ?? '');
+    }
+  }
+
   const uncompressedVector = writer.finish();
   const uncompressedLen = uncompressedVector.length;
 
   // 3. Compress vector section with raw RFC 1951 deflate if it shrinks the payload.
-  let headerFlags = 0;
+  let headerFlags = hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0;
   let vectorPayload = uncompressedVector;
   if (uncompressedLen > 0) {
     const compressed = await deflateRaw(uncompressedVector);
@@ -885,6 +907,16 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       isBold: (flags & 1) !== 0,
       rotation: Number.isFinite(rotation) ? rotation : 0,
     };
+  }
+
+  if ((headerFlags & TBWB_FLAG_IMAGE_STYLES) !== 0) {
+    for (let i = 0; i < imageCount; i++) {
+      const imgFlags = reader.readUInt8();
+      const rawCaption = reader.readString().trim();
+      if ((imgFlags & (1 << 0)) !== 0) placedImages[i].hasBorder = true;
+      if ((imgFlags & (1 << 1)) !== 0) placedImages[i].blurEdges = true;
+      if (rawCaption.length > 0) placedImages[i].caption = rawCaption;
+    }
   }
 
   return { strokes, placedImages, fills, scenes, shapes, textLabels };

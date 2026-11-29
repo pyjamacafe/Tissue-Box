@@ -120,17 +120,33 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
     var size: CodablePoint  // stored as (width, height)
     let imageData: Data
     var rotation: Double    // radians, clockwise in canvas (y-down) coordinates
+    var hasBorder: Bool = false
+    var blurEdges: Bool = false
+    var caption: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, position, size, imageData, rotation
+        case id, position, size, imageData, rotation, hasBorder, blurEdges, caption
     }
 
-    init(id: UUID = UUID(), position: CGPoint, size: CGSize, imageData: Data, rotation: Double = 0) {
+    init(
+        id: UUID = UUID(),
+        position: CGPoint,
+        size: CGSize,
+        imageData: Data,
+        rotation: Double = 0,
+        hasBorder: Bool = false,
+        blurEdges: Bool = false,
+        caption: String? = nil
+    ) {
         self.id = id
         self.position = CodablePoint(position)
         self.size = CodablePoint(CGPoint(x: size.width, y: size.height))
         self.imageData = imageData
         self.rotation = rotation
+        self.hasBorder = hasBorder
+        self.blurEdges = blurEdges
+        let trimmed = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.caption = (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -152,11 +168,33 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
             imageData = Data()
         }
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        hasBorder = try c.decodeIfPresent(Bool.self, forKey: .hasBorder) ?? false
+        blurEdges = try c.decodeIfPresent(Bool.self, forKey: .blurEdges) ?? false
+        let rawCaption = try c.decodeIfPresent(String.self, forKey: .caption)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        caption = (rawCaption?.isEmpty == false) ? rawCaption : nil
     }
 
     var cgPosition: CGPoint { position.cgPoint }
     var cgSize: CGSize { CGSize(width: size.cgPoint.x, height: size.cgPoint.y) }
     var cgRotation: CGFloat { CGFloat(rotation) }
+
+    func withGeometry(
+        id: UUID? = nil,
+        position: CGPoint? = nil,
+        size: CGSize? = nil,
+        rotation: Double? = nil
+    ) -> PlacedImage {
+        PlacedImage(
+            id: id ?? self.id,
+            position: position ?? self.cgPosition,
+            size: size ?? self.cgSize,
+            imageData: self.imageData,
+            rotation: rotation ?? self.rotation,
+            hasBorder: self.hasBorder,
+            blurEdges: self.blurEdges,
+            caption: self.caption
+        )
+    }
     var cgCenter: CGPoint {
         CGPoint(x: cgPosition.x + cgSize.width / 2, y: cgPosition.y + cgSize.height / 2)
     }
@@ -822,6 +860,18 @@ enum ThemeMode: String, CaseIterable, Codable {
     }
 }
 
+enum ExportThemeMode: String, CaseIterable, Codable {
+    case matchTheme = "matchTheme"
+    case alwaysLight = "alwaysLight"
+
+    var title: String {
+        switch self {
+        case .matchTheme: return "Match Theme"
+        case .alwaysLight: return "Always Light"
+        }
+    }
+}
+
 struct AppSettings {
     var canvasBackground: CanvasBackground = .grid
     var revealSettingsOnSingleTap: Bool = false
@@ -832,6 +882,7 @@ struct AppSettings {
     #endif
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
+    var exportThemeMode: ExportThemeMode = .matchTheme
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
         didSet {
@@ -1281,6 +1332,12 @@ final class DrawingModel {
         committedRevision &+= 1
     }
 
+    func cycleCanvasBackground() {
+        let order: [CanvasBackground] = [.none, .grid, .dots, .ruled]
+        let idx = order.firstIndex(of: appSettings.canvasBackground) ?? 0
+        appSettings.canvasBackground = order[(idx + 1) % order.count]
+    }
+
     func cycleThemeMode() {
         setThemeMode(appSettings.themeMode.next)
     }
@@ -1425,6 +1482,7 @@ final class DrawingModel {
         var toolbarDockEdge: String?
         var revealSettingsOnSingleTap: Bool?
         var pencilOnly: Bool?
+        var exportThemeMode: String?
     }
 
     struct PortablePenSettings: Codable, Equatable {
@@ -1573,7 +1631,8 @@ final class DrawingModel {
                 isWarmPaper: appSettings.isWarmPaper,
                 toolbarDockEdge: dockStr,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
-                pencilOnly: appSettings.pencilOnly
+                pencilOnly: appSettings.pencilOnly,
+                exportThemeMode: appSettings.exportThemeMode.rawValue
             ),
             currentTool: currentTool.rawValue,
             pen: PortablePenSettings(
@@ -1689,6 +1748,9 @@ final class DrawingModel {
             }
             if let tap = app.revealSettingsOnSingleTap {
                 appSettings.revealSettingsOnSingleTap = tap
+            }
+            if let expRaw = app.exportThemeMode, let expMode = ExportThemeMode(rawValue: expRaw) {
+                appSettings.exportThemeMode = expMode
             }
             if let po = app.pencilOnly {
                 appSettings.pencilOnly = po
@@ -2496,6 +2558,61 @@ final class DrawingModel {
             updateUndoRedo()
             scheduleAutoSave()
         }
+    }
+
+    var selectedImagesHaveBorder: Bool {
+        !selectedImageIds.isEmpty && placedImages
+            .filter { selectedImageIds.contains($0.id) }
+            .allSatisfy { $0.hasBorder }
+    }
+
+    var selectedImagesHaveBlurEdges: Bool {
+        !selectedImageIds.isEmpty && placedImages
+            .filter { selectedImageIds.contains($0.id) }
+            .allSatisfy { $0.blurEdges }
+    }
+
+    var selectedImageCaption: String {
+        guard let firstId = selectedImageIds.first,
+              let img = placedImages.first(where: { $0.id == firstId }) else { return "" }
+        return img.caption ?? ""
+    }
+
+    func toggleSelectedImagesBorder() {
+        guard !selectedImageIds.isEmpty else { return }
+        let target = !selectedImagesHaveBorder
+        saveState()
+        for i in placedImages.indices where selectedImageIds.contains(placedImages[i].id) {
+            placedImages[i].hasBorder = target
+        }
+        committedRevision &+= 1
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func toggleSelectedImagesBlurEdges() {
+        guard !selectedImageIds.isEmpty else { return }
+        let target = !selectedImagesHaveBlurEdges
+        saveState()
+        for i in placedImages.indices where selectedImageIds.contains(placedImages[i].id) {
+            placedImages[i].blurEdges = target
+        }
+        committedRevision &+= 1
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func setSelectedImagesCaption(_ caption: String) {
+        guard !selectedImageIds.isEmpty else { return }
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized: String? = trimmed.isEmpty ? nil : trimmed
+        saveState()
+        for i in placedImages.indices where selectedImageIds.contains(placedImages[i].id) {
+            placedImages[i].caption = normalized
+        }
+        committedRevision &+= 1
+        updateUndoRedo()
+        scheduleAutoSave()
     }
 
     func toggleTextBold() {
@@ -3467,13 +3584,7 @@ final class DrawingModel {
                 let newCenter = rotatePt(orig.center)
                 let newOrigin = CGPoint(x: newCenter.x - orig.size.width / 2, y: newCenter.y - orig.size.height / 2)
                 let newRot = Double(GeometryEngine.normalizeAngle(CGFloat(orig.rotation) + appliedDelta))
-                return PlacedImage(
-                    id: img.id,
-                    position: newOrigin,
-                    size: orig.size,
-                    imageData: img.imageData,
-                    rotation: newRot
-                )
+                return img.withGeometry(position: newOrigin, size: orig.size, rotation: newRot)
             }
         }
         if !rotateSnapshotShapes.isEmpty {
@@ -3565,7 +3676,7 @@ final class DrawingModel {
             if !selectedImageIds.isEmpty {
                 placedImages = placedImages.map { img in
                     guard selectedImageIds.contains(img.id) else { return img }
-                    return PlacedImage(id: img.id, position: img.cgPosition, size: img.cgSize, imageData: img.imageData, rotation: 0)
+                    return img.withGeometry(rotation: 0)
                 }
             }
             if !selectedShapeIds.isEmpty {
@@ -3642,7 +3753,7 @@ final class DrawingModel {
                     let newCenter = rotatePt(img.cgCenter)
                     let newOrigin = CGPoint(x: newCenter.x - img.cgSize.width / 2, y: newCenter.y - img.cgSize.height / 2)
                     let newRot = Double(GeometryEngine.normalizeAngle(img.cgRotation + delta))
-                    return PlacedImage(id: img.id, position: newOrigin, size: img.cgSize, imageData: img.imageData, rotation: newRot)
+                    return img.withGeometry(position: newOrigin, rotation: newRot)
                 }
             }
             if !selectedShapeIds.isEmpty {
@@ -3676,7 +3787,7 @@ final class DrawingModel {
             if !selectedImageIds.isEmpty {
                 placedImages = placedImages.map { img in
                     guard selectedImageIds.contains(img.id) else { return img }
-                    return PlacedImage(id: img.id, position: img.cgPosition, size: img.cgSize, imageData: img.imageData, rotation: 0)
+                    return img.withGeometry(rotation: 0)
                 }
             }
             if !selectedShapeIds.isEmpty {
@@ -3950,7 +4061,7 @@ final class DrawingModel {
             }
             placedImages = placedImages.map { img in
                 guard img.id == imgId else { return img }
-                return PlacedImage(id: img.id, position: finalRect.origin, size: finalRect.size, imageData: img.imageData, rotation: img.rotation)
+                return img.withGeometry(position: finalRect.origin, size: finalRect.size)
             }
             resizeStartRect = finalRect
             return
@@ -3979,13 +4090,7 @@ final class DrawingModel {
         if !selectedImageIds.isEmpty {
             placedImages = placedImages.map { img in
                 guard selectedImageIds.contains(img.id) else { return img }
-                return PlacedImage(
-                    id: img.id,
-                    position: CGPoint(x: img.cgPosition.x + offset.width, y: img.cgPosition.y + offset.height),
-                    size: img.cgSize,
-                    imageData: img.imageData,
-                    rotation: img.rotation
-                )
+                return img.withGeometry(position: CGPoint(x: img.cgPosition.x + offset.width, y: img.cgPosition.y + offset.height))
             }
         }
         if !selectedFillIds.isEmpty {
@@ -4090,12 +4195,7 @@ final class DrawingModel {
             strokes.append(copy)
         }
         for img in placedImages where selectedImageIds.contains(img.id) {
-            let copy = PlacedImage(
-                position: CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy),
-                size: img.cgSize,
-                imageData: img.imageData,
-                rotation: img.rotation
-            )
+            let copy = img.withGeometry(id: UUID(), position: CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy))
             newImageIds.insert(copy.id)
             placedImages.append(copy)
         }
@@ -4264,11 +4364,9 @@ final class DrawingModel {
                 let newW = max(10, img.cgSize.width * scale)
                 let newH = max(10, img.cgSize.height * scale)
                 let newRot = Double(GeometryEngine.normalizeAngle(img.cgRotation + rotation))
-                return PlacedImage(
-                    id: img.id,
+                return img.withGeometry(
                     position: CGPoint(x: newCenter.x - newW / 2, y: newCenter.y - newH / 2),
                     size: CGSize(width: newW, height: newH),
-                    imageData: img.imageData,
                     rotation: newRot
                 )
             }
@@ -4481,7 +4579,7 @@ final class DrawingModel {
         }
         for img in decodedImages {
             let newPos = CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy)
-            let newImg = PlacedImage(position: newPos, size: img.cgSize, imageData: img.imageData, rotation: img.rotation)
+            let newImg = img.withGeometry(id: UUID(), position: newPos)
             pastedImageIds.insert(newImg.id)
             placedImages.append(newImg)
         }
@@ -4704,7 +4802,7 @@ final class DrawingModel {
             guard selectedImageIds.contains(img.id) else { return img }
             let newW = max(10, img.cgSize.width * factor)
             let newH = max(10, img.cgSize.height * factor)
-            return PlacedImage(id: img.id, position: img.cgPosition, size: CGSize(width: newW, height: newH), imageData: img.imageData, rotation: img.rotation)
+            return img.withGeometry(size: CGSize(width: newW, height: newH))
         }
         updateUndoRedo()
         scheduleAutoSave()
@@ -5108,6 +5206,27 @@ final class DrawingModel {
         return (box.size, box.origin)
     }
 
+    var exportIsDarkMode: Bool {
+        appSettings.exportThemeMode == .alwaysLight ? false : appSettings.isDarkMode
+    }
+
+    var exportIsWarmPaper: Bool {
+        exportIsDarkMode ? false : appSettings.isWarmPaper
+    }
+
+    var exportPenPresets: [Color] { exportIsDarkMode ? penSettings.darkPresets : penSettings.lightPresets }
+    var exportSharpiePresets: [Color] { exportIsDarkMode ? sharpieSettings.darkPresets : sharpieSettings.lightPresets }
+    var exportFillPresets: [Color] { exportIsDarkMode ? fillSettings.darkPresets : fillSettings.lightPresets }
+    var exportShapePresets: [Color] { exportIsDarkMode ? shapeSettings.darkPresets : shapeSettings.lightPresets }
+    var exportTextPresets: [Color] { exportIsDarkMode ? textSettings.darkPresets : textSettings.lightPresets }
+
+    var activeScene: CanvasScene? {
+        if let activeSceneId, let match = scenes.first(where: { $0.id == activeSceneId }) {
+            return match
+        }
+        return scenes.first
+    }
+
     func pngData(size: CGSize, offset: CGPoint = .zero, scale: CGFloat = 3) -> Data? {
         StrokeRenderer.pngData(
             strokes: strokes,
@@ -5115,12 +5234,12 @@ final class DrawingModel {
             fills: fills,
             shapes: shapes,
             textLabels: textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
             size: size,
             offset: offset,
             scale: scale
@@ -5158,12 +5277,12 @@ final class DrawingModel {
             fills: save.fills,
             shapes: save.shapes,
             textLabels: save.textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
             size: box.size,
             offset: box.origin,
             scale: 3
@@ -5181,13 +5300,13 @@ final class DrawingModel {
             fills: save.fills,
             shapes: save.shapes,
             textLabels: save.textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
-            isWarmPaper: appSettings.isWarmPaper,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper,
             size: box.size,
             offset: box.origin
         )
@@ -5202,13 +5321,13 @@ final class DrawingModel {
             fills: save.fills,
             shapes: save.shapes,
             textLabels: save.textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
-            isWarmPaper: appSettings.isWarmPaper
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper
         )
     }
 
@@ -5219,13 +5338,13 @@ final class DrawingModel {
             fills: fills,
             shapes: shapes,
             textLabels: textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
-            isWarmPaper: appSettings.isWarmPaper,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper,
             size: size,
             offset: offset
         )
@@ -5239,13 +5358,31 @@ final class DrawingModel {
             fills: fills,
             shapes: shapes,
             textLabels: textLabels,
-            penPresets: penPresets,
-            sharpiePresets: sharpiePresets,
-            fillPresets: fillPresets,
-            shapePresets: shapePresets,
-            textPresets: textPresets,
-            isDarkMode: appSettings.isDarkMode,
-            isWarmPaper: appSettings.isWarmPaper
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper
+        )
+    }
+
+    func scenePDFData(for scene: CanvasScene) -> Data? {
+        StrokeRenderer.renderScenesPDFData(
+            scenes: [scene],
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: exportPenPresets,
+            sharpiePresets: exportSharpiePresets,
+            fillPresets: exportFillPresets,
+            shapePresets: exportShapePresets,
+            textPresets: exportTextPresets,
+            isDarkMode: exportIsDarkMode,
+            isWarmPaper: exportIsWarmPaper
         )
     }
 

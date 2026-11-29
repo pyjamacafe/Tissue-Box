@@ -3,7 +3,11 @@ import { drawingStore, useDrawingState } from '../store/drawingStore';
 import { colorToCss } from '../types/model';
 import { Icon } from './Icons';
 
-export const SelectionPill: React.FC = () => {
+interface SelectionPillProps {
+  onEditImageCaption?: () => void;
+}
+
+export const SelectionPill: React.FC<SelectionPillProps> = ({ onEditImageCaption }) => {
   const state = useDrawingState();
   const hasSelection =
     state.selectedStrokeIds.length > 0 ||
@@ -54,6 +58,40 @@ export const SelectionPill: React.FC = () => {
               />
             ))}
           </div>
+        </>
+      )}
+
+      {state.selectedImageIds.length > 0 && (
+        <>
+          <div className="pill-divider short" />
+          <button
+            type="button"
+            className={`sel-btn ${drawingStore.selectedImagesHaveBorder ? 'active' : ''}`}
+            data-tooltip={
+              drawingStore.selectedImagesHaveBorder ? 'Remove 1pt Border' : 'Add 1pt Border'
+            }
+            onClick={() => drawingStore.toggleSelectedImagesBorder()}
+          >
+            <Icon name="imageBorder" size={14} />
+          </button>
+          <button
+            type="button"
+            className={`sel-btn ${drawingStore.selectedImagesHaveBlurEdges ? 'active' : ''}`}
+            data-tooltip={
+              drawingStore.selectedImagesHaveBlurEdges ? 'Disable Soft Edges' : 'Blend / Blur Edges'
+            }
+            onClick={() => drawingStore.toggleSelectedImagesBlurEdges()}
+          >
+            <Icon name="blurEdges" size={14} />
+          </button>
+          <button
+            type="button"
+            className={`sel-btn ${drawingStore.selectedImageCaption ? 'active' : ''}`}
+            data-tooltip={drawingStore.selectedImageCaption ? 'Edit Caption' : 'Add Caption'}
+            onClick={() => onEditImageCaption?.()}
+          >
+            <Icon name="caption" size={14} />
+          </button>
         </>
       )}
 
