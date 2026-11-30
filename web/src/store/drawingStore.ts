@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type {
+  ActiveRichTextState,
   AppSettings,
   CanvasBackground,
   CanvasScene,
@@ -15,17 +16,31 @@ import type {
   FillOverlapMode,
   FillSettings,
   FillShape,
+  PDFBookmark,
   PDFCanvasDocument,
+  PDFDocumentMetadata,
   PDFJumpLocation,
+  PDFLoupe,
+  PDFNormalizedRect,
+  PDFNoteStyle,
   PDFPageAppearance,
+  PDFRedaction,
+  PDFRedactionDraft,
   PDFReturnPillState,
   PDFScrollMode,
+  PDFSearchMatch,
+  PDFStickyNote,
+  PDFStoredFormField,
+  PDFTextMarkup,
+  PDFTextMarkupKind,
   PenSettings,
   PlacedImage,
   Point,
   QuickConnectHandle,
   Rect,
+  RichTextFormatCommand,
   SaveData,
+  SavedSignature,
   ShapeKind,
   ShapeSettings,
   Stroke,
@@ -50,6 +65,7 @@ import {
   defaultShapeSettings,
   defaultTextSettings,
   generateId,
+  isSelectionTool,
 } from '../types/model';
 import {
   boundingBox,
@@ -103,6 +119,8 @@ import {
 import { applyColorTag, toggleMarkdownWrap } from '../engine/markdown';
 import { CanvasHistory, type CanvasSnapshot } from '../engine/history';
 import { stripDataUrlPrefix } from '../engine/wbCodec';
+import { signatureToCanvasStrokes } from '../engine/signatureStore';
+import type { PDFPageEditResult } from '../engine/pdfPageEditor';
 
 const SETTINGS_KEY = 'tissuebox.settings.v1';
 const TOOLBAR_KEY = 'tissuebox.toolbar.v1';
@@ -152,6 +170,16 @@ export interface DrawingState {
   pdfReturnPill: PDFReturnPillState | null;
   isPDFZoomLocked: boolean;
   isPDFAnnotationMode: boolean;
+  pdfSearchMatches: PDFSearchMatch[];
+  pdfActiveSearchMatchIndex: number;
+  activePDFOverlayTool: 'none' | 'stickyNote' | 'redaction' | 'loupe';
+  activePDFStickyNoteId: string | null;
+  activePDFRedactionDrag: PDFRedactionDraft | null;
+  selectionMarqueeRect: Rect | null;
+  selectedPDFRedactionId: string | null;
+  selectedPDFLoupeId: string | null;
+  pendingRichTextCommand: { id: number; command: RichTextFormatCommand } | null;
+  activeRichTextState: ActiveRichTextState;
 
   currentStroke: Stroke | null;
   currentShape: CanvasShape | null;
@@ -279,6 +307,24 @@ export class DrawingStore {
       pdfReturnPill: null,
       isPDFZoomLocked: false,
       isPDFAnnotationMode: false,
+      pdfSearchMatches: [],
+      pdfActiveSearchMatchIndex: 0,
+      activePDFOverlayTool: 'none',
+      activePDFStickyNoteId: null,
+      activePDFRedactionDrag: null,
+      selectionMarqueeRect: null,
+      selectedPDFRedactionId: null,
+      selectedPDFLoupeId: null,
+      pendingRichTextCommand: null,
+      activeRichTextState: {
+        isBold: false,
+        isItalic: false,
+        isUnderline: false,
+        isStrikethrough: false,
+        isCode: false,
+        isSuperscript: false,
+        isSubscript: false,
+      },
       currentStroke: null,
       currentShape: null,
       activeSnapTarget: null,
@@ -492,6 +538,10 @@ export class DrawingStore {
         pdfReturnPill: null,
         isPDFZoomLocked: false,
         isPDFAnnotationMode: false,
+        pdfSearchMatches: [],
+        pdfActiveSearchMatchIndex: 0,
+        activePDFOverlayTool: 'none',
+        activePDFStickyNoteId: null,
       },
       true
     );
@@ -872,6 +922,462 @@ export class DrawingStore {
     }
   }
 
+  // MARK: - PDF Features (Phases 1–5)
+
+  setPDFSearchState(matches: PDFSearchMatch[], activeIndex = 0): void {
+    const safeIdx = matches.length > 0 ? Math.min(Math.max(activeIndex, 0), matches.length - 1) : 0;
+    this.emit({ pdfSearchMatches: matches, pdfActiveSearchMatchIndex: safeIdx }, true);
+  }
+
+  nextPDFSearchMatch(): void {
+    const matches = this.state.pdfSearchMatches;
+    if (matches.length === 0) return;
+    const nextIdx = (this.state.pdfActiveSearchMatchIndex + 1) % matches.length;
+    this.emit({ pdfActiveSearchMatchIndex: nextIdx }, true);
+    this.goToPDFPage(matches[nextIdx].pageIndex, undefined, false);
+  }
+
+  prevPDFSearchMatch(): void {
+    const matches = this.state.pdfSearchMatches;
+    if (matches.length === 0) return;
+    const prevIdx = (this.state.pdfActiveSearchMatchIndex - 1 + matches.length) % matches.length;
+    this.emit({ pdfActiveSearchMatchIndex: prevIdx }, true);
+    this.goToPDFPage(matches[prevIdx].pageIndex, undefined, false);
+  }
+
+  jumpToPDFSearchMatch(match: PDFSearchMatch): void {
+    const idx = this.state.pdfSearchMatches.findIndex((m) => m.id === match.id);
+    if (idx >= 0) {
+      this.emit({ pdfActiveSearchMatchIndex: idx }, true);
+    }
+    this.goToPDFPage(match.pageIndex, undefined, true);
+  }
+
+  addPDFTextMarkup(
+    pageIndex: number,
+    kind: PDFTextMarkupKind,
+    rects: PDFNormalizedRect[],
+    color: CodableColor,
+    quotedText?: string
+  ): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || rects.length === 0) return;
+    this.recordUndo();
+    const markup: PDFTextMarkup = {
+      id: generateId(),
+      pageIndex: clampPDFPageIndex(doc, pageIndex),
+      kind,
+      rects,
+      color,
+      ...(quotedText ? { quotedText } : {}),
+      createdAt: Date.now(),
+    };
+    const nextDoc: PDFCanvasDocument = {
+      ...doc,
+      textMarkups: [...(doc.textMarkups ?? []), markup],
+    };
+    this.emit({ pdfDocument: nextDoc, ...this.syncUndoFlags() }, true);
+    this.scheduleAutoSave();
+  }
+
+  deletePDFTextMarkup(id: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    this.recordUndo();
+    const nextDoc: PDFCanvasDocument = {
+      ...doc,
+      textMarkups: (doc.textMarkups ?? []).filter((m) => m.id !== id),
+    };
+    this.emit({ pdfDocument: nextDoc, ...this.syncUndoFlags() }, true);
+    this.scheduleAutoSave();
+  }
+
+  toggleBookmarkCurrentPDFPage(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const idx = clampPDFPageIndex(doc, this.state.currentPDFPageIndex);
+    const existing = (doc.bookmarks ?? []).find((b) => b.pageIndex === idx);
+    if (existing) {
+      this.deletePDFBookmark(existing.id);
+    } else {
+      this.addPDFBookmark(idx, `Page ${idx + 1}`);
+    }
+  }
+
+  addPDFBookmark(pageIndex: number, title?: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const idx = clampPDFPageIndex(doc, pageIndex);
+    const current = doc.bookmarks ?? [];
+    if (current.some((b) => b.pageIndex === idx)) return;
+    const label = title?.trim() || `Page ${idx + 1}`;
+    const bm: PDFBookmark = {
+      id: generateId(),
+      pageIndex: idx,
+      title: label,
+      createdAt: Date.now(),
+    };
+    this.emit({ pdfDocument: { ...doc, bookmarks: [...current, bm] } }, true);
+    this.scheduleAutoSave();
+  }
+
+  renamePDFBookmark(id: string, title: string): void {
+    const doc = this.state.pdfDocument;
+    const trimmed = title.trim();
+    if (!doc || !trimmed) return;
+    const next = (doc.bookmarks ?? []).map((b) => (b.id === id ? { ...b, title: trimmed } : b));
+    this.emit({ pdfDocument: { ...doc, bookmarks: next } }, true);
+    this.scheduleAutoSave();
+  }
+
+  deletePDFBookmark(id: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    const next = (doc.bookmarks ?? []).filter((b) => b.id !== id);
+    this.emit({ pdfDocument: { ...doc, bookmarks: next } }, true);
+    this.scheduleAutoSave();
+  }
+
+  setActivePDFOverlayTool(tool: 'none' | 'stickyNote' | 'redaction' | 'loupe'): void {
+    this.emit({ activePDFOverlayTool: tool, activePDFRedactionDrag: null });
+  }
+
+  setActivePDFStickyNoteId(id: string | null): void {
+    this.emit({ activePDFStickyNoteId: id });
+  }
+
+  selectPDFRedaction(id: string | null): void {
+    this.resetSelectionRotationTracking();
+    this.emit({
+      selectedStrokeIds: [],
+      selectedImageIds: [],
+      selectedFillIds: [],
+      selectedShapeIds: [],
+      selectedTextIds: [],
+      selectionBoundary: [],
+      selectedPDFRedactionId: id,
+      selectedPDFLoupeId: null,
+      showQuickMenu: false,
+    }, true);
+  }
+
+  selectPDFLoupe(id: string | null): void {
+    this.resetSelectionRotationTracking();
+    this.emit({
+      selectedStrokeIds: [],
+      selectedImageIds: [],
+      selectedFillIds: [],
+      selectedShapeIds: [],
+      selectedTextIds: [],
+      selectionBoundary: [],
+      selectedPDFRedactionId: null,
+      selectedPDFLoupeId: id,
+      showQuickMenu: false,
+    }, true);
+  }
+
+  recordUndoForOverlayDrag(): void {
+    this.recordUndo();
+    this.emit({ ...this.syncUndoFlags() });
+  }
+
+  addPDFStickyNote(
+    pageIndex: number,
+    x: number,
+    y: number,
+    style: PDFNoteStyle = 'sticky'
+  ): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    this.recordUndo();
+    const note: PDFStickyNote = {
+      id: generateId(),
+      pageIndex: clampPDFPageIndex(doc, pageIndex),
+      x: Math.min(Math.max(x, 0.02), 0.98),
+      y: Math.min(Math.max(y, 0.02), 0.98),
+      text: '',
+      color: { r: 1, g: 0.85, b: 0.25, a: 1 },
+      style,
+      createdAt: Date.now(),
+    };
+    this.emit(
+      {
+        pdfDocument: { ...doc, stickyNotes: [...(doc.stickyNotes ?? []), note] },
+        activePDFStickyNoteId: note.id,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  updatePDFStickyNote(note: PDFStickyNote, recordUndo = false): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    if (recordUndo) this.recordUndo();
+    const next = (doc.stickyNotes ?? []).map((n) => (n.id === note.id ? note : n));
+    this.emit({ pdfDocument: { ...doc, stickyNotes: next }, ...(recordUndo ? this.syncUndoFlags() : {}) }, true);
+    this.scheduleAutoSave();
+  }
+
+  deletePDFStickyNote(id: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    this.recordUndo();
+    const next = (doc.stickyNotes ?? []).filter((n) => n.id !== id);
+    this.emit(
+      {
+        pdfDocument: { ...doc, stickyNotes: next },
+        activePDFStickyNoteId: this.state.activePDFStickyNoteId === id ? null : this.state.activePDFStickyNoteId,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  insertSavedSignature(sig: SavedSignature): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const idx = clampPDFPageIndex(doc, this.state.currentPDFPageIndex);
+    const pr = pdfPageRect(doc, idx);
+    const vc = this.state.currentViewportCenter;
+    const inPage =
+      vc.x >= pr.x && vc.x <= pr.x + pr.width && vc.y >= pr.y && vc.y <= pr.y + pr.height;
+    const center = inPage ? vc : { x: pr.x + pr.width / 2, y: pr.y + pr.height / 2 };
+    const targetWidth = Math.min(Math.max(pr.width * 0.28, 110), 220);
+    const sigStrokes = signatureToCanvasStrokes(sig, center, targetWidth, this.activePenColor);
+    if (sigStrokes.length === 0) return;
+    this.recordUndo();
+    const nextStrokes = [...this.state.strokes, ...sigStrokes];
+    this.spatialGrid.rebuild(nextStrokes);
+    this.emit(
+      {
+        strokes: nextStrokes,
+        isPDFAnnotationMode: true,
+        activePDFOverlayTool: 'none',
+        currentTool: 'pointer',
+        selectedStrokeIds: sigStrokes.map((s) => s.id),
+        selectedImageIds: [],
+        selectedFillIds: [],
+        selectedShapeIds: [],
+        selectedTextIds: [],
+        selectedPDFRedactionId: null,
+        selectedPDFLoupeId: null,
+        selectionBoundary: [],
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  beginPDFRedactionDrag(pageIndex: number, startNorm: Point): void {
+    const clamped: Point = {
+      x: Math.min(Math.max(startNorm.x, 0), 1),
+      y: Math.min(Math.max(startNorm.y, 0), 1),
+    };
+    this.emit({
+      activePDFRedactionDrag: { pageIndex, startNorm: clamped, currentNorm: clamped },
+    });
+  }
+
+  updatePDFRedactionDrag(currentNorm: Point): void {
+    const drag = this.state.activePDFRedactionDrag;
+    if (!drag) return;
+    this.emit({
+      activePDFRedactionDrag: {
+        ...drag,
+        currentNorm: {
+          x: Math.min(Math.max(currentNorm.x, 0), 1),
+          y: Math.min(Math.max(currentNorm.y, 0), 1),
+        },
+      },
+    });
+  }
+
+  commitPDFRedactionDrag(): void {
+    const drag = this.state.activePDFRedactionDrag;
+    if (!drag) return;
+    const minX = Math.min(drag.startNorm.x, drag.currentNorm.x);
+    const minY = Math.min(drag.startNorm.y, drag.currentNorm.y);
+    const width = Math.abs(drag.currentNorm.x - drag.startNorm.x);
+    const height = Math.abs(drag.currentNorm.y - drag.startNorm.y);
+    this.emit({ activePDFRedactionDrag: null });
+    if (width >= 0.008 && height >= 0.006) {
+      this.addPDFRedaction(drag.pageIndex, { x: minX, y: minY, width, height });
+    }
+  }
+
+  addPDFRedaction(pageIndex: number, rect: PDFNormalizedRect, label?: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    this.recordUndo();
+    const redaction: PDFRedaction = {
+      id: generateId(),
+      pageIndex: clampPDFPageIndex(doc, pageIndex),
+      rect,
+      ...(label ? { label } : {}),
+    };
+    this.emit(
+      {
+        pdfDocument: { ...doc, redactions: [...(doc.redactions ?? []), redaction] },
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  updatePDFRedaction(redaction: PDFRedaction, recordUndo = false): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    if (recordUndo) this.recordUndo();
+    const next = (doc.redactions ?? []).map((r) => (r.id === redaction.id ? redaction : r));
+    this.emit({ pdfDocument: { ...doc, redactions: next }, ...(recordUndo ? this.syncUndoFlags() : {}) }, true);
+    this.scheduleAutoSave();
+  }
+
+  deletePDFRedaction(id: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    this.recordUndo();
+    const next = (doc.redactions ?? []).filter((r) => r.id !== id);
+    this.emit(
+      {
+        pdfDocument: { ...doc, redactions: next },
+        selectedPDFRedactionId: this.state.selectedPDFRedactionId === id ? null : this.state.selectedPDFRedactionId,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  addPDFLoupe(pageIndex: number, centerX: number, centerY: number): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    this.recordUndo();
+    const loupe: PDFLoupe = {
+      id: generateId(),
+      pageIndex: clampPDFPageIndex(doc, pageIndex),
+      centerX: Math.min(Math.max(centerX, 0.06), 0.94),
+      centerY: Math.min(Math.max(centerY, 0.06), 0.94),
+      radius: 0.13,
+      magnification: 2.0,
+    };
+    this.emit(
+      {
+        pdfDocument: { ...doc, loupes: [...(doc.loupes ?? []), loupe] },
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  updatePDFLoupe(loupe: PDFLoupe, recordUndo = false): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    if (recordUndo) this.recordUndo();
+    const next = (doc.loupes ?? []).map((l) => (l.id === loupe.id ? loupe : l));
+    this.emit({ pdfDocument: { ...doc, loupes: next }, ...(recordUndo ? this.syncUndoFlags() : {}) }, true);
+    this.scheduleAutoSave();
+  }
+
+  deletePDFLoupe(id: string): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    this.recordUndo();
+    const next = (doc.loupes ?? []).filter((l) => l.id !== id);
+    this.emit(
+      {
+        pdfDocument: { ...doc, loupes: next },
+        selectedPDFLoupeId: this.state.selectedPDFLoupeId === id ? null : this.state.selectedPDFLoupeId,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  private richTextCommandSeq = 0;
+
+  dispatchRichTextCommand(command: RichTextFormatCommand): void {
+    this.richTextCommandSeq += 1;
+    this.emit({ pendingRichTextCommand: { id: this.richTextCommandSeq, command } });
+  }
+
+  setActiveRichTextState(next: ActiveRichTextState): void {
+    const prev = this.state.activeRichTextState;
+    if (
+      prev.isBold === next.isBold &&
+      prev.isItalic === next.isItalic &&
+      prev.isUnderline === next.isUnderline &&
+      prev.isStrikethrough === next.isStrikethrough &&
+      prev.isCode === next.isCode &&
+      prev.isSuperscript === next.isSuperscript &&
+      prev.isSubscript === next.isSubscript
+    ) {
+      return;
+    }
+    this.emit({ activeRichTextState: next });
+  }
+
+  applyPDFPageEdit(result: PDFPageEditResult): void {
+    if (this.state.isEditingText) this.commitTextEditing();
+    this.history.clear();
+    this.spatialGrid.rebuild(result.strokes);
+    this.resetSelectionRotationTracking();
+    const targetIdx = clampPDFPageIndex(result.pdfDocument, result.suggestedPageIndex);
+    this.emit(
+      {
+        pdfDocument: result.pdfDocument,
+        strokes: result.strokes,
+        placedImages: result.placedImages,
+        fills: result.fills,
+        shapes: result.shapes,
+        textLabels: result.textLabels,
+        currentPDFPageIndex: targetIdx,
+        pendingPDFPageJump: { pageIndex: targetIdx, fit: true, nonce: ++this.pdfJumpCounter },
+        selectedStrokeIds: [],
+        selectedImageIds: [],
+        selectedFillIds: [],
+        selectedShapeIds: [],
+        selectedTextIds: [],
+        selectionBoundary: [],
+        selectionLasso: [],
+        pdfBackStack: [],
+        pdfForwardStack: [],
+        pdfReturnPill: null,
+        pdfSearchMatches: [],
+        pdfActiveSearchMatchIndex: 0,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  updatePDFFormField(field: PDFStoredFormField): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    const current = doc.formFields ?? [];
+    const exists = current.some((f) => f.fieldName === field.fieldName);
+    const next = exists
+      ? current.map((f) => (f.fieldName === field.fieldName ? field : f))
+      : [...current, field];
+    this.emit({ pdfDocument: { ...doc, formFields: next } }, true);
+    this.scheduleAutoSave();
+  }
+
+  updatePDFMetadata(metadata: PDFDocumentMetadata): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    this.emit({ pdfDocument: { ...doc, metadata } }, true);
+    this.scheduleAutoSave();
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -972,6 +1478,7 @@ export class DrawingStore {
   }
 
   private makeSnapshot(): CanvasSnapshot {
+    const doc = this.state.pdfDocument;
     return {
       strokes: this.state.strokes,
       placedImages: this.state.placedImages,
@@ -984,6 +1491,14 @@ export class DrawingStore {
       selectedShapeIds: this.state.selectedShapeIds,
       selectedTextIds: this.state.selectedTextIds,
       selectionBoundary: this.state.selectionBoundary,
+      ...(doc
+        ? {
+            pdfTextMarkups: doc.textMarkups ?? [],
+            pdfStickyNotes: doc.stickyNotes ?? [],
+            pdfRedactions: doc.redactions ?? [],
+            pdfLoupes: doc.loupes ?? [],
+          }
+        : {}),
     };
   }
 
@@ -1059,7 +1574,9 @@ export class DrawingStore {
       this.state.selectedImageIds.length > 0 ||
       this.state.selectedFillIds.length > 0 ||
       this.state.selectedShapeIds.length > 0 ||
-      this.state.selectedTextIds.length > 0
+      this.state.selectedTextIds.length > 0 ||
+      this.state.selectedPDFRedactionId !== null ||
+      this.state.selectedPDFLoupeId !== null
     );
   }
 
@@ -1067,7 +1584,8 @@ export class DrawingStore {
     return (
       this.hasSelection ||
       this.state.selectionBoundary.length > 0 ||
-      this.state.selectionLasso.length > 0
+      this.state.selectionLasso.length > 0 ||
+      this.state.selectionMarqueeRect !== null
     );
   }
 
@@ -1179,19 +1697,24 @@ export class DrawingStore {
     if (this.state.isEditingText) this.commitTextEditing();
     const prev = this.state.currentTool !== tool ? this.state.currentTool : this.state.previousTool;
     const autoAnnotate = this.state.pdfDocument ? true : this.state.isPDFAnnotationMode;
-    if (tool !== 'select') {
+    if (!isSelectionTool(tool)) {
       this.resetSelectionRotationTracking();
       this.pendingDeselectPoint = null;
       this.emit({
         currentTool: tool,
         previousTool: prev,
         isPDFAnnotationMode: autoAnnotate,
+        activePDFOverlayTool: 'none',
+        activePDFRedactionDrag: null,
+        selectionMarqueeRect: null,
         editingShapeLabelId: null,
         selectedStrokeIds: [],
         selectedImageIds: [],
         selectedFillIds: [],
         selectedShapeIds: [],
         selectedTextIds: [],
+        selectedPDFRedactionId: null,
+        selectedPDFLoupeId: null,
         selectionBoundary: [],
         selectionLasso: [],
         showQuickMenu: false,
@@ -1201,6 +1724,8 @@ export class DrawingStore {
         currentTool: tool,
         previousTool: prev,
         isPDFAnnotationMode: autoAnnotate,
+        activePDFOverlayTool: 'none',
+        activePDFRedactionDrag: null,
         editingShapeLabelId: null,
         showQuickMenu: false,
       });
@@ -1468,7 +1993,7 @@ export class DrawingStore {
 
     if (this.state.isEditingText) {
       const sel = this.state.editingTextSelection;
-      if (sel.end > sel.start || this.state.editingTextDraft.length > 0) {
+      if (sel.end > sel.start) {
         const res = applyColorTag(this.state.editingTextDraft, sel.start, sel.end, index);
         this.emit({
           textPresetIndex: index,
@@ -1774,7 +2299,7 @@ export class DrawingStore {
 
   activeQuickConnectHandles(scale = 1): QuickConnectHandle[] {
     if (
-      this.state.currentTool !== 'select' ||
+      !isSelectionTool(this.state.currentTool) ||
       this.isMoving ||
       this.isResizing ||
       this.state.isRotating ||
@@ -3723,6 +4248,96 @@ export class DrawingStore {
     }
   }
 
+  beginMarqueeSelection(point: Point): void {
+    this.emit({ selectionMarqueeRect: { x: point.x, y: point.y, width: 0, height: 0 } });
+  }
+
+  updateMarqueeSelection(start: Point, current: Point): void {
+    this.emit({
+      selectionMarqueeRect: {
+        x: Math.min(start.x, current.x),
+        y: Math.min(start.y, current.y),
+        width: Math.abs(current.x - start.x),
+        height: Math.abs(current.y - start.y),
+      },
+    });
+  }
+
+  endMarqueeSelection(scale = 1): void {
+    const rect = this.state.selectionMarqueeRect;
+    if (!rect) return;
+    this.emit({ selectionMarqueeRect: null });
+    const minDrag = 6 / Math.max(scale, 0.1);
+    if (rect.width < minDrag && rect.height < minDrag) {
+      this.selectElement({ x: rect.x, y: rect.y }, scale);
+      return;
+    }
+
+    const inRect = (p: Point) =>
+      p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height;
+    const boxesOverlap = (a: Rect, b: Rect) =>
+      a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y;
+
+    const hitStrokes: string[] = [];
+    this.spatialGrid.sync(this.state.strokes);
+    for (const idx of this.spatialGrid.queryIndices(rect)) {
+      const s = this.state.strokes[idx];
+      if (s.isEraser) continue;
+      if (s.points.some(inRect)) hitStrokes.push(s.id);
+    }
+
+    const hitFills: string[] = [];
+    for (const f of this.state.fills) {
+      const fb = fillBoundingBox(f);
+      if (fb && boxesOverlap(fb, rect)) hitFills.push(f.id);
+    }
+
+    const hitImages: string[] = [];
+    for (const img of this.state.placedImages) {
+      if (boxesOverlap(imageRotatedBoundingBox(img), rect)) hitImages.push(img.id);
+    }
+
+    const hitShapes: string[] = [];
+    for (const sh of this.state.shapes) {
+      if (boxesOverlap(shapeRotatedBoundingBox(sh), rect)) hitShapes.push(sh.id);
+    }
+
+    const hitTexts: string[] = [];
+    for (const lbl of this.state.textLabels) {
+      if (boxesOverlap(textLabelRotatedBoundingBox(lbl), rect)) hitTexts.push(lbl.id);
+    }
+
+    if (
+      hitStrokes.length === 0 &&
+      hitFills.length === 0 &&
+      hitImages.length === 0 &&
+      hitShapes.length === 0 &&
+      hitTexts.length === 0
+    ) {
+      this.clearSelection();
+      return;
+    }
+
+    this.recordUndo();
+    this.resetSelectionRotationTracking();
+    this.emit({
+      selectedStrokeIds: hitStrokes,
+      selectedFillIds: hitFills,
+      selectedImageIds: hitImages,
+      selectedShapeIds: hitShapes,
+      selectedTextIds: hitTexts,
+      selectedPDFRedactionId: null,
+      selectedPDFLoupeId: null,
+      selectionBoundary: [
+        { x: rect.x, y: rect.y },
+        { x: rect.x + rect.width, y: rect.y },
+        { x: rect.x + rect.width, y: rect.y + rect.height },
+        { x: rect.x, y: rect.y + rect.height },
+      ],
+      ...this.syncUndoFlags(),
+    });
+  }
+
   clearSelection(): void {
     this.resetSelectionRotationTracking();
     this.emit({
@@ -3731,6 +4346,8 @@ export class DrawingStore {
       selectedFillIds: [],
       selectedShapeIds: [],
       selectedTextIds: [],
+      selectedPDFRedactionId: null,
+      selectedPDFLoupeId: null,
       selectionBoundary: [],
       showQuickMenu: false,
     });
@@ -3747,8 +4364,11 @@ export class DrawingStore {
       selectedFillIds: [],
       selectedShapeIds: [],
       selectedTextIds: [],
+      selectedPDFRedactionId: null,
+      selectedPDFLoupeId: null,
       selectionBoundary: [],
       selectionLasso: [],
+      selectionMarqueeRect: null,
       showQuickMenu: false,
     });
   }
@@ -4659,6 +5279,19 @@ export class DrawingStore {
   deleteSelected(): void {
     if (!this.hasSelection && this.state.selectionBoundary.length === 0) return;
     this.recordUndo();
+    let nextPdfDoc = this.state.pdfDocument;
+    if (nextPdfDoc && this.state.selectedPDFRedactionId) {
+      nextPdfDoc = {
+        ...nextPdfDoc,
+        redactions: (nextPdfDoc.redactions ?? []).filter((r) => r.id !== this.state.selectedPDFRedactionId),
+      };
+    }
+    if (nextPdfDoc && this.state.selectedPDFLoupeId) {
+      nextPdfDoc = {
+        ...nextPdfDoc,
+        loupes: (nextPdfDoc.loupes ?? []).filter((l) => l.id !== this.state.selectedPDFLoupeId),
+      };
+    }
     const selS = new Set(this.state.selectedStrokeIds);
     const selI = new Set(this.state.selectedImageIds);
     const selF = new Set(this.state.selectedFillIds);
@@ -4673,6 +5306,7 @@ export class DrawingStore {
     this.resetSelectionRotationTracking();
     this.emit(
       {
+        ...(nextPdfDoc !== this.state.pdfDocument ? { pdfDocument: nextPdfDoc } : {}),
         strokes: nextStrokes,
         placedImages: nextImages,
         fills: nextFills,
@@ -4683,6 +5317,8 @@ export class DrawingStore {
         selectedFillIds: [],
         selectedShapeIds: [],
         selectedTextIds: [],
+        selectedPDFRedactionId: null,
+        selectedPDFLoupeId: null,
         selectionBoundary: [],
         editingShapeLabelId:
           this.state.editingShapeLabelId && selSh.has(this.state.editingShapeLabelId)
@@ -5337,8 +5973,26 @@ export class DrawingStore {
     if (!prev) return;
     this.spatialGrid.rebuild(prev.strokes);
     this.resetSelectionRotationTracking();
+    const nextPdfDoc =
+      this.state.pdfDocument && prev.pdfRedactions !== undefined
+        ? {
+            ...this.state.pdfDocument,
+            textMarkups: prev.pdfTextMarkups ?? [],
+            stickyNotes: prev.pdfStickyNotes ?? [],
+            redactions: prev.pdfRedactions ?? [],
+            loupes: prev.pdfLoupes ?? [],
+          }
+        : this.state.pdfDocument;
+    const nextStickyNoteId =
+      this.state.activePDFStickyNoteId &&
+      nextPdfDoc &&
+      !(nextPdfDoc.stickyNotes ?? []).some((n) => n.id === this.state.activePDFStickyNoteId)
+        ? null
+        : this.state.activePDFStickyNoteId;
     this.emit(
       {
+        ...(nextPdfDoc !== this.state.pdfDocument ? { pdfDocument: nextPdfDoc } : {}),
+        activePDFStickyNoteId: nextStickyNoteId,
         strokes: prev.strokes,
         placedImages: prev.placedImages,
         fills: prev.fills,
@@ -5349,11 +6003,14 @@ export class DrawingStore {
         selectedFillIds: prev.selectedFillIds,
         selectedShapeIds: prev.selectedShapeIds ?? [],
         selectedTextIds: prev.selectedTextIds ?? [],
+        selectedPDFRedactionId: null,
+        selectedPDFLoupeId: null,
         selectionBoundary: prev.selectionBoundary,
         currentStroke: null,
         currentShape: null,
         editingShapeLabelId: null,
         selectionLasso: [],
+        selectionMarqueeRect: null,
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       },
@@ -5368,8 +6025,26 @@ export class DrawingStore {
     if (!next) return;
     this.spatialGrid.rebuild(next.strokes);
     this.resetSelectionRotationTracking();
+    const nextPdfDoc =
+      this.state.pdfDocument && next.pdfRedactions !== undefined
+        ? {
+            ...this.state.pdfDocument,
+            textMarkups: next.pdfTextMarkups ?? [],
+            stickyNotes: next.pdfStickyNotes ?? [],
+            redactions: next.pdfRedactions ?? [],
+            loupes: next.pdfLoupes ?? [],
+          }
+        : this.state.pdfDocument;
+    const nextStickyNoteId =
+      this.state.activePDFStickyNoteId &&
+      nextPdfDoc &&
+      !(nextPdfDoc.stickyNotes ?? []).some((n) => n.id === this.state.activePDFStickyNoteId)
+        ? null
+        : this.state.activePDFStickyNoteId;
     this.emit(
       {
+        ...(nextPdfDoc !== this.state.pdfDocument ? { pdfDocument: nextPdfDoc } : {}),
+        activePDFStickyNoteId: nextStickyNoteId,
         strokes: next.strokes,
         placedImages: next.placedImages,
         fills: next.fills,
@@ -5380,11 +6055,14 @@ export class DrawingStore {
         selectedFillIds: next.selectedFillIds,
         selectedShapeIds: next.selectedShapeIds ?? [],
         selectedTextIds: next.selectedTextIds ?? [],
+        selectedPDFRedactionId: null,
+        selectedPDFLoupeId: null,
         selectionBoundary: next.selectionBoundary,
         currentStroke: null,
         currentShape: null,
         editingShapeLabelId: null,
         selectionLasso: [],
+        selectionMarqueeRect: null,
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       },

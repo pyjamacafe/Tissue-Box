@@ -1003,3 +1003,339 @@ export function measureMarkdownPrefixWidth(
       return kind.indentLevel * fontSize * 1.1 + measureText(`${kind.marker} `, fontSize, baseBold, false);
   }
 }
+
+// ============================================================================
+// WYSIWYG Rich-Text HTML <-> Canonical Tissue Box Markdown Serialization
+// Mirrors Whiteboard/MarkdownTextEngine.swift for 1:1 Apple <-> Web parity.
+// ============================================================================
+
+export interface MarkdownPresetColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface RichDomNode {
+  nodeType: number;
+  nodeValue?: string | null;
+  tagName?: string;
+  childNodes?: ArrayLike<RichDomNode>;
+  parentNode?: RichDomNode | null;
+  nextSibling?: RichDomNode | null;
+  style?: {
+    fontWeight?: string;
+    fontStyle?: string;
+    textDecoration?: string;
+    textDecorationLine?: string;
+  };
+  getAttribute?: (name: string) => string | null;
+}
+
+function presetColorToCss(c: MarkdownPresetColor): string {
+  const r = Math.round(Math.max(0, Math.min(1, c.r)) * 255);
+  const g = Math.round(Math.max(0, Math.min(1, c.g)) * 255);
+  const b = Math.round(Math.max(0, Math.min(1, c.b)) * 255);
+  return `rgba(${r}, ${g}, ${b}, ${c.a})`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function linePrefixText(kind: MarkdownLineKind): string {
+  switch (kind.type) {
+    case 'paragraph':
+    case 'codeBlock':
+      return '';
+    case 'heading':
+      return '#'.repeat(kind.level) + ' ';
+    case 'bullet':
+      return '  '.repeat(kind.indentLevel) + '- ';
+    case 'numbered':
+      return '  '.repeat(kind.indentLevel) + `${kind.marker} `;
+    case 'checklist':
+      return '  '.repeat(kind.indentLevel) + (kind.checked ? '- [x] ' : '- [ ] ');
+    case 'blockquote':
+      return '> ';
+  }
+}
+
+/**
+ * Returns the visible plain text of a Markdown string (stripping inline tokens such as `**`, `<u>`, `<c:N>`),
+ * useful for accurately sizing the live WYSIWYG editor without counting hidden markup characters.
+ */
+export function markdownPlainText(markdown: string): string {
+  if (!markdown) return '';
+  const rawLines = markdown.split('\n');
+  const out: string[] = [];
+  let inCodeFence = false;
+  for (const rawLine of rawLines) {
+    if (rawLine.trim().startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      out.push(rawLine);
+      continue;
+    }
+    if (inCodeFence) {
+      out.push(rawLine);
+      continue;
+    }
+    const parsed = parseMarkdown(rawLine)[0];
+    if (!parsed) {
+      out.push(rawLine);
+      continue;
+    }
+    out.push(linePrefixText(parsed.kind) + parsed.spans.map((s) => s.text).join(''));
+  }
+  return out.join('\n');
+}
+
+/**
+ * Converts stored Tissue Box Markdown into clean semantic HTML for a `contentEditable` WYSIWYG editor
+ * with zero visible formatting markers (`**`, `*`, `<u>`, `~~`, `` ` ``, `<sup>`, `<sub>`, `<c:N>`).
+ */
+export function markdownToEditableHtml(
+  markdown: string,
+  presets: MarkdownPresetColor[],
+  baseBold: boolean
+): string {
+  if (!markdown) return '';
+  const rawLines = markdown.split('\n');
+  const htmlLines: string[] = [];
+  let inCodeFence = false;
+
+  for (const rawLine of rawLines) {
+    if (rawLine.trim().startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      htmlLines.push(escapeHtml(rawLine));
+      continue;
+    }
+    if (inCodeFence) {
+      htmlLines.push(escapeHtml(rawLine));
+      continue;
+    }
+    const parsed = parseMarkdown(rawLine)[0];
+    if (!parsed) {
+      htmlLines.push(escapeHtml(rawLine));
+      continue;
+    }
+    let lineHtml = escapeHtml(linePrefixText(parsed.kind));
+    for (const span of parsed.spans) {
+      let chunk = escapeHtml(span.text);
+      if (span.isCode) {
+        chunk = `<code>${chunk}</code>`;
+      } else {
+        if (span.isBold && !baseBold) chunk = `<strong>${chunk}</strong>`;
+        if (span.isItalic) chunk = `<em>${chunk}</em>`;
+        if (span.isUnderline) chunk = `<u>${chunk}</u>`;
+        if (span.isStrikethrough) chunk = `<s>${chunk}</s>`;
+      }
+      if (span.isSuperscript) {
+        chunk = `<sup>${chunk}</sup>`;
+      } else if (span.isSubscript) {
+        chunk = `<sub>${chunk}</sub>`;
+      }
+      if (
+        span.colorPresetIndex !== null &&
+        span.colorPresetIndex !== undefined &&
+        span.colorPresetIndex >= 0 &&
+        span.colorPresetIndex < presets.length
+      ) {
+        const css = presetColorToCss(presets[span.colorPresetIndex]);
+        chunk = `<span data-tb-color="${span.colorPresetIndex}" style="color: ${css}">${chunk}</span>`;
+      }
+      lineHtml += chunk;
+    }
+    htmlLines.push(lineHtml);
+  }
+
+  let html = htmlLines.join('\n');
+  if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') {
+    html += '<br>';
+  }
+  return html;
+}
+
+interface EditableRunStyle {
+  isBold: boolean;
+  isItalic: boolean;
+  isUnderline: boolean;
+  isStrikethrough: boolean;
+  isCode: boolean;
+  script: 'sup' | 'sub' | null;
+  colorPresetIndex: number | null;
+}
+
+interface EditableStyledRun extends EditableRunStyle {
+  text: string;
+}
+
+const BLOCK_TAGS = new Set([
+  'DIV',
+  'P',
+  'LI',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'PRE',
+  'BLOCKQUOTE',
+]);
+
+function sameRunStyle(a: EditableRunStyle, b: EditableRunStyle): boolean {
+  return (
+    a.isBold === b.isBold &&
+    a.isItalic === b.isItalic &&
+    a.isUnderline === b.isUnderline &&
+    a.isStrikethrough === b.isStrikethrough &&
+    a.isCode === b.isCode &&
+    a.script === b.script &&
+    a.colorPresetIndex === b.colorPresetIndex
+  );
+}
+
+function formatStyledRun(r: EditableStyledRun, baseBold: boolean): string {
+  let s = r.text;
+  if (!s) return '';
+  if (r.isCode) {
+    s = `\`${s}\``;
+  } else {
+    if (r.isBold && !baseBold) s = `**${s}**`;
+    if (r.isItalic) s = `*${s}*`;
+    if (r.isUnderline) s = `<u>${s}</u>`;
+    if (r.isStrikethrough) s = `~~${s}~~`;
+  }
+  if (r.script === 'sup') s = `<sup>${s}</sup>`;
+  else if (r.script === 'sub') s = `<sub>${s}</sub>`;
+  if (r.colorPresetIndex !== null && r.colorPresetIndex >= 0 && r.colorPresetIndex < 8) {
+    s = `<c:${r.colorPresetIndex + 1}>${s}</c>`;
+  }
+  return s;
+}
+
+/**
+ * Serializes a live WYSIWYG `contentEditable` DOM subtree back into canonical Tissue Box Markdown.
+ */
+export function editableDomToMarkdown(root: RichDomNode, baseBold: boolean): string {
+  const lines: EditableStyledRun[][] = [[]];
+  let hasEmittedBlockOrLine = false;
+
+  const pushText = (raw: string, style: EditableRunStyle) => {
+    const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const parts = normalized.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        lines.push([]);
+        hasEmittedBlockOrLine = true;
+      }
+      const clean = parts[i].replace(/\u200B/g, '');
+      if (!clean) continue;
+      hasEmittedBlockOrLine = true;
+      const cur = lines[lines.length - 1];
+      const last = cur[cur.length - 1];
+      if (last && sameRunStyle(last, style)) {
+        last.text += clean;
+      } else {
+        cur.push({ ...style, text: clean });
+      }
+    }
+  };
+
+  const walk = (node: RichDomNode, style: EditableRunStyle, isRoot: boolean) => {
+    if (node.nodeType === 3) {
+      pushText(node.nodeValue ?? '', style);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'BR') {
+      const parent = node.parentNode;
+      const isLastChild = node.nextSibling === null || node.nextSibling === undefined;
+      if (parent && parent !== root && isLastChild) {
+        // Browser sentinel <br> inside an empty or non-empty <div>/<p> block.
+        return;
+      }
+      if (parent === root && isLastChild) {
+        // Single trailing sentinel <br> at the end of root.
+        return;
+      }
+      lines.push([]);
+      hasEmittedBlockOrLine = true;
+      return;
+    }
+
+    const isBlock = !isRoot && BLOCK_TAGS.has(tag);
+    if (isBlock) {
+      if (hasEmittedBlockOrLine || lines[lines.length - 1].length > 0) {
+        lines.push([]);
+      }
+      hasEmittedBlockOrLine = true;
+    }
+
+    const nextStyle: EditableRunStyle = { ...style };
+    if (!isRoot) {
+      if (tag === 'STRONG' || tag === 'B') nextStyle.isBold = true;
+      if (tag === 'EM' || tag === 'I') nextStyle.isItalic = true;
+      if (tag === 'U') nextStyle.isUnderline = true;
+      if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') nextStyle.isStrikethrough = true;
+      if (tag === 'CODE') nextStyle.isCode = true;
+      if (tag === 'SUP') nextStyle.script = 'sup';
+      if (tag === 'SUB') nextStyle.script = 'sub';
+
+      const st = node.style;
+      if (st) {
+        const fw = (st.fontWeight || '').toLowerCase();
+        if (fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600) {
+          nextStyle.isBold = true;
+        } else if (fw === 'normal' || (parseInt(fw, 10) > 0 && parseInt(fw, 10) < 600)) {
+          nextStyle.isBold = false;
+        }
+        const fs = (st.fontStyle || '').toLowerCase();
+        if (fs === 'italic' || fs === 'oblique') {
+          nextStyle.isItalic = true;
+        }
+        const td = `${st.textDecorationLine || ''} ${st.textDecoration || ''}`.toLowerCase();
+        if (td.includes('underline')) nextStyle.isUnderline = true;
+        if (td.includes('line-through')) nextStyle.isStrikethrough = true;
+      }
+
+      const colorAttr = node.getAttribute ? node.getAttribute('data-tb-color') : null;
+      if (colorAttr !== null && colorAttr !== '') {
+        const parsedIdx = parseInt(colorAttr, 10);
+        if (!Number.isNaN(parsedIdx) && parsedIdx >= 0 && parsedIdx < 8) {
+          nextStyle.colorPresetIndex = parsedIdx;
+        }
+      }
+    }
+
+    const children = node.childNodes;
+    if (children) {
+      for (let i = 0; i < children.length; i++) {
+        walk(children[i], nextStyle, false);
+      }
+    }
+  };
+
+  walk(
+    root,
+    {
+      isBold: baseBold,
+      isItalic: false,
+      isUnderline: false,
+      isStrikethrough: false,
+      isCode: false,
+      script: null,
+      colorPresetIndex: null,
+    },
+    true
+  );
+
+  return lines.map((lineRuns) => lineRuns.map((r) => formatStyledRun(r, baseBold)).join('')).join('\n');
+}

@@ -48,6 +48,390 @@ nonisolated enum PDFPageAppearance: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Normalized rectangle in `[0...1]` page-local coordinates (top-left origin: `x=0` left, `y=0` top).
+nonisolated struct PDFNormalizedRect: Codable, Equatable, Hashable, Sendable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+
+    func toCanvasRect(in pageRect: CGRect) -> CGRect {
+        CGRect(
+            x: pageRect.minX + x * pageRect.width,
+            y: pageRect.minY + y * pageRect.height,
+            width: width * pageRect.width,
+            height: height * pageRect.height
+        )
+    }
+
+    static func fromCanvasRect(_ rect: CGRect, in pageRect: CGRect) -> PDFNormalizedRect {
+        let w = max(pageRect.width, 1)
+        let h = max(pageRect.height, 1)
+        return PDFNormalizedRect(
+            x: Double((rect.minX - pageRect.minX) / w),
+            y: Double((rect.minY - pageRect.minY) / h),
+            width: Double(rect.width / w),
+            height: Double(rect.height / h)
+        )
+    }
+}
+
+/// Text-snapped PDF markup kind (Phase 1).
+nonisolated enum PDFTextMarkupKind: String, Codable, CaseIterable, Sendable {
+    case highlight
+    case underline
+    case strikethrough
+
+    var title: String {
+        switch self {
+        case .highlight: return "Highlight"
+        case .underline: return "Underline"
+        case .strikethrough: return "Strikethrough"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .highlight: return "highlighter"
+        case .underline: return "underline"
+        case .strikethrough: return "strikethrough"
+        }
+    }
+}
+
+/// Text-snapped highlight, underline, or strikethrough anchored in normalized page coordinates.
+nonisolated struct PDFTextMarkup: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var kind: PDFTextMarkupKind
+    var rects: [PDFNormalizedRect]
+    var color: CodableColor
+    var quotedText: String?
+    var note: String?
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        pageIndex: Int,
+        kind: PDFTextMarkupKind,
+        rects: [PDFNormalizedRect],
+        color: CodableColor,
+        quotedText: String? = nil,
+        note: String? = nil,
+        createdAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.kind = kind
+        self.rects = rects
+        self.color = color
+        self.quotedText = quotedText
+        self.note = note
+        self.createdAt = createdAt
+    }
+}
+
+/// Visual presentation style for PDF notes (Phase 2).
+nonisolated enum PDFNoteStyle: String, Codable, CaseIterable, Sendable {
+    case sticky
+    case callout
+}
+
+/// Collapsible Sticky Note or Callout bubble anchored in normalized page coordinates.
+nonisolated struct PDFStickyNote: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var x: Double
+    var y: Double
+    var text: String
+    var color: CodableColor
+    var style: PDFNoteStyle
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        pageIndex: Int,
+        x: Double,
+        y: Double,
+        text: String = "",
+        color: CodableColor = CodableColor(r: 1.0, g: 0.85, b: 0.25, a: 1.0),
+        style: PDFNoteStyle = .sticky,
+        createdAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.x = x
+        self.y = y
+        self.text = text
+        self.color = color
+        self.style = style
+        self.createdAt = createdAt
+    }
+}
+
+/// Page bookmark persisted with a PDF document (Phase 1).
+nonisolated struct PDFBookmark: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var title: String
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        pageIndex: Int,
+        title: String,
+        createdAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.title = title
+        self.createdAt = createdAt
+    }
+}
+
+/// Pending or active redaction box on a PDF page (Phase 2).
+nonisolated struct PDFRedaction: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var rect: PDFNormalizedRect
+    var label: String?
+
+    init(
+        id: String = UUID().uuidString,
+        pageIndex: Int,
+        rect: PDFNormalizedRect,
+        label: String? = nil
+    ) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.rect = rect
+        self.label = label
+    }
+}
+
+/// Magnifier Loupe overlay anchored on a PDF page (Phase 2).
+nonisolated struct PDFLoupe: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var centerX: Double
+    var centerY: Double
+    var radius: Double
+    var magnification: Double
+
+    init(
+        id: String = UUID().uuidString,
+        pageIndex: Int,
+        centerX: Double,
+        centerY: Double,
+        radius: Double = 0.12,
+        magnification: Double = 2.0
+    ) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.centerX = centerX
+        self.centerY = centerY
+        self.radius = radius
+        self.magnification = magnification
+    }
+}
+
+/// Interactive AcroForm field type (Phase 4).
+nonisolated enum PDFFormFieldKind: String, Codable, CaseIterable, Sendable {
+    case text
+    case checkbox
+    case radio
+    case choice
+}
+
+/// Persisted user-filled AcroForm field value (Phase 4).
+nonisolated struct PDFStoredFormField: Codable, Equatable, Sendable {
+    var fieldName: String
+    var kind: PDFFormFieldKind
+    var textValue: String?
+    var boolValue: Bool?
+
+    init(
+        fieldName: String,
+        kind: PDFFormFieldKind,
+        textValue: String? = nil,
+        boolValue: Bool? = nil
+    ) {
+        self.fieldName = fieldName
+        self.kind = kind
+        self.textValue = textValue
+        self.boolValue = boolValue
+    }
+}
+
+/// Editable PDF Document Inspector metadata (Phase 4).
+nonisolated struct PDFDocumentMetadata: Codable, Equatable, Sendable {
+    var title: String
+    var author: String
+    var subject: String
+    var keywords: String
+
+    init(title: String = "", author: String = "", subject: String = "", keywords: String = "") {
+        self.title = title
+        self.author = author
+        self.subject = subject
+        self.keywords = keywords
+    }
+
+    var isEmpty: Bool {
+        title.isEmpty && author.isEmpty && subject.isEmpty && keywords.isEmpty
+    }
+}
+
+/// Export image/color filter applied to PDF export (Phase 5, Quartz Filter equivalent).
+nonisolated enum PDFExportFilter: String, Codable, CaseIterable, Sendable {
+    case none
+    case reduceSize
+    case grayscale
+    case blackAndWhite
+    case sepia
+
+    var title: String {
+        switch self {
+        case .none: return "None (Original Vector)"
+        case .reduceSize: return "Reduce File Size"
+        case .grayscale: return "Gray Tone"
+        case .blackAndWhite: return "Black & White"
+        case .sepia: return "Sepia Tone"
+        }
+    }
+}
+
+/// Password protection & permission options for PDF export (Phase 4).
+nonisolated struct PDFSecurityOptions: Codable, Equatable, Sendable {
+    var userPassword: String
+    var ownerPassword: String
+    var allowPrinting: Bool
+    var allowCopying: Bool
+    var allowModifying: Bool
+
+    init(
+        userPassword: String = "",
+        ownerPassword: String = "",
+        allowPrinting: Bool = true,
+        allowCopying: Bool = true,
+        allowModifying: Bool = true
+    ) {
+        self.userPassword = userPassword
+        self.ownerPassword = ownerPassword
+        self.allowPrinting = allowPrinting
+        self.allowCopying = allowCopying
+        self.allowModifying = allowModifying
+    }
+
+    var isEnabled: Bool {
+        !userPassword.isEmpty || !ownerPassword.isEmpty
+    }
+}
+
+/// Reusable signature saved across PDFs (Phase 2).
+nonisolated struct SavedSignature: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    /// Polylines normalized to width `[0...1]` and height `[0...1/aspectRatio]`.
+    var strokes: [[CodablePoint]]
+    var aspectRatio: Double
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        name: String = "Signature",
+        strokes: [[CodablePoint]],
+        aspectRatio: Double = 2.5,
+        createdAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.name = name
+        self.strokes = strokes
+        self.aspectRatio = max(0.25, aspectRatio)
+        self.createdAt = createdAt
+    }
+}
+
+/// Full-text search match hit on a PDF page (Phase 1, transient).
+nonisolated struct PDFSearchMatch: Identifiable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var snippet: String
+    var rects: [PDFNormalizedRect]
+
+    init(id: String = UUID().uuidString, pageIndex: Int, snippet: String, rects: [PDFNormalizedRect]) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.snippet = snippet
+        self.rects = rects
+    }
+}
+
+/// Recognized OCR text block on a scanned PDF page (Phase 5, transient/cached).
+nonisolated struct PDFOCRTextBlock: Identifiable, Equatable, Sendable {
+    var id: String
+    var pageIndex: Int
+    var text: String
+    var rect: PDFNormalizedRect
+
+    init(id: String = UUID().uuidString, pageIndex: Int, text: String, rect: PDFNormalizedRect) {
+        self.id = id
+        self.pageIndex = pageIndex
+        self.text = text
+        self.rect = rect
+    }
+}
+
+/// Wire-format payload for optional Phase 1–5 PDF extras (`TBWB` flag `0x0008` & `StoredPDFRef`).
+nonisolated struct PDFExtrasPayload: Codable, Equatable, Sendable {
+    var textMarkups: [PDFTextMarkup]
+    var stickyNotes: [PDFStickyNote]
+    var bookmarks: [PDFBookmark]
+    var redactions: [PDFRedaction]
+    var loupes: [PDFLoupe]
+    var formFields: [PDFStoredFormField]
+    var metadata: PDFDocumentMetadata?
+
+    init(
+        textMarkups: [PDFTextMarkup] = [],
+        stickyNotes: [PDFStickyNote] = [],
+        bookmarks: [PDFBookmark] = [],
+        redactions: [PDFRedaction] = [],
+        loupes: [PDFLoupe] = [],
+        formFields: [PDFStoredFormField] = [],
+        metadata: PDFDocumentMetadata? = nil
+    ) {
+        self.textMarkups = textMarkups
+        self.stickyNotes = stickyNotes
+        self.bookmarks = bookmarks
+        self.redactions = redactions
+        self.loupes = loupes
+        self.formFields = formFields
+        self.metadata = metadata
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        textMarkups = try c.decodeIfPresent([PDFTextMarkup].self, forKey: .textMarkups) ?? []
+        stickyNotes = try c.decodeIfPresent([PDFStickyNote].self, forKey: .stickyNotes) ?? []
+        bookmarks = try c.decodeIfPresent([PDFBookmark].self, forKey: .bookmarks) ?? []
+        redactions = try c.decodeIfPresent([PDFRedaction].self, forKey: .redactions) ?? []
+        loupes = try c.decodeIfPresent([PDFLoupe].self, forKey: .loupes) ?? []
+        formFields = try c.decodeIfPresent([PDFStoredFormField].self, forKey: .formFields) ?? []
+        metadata = try c.decodeIfPresent(PDFDocumentMetadata.self, forKey: .metadata)
+    }
+
+    var isEmpty: Bool {
+        textMarkups.isEmpty &&
+        stickyNotes.isEmpty &&
+        bookmarks.isEmpty &&
+        redactions.isEmpty &&
+        loupes.isEmpty &&
+        formFields.isEmpty &&
+        (metadata == nil || metadata?.isEmpty == true)
+    }
+}
+
 /// Backing PDF document and deterministic vertical page-stack geometry for Bounded PDF Canvas Mode.
 nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
     var pdfData: Data
@@ -57,13 +441,43 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
     var appearance: PDFPageAppearance
     var linkedFilePath: String?
     var linkedBookmarkData: Data?
+    var textMarkups: [PDFTextMarkup]
+    var stickyNotes: [PDFStickyNote]
+    var bookmarks: [PDFBookmark]
+    var redactions: [PDFRedaction]
+    var loupes: [PDFLoupe]
+    var formFields: [PDFStoredFormField]
+    var metadata: PDFDocumentMetadata?
 
     var isUnimported: Bool {
         linkedFilePath != nil || linkedBookmarkData != nil
     }
 
+    var extrasPayload: PDFExtrasPayload {
+        PDFExtrasPayload(
+            textMarkups: textMarkups,
+            stickyNotes: stickyNotes,
+            bookmarks: bookmarks,
+            redactions: redactions,
+            loupes: loupes,
+            formFields: formFields,
+            metadata: metadata
+        )
+    }
+
+    mutating func applyExtras(_ extras: PDFExtrasPayload) {
+        textMarkups = extras.textMarkups
+        stickyNotes = extras.stickyNotes
+        bookmarks = extras.bookmarks
+        redactions = extras.redactions
+        loupes = extras.loupes
+        formFields = extras.formFields
+        metadata = extras.metadata
+    }
+
     enum CodingKeys: String, CodingKey {
         case pdfData, pageSizes, pageGap, scrollMode, appearance, linkedFilePath, linkedBookmarkData
+        case textMarkups, stickyNotes, bookmarks, redactions, loupes, formFields, metadata
     }
 
     init(
@@ -73,7 +487,14 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         scrollMode: PDFScrollMode = .continuous,
         appearance: PDFPageAppearance = .original,
         linkedFilePath: String? = nil,
-        linkedBookmarkData: Data? = nil
+        linkedBookmarkData: Data? = nil,
+        textMarkups: [PDFTextMarkup] = [],
+        stickyNotes: [PDFStickyNote] = [],
+        bookmarks: [PDFBookmark] = [],
+        redactions: [PDFRedaction] = [],
+        loupes: [PDFLoupe] = [],
+        formFields: [PDFStoredFormField] = [],
+        metadata: PDFDocumentMetadata? = nil
     ) {
         self.pdfData = pdfData
         self.pageSizes = pageSizes
@@ -82,6 +503,13 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         self.appearance = appearance
         self.linkedFilePath = linkedFilePath
         self.linkedBookmarkData = linkedBookmarkData
+        self.textMarkups = textMarkups
+        self.stickyNotes = stickyNotes
+        self.bookmarks = bookmarks
+        self.redactions = redactions
+        self.loupes = loupes
+        self.formFields = formFields
+        self.metadata = metadata
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +533,13 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         appearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .appearance) ?? .original
         linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
         linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
+        textMarkups = try c.decodeIfPresent([PDFTextMarkup].self, forKey: .textMarkups) ?? []
+        stickyNotes = try c.decodeIfPresent([PDFStickyNote].self, forKey: .stickyNotes) ?? []
+        bookmarks = try c.decodeIfPresent([PDFBookmark].self, forKey: .bookmarks) ?? []
+        redactions = try c.decodeIfPresent([PDFRedaction].self, forKey: .redactions) ?? []
+        loupes = try c.decodeIfPresent([PDFLoupe].self, forKey: .loupes) ?? []
+        formFields = try c.decodeIfPresent([PDFStoredFormField].self, forKey: .formFields) ?? []
+        metadata = try c.decodeIfPresent(PDFDocumentMetadata.self, forKey: .metadata)
     }
 
     var pageCount: Int { pageSizes.count }
@@ -633,6 +1068,7 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
     let appearance: PDFPageAppearance
     let linkedFilePath: String?
     let linkedBookmarkData: Data?
+    let extras: PDFExtrasPayload?
 
     init(
         assetName: String,
@@ -641,7 +1077,8 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
         scrollMode: PDFScrollMode,
         appearance: PDFPageAppearance,
         linkedFilePath: String? = nil,
-        linkedBookmarkData: Data? = nil
+        linkedBookmarkData: Data? = nil,
+        extras: PDFExtrasPayload? = nil
     ) {
         self.assetName = assetName
         self.pageSizes = pageSizes
@@ -650,6 +1087,7 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
         self.appearance = appearance
         self.linkedFilePath = linkedFilePath
         self.linkedBookmarkData = linkedBookmarkData
+        self.extras = (extras?.isEmpty == false) ? extras : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -661,6 +1099,7 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
         appearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .appearance) ?? .original
         linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
         linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
+        extras = try c.decodeIfPresent(PDFExtrasPayload.self, forKey: .extras)
     }
 }
 
@@ -1083,7 +1522,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                         bookmarkData: pdfRef.linkedBookmarkData,
                         filePath: pdfRef.linkedFilePath
                     )
-                    pdfDocument = PDFCanvasDocument(
+                    var doc = PDFCanvasDocument(
                         pdfData: rawPDF ?? Data(),
                         pageSizes: pdfRef.pageSizes,
                         pageGap: pdfRef.pageGap,
@@ -1092,16 +1531,20 @@ nonisolated final class BoardStore: @unchecked Sendable {
                         linkedFilePath: pdfRef.linkedFilePath,
                         linkedBookmarkData: pdfRef.linkedBookmarkData
                     )
+                    if let extras = pdfRef.extras { doc.applyExtras(extras) }
+                    pdfDocument = doc
                 } else if !pdfRef.assetName.isEmpty {
                     let pdfURL = pdfAssetURL(named: pdfRef.assetName)
                     if let rawPDF = try? Data(contentsOf: pdfURL) {
-                        pdfDocument = PDFCanvasDocument(
+                        var doc = PDFCanvasDocument(
                             pdfData: rawPDF,
                             pageSizes: pdfRef.pageSizes,
                             pageGap: pdfRef.pageGap,
                             scrollMode: pdfRef.scrollMode,
                             appearance: pdfRef.appearance
                         )
+                        if let extras = pdfRef.extras { doc.applyExtras(extras) }
+                        pdfDocument = doc
                     }
                 }
             }
@@ -1167,6 +1610,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         var pdfRef: StoredPDFRef? = nil
         if let pdf = saveData.pdfDocument {
+            let extras = pdf.extrasPayload
             if pdf.isUnimported {
                 // Keep only path/bookmark + page geometry; never duplicate the external PDF into assets/
                 pdfRef = StoredPDFRef(
@@ -1176,7 +1620,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     scrollMode: pdf.scrollMode,
                     appearance: pdf.appearance,
                     linkedFilePath: pdf.linkedFilePath,
-                    linkedBookmarkData: pdf.linkedBookmarkData
+                    linkedBookmarkData: pdf.linkedBookmarkData,
+                    extras: extras
                 )
             } else {
                 let assetName = cachedPDFAssetName(for: pdf.pdfData)
@@ -1189,7 +1634,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     pageSizes: pdf.pageSizes,
                     pageGap: pdf.pageGap,
                     scrollMode: pdf.scrollMode,
-                    appearance: pdf.appearance
+                    appearance: pdf.appearance,
+                    extras: extras
                 )
             }
         }

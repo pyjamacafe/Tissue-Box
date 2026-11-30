@@ -541,7 +541,69 @@ class LiveOverlayView: UIView {
             ctx.restoreGState()
         }
 
-        if model.currentTool == .select, let geom = model.rotationHandleGeometry(scale: scale) {
+        // Phase 2/3/Pointer: Live rectangular marquee selection, drag-to-redact preview, and selected PDF overlay rings
+        if let marquee = model.selectionMarqueeRect, marquee.width > 0.5 || marquee.height > 0.5 {
+            ctx.saveGState()
+            ctx.setFillColor(UIColor.systemBlue.withAlphaComponent(0.12).cgColor)
+            ctx.fill(marquee)
+            ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.85).cgColor)
+            ctx.setLineWidth(1.5 / scale)
+            ctx.stroke(marquee)
+            ctx.restoreGState()
+        }
+
+        if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
+            let pr = pdf.pageRect(at: drag.pageIndex)
+            let nr = drag.normalizedRect
+            let rect = CGRect(
+                x: pr.minX + CGFloat(nr.x) * pr.width,
+                y: pr.minY + CGFloat(nr.y) * pr.height,
+                width: CGFloat(nr.width) * pr.width,
+                height: CGFloat(nr.height) * pr.height
+            )
+            ctx.saveGState()
+            ctx.setFillColor(UIColor.black.withAlphaComponent(0.72).cgColor)
+            ctx.fill(rect)
+            ctx.setStrokeColor(UIColor.systemRed.cgColor)
+            ctx.setLineWidth(2 / scale)
+            ctx.setLineDash(phase: 0, lengths: [6 / scale, 4 / scale])
+            ctx.stroke(rect)
+            ctx.restoreGState()
+        }
+
+        if let pdf = model.pdfDocument {
+            if let selRedId = model.selectedPDFRedactionId,
+               let red = pdf.redactions.first(where: { $0.id == selRedId }) {
+                let pr = pdf.pageRect(at: red.pageIndex)
+                let rect = CGRect(
+                    x: pr.minX + CGFloat(red.rect.x) * pr.width,
+                    y: pr.minY + CGFloat(red.rect.y) * pr.height,
+                    width: CGFloat(red.rect.width) * pr.width,
+                    height: CGFloat(red.rect.height) * pr.height
+                ).insetBy(dx: -2 / scale, dy: -2 / scale)
+                ctx.saveGState()
+                ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+                ctx.setLineWidth(2.2 / scale)
+                ctx.setLineDash(phase: dashPhase / scale, lengths: [6 / scale, 4 / scale])
+                ctx.stroke(rect)
+                ctx.restoreGState()
+            }
+            if let selLoupeId = model.selectedPDFLoupeId,
+               let loupe = pdf.loupes.first(where: { $0.id == selLoupeId }) {
+                let pr = pdf.pageRect(at: loupe.pageIndex)
+                let center = CGPoint(x: pr.minX + CGFloat(loupe.centerX) * pr.width, y: pr.minY + CGFloat(loupe.centerY) * pr.height)
+                let r = CGFloat(loupe.radius) * min(pr.width, pr.height) + 3 / scale
+                let circleRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                ctx.saveGState()
+                ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+                ctx.setLineWidth(2.4 / scale)
+                ctx.setLineDash(phase: dashPhase / scale, lengths: [6 / scale, 4 / scale])
+                ctx.strokeEllipse(in: circleRect)
+                ctx.restoreGState()
+            }
+        }
+
+        if model.currentTool.isSelectionTool, let geom = model.rotationHandleGeometry(scale: scale) {
             drawRotationHandle(geom, model: model, in: ctx)
         }
 
@@ -677,6 +739,12 @@ class DrawingCanvasView: UIView {
     }
     var onBeginDraw: (() -> Void)?
     var lastTouchPoint: CGPoint = .zero
+    private var marqueeStartPoint: CGPoint? = nil
+    private enum DraggingPDFOverlay {
+        case loupe(id: String, pageIndex: Int, offsetNorm: CGPoint)
+        case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
+    }
+    private var draggingPDFOverlay: DraggingPDFOverlay? = nil
 
     private var offset: CGSize = .zero {
         didSet {
@@ -841,6 +909,10 @@ class DrawingCanvasView: UIView {
         return tv
     }()
     private var lastTextSelectionRevision: Int = -1
+    private var lastRichCommandId: Int = -1
+    private var lastRichBaseFontSize: CGFloat = 0
+    private var lastRichBaseColor: UIColor? = nil
+    private var lastRichBaseBold: Bool = false
     private var dashPhase: CGFloat = 0
     private var displayLink: CADisplayLink?
 
@@ -1129,25 +1201,91 @@ class DrawingCanvasView: UIView {
         if model.isEditingText {
             let wasHidden = inlineTextView.isHidden
             inlineTextView.isHidden = false
-            if inlineTextView.text != model.editingTextDraft {
-                inlineTextView.text = model.editingTextDraft
+            inlineTextView.allowsEditingTextAttributes = true
+            let targetScaledFont = max(10, model.editingTextFontSize * max(scale, 0.1))
+            let targetBaseColor = UIColor(model.editingTextDisplayColor)
+            let presets = model.textPresets
+
+            if wasHidden {
+                let attr = MarkdownTextEngine.attributedString(
+                    fromMarkdown: model.editingTextDraft,
+                    baseFontSize: targetScaledFont,
+                    baseBold: model.editingTextIsBold,
+                    baseColor: targetBaseColor,
+                    presets: presets
+                )
+                inlineTextView.attributedText = attr
+                inlineTextView.typingAttributes = MarkdownTextEngine.richAttributes(
+                    baseFontSize: targetScaledFont,
+                    isBold: model.editingTextIsBold,
+                    isItalic: false,
+                    isUnderline: false,
+                    isStrikethrough: false,
+                    isCode: false,
+                    script: nil,
+                    colorPresetIndex: nil,
+                    baseColor: targetBaseColor,
+                    presets: presets
+                )
+                lastRichBaseFontSize = targetScaledFont
+                lastRichBaseColor = targetBaseColor
+                lastRichBaseBold = model.editingTextIsBold
+                lastRichCommandId = model.pendingTextFormatCommandId
+                model.activeTextFormatState = MarkdownTextEngine.activeFormatState(
+                    in: inlineTextView.textStorage,
+                    selectedRange: inlineTextView.selectedRange,
+                    typingAttributes: inlineTextView.typingAttributes,
+                    baseBold: model.editingTextIsBold
+                )
+            } else if abs(lastRichBaseFontSize - targetScaledFont) > 0.25
+                || lastRichBaseColor != targetBaseColor
+                || lastRichBaseBold != model.editingTextIsBold {
+                var typing = inlineTextView.typingAttributes
+                MarkdownTextEngine.rescaleAttributedStorage(
+                    inlineTextView.textStorage,
+                    typingAttributes: &typing,
+                    newBaseFontSize: targetScaledFont,
+                    baseBold: model.editingTextIsBold,
+                    baseColor: targetBaseColor,
+                    presets: presets
+                )
+                inlineTextView.typingAttributes = typing
+                lastRichBaseFontSize = targetScaledFont
+                lastRichBaseColor = targetBaseColor
+                lastRichBaseBold = model.editingTextIsBold
             }
-            if lastTextSelectionRevision != model.editingTextSelectionRevision {
-                lastTextSelectionRevision = model.editingTextSelectionRevision
-                let maxLen = (inlineTextView.text as NSString?)?.length ?? 0
-                let loc = max(0, min(model.editingTextSelection.location, maxLen))
-                let len = max(0, min(model.editingTextSelection.length, maxLen - loc))
-                inlineTextView.selectedRange = NSRange(location: loc, length: len)
-                if !inlineTextView.isFirstResponder {
-                    inlineTextView.becomeFirstResponder()
-                }
+
+            if lastRichCommandId != model.pendingTextFormatCommandId, let cmd = model.pendingTextFormatCommand {
+                lastRichCommandId = model.pendingTextFormatCommandId
+                var typing = inlineTextView.typingAttributes
+                MarkdownTextEngine.applyRichCommand(
+                    cmd,
+                    to: inlineTextView.textStorage,
+                    selectedRange: inlineTextView.selectedRange,
+                    typingAttributes: &typing,
+                    baseFontSize: targetScaledFont,
+                    baseBold: model.editingTextIsBold,
+                    baseColor: targetBaseColor,
+                    presets: presets
+                )
+                inlineTextView.typingAttributes = typing
+                model.editingTextDraft = MarkdownTextEngine.markdown(
+                    from: inlineTextView.textStorage,
+                    baseBold: model.editingTextIsBold
+                )
+                model.activeTextFormatState = MarkdownTextEngine.activeFormatState(
+                    in: inlineTextView.textStorage,
+                    selectedRange: inlineTextView.selectedRange,
+                    typingAttributes: inlineTextView.typingAttributes,
+                    baseBold: model.editingTextIsBold
+                )
             }
-            inlineTextView.font = MarkdownTextEngine.monospaceFont(
-                size: max(10, model.editingTextFontSize * scale),
-                bold: model.editingTextIsBold,
-                italic: false
-            )
-            inlineTextView.textColor = UIColor(model.editingTextDisplayColor)
+
+            inlineTextView.onRichCommand = { [weak self, weak model] cmd in
+                guard let self, let model else { return }
+                model.dispatchTextFormatCommand(cmd)
+                self.syncInlineTextEditor()
+            }
             inlineTextView.tintColor = .systemBlue
             positionInlineTextEditor()
             if wasHidden && !inlineTextView.isFirstResponder {
@@ -1164,11 +1302,6 @@ class DrawingCanvasView: UIView {
     private func positionInlineTextEditor() {
         guard let model, model.isEditingText, !inlineTextView.isHidden else { return }
         let safeScale = max(scale, 0.1)
-        inlineTextView.font = MarkdownTextEngine.monospaceFont(
-            size: max(10, model.editingTextFontSize * safeScale),
-            bold: model.editingTextIsBold,
-            italic: false
-        )
         let origin = CGPoint(
             x: model.editingTextPosition.x * safeScale + offset.width,
             y: model.editingTextPosition.y * safeScale + offset.height
@@ -1493,7 +1626,86 @@ class DrawingCanvasView: UIView {
         hideHoverIndicator()
         model.showDeleteMenu = false
         lastTouchPoint = touch.location(in: self)
-        model.lastCanvasTapLocation = toCanvas(touch.location(in: self))
+        let tapCanvasPt = toCanvas(touch.location(in: self))
+        model.lastCanvasTapLocation = tapCanvasPt
+
+        if let pdf = model.pdfDocument,
+           let pageIdx = pdf.pageIndex(at: tapCanvasPt, activeSinglePage: model.currentPDFPageIndex) {
+            let pr = pdf.pageRect(at: pageIdx)
+            let nx = Double((tapCanvasPt.x - pr.minX) / max(pr.width, 1))
+            let ny = Double((tapCanvasPt.y - pr.minY) / max(pr.height, 1))
+            if model.activePDFOverlayTool != .none {
+                switch model.activePDFOverlayTool {
+                case .stickyNote:
+                    model.addPDFStickyNote(pageIndex: pageIdx, normalizedX: nx, normalizedY: ny)
+                case .redaction:
+                    model.beginPDFRedactionDrag(pageIndex: pageIdx, startNorm: CGPoint(x: nx, y: ny))
+                    liveOverlay.setNeedsDisplay()
+                    return
+                case .loupe:
+                    model.addPDFLoupe(pageIndex: pageIdx, centerX: nx, centerY: ny)
+                case .none:
+                    break
+                }
+                committedLayer.setNeedsDisplay()
+                return
+            }
+            if model.currentTool == .pointer {
+                if let hitLoupe = PDFMarkupCanvasRenderer.hitTestLoupe(at: tapCanvasPt, loupes: pdf.loupes, pageIndex: pageIdx, pageRect: pr) {
+                    model.clearSelection()
+                    model.selectedPDFLoupeId = hitLoupe.id
+                    model.recordUndoSnapshotForOverlayDrag()
+                    draggingPDFOverlay = .loupe(id: hitLoupe.id, pageIndex: pageIdx, offsetNorm: CGPoint(x: nx - hitLoupe.centerX, y: ny - hitLoupe.centerY))
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
+                if let hitRed = PDFMarkupCanvasRenderer.hitTestRedaction(at: tapCanvasPt, redactions: pdf.redactions, pageIndex: pageIdx, pageRect: pr) {
+                    model.clearSelection()
+                    model.selectedPDFRedactionId = hitRed.id
+                    model.recordUndoSnapshotForOverlayDrag()
+                    draggingPDFOverlay = .redaction(id: hitRed.id, pageIndex: pageIdx, offsetNorm: CGPoint(x: nx - hitRed.rect.x, y: ny - hitRed.rect.y))
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
+            }
+            if let hitNote = PDFMarkupCanvasRenderer.hitTestStickyNote(
+                at: tapCanvasPt,
+                notes: pdf.stickyNotes,
+                pageIndex: pageIdx,
+                pageRect: pr
+            ) {
+                model.activePDFStickyNoteId = hitNote.id
+                return
+            }
+            if !model.isPDFAnnotationMode && touch.type != .pencil {
+                if touch.tapCount >= 2 {
+                    if let wordSel = PDFTextEngine.selectWord(
+                        at: CGPoint(x: nx, y: ny),
+                        pageIndex: pageIdx,
+                        in: pdf.pdfData
+                    ) {
+                        model.activePDFTextSelection = wordSel
+                        committedLayer.setNeedsDisplay()
+                        return
+                    }
+                } else if let linkHit = PDFTextEngine.hitTestLink(
+                    at: CGPoint(x: nx, y: ny),
+                    pageIndex: pageIdx,
+                    in: pdf.pdfData
+                ) {
+                    if let dest = linkHit.destinationPageIndex {
+                        model.goToPDFPage(dest, recordHistory: true)
+                        return
+                    } else if let url = linkHit.url {
+                        UIApplication.shared.open(url)
+                        return
+                    }
+                } else if model.activePDFTextSelection != nil {
+                    model.activePDFTextSelection = nil
+                    committedLayer.setNeedsDisplay()
+                }
+            }
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let pdfReadingMode = model.isPDFMode && !model.isPDFAnnotationMode
         if pdfReadingMode {
@@ -1508,7 +1720,7 @@ class DrawingCanvasView: UIView {
         let pencilModeActive = model.isPDFMode
             ? hasUsedPencil
             : (model.appSettings.pencilOnly || hasUsedPencil)
-        guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select || model.currentTool == .text else { return }
+        guard !pencilModeActive || touch.type == .pencil || model.currentTool.isSelectionTool || model.currentTool == .text else { return }
         #endif
 
         onBeginDraw?()
@@ -1519,7 +1731,7 @@ class DrawingCanvasView: UIView {
             syncInlineTextEditor()
             committedLayer.setNeedsDisplay()
             liveOverlay.setNeedsDisplay()
-            if (model.currentTool == .text || model.currentTool == .select),
+            if (model.currentTool == .text || model.currentTool.isSelectionTool),
                let existing = model.hitTestTextLabel(at: cp) {
                 _ = model.selectElement(at: cp, scale: scale)
                 Self.lastTextTapId = existing.id
@@ -1532,7 +1744,7 @@ class DrawingCanvasView: UIView {
             return
         }
 
-        if model.currentTool == .select {
+        if model.currentTool.isSelectionTool {
             let cp = toCanvas(touch.location(in: self))
             let hasSelection = model.hasSelectedItems || !model.selectionBoundary.isEmpty
             if hasSelection {
@@ -1601,6 +1813,14 @@ class DrawingCanvasView: UIView {
                     Self.lastSelectTap = now
                     model.beginMove(at: cp, scale: scale)
                 } else {
+                    if model.currentTool == .pointer && model.hasElement(at: cp, scale: scale) {
+                        _ = model.selectElement(at: cp, scale: scale)
+                        Self.lastSelectTap = Date()
+                        model.beginMove(at: cp, scale: scale)
+                        syncDashAnimationState()
+                        liveOverlay.setNeedsDisplay()
+                        return
+                    }
                     if let hitOtherText = model.hitTestTextLabel(at: cp) {
                         let now = Date()
                         _ = model.selectElement(at: cp, scale: scale)
@@ -1613,12 +1833,25 @@ class DrawingCanvasView: UIView {
                         return
                     }
                     model.clearSelection()
-                    model.pendingDeselectPoint = cp
+                    if model.currentTool == .pointer {
+                        marqueeStartPoint = cp
+                        model.beginMarqueeSelection(at: cp)
+                    } else {
+                        model.pendingDeselectPoint = cp
+                    }
                     syncDashAnimationState()
                     liveOverlay.setNeedsDisplay()
                     return
                 }
             } else {
+                if model.currentTool == .pointer && model.hasElement(at: cp, scale: scale) {
+                    _ = model.selectElement(at: cp, scale: scale)
+                    Self.lastSelectTap = Date()
+                    model.beginMove(at: cp, scale: scale)
+                    syncDashAnimationState()
+                    liveOverlay.setNeedsDisplay()
+                    return
+                }
                 if let hitText = model.hitTestTextLabel(at: cp) {
                     let now = Date()
                     _ = model.selectElement(at: cp, scale: scale)
@@ -1640,7 +1873,12 @@ class DrawingCanvasView: UIView {
                     return
                 }
                 Self.lastEmptyTap = model.hasElement(at: cp, scale: scale) ? .distantPast : now
-                model.beginLasso(at: cp)
+                if model.currentTool == .pointer {
+                    marqueeStartPoint = cp
+                    model.beginMarqueeSelection(at: cp)
+                } else {
+                    model.beginLasso(at: cp)
+                }
                 syncDashAnimationState()
             }
             liveOverlay.setNeedsDisplay()
@@ -1741,12 +1979,49 @@ class DrawingCanvasView: UIView {
             touch = first
         }
         lastTouchPoint = touch.location(in: self)
+        if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
+            let cp = toCanvas(lastTouchPoint)
+            let pr = pdf.pageRect(at: drag.pageIndex)
+            let nx = (cp.x - pr.minX) / max(pr.width, 1)
+            let ny = (cp.y - pr.minY) / max(pr.height, 1)
+            model.updatePDFRedactionDrag(to: CGPoint(x: nx, y: ny))
+            liveOverlay.setNeedsDisplay()
+            return
+        }
+        if let overlayDrag = draggingPDFOverlay, let pdf = model.pdfDocument {
+            let cp = toCanvas(lastTouchPoint)
+            switch overlayDrag {
+            case .loupe(let id, let pageIdx, let offsetNorm):
+                if var loupe = pdf.loupes.first(where: { $0.id == id }) {
+                    let pr = pdf.pageRect(at: pageIdx)
+                    let nx = Double((cp.x - pr.minX) / max(pr.width, 1)) - Double(offsetNorm.x)
+                    let ny = Double((cp.y - pr.minY) / max(pr.height, 1)) - Double(offsetNorm.y)
+                    loupe.centerX = min(max(nx, 0.04), 0.96)
+                    loupe.centerY = min(max(ny, 0.04), 0.96)
+                    model.updatePDFLoupe(loupe, recordUndo: false)
+                    committedLayer.setNeedsDisplay()
+                    liveOverlay.setNeedsDisplay()
+                }
+            case .redaction(let id, let pageIdx, let offsetNorm):
+                if var red = pdf.redactions.first(where: { $0.id == id }) {
+                    let pr = pdf.pageRect(at: pageIdx)
+                    let nx = Double((cp.x - pr.minX) / max(pr.width, 1)) - Double(offsetNorm.x)
+                    let ny = Double((cp.y - pr.minY) / max(pr.height, 1)) - Double(offsetNorm.y)
+                    red.rect.x = min(max(nx, 0), max(0, 1 - red.rect.width))
+                    red.rect.y = min(max(ny, 0), max(0, 1 - red.rect.height))
+                    model.updatePDFRedaction(red, recordUndo: false)
+                    committedLayer.setNeedsDisplay()
+                    liveOverlay.setNeedsDisplay()
+                }
+            }
+            return
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if touch.type == .pencil {
             hasUsedPencil = true
         }
         let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
-        guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select || model.currentTool == .text else { return }
+        guard !pencilModeActive || touch.type == .pencil || model.currentTool.isSelectionTool || model.currentTool == .text else { return }
         #endif
 
         if model.currentTool == .fill { return }
@@ -1774,8 +2049,13 @@ class DrawingCanvasView: UIView {
             return
         }
 
-        if model.currentTool == .select {
+        if model.currentTool.isSelectionTool {
             if model.showDeleteMenu { return }
+            if let mStart = marqueeStartPoint {
+                model.updateMarqueeSelection(from: mStart, to: toCanvas(touch.location(in: self)))
+                liveOverlay.setNeedsDisplay()
+                return
+            }
             if model.isQuickConnecting {
                 model.updateShape(to: toCanvas(touch.location(in: self)), constrain: false, scale: scale)
                 liveOverlay.setNeedsDisplay()
@@ -1845,6 +2125,18 @@ class DrawingCanvasView: UIView {
             lastPencilEndTime = CACurrentMediaTime()
         }
         isTouchActive = false
+        if model?.activePDFRedactionDrag != nil {
+            model?.commitPDFRedactionDrag()
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
+        if draggingPDFOverlay != nil {
+            draggingPDFOverlay = nil
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
         if model?.currentTool == .text {
             if model?.isRotating == true {
                 model?.commitRotate()
@@ -1857,9 +2149,12 @@ class DrawingCanvasView: UIView {
             liveOverlay.setNeedsDisplay()
             return
         }
-        if model?.currentTool == .select {
+        if model?.currentTool.isSelectionTool == true {
             if model?.showDeleteMenu == true { return }
-            if model?.isQuickConnecting == true {
+            if marqueeStartPoint != nil {
+                marqueeStartPoint = nil
+                model?.endMarqueeSelection(scale: scale)
+            } else if model?.isQuickConnecting == true {
                 model?.endShape()
                 committedLayer.setNeedsDisplay()
             } else if let tapPt = model?.pendingDeselectPoint {
@@ -1916,7 +2211,9 @@ class DrawingCanvasView: UIView {
             liveOverlay.setNeedsDisplay()
             return
         }
-        if model?.currentTool == .select {
+        if model?.currentTool.isSelectionTool == true {
+            marqueeStartPoint = nil
+            model?.selectionMarqueeRect = nil
             model?.pendingDeselectPoint = nil
             if model?.isRotating == true {
                 model?.commitRotate()
@@ -2069,7 +2366,7 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
             let pencilModeActive = model.isPDFMode
                 ? hasUsedPencil
                 : (model.appSettings.pencilOnly || hasUsedPencil)
-            return pencilModeActive && model.currentTool != .select && model.currentTool != .text
+            return pencilModeActive && !model.currentTool.isSelectionTool && model.currentTool != .text
         }
         return true
     }
@@ -2088,25 +2385,18 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
 final class InlineCanvasUITextView: UITextView {
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
-
-    private func applyMarkdownWrap(open: String, close: String) {
-        let current = text ?? ""
-        let res = MarkdownTextEngine.toggleWrap(in: current, selection: selectedRange, open: open, close: close)
-        text = res.text
-        selectedRange = NSRange(location: res.selectionLocation, length: res.selectionLength)
-        delegate?.textViewDidChange?(self)
-    }
+    var onRichCommand: ((TextRichFormatCommand) -> Void)?
 
     override func toggleBoldface(_ sender: Any?) {
-        applyMarkdownWrap(open: "**", close: "**")
+        onRichCommand?(.toggleBold)
     }
 
     override func toggleItalics(_ sender: Any?) {
-        applyMarkdownWrap(open: "*", close: "*")
+        onRichCommand?(.toggleItalic)
     }
 
     override func toggleUnderline(_ sender: Any?) {
-        applyMarkdownWrap(open: "<u>", close: "</u>")
+        onRichCommand?(.toggleUnderline)
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -2117,22 +2407,34 @@ final class InlineCanvasUITextView: UITextView {
         code.wantsPriorityOverSystemBehavior = true
         let codeTick = UIKeyCommand(input: "`", modifierFlags: .command, action: #selector(handleCodeShortcut))
         codeTick.wantsPriorityOverSystemBehavior = true
+        let sup = UIKeyCommand(input: ".", modifierFlags: [.command, .shift], action: #selector(handleSuperscriptShortcut))
+        sup.wantsPriorityOverSystemBehavior = true
+        let sub = UIKeyCommand(input: ",", modifierFlags: [.command, .shift], action: #selector(handleSubscriptShortcut))
+        sub.wantsPriorityOverSystemBehavior = true
         let cmdCommit = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturnCommit))
         cmdCommit.wantsPriorityOverSystemBehavior = true
         let tabInsert = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabInsert))
         tabInsert.wantsPriorityOverSystemBehavior = true
         let escCommit = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeCommit))
         escCommit.wantsPriorityOverSystemBehavior = true
-        cmds.append(contentsOf: [strike, code, codeTick, cmdCommit, tabInsert, escCommit])
+        cmds.append(contentsOf: [strike, code, codeTick, sup, sub, cmdCommit, tabInsert, escCommit])
         return cmds
     }
 
     @objc private func handleStrikethroughShortcut() {
-        applyMarkdownWrap(open: "~~", close: "~~")
+        onRichCommand?(.toggleStrikethrough)
     }
 
     @objc private func handleCodeShortcut() {
-        applyMarkdownWrap(open: "`", close: "`")
+        onRichCommand?(.toggleCode)
+    }
+
+    @objc private func handleSuperscriptShortcut() {
+        onRichCommand?(.toggleSuperscript)
+    }
+
+    @objc private func handleSubscriptShortcut() {
+        onRichCommand?(.toggleSubscript)
     }
 
     @objc private func handleCmdReturnCommit() {
@@ -2152,19 +2454,38 @@ final class InlineCanvasUITextView: UITextView {
 
 extension DrawingCanvasView: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
-        model?.editingTextDraft = textView.text ?? ""
-        model?.editingTextSelection = textView.selectedRange
+        guard let model else { return }
+        model.editingTextDraft = MarkdownTextEngine.markdown(
+            from: textView.textStorage,
+            baseBold: model.editingTextIsBold
+        )
+        model.editingTextSelection = textView.selectedRange
+        model.activeTextFormatState = MarkdownTextEngine.activeFormatState(
+            in: textView.textStorage,
+            selectedRange: textView.selectedRange,
+            typingAttributes: textView.typingAttributes,
+            baseBold: model.editingTextIsBold
+        )
         positionInlineTextEditor()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         guard let model, model.isEditingText else { return }
         model.editingTextSelection = textView.selectedRange
+        model.activeTextFormatState = MarkdownTextEngine.activeFormatState(
+            in: textView.textStorage,
+            selectedRange: textView.selectedRange,
+            typingAttributes: textView.typingAttributes,
+            baseBold: model.editingTextIsBold
+        )
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         guard let model, model.isEditingText else { return }
-        model.editingTextDraft = textView.text ?? ""
+        model.editingTextDraft = MarkdownTextEngine.markdown(
+            from: textView.textStorage,
+            baseBold: model.editingTextIsBold
+        )
         model.commitTextEditing()
         syncInlineTextEditor()
         committedLayer.setNeedsDisplay()
@@ -2687,11 +3008,67 @@ private struct LiveInteractionCanvas: View {
                     )
                 }
 
+                // Live rectangular marquee selection (Pointer tool), drag-to-redact preview, and selected PDF overlay rings
+                if let marquee = model.selectionMarqueeRect, marquee.width > 0.5 || marquee.height > 0.5 {
+                    let sr = marquee.applying(tf)
+                    context.fill(Path(sr), with: .color(.blue.opacity(0.12)))
+                    context.stroke(Path(sr), with: .color(.blue.opacity(0.85)), lineWidth: 1.5)
+                }
+
+                if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
+                    let pr = pdf.pageRect(at: drag.pageIndex)
+                    let nr = drag.normalizedRect
+                    let cr = CGRect(
+                        x: pr.minX + CGFloat(nr.x) * pr.width,
+                        y: pr.minY + CGFloat(nr.y) * pr.height,
+                        width: CGFloat(nr.width) * pr.width,
+                        height: CGFloat(nr.height) * pr.height
+                    )
+                    let sr = cr.applying(tf)
+                    context.fill(Path(sr), with: .color(.black.opacity(0.72)))
+                    context.stroke(
+                        Path(sr),
+                        with: .color(.red),
+                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                    )
+                }
+
+                if let pdf = model.pdfDocument {
+                    if let selRedId = model.selectedPDFRedactionId,
+                       let red = pdf.redactions.first(where: { $0.id == selRedId }) {
+                        let pr = pdf.pageRect(at: red.pageIndex)
+                        let cr = CGRect(
+                            x: pr.minX + CGFloat(red.rect.x) * pr.width,
+                            y: pr.minY + CGFloat(red.rect.y) * pr.height,
+                            width: CGFloat(red.rect.width) * pr.width,
+                            height: CGFloat(red.rect.height) * pr.height
+                        )
+                        let sr = cr.applying(tf).insetBy(dx: -2, dy: -2)
+                        context.stroke(
+                            Path(sr),
+                            with: .color(.blue),
+                            style: StrokeStyle(lineWidth: 2.2, dash: [6, 4], dashPhase: dashPhase)
+                        )
+                    }
+                    if let selLoupeId = model.selectedPDFLoupeId,
+                       let loupe = pdf.loupes.first(where: { $0.id == selLoupeId }) {
+                        let pr = pdf.pageRect(at: loupe.pageIndex)
+                        let center = CGPoint(x: pr.minX + CGFloat(loupe.centerX) * pr.width, y: pr.minY + CGFloat(loupe.centerY) * pr.height).applying(tf)
+                        let r = CGFloat(loupe.radius) * min(pr.width, pr.height) * safeScale + 3
+                        let sr = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                        context.stroke(
+                            Path(ellipseIn: sr),
+                            with: .color(.blue),
+                            style: StrokeStyle(lineWidth: 2.4, dash: [6, 4], dashPhase: dashPhase)
+                        )
+                    }
+                }
+
                 // Read rotation state so @Observable tracks live drag frames
                 let isRotating = model.isRotating
                 let isSnapped = model.isRotationSnapped
                 let _ = model.selectionRotationAngle
-                if model.currentTool == .select, let geom = model.rotationHandleGeometry(scale: safeScale) {
+                if model.currentTool.isSelectionTool, let geom = model.rotationHandleGeometry(scale: safeScale) {
                     let stemStart = geom.stemStart.applying(tf)
                     let handleCenter = geom.handleCenter.applying(tf)
                     let accent: Color = (isRotating && isSnapped) ? .orange : .blue
@@ -2781,6 +3158,7 @@ struct CanvasView: View {
     static var lastEmptyTap: Date = .distantPast
     static var lastTextTap: Date = .distantPast
     static var lastTextTapId: UUID? = nil
+    static var marqueeStartPoint: CGPoint? = nil
 
     @State private var keyMonitor: Any?
     @State private var scrollMonitor: Any?
@@ -2822,14 +3200,15 @@ struct CanvasView: View {
 
     private var macCursorSignature: String {
         let tool = model.currentTool.rawValue
+        let overlay = "\(model.activePDFOverlayTool)"
         let dark = model.appSettings.isDarkMode ? "d" : "l"
         let pdfMode = model.isPDFMode ? (model.isPDFAnnotationMode ? "pa" : "pr") : "c"
         switch model.currentTool {
-        case .pen: return "\(pdfMode)-\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
-        case .sharpie: return "\(pdfMode)-\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
-        case .eraser: return "\(pdfMode)-\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
-        case .fill: return "\(pdfMode)-\(tool)-\(model.fillPresetIndex)-\(dark)"
-        default: return "\(pdfMode)-\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
+        case .pen: return "\(pdfMode)-\(overlay)-\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
+        case .sharpie: return "\(pdfMode)-\(overlay)-\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
+        case .eraser: return "\(pdfMode)-\(overlay)-\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
+        case .fill: return "\(pdfMode)-\(overlay)-\(tool)-\(model.fillPresetIndex)-\(dark)"
+        default: return "\(pdfMode)-\(overlay)-\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
         }
     }
 
@@ -2879,16 +3258,23 @@ struct CanvasView: View {
                 let safeScale = max(scale, 0.1)
                 let originX = model.editingTextPosition.x * safeScale + offset.width
                 let originY = model.editingTextPosition.y * safeScale + offset.height
-                let draftLines = model.editingTextDraft.split(separator: "\n", omittingEmptySubsequences: false)
                 let scaledFont = max(10, model.editingTextFontSize * safeScale)
+                let previewAttr = MarkdownTextEngine.attributedString(
+                    fromMarkdown: model.editingTextDraft,
+                    baseFontSize: scaledFont,
+                    baseBold: model.editingTextIsBold,
+                    baseColor: NSColor(model.editingTextDisplayColor),
+                    presets: model.textPresets
+                )
+                let plainLines = previewAttr.string.split(separator: "\n", omittingEmptySubsequences: false)
                 let nsFont = MarkdownTextEngine.monospaceFont(size: scaledFont, bold: model.editingTextIsBold, italic: false)
-                let maxLineW = draftLines.reduce(CGFloat(0)) { acc, line in
+                let maxLineW = plainLines.reduce(CGFloat(0)) { acc, line in
                     let expanded = String(line).replacingOccurrences(of: "\t", with: "    ")
                     let str = expanded.isEmpty ? " " : expanded
                     return max(acc, (str as NSString).size(withAttributes: [.font: nsFont]).width)
                 }
-                let editorW = max(110 * safeScale, ceil(maxLineW) + 28)
-                let editorH = max(scaledFont * 1.4, CGFloat(max(draftLines.count, 1)) * scaledFont * 1.28 + 12)
+                let editorW = max(120 * safeScale, ceil(maxLineW) + 32)
+                let editorH = max(scaledFont * 1.4, CGFloat(max(plainLines.count, 1)) * scaledFont * 1.28 + 12)
                 let screenRect = CGRect(x: originX, y: originY, width: editorW, height: editorH)
                 MacInlineTextEditor(
                     text: Binding(
@@ -2899,10 +3285,16 @@ struct CanvasView: View {
                         get: { model.editingTextSelection },
                         set: { model.editingTextSelection = $0 }
                     ),
-                    selectionRevision: model.editingTextSelectionRevision,
+                    formatState: Binding(
+                        get: { model.activeTextFormatState },
+                        set: { model.activeTextFormatState = $0 }
+                    ),
+                    pendingCommandId: model.pendingTextFormatCommandId,
+                    pendingCommand: model.pendingTextFormatCommand,
                     fontSize: scaledFont,
                     isBold: model.editingTextIsBold,
                     color: NSColor(model.editingTextDisplayColor),
+                    presets: model.textPresets,
                     onCommit: { model.commitTextEditing() },
                     onCancel: { model.cancelTextEditing() }
                 )
@@ -3067,19 +3459,60 @@ struct CanvasView: View {
                     model.save()
                     return nil
                 case "c":
-                    model.copySelected()
+                    if let sel = model.activePDFTextSelection, !sel.text.isEmpty {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(sel.text, forType: .string)
+                    } else {
+                        model.copySelected()
+                    }
                     return nil
                 case "v":
                     model.paste()
                     return nil
+                case "f":
+                    if model.isPDFMode {
+                        model.openPDFSearch()
+                        return nil
+                    }
+                    return event
+                case "d":
+                    if model.isPDFMode {
+                        model.toggleBookmarkCurrentPDFPage()
+                        return nil
+                    }
+                    return event
+                case "r":
+                    if model.isPDFMode {
+                        model.rotatePDFPages([model.currentPDFPageIndex], clockwise: !hasShift)
+                        return nil
+                    }
+                    return event
+                case "p":
+                    if model.isPDFMode {
+                        model.printCurrentPDF()
+                        return nil
+                    }
+                    return event
                 case "i":
-                    model.pendingAction = .importImage
+                    if model.isPDFMode {
+                        model.showPDFInspector = true
+                    } else {
+                        model.pendingAction = .importImage
+                    }
                     return nil
                 case "=":
-                    model.resizeSelectedImages(by: 1.25)
+                    if model.isPDFMode && model.selectedImageIds.isEmpty {
+                        model.zoomInPDF()
+                    } else {
+                        model.resizeSelectedImages(by: 1.25)
+                    }
                     return nil
                 case "-":
-                    model.resizeSelectedImages(by: 0.8)
+                    if model.isPDFMode && model.selectedImageIds.isEmpty {
+                        model.zoomOutPDF()
+                    } else {
+                        model.resizeSelectedImages(by: 0.8)
+                    }
                     return nil
                 default:
                     return event
@@ -3088,6 +3521,27 @@ struct CanvasView: View {
 
             if !hasCmd && !hasCtrlOrOpt {
                 if event.keyCode == 53 || char == "\u{1B}" {
+                    if model.showPDFSlideshow {
+                        model.showPDFSlideshow = false
+                        return nil
+                    }
+                    if model.showPDFSearchBar {
+                        model.closePDFSearch()
+                        return nil
+                    }
+                    if model.activePDFTextSelection != nil {
+                        model.activePDFTextSelection = nil
+                        return nil
+                    }
+                    if model.activePDFStickyNoteId != nil {
+                        model.activePDFStickyNoteId = nil
+                        return nil
+                    }
+                    if model.activePDFOverlayTool != .none {
+                        model.activePDFOverlayTool = .none
+                        model.activePDFRedactionDrag = nil
+                        return nil
+                    }
                     if model.showPencilSqueezePalette {
                         model.dismissPencilSqueezePalette()
                         return nil
@@ -3096,7 +3550,7 @@ struct CanvasView: View {
                         model.commitTextEditing()
                         return nil
                     }
-                    if model.currentTool == .select && (model.hasAnySelectionOrLasso || model.showDeleteMenu) {
+                    if model.currentTool.isSelectionTool && (model.hasAnySelectionOrLasso || model.showDeleteMenu) {
                         model.clearLassoSelection()
                         return nil
                     }
@@ -3133,6 +3587,9 @@ struct CanvasView: View {
                     }
                 case "p":
                     model.selectTool(.pen)
+                    return nil
+                case "v":
+                    model.selectTool(.pointer)
                     return nil
                 case "f":
                     model.selectTool(.fill)
@@ -3527,6 +3984,11 @@ struct DrawingInputOverlay: NSViewRepresentable {
         private var isFingerPanning: Bool = false
         private var lastPanPoint: CGPoint = .zero
         private var wasOverCanvas: Bool = false
+        private enum DraggingPDFOverlay {
+            case loupe(id: String, pageIndex: Int, offsetNorm: CGPoint)
+            case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
+        }
+        private var draggingPDFOverlay: DraggingPDFOverlay? = nil
 
         // Hardware NSCursor caches (zero WindowServer frame lag)
         private static let moveHandleCursor: NSCursor = {
@@ -3651,12 +4113,15 @@ struct DrawingInputOverlay: NSViewRepresentable {
         }
 
         private func cachedToolCursor(for model: DrawingModel) -> NSCursor {
+            if model.activePDFOverlayTool != .none {
+                return NSCursor.crosshair
+            }
             switch model.currentTool {
             case .shape:
                 return NSCursor.crosshair
             case .text:
                 return NSCursor.iBeam
-            case .select, .pen, .sharpie, .eraser, .fill:
+            case .pointer, .select, .pen, .sharpie, .eraser, .fill:
                 return NSCursor.arrow
             }
         }
@@ -3667,6 +4132,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             guard let h = handler else { return NSCursor.arrow }
             let model = h.model
             if model.isEditingText { return NSCursor.arrow }
+            if model.activePDFOverlayTool != .none { return NSCursor.crosshair }
             if model.isPDFMode && !model.isPDFAnnotationMode {
                 return NSCursor.openHand
             }
@@ -3688,7 +4154,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 return NSCursor.iBeam
             }
 
-            if model.currentTool == .select {
+            if model.currentTool.isSelectionTool {
                 if model.isResizing {
                     if let imgId = model.resizeImageId,
                        let img = model.placedImages.first(where: { $0.id == imgId }) {
@@ -3796,7 +4262,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if handler.model.isPDFMode && !handler.model.isPDFAnnotationMode {
                 return !isPencil(event)
             }
-            guard handler.model.currentTool != .select else { return false }
+            guard !handler.model.currentTool.isSelectionTool else { return false }
             guard handler.model.appSettings.pencilOnly else { return false }
             return !isPencil(event)
         }
@@ -3809,7 +4275,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 }
                 return false
             }
-            if handler.model.currentTool == .select { return true }
+            if handler.model.currentTool.isSelectionTool { return true }
             if !handler.model.appSettings.pencilOnly { return true }
             return isPencil(event)
         }
@@ -3840,6 +4306,98 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             guard let h = handler else { return }
             let loc = convert(event.locationInWindow, from: nil)
+            let cp = canvasPoint(for: event)
+
+            // Phase 1 & 2 PDF Interactive Overlays (Sticky Note hit, Overlay Tool placement, Links & Double-click Word Selection)
+            if let pdf = h.model.pdfDocument,
+               let pageIdx = pdf.pageIndex(at: cp, activeSinglePage: h.model.currentPDFPageIndex) {
+                let pr = pdf.pageRect(at: pageIdx)
+                let nx = Double((cp.x - pr.minX) / max(pr.width, 1))
+                let ny = Double((cp.y - pr.minY) / max(pr.height, 1))
+
+                // Active PDF overlay tool (Sticky Note / Redaction / Loupe)
+                if h.model.activePDFOverlayTool != .none {
+                    switch h.model.activePDFOverlayTool {
+                    case .stickyNote:
+                        h.model.addPDFStickyNote(pageIndex: pageIdx, normalizedX: nx, normalizedY: ny)
+                    case .redaction:
+                        h.model.beginPDFRedactionDrag(pageIndex: pageIdx, startNorm: CGPoint(x: nx, y: ny))
+                    case .loupe:
+                        h.model.addPDFLoupe(pageIndex: pageIdx, centerX: nx, centerY: ny)
+                    case .none:
+                        break
+                    }
+                    return
+                }
+
+                // Pointer tool dragging/selecting PDF Loupes and Redactions
+                if h.model.currentTool == .pointer {
+                    if let hitLoupe = PDFMarkupCanvasRenderer.hitTestLoupe(
+                        at: cp,
+                        loupes: pdf.loupes,
+                        pageIndex: pageIdx,
+                        pageRect: pr
+                    ) {
+                        h.model.clearSelection()
+                        h.model.selectedPDFLoupeId = hitLoupe.id
+                        h.model.recordUndoSnapshotForOverlayDrag()
+                        draggingPDFOverlay = .loupe(id: hitLoupe.id, pageIndex: pageIdx, offsetNorm: CGPoint(x: nx - hitLoupe.centerX, y: ny - hitLoupe.centerY))
+                        return
+                    }
+                    if let hitRed = PDFMarkupCanvasRenderer.hitTestRedaction(
+                        at: cp,
+                        redactions: pdf.redactions,
+                        pageIndex: pageIdx,
+                        pageRect: pr
+                    ) {
+                        h.model.clearSelection()
+                        h.model.selectedPDFRedactionId = hitRed.id
+                        h.model.recordUndoSnapshotForOverlayDrag()
+                        draggingPDFOverlay = .redaction(id: hitRed.id, pageIndex: pageIdx, offsetNorm: CGPoint(x: nx - hitRed.rect.x, y: ny - hitRed.rect.y))
+                        return
+                    }
+                }
+
+                // Tapping an existing Sticky Note opens its popover
+                if let hitNote = PDFMarkupCanvasRenderer.hitTestStickyNote(
+                    at: cp,
+                    notes: pdf.stickyNotes,
+                    pageIndex: pageIdx,
+                    pageRect: pr
+                ) {
+                    h.model.activePDFStickyNoteId = hitNote.id
+                    return
+                }
+
+                // Reading Mode: double-click selects PDF word; single click on hyperlink follows link
+                if !h.model.isPDFAnnotationMode && !isPencil(event) {
+                    if event.clickCount >= 2 {
+                        if let wordSel = PDFTextEngine.selectWord(
+                            at: CGPoint(x: nx, y: ny),
+                            pageIndex: pageIdx,
+                            in: pdf.pdfData
+                        ) {
+                            h.model.activePDFTextSelection = wordSel
+                            return
+                        }
+                    } else if let linkHit = PDFTextEngine.hitTestLink(
+                        at: CGPoint(x: nx, y: ny),
+                        pageIndex: pageIdx,
+                        in: pdf.pdfData
+                    ) {
+                        if let dest = linkHit.destinationPageIndex {
+                            h.model.goToPDFPage(dest, recordHistory: true)
+                            return
+                        } else if let url = linkHit.url {
+                            NSWorkspace.shared.open(url)
+                            return
+                        }
+                    } else if h.model.activePDFTextSelection != nil {
+                        h.model.activePDFTextSelection = nil
+                    }
+                }
+            }
+
             if shouldPanWithNonPencil(event, handler: h) {
                 isFingerPanning = true
                 lastPanPoint = loc
@@ -3848,7 +4406,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             isFingerPanning = false
             guard shouldAcceptInput(event, handler: h) else { return }
-            h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
+            h.onChange(cp, drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
             updateHoverDot(at: loc)
         }
 
@@ -3860,6 +4418,38 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             guard let h = handler else { return }
             let loc = convert(event.locationInWindow, from: nil)
+            if let drag = h.model.activePDFRedactionDrag, let pdf = h.model.pdfDocument {
+                let cp = canvasPoint(for: event)
+                let pr = pdf.pageRect(at: drag.pageIndex)
+                let nx = (cp.x - pr.minX) / max(pr.width, 1)
+                let ny = (cp.y - pr.minY) / max(pr.height, 1)
+                h.model.updatePDFRedactionDrag(to: CGPoint(x: nx, y: ny))
+                return
+            }
+            if let overlayDrag = draggingPDFOverlay, let pdf = h.model.pdfDocument {
+                let cp = canvasPoint(for: event)
+                switch overlayDrag {
+                case .loupe(let id, let pageIdx, let offsetNorm):
+                    if var loupe = pdf.loupes.first(where: { $0.id == id }) {
+                        let pr = pdf.pageRect(at: pageIdx)
+                        let nx = Double((cp.x - pr.minX) / max(pr.width, 1)) - Double(offsetNorm.x)
+                        let ny = Double((cp.y - pr.minY) / max(pr.height, 1)) - Double(offsetNorm.y)
+                        loupe.centerX = min(max(nx, 0.04), 0.96)
+                        loupe.centerY = min(max(ny, 0.04), 0.96)
+                        h.model.updatePDFLoupe(loupe, recordUndo: false)
+                    }
+                case .redaction(let id, let pageIdx, let offsetNorm):
+                    if var red = pdf.redactions.first(where: { $0.id == id }) {
+                        let pr = pdf.pageRect(at: pageIdx)
+                        let nx = Double((cp.x - pr.minX) / max(pr.width, 1)) - Double(offsetNorm.x)
+                        let ny = Double((cp.y - pr.minY) / max(pr.height, 1)) - Double(offsetNorm.y)
+                        red.rect.x = min(max(nx, 0), max(0, 1 - red.rect.width))
+                        red.rect.y = min(max(ny, 0), max(0, 1 - red.rect.height))
+                        h.model.updatePDFRedaction(red, recordUndo: false)
+                    }
+                }
+                return
+            }
             if isFingerPanning {
                 if explicitTablet {
                     // Sidecar delivered the tablet subtype one tick after mouseDown — recover into drawing immediately.
@@ -3889,6 +4479,16 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 lastTabletEventTime = CACurrentMediaTime()
             }
             let loc = convert(event.locationInWindow, from: nil)
+            if let h = handler, h.model.activePDFRedactionDrag != nil {
+                h.model.commitPDFRedactionDrag()
+                updateHoverDot(at: loc)
+                return
+            }
+            if draggingPDFOverlay != nil {
+                draggingPDFOverlay = nil
+                updateHoverDot(at: loc)
+                return
+            }
             if isFingerPanning {
                 isFingerPanning = false
                 updateHoverDot(at: loc)
@@ -3938,7 +4538,7 @@ struct CanvasPointerHandler {
             model.lastCanvasTapLocation = canvas
             if model.isEditingText {
                 model.commitTextEditing()
-                if (model.currentTool == .text || model.currentTool == .select),
+                if (model.currentTool == .text || model.currentTool.isSelectionTool),
                    let existing = model.hitTestTextLabel(at: canvas) {
                     let now = Date()
                     _ = model.selectElement(at: canvas, scale: scale)
@@ -3951,7 +4551,11 @@ struct CanvasPointerHandler {
             }
         }
 
-        if model.currentTool == .select {
+        if model.currentTool.isSelectionTool {
+            if let mStart = CanvasView.marqueeStartPoint, !drawing {
+                model.updateMarqueeSelection(from: mStart, to: canvas)
+                return
+            }
             if let start = model.pendingDeselectPoint, !drawing {
                 let threshold = 6 / max(scale, 0.1)
                 if GeometryEngine.distanceSquared(start, canvas) > threshold * threshold {
@@ -4019,6 +4623,12 @@ struct CanvasPointerHandler {
                     CanvasView.lastSelectTap = now
                     model.beginMove(at: canvas, scale: scale)
                 } else {
+                    if model.currentTool == .pointer && model.hasElement(at: canvas, scale: scale) {
+                        _ = model.selectElement(at: canvas, scale: scale)
+                        CanvasView.lastSelectTap = Date()
+                        model.beginMove(at: canvas, scale: scale)
+                        return
+                    }
                     if let hitOtherText = model.hitTestTextLabel(at: canvas) {
                         let now = Date()
                         _ = model.selectElement(at: canvas, scale: scale)
@@ -4029,11 +4639,22 @@ struct CanvasPointerHandler {
                         return
                     }
                     model.clearSelection()
-                    model.pendingDeselectPoint = canvas
+                    if model.currentTool == .pointer {
+                        CanvasView.marqueeStartPoint = canvas
+                        model.beginMarqueeSelection(at: canvas)
+                    } else {
+                        model.pendingDeselectPoint = canvas
+                    }
                 }
                 return
             }
             if drawing && model.selectionLasso.isEmpty {
+                if model.currentTool == .pointer && model.hasElement(at: canvas, scale: scale) {
+                    _ = model.selectElement(at: canvas, scale: scale)
+                    CanvasView.lastSelectTap = Date()
+                    model.beginMove(at: canvas, scale: scale)
+                    return
+                }
                 if let hitText = model.hitTestTextLabel(at: canvas) {
                     let now = Date()
                     _ = model.selectElement(at: canvas, scale: scale)
@@ -4052,7 +4673,12 @@ struct CanvasPointerHandler {
                     return
                 }
                 CanvasView.lastEmptyTap = onElement ? .distantPast : now
-                model.beginLasso(at: canvas)
+                if model.currentTool == .pointer {
+                    CanvasView.marqueeStartPoint = canvas
+                    model.beginMarqueeSelection(at: canvas)
+                } else {
+                    model.beginLasso(at: canvas)
+                }
             } else if !model.selectionLasso.isEmpty {
                 model.addLassoPoint(canvas)
             }
@@ -4150,8 +4776,11 @@ struct CanvasPointerHandler {
             model.endShape()
             return
         }
-        if model.currentTool == .select {
-            if model.isQuickConnecting {
+        if model.currentTool.isSelectionTool {
+            if CanvasView.marqueeStartPoint != nil {
+                CanvasView.marqueeStartPoint = nil
+                model.endMarqueeSelection(scale: scale)
+            } else if model.isQuickConnecting {
                 model.endShape()
             } else if let tapPt = model.pendingDeselectPoint {
                 model.pendingDeselectPoint = nil
@@ -4170,15 +4799,18 @@ struct CanvasPointerHandler {
     }
 }
 
-// MARK: - Inline Text Editor (macOS)
+// MARK: - Inline Rich-Text WYSIWYG Editor (macOS)
 
 private struct MacInlineTextEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var selection: NSRange
-    let selectionRevision: Int
+    @Binding var formatState: ActiveTextFormatState
+    let pendingCommandId: Int
+    let pendingCommand: TextRichFormatCommand?
     let fontSize: CGFloat
     let isBold: Bool
     let color: NSColor
+    let presets: [Color]
     let onCommit: () -> Void
     let onCancel: () -> Void
 
@@ -4186,11 +4818,21 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         Coordinator(self)
     }
 
+    private func makeParagraphStyle(fontSize: CGFloat, bold: Bool) -> NSMutableParagraphStyle {
+        let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: bold, italic: false)
+        let tabStyle = NSMutableParagraphStyle()
+        let spaceW = ("    " as NSString).size(withAttributes: [.font: targetFont]).width
+        tabStyle.tabStops = []
+        tabStyle.defaultTabInterval = max(spaceW, 12)
+        return tabStyle
+    }
+
     func makeNSView(context: Context) -> InlineCanvasTextView {
         let tv = InlineCanvasTextView()
         tv.delegate = context.coordinator
         tv.drawsBackground = false
-        tv.isRichText = false
+        tv.isRichText = true
+        tv.importsGraphics = false
         tv.allowsUndo = true
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
@@ -4200,22 +4842,50 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.isHorizontallyResizable = true
         tv.isVerticallyResizable = true
-        let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
-        tv.font = targetFont
-        let tabStyle = NSMutableParagraphStyle()
-        let spaceW = ("    " as NSString).size(withAttributes: [.font: targetFont]).width
-        tabStyle.tabStops = []
-        tabStyle.defaultTabInterval = max(spaceW, 12)
+
+        let tabStyle = makeParagraphStyle(fontSize: fontSize, bold: isBold)
         tv.defaultParagraphStyle = tabStyle
-        tv.typingAttributes[.paragraphStyle] = tabStyle
-        tv.textColor = color
         tv.insertionPointColor = color
-        tv.string = text
+
+        let attr = MarkdownTextEngine.attributedString(
+            fromMarkdown: text,
+            baseFontSize: fontSize,
+            baseBold: isBold,
+            baseColor: color,
+            presets: presets,
+            paragraphStyle: tabStyle
+        )
+        tv.textStorage?.setAttributedString(attr)
+        tv.typingAttributes = MarkdownTextEngine.richAttributes(
+            baseFontSize: fontSize,
+            isBold: isBold,
+            isItalic: false,
+            isUnderline: false,
+            isStrikethrough: false,
+            isCode: false,
+            script: nil,
+            colorPresetIndex: nil,
+            baseColor: color,
+            presets: presets,
+            paragraphStyle: tabStyle
+        )
+
+        context.coordinator.lastCommandId = pendingCommandId
+        context.coordinator.lastFontSize = fontSize
+        context.coordinator.lastColor = color
+        context.coordinator.lastIsBold = isBold
+
         tv.onCommit = onCommit
         tv.onCancel = onCancel
+        tv.onRichCommand = { [weak tv, weak coord = context.coordinator] cmd in
+            guard let tv, let coord else { return }
+            coord.applyCommand(cmd, on: tv)
+        }
+
         DispatchQueue.main.async {
             tv.window?.makeFirstResponder(tv)
             tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+            context.coordinator.syncFormatState(from: tv)
         }
         return tv
     }
@@ -4224,45 +4894,91 @@ private struct MacInlineTextEditor: NSViewRepresentable {
         context.coordinator.parent = self
         tv.onCommit = onCommit
         tv.onCancel = onCancel
-        if tv.string != text {
-            tv.string = text
+        tv.onRichCommand = { [weak tv, weak coord = context.coordinator] cmd in
+            guard let tv, let coord else { return }
+            coord.applyCommand(cmd, on: tv)
         }
-        if context.coordinator.lastSelectionRevision != selectionRevision {
-            context.coordinator.lastSelectionRevision = selectionRevision
-            let maxLen = (tv.string as NSString).length
-            let loc = max(0, min(selection.location, maxLen))
-            let len = max(0, min(selection.length, maxLen - loc))
-            let targetRange = NSRange(location: loc, length: len)
+
+        let fontChanged = abs(context.coordinator.lastFontSize - fontSize) > 0.25
+        let colorChanged = context.coordinator.lastColor != color
+        let boldChanged = context.coordinator.lastIsBold != isBold
+        if fontChanged || colorChanged || boldChanged {
+            let tabStyle = makeParagraphStyle(fontSize: fontSize, bold: isBold)
+            tv.defaultParagraphStyle = tabStyle
+            tv.insertionPointColor = color
+            if let storage = tv.textStorage {
+                var typing = tv.typingAttributes
+                MarkdownTextEngine.rescaleAttributedStorage(
+                    storage,
+                    typingAttributes: &typing,
+                    newBaseFontSize: fontSize,
+                    baseBold: isBold,
+                    baseColor: color,
+                    presets: presets,
+                    paragraphStyle: tabStyle
+                )
+                tv.typingAttributes = typing
+            }
+            context.coordinator.lastFontSize = fontSize
+            context.coordinator.lastColor = color
+            context.coordinator.lastIsBold = isBold
+        }
+
+        if context.coordinator.lastCommandId != pendingCommandId, let cmd = pendingCommand {
+            context.coordinator.lastCommandId = pendingCommandId
+            context.coordinator.applyCommand(cmd, on: tv)
             DispatchQueue.main.async {
                 tv.window?.makeFirstResponder(tv)
-                tv.setSelectedRange(targetRange)
             }
-        }
-        let targetFont = MarkdownTextEngine.monospaceFont(size: fontSize, bold: isBold, italic: false)
-        if tv.font != targetFont {
-            tv.font = targetFont
-            let tabStyle = NSMutableParagraphStyle()
-            let spaceW = ("    " as NSString).size(withAttributes: [.font: targetFont]).width
-            tabStyle.tabStops = []
-            tabStyle.defaultTabInterval = max(spaceW, 12)
-            tv.defaultParagraphStyle = tabStyle
-            tv.typingAttributes[.paragraphStyle] = tabStyle
-        }
-        if tv.textColor != color {
-            tv.textColor = color
-            tv.insertionPointColor = color
         }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacInlineTextEditor
-        var lastSelectionRevision: Int = -1
+        var lastCommandId: Int = -1
+        var lastFontSize: CGFloat = 0
+        var lastColor: NSColor? = nil
+        var lastIsBold: Bool = false
+
         init(_ parent: MacInlineTextEditor) { self.parent = parent }
 
+        func applyCommand(_ cmd: TextRichFormatCommand, on tv: NSTextView) {
+            guard let storage = tv.textStorage else { return }
+            var typing = tv.typingAttributes
+            MarkdownTextEngine.applyRichCommand(
+                cmd,
+                to: storage,
+                selectedRange: tv.selectedRange(),
+                typingAttributes: &typing,
+                baseFontSize: parent.fontSize,
+                baseBold: parent.isBold,
+                baseColor: parent.color,
+                presets: parent.presets,
+                paragraphStyle: tv.defaultParagraphStyle
+            )
+            tv.typingAttributes = typing
+            parent.text = MarkdownTextEngine.markdown(from: storage, baseBold: parent.isBold)
+            syncFormatState(from: tv)
+        }
+
+        func syncFormatState(from tv: NSTextView) {
+            guard let storage = tv.textStorage else { return }
+            let next = MarkdownTextEngine.activeFormatState(
+                in: storage,
+                selectedRange: tv.selectedRange(),
+                typingAttributes: tv.typingAttributes,
+                baseBold: parent.isBold
+            )
+            if parent.formatState != next {
+                parent.formatState = next
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? NSTextView else { return }
-            parent.text = tv.string
+            guard let tv = notification.object as? NSTextView, let storage = tv.textStorage else { return }
+            parent.text = MarkdownTextEngine.markdown(from: storage, baseBold: parent.isBold)
             parent.selection = tv.selectedRange()
+            syncFormatState(from: tv)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -4271,25 +4987,14 @@ private struct MacInlineTextEditor: NSViewRepresentable {
             if parent.selection != range {
                 parent.selection = range
             }
+            syncFormatState(from: tv)
         }
     }
 
     final class InlineCanvasTextView: NSTextView {
         var onCommit: (() -> Void)?
         var onCancel: (() -> Void)?
-
-        private func applyMarkdownWrap(open: String, close: String) {
-            let res = MarkdownTextEngine.toggleWrap(in: string, selection: selectedRange(), open: open, close: close)
-            let fullRange = NSRange(location: 0, length: (string as NSString).length)
-            if shouldChangeText(in: fullRange, replacementString: res.text) {
-                replaceCharacters(in: fullRange, with: res.text)
-                didChangeText()
-            } else {
-                string = res.text
-                didChangeText()
-            }
-            setSelectedRange(NSRange(location: res.selectionLocation, length: res.selectionLength))
-        }
+        var onRichCommand: ((TextRichFormatCommand) -> Void)?
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -4304,25 +5009,25 @@ private struct MacInlineTextEditor: NSViewRepresentable {
             if hasCmd && !hasCtrlOrOpt, let ch = event.charactersIgnoringModifiers?.lowercased() {
                 switch ch {
                 case "b" where !hasShift:
-                    applyMarkdownWrap(open: "**", close: "**")
+                    onRichCommand?(.toggleBold)
                     return true
                 case "i" where !hasShift:
-                    applyMarkdownWrap(open: "*", close: "*")
+                    onRichCommand?(.toggleItalic)
                     return true
                 case "u" where !hasShift:
-                    applyMarkdownWrap(open: "<u>", close: "</u>")
+                    onRichCommand?(.toggleUnderline)
                     return true
                 case "x" where hasShift:
-                    applyMarkdownWrap(open: "~~", close: "~~")
+                    onRichCommand?(.toggleStrikethrough)
                     return true
                 case "e" where !hasShift, "`" where !hasShift:
-                    applyMarkdownWrap(open: "`", close: "`")
+                    onRichCommand?(.toggleCode)
                     return true
                 case "." where hasShift, ">" where hasShift:
-                    applyMarkdownWrap(open: "<sup>", close: "</sup>")
+                    onRichCommand?(.toggleSuperscript)
                     return true
                 case "," where hasShift, "<" where hasShift:
-                    applyMarkdownWrap(open: "<sub>", close: "</sub>")
+                    onRichCommand?(.toggleSubscript)
                     return true
                 default:
                     break

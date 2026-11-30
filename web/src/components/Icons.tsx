@@ -7,6 +7,7 @@ export type IconName =
   | 'shape'
   | 'text'
   | 'eraser'
+  | 'pointer'
   | 'select'
   | 'rectShape'
   | 'ellipseShape'
@@ -403,6 +404,12 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M4.5 16.5L13.2 7.8C14.1 6.9 15.5 6.9 16.4 7.8L19.7 11.1C20.6 12 20.6 13.4 19.7 14.3L14.5 19.5H7.5L4.5 16.5Z" />
           <path d="M9.5 11.5L15.5 17.5" />
           <path d="M14.5 19.5H20.5" />
+        </svg>
+      );
+    case 'pointer':
+      return (
+        <svg {...common}>
+          <path d="M5.5 3.5L18.5 11.2L12.6 13L10.3 19.2L5.5 3.5Z" />
         </svg>
       );
     case 'select':

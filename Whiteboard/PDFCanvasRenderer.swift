@@ -645,6 +645,29 @@ enum PDFCanvasRenderer {
             ctx.saveGState()
             ctx.clip(to: pageRect)
 
+            // Phase 1: Text-snapped markups (highlight / underline / strikethrough), search matches & live text selection
+            if !pdf.textMarkups.isEmpty {
+                PDFTextEngine.drawTextMarkups(
+                    pdf.textMarkups,
+                    forPage: pageIdx,
+                    pageRect: pageRect,
+                    appearance: appearance,
+                    in: ctx
+                )
+            }
+            if !model.pdfSearchMatches.isEmpty {
+                PDFTextEngine.drawSearchHighlights(
+                    model.pdfSearchMatches,
+                    activeMatchId: model.activePDFSearchMatchId,
+                    forPage: pageIdx,
+                    pageRect: pageRect,
+                    in: ctx
+                )
+            }
+            if let liveSel = model.activePDFTextSelection {
+                PDFTextEngine.drawLiveTextSelection(liveSel, forPage: pageIdx, pageRect: pageRect, in: ctx)
+            }
+
             // Placed images intersecting page
             for img in model.placedImages {
                 let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
@@ -696,6 +719,35 @@ enum PDFCanvasRenderer {
                 if model.isEditingText && model.editingTextId == lbl.id { continue }
                 guard !lbl.text.isEmpty, lbl.rotatedBoundingBox().intersects(pageRect) else { continue }
                 StrokeRenderer.drawTextLabel(lbl, in: ctx, textPresets: textPresets, isDarkMode: appearance == .smartInvert)
+            }
+
+            // Phase 2: Loupes, Sticky Notes & Redaction overlays
+            if !pdf.loupes.isEmpty {
+                let pageImg = model.pdfCache?.bestCachedTile(for: pageIdx, targetScale: scale, appearance: appearance)?.image
+                PDFMarkupCanvasRenderer.drawLoupes(
+                    pdf.loupes,
+                    forPage: pageIdx,
+                    pageRect: pageRect,
+                    pageImage: pageImg,
+                    in: ctx
+                )
+            }
+            if !pdf.stickyNotes.isEmpty {
+                PDFMarkupCanvasRenderer.drawStickyNotes(
+                    pdf.stickyNotes,
+                    forPage: pageIdx,
+                    pageRect: pageRect,
+                    in: ctx
+                )
+            }
+            if !pdf.redactions.isEmpty {
+                PDFMarkupCanvasRenderer.drawRedactions(
+                    pdf.redactions,
+                    forPage: pageIdx,
+                    pageRect: pageRect,
+                    isPreview: true,
+                    in: ctx
+                )
             }
 
             ctx.restoreGState()

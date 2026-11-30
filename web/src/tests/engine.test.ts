@@ -24,7 +24,17 @@ import {
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
 import { CanvasHistory } from '../engine/history';
-import { applyColorTag, isInsideUnclosedCodeFence, parseMarkdown, toggleMarkdownWrap, tokenizeCodeBlock } from '../engine/markdown';
+import {
+  applyColorTag,
+  editableDomToMarkdown,
+  isInsideUnclosedCodeFence,
+  markdownPlainText,
+  markdownToEditableHtml,
+  parseMarkdown,
+  toggleMarkdownWrap,
+  tokenizeCodeBlock,
+  type RichDomNode,
+} from '../engine/markdown';
 import { PDFDocument, degrees } from 'pdf-lib';
 import {
   bytesToBase64,
@@ -48,6 +58,26 @@ import {
   pdfVisiblePageIndices,
 } from '../engine/pdfLayout';
 import { extractPDFPageSizes } from '../engine/pdfRenderer';
+import {
+  cropPDFPages,
+  deletePDFPages,
+  extractPDFPages,
+  insertBlankPDFPage,
+  mergePDFPages,
+  reorderPDFPages,
+  rotatePDFPages,
+  type PDFEditableState,
+} from '../engine/pdfPageEditor';
+import {
+  applyFormFieldsAndMetadataToPDF,
+  encryptPDFBytesWeb,
+  inspectPDFDocument,
+} from '../engine/pdfFormsAndSecurity';
+import {
+  copyAllRecognizedText,
+  estimateFilteredPDFBytes,
+} from '../engine/pdfExportFiltersAndOCR';
+import { signatureToCanvasStrokes } from '../engine/signatureStore';
 import { createStarterTissueSaveData } from '../engine/starterTissue';
 import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
@@ -976,7 +1006,7 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(dest.getSnapshot().shapeSettings.darkPresets[1]).not.toEqual(customSwatch);
 
     // Default toolbar layout and 3-way theme cycle (light -> dark -> system -> light)
-    expect(dest.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'sharpie', 'fill', 'eraser', 'select', 'scenes']);
+    expect(dest.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'sharpie', 'fill', 'eraser', 'pointer', 'select', 'scenes']);
     expect(dest.getSnapshot().appSettings.themeMode).toBe('light');
     dest.cycleThemeMode();
     expect(dest.getSnapshot().appSettings.themeMode).toBe('dark');
@@ -2168,5 +2198,458 @@ describe('Bounded PDF Document Canvas Mode', () => {
     store.setCurrentPDFPageIndex(1);
     store.previousPDFPage();
     expect(store.getSnapshot().currentPDFPageIndex).toBe(1);
+  });
+
+  it('round-trips Phase 1–5 PDF extras through TBWB v2 (0x0008) binary and JSON codecs', async () => {
+    const pdfLibDoc = await PDFDocument.create();
+    pdfLibDoc.addPage([612, 792]);
+    pdfLibDoc.addPage([612, 792]);
+    const pdfBytes = await pdfLibDoc.save();
+
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: bytesToBase64(pdfBytes),
+      pageSizes: [
+        { width: 612, height: 792 },
+        { width: 612, height: 792 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+      textMarkups: [
+        {
+          id: 'mk-1',
+          pageIndex: 0,
+          kind: 'highlight',
+          rects: [{ x: 0.1, y: 0.2, width: 0.35, height: 0.04 }],
+          color: { r: 1, g: 0.92, b: 0.23, a: 0.45 },
+          quotedText: 'Executive Summary',
+          createdAt: 1700000000000,
+        },
+      ],
+      stickyNotes: [
+        {
+          id: 'sn-1',
+          pageIndex: 1,
+          x: 0.42,
+          y: 0.31,
+          text: 'Double check Q4 figures',
+          color: { r: 1, g: 0.85, b: 0.25, a: 1 },
+          style: 'callout',
+          createdAt: 1700000000001,
+        },
+      ],
+      bookmarks: [
+        { id: 'bm-1', pageIndex: 1, title: 'Financials', createdAt: 1700000000002 },
+      ],
+      redactions: [
+        { id: 'rd-1', pageIndex: 0, rect: { x: 0.2, y: 0.5, width: 0.25, height: 0.05 }, label: 'SSN' },
+      ],
+      loupes: [
+        { id: 'lp-1', pageIndex: 0, centerX: 0.65, centerY: 0.45, radius: 0.14, magnification: 2.5 },
+      ],
+      formFields: [
+        { fieldName: 'full_name', kind: 'text', textValue: 'Ada Lovelace', boolValue: false },
+      ],
+      metadata: {
+        title: 'Annual Report',
+        author: 'Tissue Box',
+        subject: 'Finance',
+        keywords: 'q4, summary',
+      },
+    };
+
+    const saveData: SaveData = {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: doc,
+    };
+
+    // Binary TBWB v2 must set flagPDFDocument (0x0004) + flagPDFExtras (0x0008)
+    const binary = await encodeWBBinary(saveData);
+    expect(isBinaryWB(binary)).toBe(true);
+    const flags = binary[6] | (binary[7] << 8);
+    expect(flags & 0x0004).not.toBe(0);
+    expect(flags & 0x0008).not.toBe(0);
+
+    const decodedBin = await decodeWBFile(binary);
+    expect(decodedBin.pdfDocument?.textMarkups).toEqual(doc.textMarkups);
+    expect(decodedBin.pdfDocument?.stickyNotes).toEqual(doc.stickyNotes);
+    expect(decodedBin.pdfDocument?.bookmarks).toEqual(doc.bookmarks);
+    expect(decodedBin.pdfDocument?.redactions).toEqual(doc.redactions);
+    expect(decodedBin.pdfDocument?.loupes).toEqual(doc.loupes);
+    expect(decodedBin.pdfDocument?.formFields).toEqual(doc.formFields);
+    expect(decodedBin.pdfDocument?.metadata).toEqual(doc.metadata);
+
+    // JSON round-trip preserves all Phase 1–5 extras identically
+    const jsonDecoded = decodeWBJson(encodeWBJson(saveData));
+    expect(jsonDecoded.pdfDocument?.textMarkups).toEqual(doc.textMarkups);
+    expect(jsonDecoded.pdfDocument?.stickyNotes).toEqual(doc.stickyNotes);
+    expect(jsonDecoded.pdfDocument?.bookmarks).toEqual(doc.bookmarks);
+    expect(jsonDecoded.pdfDocument?.redactions).toEqual(doc.redactions);
+    expect(jsonDecoded.pdfDocument?.loupes).toEqual(doc.loupes);
+    expect(jsonDecoded.pdfDocument?.formFields).toEqual(doc.formFields);
+    expect(jsonDecoded.pdfDocument?.metadata).toEqual(doc.metadata);
+
+    // Backward compatibility: plain PDF without extras omits 0x0008 bit
+    const plainBinary = await encodeWBBinary({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: {
+        pdfDataBase64: doc.pdfDataBase64,
+        pageSizes: doc.pageSizes,
+        pageGap: 24,
+        scrollMode: 'continuous',
+        appearance: 'original',
+      },
+    });
+    const plainFlags = plainBinary[6] | (plainBinary[7] << 8);
+    expect(plainFlags & 0x0008).toBe(0);
+  });
+
+  it('Phase 3 pdfPageEditor rotates, reorders, deletes, inserts blank, merges, extracts, and crops pages with annotation remapping', async () => {
+    const srcPdf = await PDFDocument.create();
+    srcPdf.addPage([600, 800]);
+    srcPdf.addPage([600, 800]);
+    srcPdf.addPage([600, 800]);
+    const srcBytes = await srcPdf.save();
+
+    const baseDoc: PDFCanvasDocument = {
+      pdfDataBase64: bytesToBase64(srcBytes),
+      pageSizes: [
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+      bookmarks: [
+        { id: 'b0', pageIndex: 0, title: 'Start', createdAt: 1 },
+        { id: 'b2', pageIndex: 2, title: 'End', createdAt: 2 },
+      ],
+      stickyNotes: [
+        { id: 'n1', pageIndex: 1, x: 0.25, y: 0.25, text: 'Middle', color: { r: 1, g: 0.85, b: 0.25, a: 1 }, style: 'sticky', createdAt: 3 },
+      ],
+    };
+    const r0 = pdfPageRect(baseDoc, 0);
+    const state0: PDFEditableState = {
+      pdfDocument: baseDoc,
+      strokes: [
+        {
+          id: 's0',
+          points: [{ x: r0.x + 100, y: r0.y + 120 }, { x: r0.x + 200, y: r0.y + 120 }],
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          lineWidth: 3,
+          isEraser: false,
+          presetIndex: 0,
+          isCatmullRom: false,
+          isSharpie: false,
+        },
+      ],
+      placedImages: [],
+      fills: [],
+      shapes: [],
+      textLabels: [],
+    };
+
+    // 1. Rotate page 0 clockwise: 600×800 -> 800×600
+    const rotated = await rotatePDFPages([0], true, state0);
+    expect(rotated).not.toBeNull();
+    expect(rotated!.pdfDocument.pageSizes[0].width).toBeCloseTo(800, 0);
+    expect(rotated!.pdfDocument.pageSizes[0].height).toBeCloseTo(600, 0);
+
+    // 2. Reorder [2, 0, 1]
+    const reordered = await reorderPDFPages([2, 0, 1], rotated!);
+    expect(reordered).not.toBeNull();
+    expect(reordered!.pdfDocument.bookmarks?.find((b) => b.title === 'End')?.pageIndex).toBe(0);
+    expect(reordered!.pdfDocument.bookmarks?.find((b) => b.title === 'Start')?.pageIndex).toBe(1);
+    expect(reordered!.pdfDocument.stickyNotes?.[0]?.pageIndex).toBe(2);
+
+    // 3. Delete page 2 -> 2 pages remain, sticky note removed; deleting all pages returns null
+    const deleted = await deletePDFPages([2], reordered!);
+    expect(deleted).not.toBeNull();
+    expect(deleted!.pdfDocument.pageSizes.length).toBe(2);
+    expect(deleted!.pdfDocument.stickyNotes?.length ?? 0).toBe(0);
+    expect(await deletePDFPages([0, 1], deleted!)).toBeNull();
+
+    // 4. Insert blank page at index 0 -> shifts bookmarks by +1
+    const inserted = await insertBlankPDFPage(0, deleted!);
+    expect(inserted).not.toBeNull();
+    expect(inserted!.pdfDocument.pageSizes.length).toBe(3);
+    expect(inserted!.pdfDocument.bookmarks?.find((b) => b.title === 'End')?.pageIndex).toBe(1);
+
+    // 5. Merge a 2-page PDF -> 5 pages total
+    const otherPdf = await PDFDocument.create();
+    otherPdf.addPage([500, 700]);
+    otherPdf.addPage([500, 700]);
+    const merged = await mergePDFPages(await otherPdf.save(), 3, inserted!);
+    expect(merged).not.toBeNull();
+    expect(merged!.pdfDocument.pageSizes.length).toBe(5);
+
+    // 6. Extract subset [0, 3] -> valid 2-page PDF
+    const extractedBytes = await extractPDFPages([0, 3], merged!.pdfDocument.pdfDataBase64);
+    expect(extractedBytes).not.toBeNull();
+    const extractedSizes = await extractPDFPageSizes(extractedBytes!);
+    expect(extractedSizes.length).toBe(2);
+
+    // 7. Crop page 0 to inner 50% × 50% -> dimensions halved
+    const orig0 = merged!.pdfDocument.pageSizes[0];
+    const cropped = await cropPDFPages([0], { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, merged!);
+    expect(cropped).not.toBeNull();
+    expect(cropped!.pdfDocument.pageSizes[0].width).toBeCloseTo(orig0.width * 0.5, 0);
+    expect(cropped!.pdfDocument.pageSizes[0].height).toBeCloseTo(orig0.height * 0.5, 0);
+  });
+
+  it('supports Phase 1–5 DrawingStore actions, signatures, metadata export, encryption fallback, and OCR text ordering', async () => {
+    const pdfLibDoc = await PDFDocument.create();
+    pdfLibDoc.addPage([612, 792]);
+    const pdfBytes = await pdfLibDoc.save();
+    const pdfB64 = bytesToBase64(pdfBytes);
+
+    const store = new DrawingStore(false);
+    store.loadPDFDocument({
+      pdfDataBase64: pdfB64,
+      pageSizes: [{ width: 612, height: 792 }],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    });
+
+    // Markups, Bookmarks, Sticky Notes, Redactions, Loupes, Form Fields, Metadata
+    store.addPDFTextMarkup(0, 'highlight', [{ x: 0.1, y: 0.1, width: 0.3, height: 0.04 }], { r: 1, g: 0.9, b: 0.2, a: 0.5 }, 'Key');
+    store.toggleBookmarkCurrentPDFPage();
+    store.addPDFStickyNote(0, 0.5, 0.5, 'sticky');
+    store.addPDFRedaction(0, { x: 0.1, y: 0.4, width: 0.25, height: 0.05 }, 'SECRET');
+    store.addPDFLoupe(0, 0.6, 0.6);
+    store.updatePDFFormField({ fieldName: 'email', kind: 'text', textValue: 'ada@example.com', boolValue: false });
+    store.updatePDFMetadata({ title: 'Design Spec', author: 'Piyush', subject: 'PDF', keywords: 'preview' });
+
+    const snap = store.getSnapshot();
+    expect(snap.pdfDocument?.textMarkups?.length).toBe(1);
+    expect(snap.pdfDocument?.bookmarks?.length).toBe(1);
+    expect(snap.pdfDocument?.stickyNotes?.length).toBe(1);
+    expect(snap.pdfDocument?.redactions?.length).toBe(1);
+    expect(snap.pdfDocument?.loupes?.length).toBe(1);
+    expect(snap.pdfDocument?.formFields?.length).toBe(1);
+    expect(snap.pdfDocument?.metadata?.title).toBe('Design Spec');
+
+    // Saved signature converts to editable canvas strokes and inserts cleanly
+    const sigStrokes = signatureToCanvasStrokes(
+      {
+        id: 'sig-1',
+        name: 'Piyush',
+        strokes: [[{ x: 0, y: 0.2 }, { x: 0.5, y: 0.1 }, { x: 1, y: 0.3 }]],
+        aspectRatio: 3.0,
+        createdAt: 1,
+      },
+      { x: 0, y: 300 },
+      180,
+      { r: 0, g: 0, b: 0, a: 1 }
+    );
+    expect(sigStrokes.length).toBe(1);
+    expect(sigStrokes[0].points.length).toBe(3);
+
+    // Phase 4: Metadata writes cleanly to PDF bytes and inspectPDFDocument reads it back
+    const updatedBytes = await applyFormFieldsAndMetadataToPDF(pdfBytes, [], {
+      title: 'Design Spec',
+      author: 'Piyush',
+      subject: 'PDF',
+      keywords: 'preview',
+    });
+    const inspected = await inspectPDFDocument(bytesToBase64(updatedBytes));
+    expect(inspected.pageCount).toBe(1);
+    expect(inspected.metadata.title).toBe('Design Spec');
+    expect(inspected.metadata.author).toBe('Piyush');
+
+    // Phase 4: Web encryption fallback returns valid bytes with honest note
+    const encRes = await encryptPDFBytesWeb(updatedBytes, {
+      userPassword: 'pw',
+      ownerPassword: 'pw',
+      allowPrinting: true,
+      allowCopying: true,
+      allowModifying: true,
+    });
+    expect(encRes.bytes.length).toBeGreaterThan(0);
+    expect(encRes.encrypted).toBe(false);
+    expect(encRes.note).toBeTruthy();
+
+    // Phase 5: Filter size estimation + OCR reading-order text merging
+    expect(estimateFilteredPDFBytes(1_000_000, 4, 'reduceSize', 0, false)).toBeLessThan(1_000_000);
+    const mergedOCR = copyAllRecognizedText([
+      { id: 'b2', pageIndex: 0, text: 'World', rect: { x: 0.5, y: 0.1, width: 0.2, height: 0.04 } },
+      { id: 'b1', pageIndex: 0, text: 'Hello', rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.04 } },
+      { id: 'b3', pageIndex: 0, text: 'Line 2', rect: { x: 0.1, y: 0.3, width: 0.25, height: 0.04 } },
+    ]);
+    expect(mergedOCR).toBe('Hello World\nLine 2');
+
+    // Export annotated PDF with Phase 1–5 overlays succeeds and stays valid
+    const exported = await exportAnnotatedPDFBytes({
+      pdfDocument: snap.pdfDocument!,
+      strokes: snap.strokes,
+      placedImages: snap.placedImages,
+      fills: snap.fills,
+      shapes: snap.shapes,
+      textLabels: snap.textLabels,
+      penPresets: DEFAULT_LIGHT_PRESETS,
+      sharpiePresets: DEFAULT_LIGHT_PRESETS,
+      fillPresets: DEFAULT_LIGHT_PRESETS,
+      shapePresets: DEFAULT_LIGHT_PRESETS,
+      textPresets: DEFAULT_LIGHT_PRESETS,
+      isDarkMode: false,
+      isWarmPaper: false,
+    });
+    expect(exported).not.toBeNull();
+    expect(exported!.length).toBeGreaterThan(pdfBytes.length);
+  });
+
+  it('supports pointer marquee selection, drag-to-redact, persistent overlay tools, overlay undo/redo, and WYSIWYG Markdown round-trip', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const pdfBytes = await doc.save();
+
+    const store = new DrawingStore();
+    store.loadPDFDocument({
+      pdfDataBase64: bytesToBase64(pdfBytes),
+      pageSizes: [{ width: 612, height: 792 }],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    });
+    store.setPDFAnnotationMode(true);
+
+    // 1. Rectangular drag-to-redact creates exact normalized rect and keeps tool active
+    store.setActivePDFOverlayTool('redaction');
+    store.beginPDFRedactionDrag(0, { x: 0.4, y: 0.3 });
+    store.updatePDFRedactionDrag({ x: 0.1, y: 0.15 });
+    store.commitPDFRedactionDrag();
+    expect(store.getSnapshot().activePDFOverlayTool).toBe('redaction');
+    expect(store.getSnapshot().pdfDocument?.redactions?.length).toBe(1);
+    const red = store.getSnapshot().pdfDocument!.redactions![0];
+    expect(red.rect.x).toBeCloseTo(0.1, 3);
+    expect(red.rect.y).toBeCloseTo(0.15, 3);
+    expect(red.rect.width).toBeCloseTo(0.3, 3);
+    expect(red.rect.height).toBeCloseTo(0.15, 3);
+
+    // Tiny accidental click drag is ignored
+    store.beginPDFRedactionDrag(0, { x: 0.5, y: 0.5 });
+    store.updatePDFRedactionDrag({ x: 0.502, y: 0.502 });
+    store.commitPDFRedactionDrag();
+    expect(store.getSnapshot().pdfDocument?.redactions?.length).toBe(1);
+
+    // Loupe & sticky note stay active across placements
+    store.setActivePDFOverlayTool('loupe');
+    store.addPDFLoupe(0, 0.5, 0.5);
+    expect(store.getSnapshot().activePDFOverlayTool).toBe('loupe');
+    expect(store.getSnapshot().pdfDocument?.loupes?.length).toBe(1);
+
+    store.setActivePDFOverlayTool('stickyNote');
+    store.addPDFStickyNote(0, 0.25, 0.25, 'sticky');
+    expect(store.getSnapshot().activePDFOverlayTool).toBe('stickyNote');
+    expect(store.getSnapshot().pdfDocument?.stickyNotes?.length).toBe(1);
+
+    store.addPDFTextMarkup(0, 'highlight', [{ x: 0.1, y: 0.1, width: 0.2, height: 0.04 }], { r: 1, g: 0.9, b: 0.2, a: 0.5 }, 'Text');
+    expect(store.getSnapshot().pdfDocument?.textMarkups?.length).toBe(1);
+
+    // 2. Undo / Redo across all 4 overlay types
+    store.undo(); // text markup
+    expect(store.getSnapshot().pdfDocument?.textMarkups?.length ?? 0).toBe(0);
+    store.undo(); // sticky note
+    expect(store.getSnapshot().pdfDocument?.stickyNotes?.length ?? 0).toBe(0);
+    store.undo(); // loupe
+    expect(store.getSnapshot().pdfDocument?.loupes?.length ?? 0).toBe(0);
+    store.undo(); // redaction
+    expect(store.getSnapshot().pdfDocument?.redactions?.length ?? 0).toBe(0);
+
+    store.redo(); // redaction back
+    expect(store.getSnapshot().pdfDocument?.redactions?.length).toBe(1);
+    store.redo(); // loupe back
+    expect(store.getSnapshot().pdfDocument?.loupes?.length).toBe(1);
+
+    // 3. Pointer tool marquee selection & deleting selected redaction with undo
+    store.selectTool('pointer');
+    expect(store.getSnapshot().currentTool).toBe('pointer');
+    expect(store.getSnapshot().activePDFOverlayTool).toBe('none');
+
+    store.selectTool('pen');
+    store.beginStroke({ x: 120, y: 120 }, false);
+    store.addStrokePoint({ x: 160, y: 160 });
+    store.endStroke();
+    store.beginStroke({ x: 500, y: 500 }, false);
+    store.addStrokePoint({ x: 540, y: 540 });
+    store.endStroke();
+    const [insideStroke] = store.getSnapshot().strokes;
+
+    store.selectTool('pointer');
+    store.beginMarqueeSelection({ x: 100, y: 100 });
+    store.updateMarqueeSelection({ x: 100, y: 100 }, { x: 200, y: 200 });
+    store.endMarqueeSelection(1);
+    expect(store.getSnapshot().selectedStrokeIds).toEqual([insideStroke.id]);
+
+    const redId = store.getSnapshot().pdfDocument!.redactions![0].id;
+    store.selectPDFRedaction(redId);
+    store.deleteSelected();
+    expect(store.getSnapshot().pdfDocument?.redactions?.length ?? 0).toBe(0);
+    store.undo();
+    expect(store.getSnapshot().pdfDocument?.redactions?.length).toBe(1);
+
+    // 4. WYSIWYG rich HTML <-> canonical Markdown conversion (no raw tokens shown)
+    const sampleMd = 'Plain **bold** *italic* <u>under</u> ~~strike~~ `code` <sup>2</sup> <sub>n</sub> <c:2>red</c>';
+    expect(markdownPlainText(sampleMd)).toBe('Plain bold italic under strike code 2 n red');
+
+    const html = markdownToEditableHtml(sampleMd, DEFAULT_LIGHT_PRESETS, false);
+    expect(html).toContain('<strong>bold</strong>');
+    expect(html).toContain('<em>italic</em>');
+    expect(html).toContain('<u>under</u>');
+    expect(html).toContain('<s>strike</s>');
+    expect(html).toContain('<code>code</code>');
+    expect(html).toContain('<sup>2</sup>');
+    expect(html).toContain('<sub>n</sub>');
+    expect(html).toContain('data-tb-color="1"');
+    expect(html).not.toContain('**');
+
+    // Serialize a representative WYSIWYG DOM tree back to canonical Markdown
+    const makeText = (v: string): RichDomNode => ({ nodeType: 3, nodeValue: v });
+    const makeEl = (
+      tag: string,
+      children: RichDomNode[],
+      attrs?: Record<string, string>
+    ): RichDomNode => {
+      const node: RichDomNode = {
+        nodeType: 1,
+        tagName: tag,
+        childNodes: children,
+        getAttribute: (k: string) => attrs?.[k] ?? null,
+      };
+      for (let i = 0; i < children.length; i++) {
+        children[i].parentNode = node;
+        children[i].nextSibling = children[i + 1] ?? null;
+      }
+      return node;
+    };
+
+    const root = makeEl('DIV', [
+      makeText('Plain '),
+      makeEl('STRONG', [makeText('bold')]),
+      makeText(' '),
+      makeEl('EM', [makeText('italic')]),
+      makeText(' '),
+      makeEl('U', [makeText('under')]),
+      makeText(' '),
+      makeEl('S', [makeText('strike')]),
+      makeText(' '),
+      makeEl('CODE', [makeText('code')]),
+      makeText(' '),
+      makeEl('SUP', [makeText('2')]),
+      makeText(' '),
+      makeEl('SUB', [makeText('n')]),
+      makeText(' '),
+      makeEl('SPAN', [makeText('red')], { 'data-tb-color': '1' }),
+      makeEl('DIV', [makeText('Line 2')]),
+    ]);
+    expect(editableDomToMarkdown(root, false)).toBe(`${sampleMd}\nLine 2`);
   });
 });

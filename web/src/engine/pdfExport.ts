@@ -13,6 +13,7 @@ import {
   lineTo,
   appendBezierCurve,
   closePath,
+  fill,
   stroke,
   clip,
   endPath,
@@ -64,6 +65,7 @@ import {
   wrapShapeLabelLines,
 } from './geometry';
 import { pdfPageRect } from './pdfLayout';
+import { applyFormFieldsAndMetadataToPDF } from './pdfFormsAndSecurity';
 import { resolveShapeColor, resolveStrokeColor, resolveTextColor } from './renderer';
 import {
   codeBlockHeaderHeight,
@@ -1328,12 +1330,19 @@ export async function exportAnnotatedPDFBytes(params: {
       rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)
     );
 
+    const pageTextMarkups = (pdfDocument.textMarkups ?? []).filter((m) => m.pageIndex === i);
+    const pageStickyNotes = (pdfDocument.stickyNotes ?? []).filter((n) => n.pageIndex === i);
+    const pageRedactions = (pdfDocument.redactions ?? []).filter((r) => r.pageIndex === i);
+
     if (
       pageStrokes.length === 0 &&
       pageImages.length === 0 &&
       pageFills.length === 0 &&
       pageShapes.length === 0 &&
-      pageTexts.length === 0
+      pageTexts.length === 0 &&
+      pageTextMarkups.length === 0 &&
+      pageStickyNotes.length === 0 &&
+      pageRedactions.length === 0
     ) {
       continue;
     }
@@ -1348,7 +1357,7 @@ export async function exportAnnotatedPDFBytes(params: {
     const rot = (((page.getRotation()?.angle ?? 0) % 360) + 360) % 360;
 
     let sharpieExtGStateName: string | undefined;
-    if (pageStrokes.some((s) => s.isSharpie)) {
+    if (pageStrokes.some((s) => s.isSharpie) || pageTextMarkups.some((m) => m.kind === 'highlight')) {
       sharpieExtGStateName = 'TBSharpieHL';
       const gsDict = doc.context.obj({
         Type: 'ExtGState',
@@ -1387,6 +1396,49 @@ export async function exportAnnotatedPDFBytes(params: {
       concatTransformationMatrix(ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5])
     );
 
+    // Phase 1: Text-snapped markups (highlight / underline / strikethrough)
+    for (const m of pageTextMarkups) {
+      const col = rgb(m.color.r, m.color.g, m.color.b);
+      for (const nr of m.rects) {
+        const rx = nr.x * pr.width;
+        const rw = nr.width * pr.width;
+        const rh = nr.height * pr.height;
+        const ryTop = pr.height - nr.y * pr.height;
+        const ryBottom = ryTop - rh;
+        if (m.kind === 'highlight') {
+          page.pushOperators(
+            pushGraphicsState(),
+            ...(sharpieExtGStateName ? [setGraphicsState(PDFName.of(sharpieExtGStateName))] : []),
+            setFillingColor(col),
+            rectangle(rx, ryBottom, rw, rh),
+            fill(),
+            popGraphicsState()
+          );
+        } else if (m.kind === 'underline') {
+          page.pushOperators(
+            pushGraphicsState(),
+            setStrokingColor(col),
+            setLineWidth(Math.max(1.2, rh * 0.11)),
+            moveTo(rx, ryBottom + 1),
+            lineTo(rx + rw, ryBottom + 1),
+            stroke(),
+            popGraphicsState()
+          );
+        } else {
+          const midY = ryBottom + rh * 0.5;
+          page.pushOperators(
+            pushGraphicsState(),
+            setStrokingColor(col),
+            setLineWidth(Math.max(1.2, rh * 0.11)),
+            moveTo(rx, midY),
+            lineTo(rx + rw, midY),
+            stroke(),
+            popGraphicsState()
+          );
+        }
+      }
+    }
+
     await drawPageContent(doc, page, {
       ...params,
       strokes: pageStrokes,
@@ -1404,10 +1456,49 @@ export async function exportAnnotatedPDFBytes(params: {
       sharpieExtGStateName,
     });
 
+    // Phase 2: Sticky Notes (badge) & Redactions (opaque black)
+    for (const note of pageStickyNotes) {
+      const nx = note.x * pr.width;
+      const ny = pr.height - note.y * pr.height;
+      const sz = 18;
+      page.pushOperators(
+        pushGraphicsState(),
+        setFillingColor(rgb(note.color.r, note.color.g, note.color.b)),
+        setStrokingColor(rgb(0.25, 0.22, 0.1)),
+        setLineWidth(0.75),
+        rectangle(nx - sz / 2, ny - sz / 2, sz, sz),
+        fill(),
+        rectangle(nx - sz / 2, ny - sz / 2, sz, sz),
+        stroke(),
+        popGraphicsState()
+      );
+    }
+    for (const red of pageRedactions) {
+      const rx = red.rect.x * pr.width;
+      const rw = red.rect.width * pr.width;
+      const rh = red.rect.height * pr.height;
+      const ryBottom = pr.height - (red.rect.y + red.rect.height) * pr.height;
+      page.pushOperators(
+        pushGraphicsState(),
+        setFillingColor(rgb(0, 0, 0)),
+        rectangle(rx, ryBottom, rw, rh),
+        fill(),
+        popGraphicsState()
+      );
+    }
+
     page.pushOperators(popGraphicsState());
   }
 
-  return doc.save({ useObjectStreams: true });
+  let saved = await doc.save({ useObjectStreams: true });
+  if ((pdfDocument.formFields?.length ?? 0) > 0 || pdfDocument.metadata) {
+    saved = await applyFormFieldsAndMetadataToPDF(
+      saved,
+      pdfDocument.formFields ?? [],
+      pdfDocument.metadata ?? null
+    );
+  }
+  return saved;
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

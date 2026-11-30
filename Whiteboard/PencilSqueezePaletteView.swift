@@ -169,7 +169,8 @@ struct PencilSqueezePaletteView: View {
             case .shape: return "Shapes"
             case .text: return "Text"
             case .eraser: return "Eraser"
-            case .select: return "Select"
+            case .pointer: return "Pointer"
+            case .select: return "Lasso"
             }
         }
     }
@@ -321,7 +322,7 @@ struct PencilSqueezePaletteView: View {
             textOptionsRingContent
         case .eraser:
             eraserOptionsRingContent
-        case .select:
+        case .pointer, .select:
             selectOptionsRingContent
         }
     }

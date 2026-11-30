@@ -7,6 +7,19 @@ const MAX_TILE_LRU_ENTRIES = 14;
 const MAX_TILE_DIMENSION_PX = 4096;
 const THUMBNAIL_TARGET_WIDTH = 120;
 
+const sessionPDFPasswords = new Map<string, string>();
+
+/** Stores a verified in-memory password for an encrypted PDF base64 payload during this session only. */
+export function setPDFSessionPassword(pdfDataBase64: string, password: string): void {
+  if (!pdfDataBase64 || !password) return;
+  sessionPDFPasswords.set(pdfDataBase64, password);
+}
+
+/** Retrieves any verified in-memory session password for an encrypted PDF base64 payload. */
+export function getPDFSessionPassword(pdfDataBase64: string): string | undefined {
+  return sessionPDFPasswords.get(pdfDataBase64);
+}
+
 type PdfJsModule = typeof import('pdfjs-dist');
 type PDFDocumentLoadingTask = import('pdfjs-dist/types/src/display/api').PDFDocumentLoadingTask;
 type PDFDocumentProxy = import('pdfjs-dist/types/src/display/api').PDFDocumentProxy;
@@ -75,6 +88,7 @@ interface InFlightTask {
  * Zoom-aware LRU tile + thumbnail renderer backed by lazily loaded `pdfjs-dist`.
  */
 export class PDFPageTileCache {
+  private readonly pdfKey: string;
   private readonly pdfBytes: Uint8Array;
   private loadingTask: PDFDocumentLoadingTask | null = null;
   private docPromise: Promise<PDFDocumentProxy> | null = null;
@@ -91,6 +105,7 @@ export class PDFPageTileCache {
   private outlinePromise: Promise<PDFOutlineItem[]> | null = null;
 
   constructor(pdfDataBase64: string) {
+    this.pdfKey = pdfDataBase64;
     this.pdfBytes = base64ToBytes(pdfDataBase64);
   }
 
@@ -103,7 +118,11 @@ export class PDFPageTileCache {
         // Copy bytes so pdf.js worker transfer doesn't detach our buffer
         const dataCopy = new Uint8Array(this.pdfBytes.byteLength);
         dataCopy.set(this.pdfBytes);
-        const loadingTask = pdfjs.getDocument({ data: dataCopy });
+        const password = getPDFSessionPassword(this.pdfKey);
+        const loadingTask = pdfjs.getDocument({
+          data: dataCopy,
+          ...(password ? { password } : {}),
+        });
         this.loadingTask = loadingTask;
         const proxy = await loadingTask.promise;
         if (this.disposed) {

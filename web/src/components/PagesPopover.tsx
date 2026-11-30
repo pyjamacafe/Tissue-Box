@@ -13,6 +13,14 @@ interface PagesPopoverProps {
   onExportAnnotatedPDF?: () => void;
   onOpenGoToPage?: () => void;
   onImportCurrentPDF?: () => void;
+  onOpenPageOrganizer?: () => void;
+  onOpenContactSheet?: () => void;
+  onOpenSlideshow?: () => void;
+  onRotateCurrentPage?: () => void;
+  onOpenInspector?: () => void;
+  onRunOCR?: () => void;
+  onPrintPDF?: () => void;
+  onOpenExportOptions?: () => void;
 }
 
 export const PagesPopover: React.FC<PagesPopoverProps> = ({
@@ -20,6 +28,14 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
   onExportAnnotatedPDF,
   onOpenGoToPage,
   onImportCurrentPDF,
+  onOpenPageOrganizer,
+  onOpenContactSheet,
+  onOpenSlideshow,
+  onRotateCurrentPage,
+  onOpenInspector,
+  onRunOCR,
+  onPrintPDF,
+  onOpenExportOptions,
 }) => {
   const state = useDrawingState();
   const pdfDoc = state.pdfDocument;
@@ -336,6 +352,122 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
             </button>
           </div>
         </div>
+
+        {(onOpenPageOrganizer ||
+          onOpenContactSheet ||
+          onOpenSlideshow ||
+          onRotateCurrentPage ||
+          onOpenInspector ||
+          onRunOCR ||
+          onPrintPDF ||
+          onOpenExportOptions) && (
+          <div className="pages-quick-actions-strip" role="group" aria-label="PDF Tools and Actions">
+            {onOpenPageOrganizer && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onOpenPageOrganizer();
+                }}
+              >
+                <Icon name="layers" size={12} />
+                <span>Organize</span>
+              </button>
+            )}
+            {onOpenContactSheet && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onOpenContactSheet();
+                }}
+              >
+                <Icon name="thumbnails" size={12} />
+                <span>Grid</span>
+              </button>
+            )}
+            {onOpenSlideshow && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onOpenSlideshow();
+                }}
+              >
+                <Icon name="scenes" size={12} />
+                <span>Present</span>
+              </button>
+            )}
+            {onRotateCurrentPage && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onRotateCurrentPage();
+                  setStatusMessage('Rotated page 90° clockwise');
+                }}
+              >
+                <Icon name="rotateCw" size={12} />
+                <span>Rotate</span>
+              </button>
+            )}
+            {onOpenInspector && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onOpenInspector();
+                }}
+              >
+                <Icon name="about" size={12} />
+                <span>Inspect</span>
+              </button>
+            )}
+            {onRunOCR && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onRunOCR();
+                }}
+              >
+                <Icon name="sparkles" size={12} />
+                <span>Extract Text</span>
+              </button>
+            )}
+            {onPrintPDF && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onPrintPDF();
+                }}
+              >
+                <Icon name="exportPDF" size={12} />
+                <span>Print</span>
+              </button>
+            )}
+            {onOpenExportOptions && (
+              <button
+                type="button"
+                className="pages-quick-chip"
+                onClick={() => {
+                  onClose();
+                  onOpenExportOptions();
+                }}
+              >
+                <Icon name="sliders" size={12} />
+                <span>Export…</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <ol ref={listRef} role="list" className="pages-list" aria-label="PDF page thumbnails">

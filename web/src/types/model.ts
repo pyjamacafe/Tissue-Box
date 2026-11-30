@@ -143,6 +143,120 @@ export interface PDFPageSize {
   height: number;
 }
 
+export interface PDFNormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type PDFTextMarkupKind = 'highlight' | 'underline' | 'strikethrough';
+
+export interface PDFTextMarkup {
+  id: string;
+  pageIndex: number;
+  kind: PDFTextMarkupKind;
+  rects: PDFNormalizedRect[];
+  color: CodableColor;
+  quotedText?: string;
+  note?: string;
+  createdAt: number;
+}
+
+export type PDFNoteStyle = 'sticky' | 'callout';
+
+export interface PDFStickyNote {
+  id: string;
+  pageIndex: number;
+  x: number;
+  y: number;
+  text: string;
+  color: CodableColor;
+  style: PDFNoteStyle;
+  createdAt: number;
+}
+
+export interface PDFBookmark {
+  id: string;
+  pageIndex: number;
+  title: string;
+  createdAt: number;
+}
+
+export interface PDFRedaction {
+  id: string;
+  pageIndex: number;
+  rect: PDFNormalizedRect;
+  label?: string;
+}
+
+export interface PDFLoupe {
+  id: string;
+  pageIndex: number;
+  centerX: number;
+  centerY: number;
+  radius: number;
+  magnification: number;
+}
+
+export type PDFFormFieldKind = 'text' | 'checkbox' | 'radio' | 'choice';
+
+export interface PDFStoredFormField {
+  fieldName: string;
+  kind: PDFFormFieldKind;
+  textValue?: string;
+  boolValue?: boolean;
+}
+
+export interface PDFDocumentMetadata {
+  title: string;
+  author: string;
+  subject: string;
+  keywords: string;
+}
+
+export type PDFExportFilter = 'none' | 'reduceSize' | 'grayscale' | 'blackAndWhite' | 'sepia';
+
+export interface PDFSecurityOptions {
+  userPassword: string;
+  ownerPassword: string;
+  allowPrinting: boolean;
+  allowCopying: boolean;
+  allowModifying: boolean;
+}
+
+export interface SavedSignature {
+  id: string;
+  name: string;
+  strokes: Point[][];
+  aspectRatio: number;
+  createdAt: number;
+}
+
+export interface PDFSearchMatch {
+  id: string;
+  pageIndex: number;
+  snippet: string;
+  rects: PDFNormalizedRect[];
+}
+
+export interface PDFOCRTextBlock {
+  id: string;
+  pageIndex: number;
+  text: string;
+  rect: PDFNormalizedRect;
+}
+
+export interface PDFExtrasPayload {
+  textMarkups: PDFTextMarkup[];
+  stickyNotes: PDFStickyNote[];
+  bookmarks: PDFBookmark[];
+  redactions: PDFRedaction[];
+  loupes: PDFLoupe[];
+  formFields: PDFStoredFormField[];
+  metadata?: PDFDocumentMetadata;
+}
+
 export interface PDFCanvasDocument {
   pdfDataBase64: string;
   pageSizes: PDFPageSize[];
@@ -151,6 +265,13 @@ export interface PDFCanvasDocument {
   appearance: PDFPageAppearance;
   isUnimported?: boolean;
   linkedFileName?: string;
+  textMarkups?: PDFTextMarkup[];
+  stickyNotes?: PDFStickyNote[];
+  bookmarks?: PDFBookmark[];
+  redactions?: PDFRedaction[];
+  loupes?: PDFLoupe[];
+  formFields?: PDFStoredFormField[];
+  metadata?: PDFDocumentMetadata;
 }
 
 export interface PDFOutlineItem {
@@ -207,7 +328,37 @@ export interface TrashEntry {
   data?: SaveData;
 }
 
-export type Tool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text' | 'eraser' | 'select';
+export type Tool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text' | 'eraser' | 'pointer' | 'select';
+
+export function isSelectionTool(tool: Tool): boolean {
+  return tool === 'select' || tool === 'pointer';
+}
+
+export interface PDFRedactionDraft {
+  pageIndex: number;
+  startNorm: Point;
+  currentNorm: Point;
+}
+
+export type RichTextFormatCommand =
+  | { kind: 'bold' }
+  | { kind: 'italic' }
+  | { kind: 'underline' }
+  | { kind: 'strikethrough' }
+  | { kind: 'code' }
+  | { kind: 'superscript' }
+  | { kind: 'subscript' }
+  | { kind: 'colorPreset'; presetIndex: number };
+
+export interface ActiveRichTextState {
+  isBold: boolean;
+  isItalic: boolean;
+  isUnderline: boolean;
+  isStrikethrough: boolean;
+  isCode: boolean;
+  isSuperscript: boolean;
+  isSubscript: boolean;
+}
 
 export type ToolbarDockEdge = 'top' | 'bottom' | 'left' | 'right';
 
@@ -226,6 +377,7 @@ export type ToolbarItemID =
   | 'shape'
   | 'text'
   | 'eraser'
+  | 'pointer'
   | 'select'
   | 'scenes'
   | 'home'
@@ -256,6 +408,7 @@ export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'fill',
   'shape',
   'text',
+  'pointer',
   'select',
   'eraser',
   'scenes',
@@ -287,6 +440,7 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'sharpie',
   'fill',
   'eraser',
+  'pointer',
   'select',
   'scenes',
 ];

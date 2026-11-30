@@ -61,6 +61,46 @@ struct WhiteboardApp: App {
                 Button("Export PNG") { model.exportPNG() }
                 Button("Export JPEG") { model.exportJPEG() }
                 Button("Export PDF") { model.exportPDF() }
+                if model.isPDFMode {
+                    Button("Export PDF with Options…") { model.showPDFExportOptions = true }
+                    Divider()
+                    Button("Print PDF…") { model.printCurrentPDF() }
+                        .keyboardShortcut("p", modifiers: .command)
+                }
+            }
+            CommandMenu("PDF") {
+                Button("Find in PDF…") { model.openPDFSearch() }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(!model.isPDFMode)
+                Button("Go to Page or Section…") { model.showPDFGoToPage = true }
+                    .keyboardShortcut("g", modifiers: .command)
+                    .disabled(!model.isPDFMode)
+                Button(model.isCurrentPDFPageBookmarked ? "Remove Bookmark" : "Bookmark Page") {
+                    model.toggleBookmarkCurrentPDFPage()
+                }
+                    .keyboardShortcut("d", modifiers: .command)
+                    .disabled(!model.isPDFMode)
+                Divider()
+                Button("Organize Pages…") { model.showPDFPageOrganizer = true }
+                    .disabled(!model.isPDFMode)
+                Button("Contact Sheet") { model.showPDFContactSheet = true }
+                    .disabled(!model.isPDFMode)
+                Button("Slideshow") { model.showPDFSlideshow = true }
+                    .disabled(!model.isPDFMode)
+                Button("Rotate Page Right") { model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true) }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(!model.isPDFMode)
+                Button("Rotate Page Left") { model.rotatePDFPages([model.currentPDFPageIndex], clockwise: false) }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(!model.isPDFMode)
+                Divider()
+                Button("Insert Signature…") { model.showPDFSignatureDrawer = true }
+                    .disabled(!model.isPDFMode)
+                Button("Recognize Text (OCR)") { model.runPDFOCROnCurrentPage() }
+                    .disabled(!model.isPDFMode || model.isPDFOCRRunning)
+                Button("Document Inspector…") { model.showPDFInspector = true }
+                    .keyboardShortcut("i", modifiers: .command)
+                    .disabled(!model.isPDFMode)
             }
             CommandMenu("Tools") {
                 Button("Pen") { model.selectTool(.pen) }
@@ -75,7 +115,9 @@ struct WhiteboardApp: App {
                     .keyboardShortcut("t", modifiers: [])
                 Button("Eraser") { model.selectTool(.eraser) }
                     .keyboardShortcut("e", modifiers: [])
-                Button("Selection") { model.selectTool(.select) }
+                Button("Pointer") { model.selectTool(.pointer) }
+                    .keyboardShortcut("v", modifiers: [])
+                Button("Lasso") { model.selectTool(.select) }
                     .keyboardShortcut("s", modifiers: [.shift])
                 Divider()
                 Button(model.isToolbarVisible ? "Hide Toolbar" : "Show Toolbar") {

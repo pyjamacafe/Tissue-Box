@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 #if os(iOS)
 import PhotosUI
 import UIKit
@@ -97,19 +100,19 @@ struct ContentView: View {
                     // Floating Text Editing Bar directly above the active textbox (only while editing)
                     if model.isEditingText && model.editingTextScreenRect != .zero {
                         let rect = model.editingTextScreenRect
-                        let barHalfW: CGFloat = 175
-                        let barHalfH: CGFloat = 42
+                        let barHalfW: CGFloat = 195
+                        let barHalfH: CGFloat = 46
                         let clampedX = min(
                             max(rect.midX, barHalfW + 12),
                             max(barHalfW + 12, windowWidth - barHalfW - 12)
                         )
-                        let showBelow = rect.minY < (barHalfH * 2 + 26)
+                        let showBelow = rect.minY < (barHalfH * 2 + 28)
                         let rawY = showBelow
-                            ? rect.maxY + barHalfH + 12
-                            : rect.minY - barHalfH - 12
+                            ? rect.maxY + barHalfH + 18
+                            : rect.minY - barHalfH - 18
                         let clampedY = min(
-                            max(rawY, barHalfH + 12),
-                            max(barHalfH + 12, windowHeight - barHalfH - 12)
+                            max(rawY, barHalfH + 10),
+                            max(barHalfH + 10, windowHeight - barHalfH - 10)
                         )
                         ToolSettingsView(model: model, tool: .text)
                             .onTapGesture { }
@@ -175,6 +178,9 @@ struct ContentView: View {
                             .zIndex(45)
                             .transition(.opacity)
                     }
+
+                    // Phases 1–5 PDF overlays (Search bar, Text Selection bar, Sticky Note editor, AcroForms, OCR toast, Slideshow)
+                    pdfFeatureOverlays(windowWidth: windowWidth, windowHeight: windowHeight)
 
                     // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
                     if showZoomPill && model.isToolbarVisible {
@@ -389,6 +395,15 @@ struct ContentView: View {
                 SettingsView()
                     .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
+            .modifier(
+                PDFFeatureSheetsModifier(
+                    model: model,
+                    exportData: $exportData,
+                    exportType: $exportType,
+                    exportName: $exportName,
+                    showingExporter: $showingExporter
+                )
+            )
             #if os(macOS)
             .sheet(isPresented: Binding(
                 get: { updater.showUpdateSheet },
@@ -521,11 +536,16 @@ struct ContentView: View {
             Button("") {
                 if model.isEditingText {
                     model.commitTextEditing()
-                } else if model.currentTool == .select {
+                } else if model.activePDFOverlayTool != .none {
+                    model.activePDFOverlayTool = .none
+                    model.activePDFRedactionDrag = nil
+                } else if model.currentTool.isSelectionTool {
                     model.clearLassoSelection()
                 }
             }
             .keyboardShortcut(.escape, modifiers: [])
+            Button("") { model.selectTool(.pointer) }
+                .keyboardShortcut("v", modifiers: [])
             Button("") { model.selectTool(.shape) }
                 .keyboardShortcut("r", modifiers: [])
             Button("") { model.selectTool(.text) }
@@ -584,6 +604,22 @@ struct ContentView: View {
                 }
             }
                 .keyboardShortcut("\\", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome { model.openPDFSearch() }
+            }
+                .keyboardShortcut("f", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome { model.toggleBookmarkCurrentPDFPage() }
+            }
+                .keyboardShortcut("d", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome { model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true) }
+            }
+                .keyboardShortcut("r", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome { model.printCurrentPDF() }
+            }
+                .keyboardShortcut("p", modifiers: .command)
             Button("") {
                 if model.isPDFMode && !model.showWelcome {
                     model.showPDFGoToPage.toggle()
@@ -704,12 +740,13 @@ struct ContentView: View {
         case .shape: return ("Shapes", "R")
         case .text: return ("Text", "T")
         case .eraser: return ("Eraser", "E")
-        case .select: return ("Select", "⇧S")
+        case .pointer: return ("Pointer", "V")
+        case .select: return ("Lasso", "⇧S")
         }
     }
 
     private func toolButton(systemName: String, tool: Tool) -> some View {
-        let isSelected = model.currentTool == tool
+        let isSelected = model.currentTool == tool && model.activePDFOverlayTool == .none
         let isHovered = hoveredTool == systemName
         let bg: Color = isSelected ? toolColor(tool) : isHovered ? Color.primary.opacity(0.12) : .clear
         let fg: Color = isSelected ? contrastingColor(for: bg) : isHovered ? .primary : .secondary
@@ -735,9 +772,9 @@ struct ContentView: View {
         .pointingHand()
         .highPriorityGesture(
             TapGesture().onEnded {
-                let wasSelected = (model.currentTool == tool)
+                let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
                 showSettings = false
-                let hasSubOptions = (tool != .select && tool != .text)
+                let hasSubOptions = (!tool.isSelectionTool && tool != .text)
                 if wasSelected {
                     settingsTool = (settingsTool == tool || !hasSubOptions) ? nil : tool
                 } else {
@@ -756,7 +793,7 @@ struct ContentView: View {
         _ = model.imageOverlayRevision
         guard model.isToolbarVisible,
               !isCustomizingToolbar,
-              model.currentTool == .select,
+              model.currentTool.isSelectionTool,
               model.isImageOnlySelection,
               !model.isEditingText else { return nil }
         let safeScale = max(model.currentViewportScale, 0.01)
@@ -783,6 +820,10 @@ struct ContentView: View {
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             : AnyLayout(VStackLayout(spacing: 6))
         let secondaryPanel: some View = secondaryLayout {
+            if model.isToolbarVisible && model.isPDFMode && showScenes && !isCustomizingToolbar {
+                pdfViewOptionsSubBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
             if model.isToolbarVisible && model.isPDFMode && model.isPDFAnnotationMode && !isCustomizingToolbar {
                 pdfAnnotationSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -790,10 +831,10 @@ struct ContentView: View {
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
+            } else if model.isToolbarVisible && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, tool != .select, tool != .text {
+            } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, !tool.isSelectionTool, tool != .text {
                 ToolSettingsView(model: model, tool: tool)
                     .onTapGesture { }
             }
@@ -1236,26 +1277,42 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfReaderToolbarContent(isVertical: Bool) -> some View {
-        let appearance = model.pdfDocument?.appearance ?? .original
-
         pdfPagesToolbarGroup
 
         Button(action: {
             showSettings = false
-            model.showPDFGoToPage = true
+            model.openPDFSearch()
         }) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfGoTo" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(.primary)
+                .background(model.showPDFSearchBar || hoveredTool == "pdfSearch" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(model.showPDFSearchBar ? .accentColor : .primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
                 .pencilHoverEffect()
         }
         .buttonStyle(.plain)
-        .fastTooltip("Go to Page or Section", shortcut: "⌘G", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfGoTo" : nil }
+        .fastTooltip("Find in PDF", shortcut: "⌘F", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfSearch" : nil }
+        .pointingHand()
+
+        Button(action: {
+            showSettings = false
+            model.toggleBookmarkCurrentPDFPage()
+        }) {
+            Image(systemName: model.isCurrentPDFPageBookmarked ? "bookmark.fill" : "bookmark")
+                .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfBookmark" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(model.isCurrentPDFPageBookmarked ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(model.isCurrentPDFPageBookmarked ? "Remove Bookmark" : "Bookmark Page", shortcut: "⌘D", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfBookmark" : nil }
         .pointingHand()
 
         Divider()
@@ -1325,24 +1382,6 @@ struct ContentView: View {
             .pointingHand()
         }
 
-        Button(action: {
-            showSettings = false
-            model.cyclePDFAppearance()
-        }) {
-            Image(systemName: appearance.systemImage)
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfAppearance" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(appearance == .original ? .primary : .accentColor)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .fastTooltip("Paper: \(appearance.title)", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfAppearance" : nil }
-        .pointingHand()
-
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
@@ -1350,8 +1389,12 @@ struct ContentView: View {
             showSettings = false
             withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                 model.togglePDFAnnotationMode()
-                if !model.isPDFAnnotationMode {
+                if model.isPDFAnnotationMode {
+                    showScenes = false
+                } else {
                     settingsTool = nil
+                    model.activePDFOverlayTool = .none
+                    model.activePDFRedactionDrag = nil
                 }
             }
         }) {
@@ -1378,6 +1421,208 @@ struct ContentView: View {
             .walkthroughAnchor(.canvasHomeMore)
     }
 
+    private var pdfViewOptionsSubBar: some View {
+        let isVertical = model.appSettings.toolbarDockEdge.isVertical
+        let layout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+        let scrollMode = model.pdfDocument?.scrollMode ?? .continuous
+        let appearance = model.pdfDocument?.appearance ?? .original
+        let showShadow = model.appSettings.showPDFPageShadow
+
+        let layoutIcon: String = {
+            switch scrollMode {
+            case .continuous: return "rectangle.grid.1x2"
+            case .twoPage: return "book"
+            case .singlePage: return "rectangle"
+            }
+        }()
+        let nextLayoutLabel: String = {
+            switch scrollMode {
+            case .continuous: return "Two Page"
+            case .twoPage: return "Single Page"
+            case .singlePage: return "Continuous"
+            }
+        }()
+
+        return layout {
+            // 1. Layout cycle (Continuous -> Two Page -> Single Page)
+            pdfSubBarIconButton(
+                id: "pdfOptLayout",
+                systemImage: layoutIcon,
+                isActive: scrollMode != .continuous,
+                tooltip: "Layout: \(scrollMode.title) (Click for \(nextLayoutLabel))"
+            ) {
+                model.togglePDFScrollMode()
+            }
+
+            // 2. Appearance cycle (Original -> Dim -> Smart Invert)
+            pdfSubBarIconButton(
+                id: "pdfOptAppearance",
+                systemImage: appearance.systemImage,
+                isActive: appearance != .original,
+                tooltip: "Appearance: \(appearance.title) (Click to cycle)"
+            ) {
+                model.cyclePDFAppearance()
+            }
+
+            // 3. Page Edge toggle (Shadow <-> Border)
+            pdfSubBarIconButton(
+                id: "pdfOptEdge",
+                systemImage: showShadow ? "shadow" : "square",
+                isActive: !showShadow,
+                tooltip: showShadow ? "Page Edge: Shadow (Click for Border)" : "Page Edge: Border (Click for Shadow)"
+            ) {
+                model.appSettings.showPDFPageShadow.toggle()
+            }
+
+            // 4. Zoom Lock toggle (Unlocked <-> Locked)
+            pdfSubBarIconButton(
+                id: "pdfOptZoomLock",
+                systemImage: model.isPDFZoomLocked ? "lock.fill" : "lock.open",
+                isActive: model.isPDFZoomLocked,
+                tooltip: model.isPDFZoomLocked ? "Zoom: Locked (Click to Unlock)" : "Zoom: Unlocked (Click to Lock)",
+                shortcut: "⌘L"
+            ) {
+                model.togglePDFZoomLock()
+            }
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // 5. Go to Page (⌘G)
+            pdfSubBarIconButton(
+                id: "pdfOptGoTo",
+                systemImage: "number.circle",
+                isActive: false,
+                tooltip: "Go to Page or Section",
+                shortcut: "⌘G"
+            ) {
+                showScenes = false
+                model.showPDFGoToPage = true
+            }
+
+            // 6. Organize Pages (Rotate/Reorder/Delete/Insert/Merge/Crop)
+            pdfSubBarIconButton(
+                id: "pdfOptOrganize",
+                systemImage: "rectangle.stack",
+                isActive: false,
+                tooltip: "Organize & Edit Pages"
+            ) {
+                showScenes = false
+                model.showPDFPageOrganizer = true
+            }
+
+            // 7. Rotate Current Page 90° CW (⌘R)
+            pdfSubBarIconButton(
+                id: "pdfOptRotate",
+                systemImage: "rotate.right",
+                isActive: false,
+                tooltip: "Rotate Page 90°",
+                shortcut: "⌘R"
+            ) {
+                model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true)
+            }
+
+            // 8. Slideshow Presentation
+            pdfSubBarIconButton(
+                id: "pdfOptPresent",
+                systemImage: "play.rectangle",
+                isActive: false,
+                tooltip: "Present Slideshow"
+            ) {
+                showScenes = false
+                model.showPDFSlideshow = true
+            }
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // 9. Document Inspector (⌘I)
+            pdfSubBarIconButton(
+                id: "pdfOptInspect",
+                systemImage: "info.circle",
+                isActive: false,
+                tooltip: "Document Inspector",
+                shortcut: "⌘I"
+            ) {
+                showScenes = false
+                model.showPDFInspector = true
+            }
+
+            // 10. On-device Vision OCR
+            pdfSubBarIconButton(
+                id: "pdfOptOCR",
+                systemImage: "text.viewfinder",
+                isActive: model.isPDFOCRRunning,
+                tooltip: "Extract / Recognize Text (OCR)"
+            ) {
+                showScenes = false
+                model.runPDFOCROnCurrentPage()
+            }
+
+            // 11. Print (⌘P)
+            pdfSubBarIconButton(
+                id: "pdfOptPrint",
+                systemImage: "printer",
+                isActive: false,
+                tooltip: "Print PDF",
+                shortcut: "⌘P"
+            ) {
+                showScenes = false
+                model.printCurrentPDF()
+            }
+
+            // 12. Export Options (Filters, Redaction Baking, Password)
+            pdfSubBarIconButton(
+                id: "pdfOptExport",
+                systemImage: "square.and.arrow.up",
+                isActive: false,
+                tooltip: "Export PDF with Filters & Security…"
+            ) {
+                showScenes = false
+                model.showPDFExportOptions = true
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, isVertical ? 6 : 10)
+        .padding(.vertical, isVertical ? 10 : 5)
+        .liquidGlassCapsule()
+        .defaultPointerOnContainer()
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
+    }
+
+    private func pdfSubBarIconButton(
+        id: String,
+        systemImage: String,
+        isActive: Bool,
+        tooltip: String,
+        shortcut: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoveredTool == id
+        return Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: toolbarNavBtnW > 30 ? 15.5 : 14, weight: .semibold))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 6)
+                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                .background(
+                    isActive
+                        ? Color.accentColor.opacity(0.18)
+                        : (isHovered ? Color.primary.opacity(0.12) : Color.clear)
+                )
+                .foregroundColor(isActive ? .accentColor : (isHovered ? .primary : .secondary))
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? id : nil }
+        .pointingHand()
+    }
+
     private var pdfAnnotationSubBar: some View {
         let isVertical = model.appSettings.toolbarDockEdge.isVertical
         let layout = isVertical
@@ -1385,13 +1630,87 @@ struct ContentView: View {
             : AnyLayout(HStackLayout(spacing: 6))
 
         return layout {
+            toolButton(systemName: "cursorarrow", tool: .pointer)
+            toolButton(systemName: "lasso", tool: .select)
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
             toolButton(systemName: "pencil.tip", tool: .pen)
             toolButton(systemName: "highlighter", tool: .sharpie)
             toolButton(systemName: "drop.fill", tool: .fill)
             toolButton(systemName: "square.on.circle", tool: .shape)
             toolButton(systemName: "textformat", tool: .text)
             toolButton(systemName: "eraser", tool: .eraser)
-            toolButton(systemName: "lasso", tool: .select)
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // Phase 2 PDF Markup Tools: Sticky Note, Signature, Redaction, Loupe
+            Button(action: {
+                settingsTool = nil
+                model.activePDFOverlayTool = (model.activePDFOverlayTool == .stickyNote) ? .none : .stickyNote
+            }) {
+                Image(systemName: "note.text")
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(model.activePDFOverlayTool == .stickyNote ? Color.accentColor : Color.clear)
+                    .foregroundColor(model.activePDFOverlayTool == .stickyNote ? .white : .secondary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Add Sticky Note (Click Page)", edge: toolbarTooltipEdge)
+            .pointingHand()
+
+            Button(action: {
+                settingsTool = nil
+                model.showPDFSignatureDrawer = true
+            }) {
+                Image(systemName: "signature")
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .foregroundColor(.secondary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Insert Signature", edge: toolbarTooltipEdge)
+            .pointingHand()
+
+            Button(action: {
+                settingsTool = nil
+                model.activePDFOverlayTool = (model.activePDFOverlayTool == .redaction) ? .none : .redaction
+            }) {
+                Image(systemName: "rectangle.fill")
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(model.activePDFOverlayTool == .redaction ? Color.red.opacity(0.85) : Color.clear)
+                    .foregroundColor(model.activePDFOverlayTool == .redaction ? .white : .secondary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Redact Area (Drag Rectangle)", edge: toolbarTooltipEdge)
+            .pointingHand()
+
+            Button(action: {
+                settingsTool = nil
+                model.activePDFOverlayTool = (model.activePDFOverlayTool == .loupe) ? .none : .loupe
+            }) {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(model.activePDFOverlayTool == .loupe ? Color.accentColor : Color.clear)
+                    .foregroundColor(model.activePDFOverlayTool == .loupe ? .white : .secondary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Add Magnifier Loupe (Click Page)", edge: toolbarTooltipEdge)
+            .pointingHand()
 
             Divider()
                 .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
@@ -1437,26 +1756,6 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .fastTooltip("Toggle Contents Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
-            .pointingHand()
-
-            Button(action: {
-                showSettings = false
-                model.togglePDFZoomLock()
-            }) {
-                Image(systemName: model.isPDFZoomLocked ? "lock.fill" : "lock.open")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfZoomLock" || model.isPDFZoomLocked ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(model.isPDFZoomLocked ? .accentColor : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "pdfZoomLock" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfZoomLock")
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .fastTooltip(model.isPDFZoomLocked ? "Unlock PDF Zoom" : "Lock Zoom & 1-Finger Scroll", shortcut: "⌘L", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfZoomLock" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1555,7 +1854,9 @@ struct ContentView: View {
 
         return Button(action: {
             showSettings = false
-            showScenes.toggle()
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                showScenes.toggle()
+            }
         }) {
             HStack(spacing: 5) {
                 Image(systemName: "doc.text")
@@ -1576,14 +1877,11 @@ struct ContentView: View {
             .pencilHoverEffect()
         }
         .buttonStyle(.plain)
-        .fastTooltip("Pages & PDF View Options", edge: toolbarTooltipEdge)
+        .fastTooltip("Pages & View Options", edge: toolbarTooltipEdge)
         .onHover { hovering in
             hoveredTool = hovering ? "pdfPages" : nil
         }
         .pointingHand()
-        .popover(isPresented: $showScenes, attachmentAnchor: .rect(.bounds), arrowEdge: popoverArrowEdge) {
-            pdfPagesPopoverContent
-        }
     }
 
     private var pdfPagesPopoverContent: some View {
@@ -1628,8 +1926,7 @@ struct ContentView: View {
                 .pointingHand()
                 Button(action: {
                     showScenes = false
-                    exportFormat = .pdf
-                    exportAction()
+                    model.showPDFExportOptions = true
                 }) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 12, weight: .semibold))
@@ -1639,11 +1936,68 @@ struct ContentView: View {
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Export Annotated PDF (Lossless Vector)")
+                .help("Export PDF with Filters, Redaction & Security")
                 .pointingHand()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+
+            // Quick PDF Tools Strip (Organize / Contact Sheet / Slideshow / Rotate / Inspector / OCR / Print)
+            Divider().opacity(0.45)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Button(action: { showScenes = false; model.showPDFPageOrganizer = true }) {
+                        Label("Organize", systemImage: "square.stack.3d.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { showScenes = false; model.showPDFContactSheet = true }) {
+                        Label("Grid", systemImage: "square.grid.3x3")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { showScenes = false; model.showPDFSlideshow = true }) {
+                        Label("Present", systemImage: "play.rectangle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true) }) {
+                        Label("Rotate", systemImage: "rotate.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { showScenes = false; model.showPDFInspector = true }) {
+                        Label("Inspect", systemImage: "info.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { showScenes = false; model.runPDFOCROnCurrentPage() }) {
+                        Label("OCR", systemImage: "text.viewfinder")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+
+                    Button(action: { showScenes = false; model.printCurrentPDF() }) {
+                        Label("Print", systemImage: "printer")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
+                    }.buttonStyle(.plain).pointingHand()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+            }
 
             // Contextual Unimported Banner (only shown when viewing an unimported PDF)
             if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
@@ -2144,6 +2498,7 @@ struct ContentView: View {
         case .shape: return "R"
         case .text: return "T"
         case .eraser: return "E"
+        case .pointer: return "V"
         case .select: return "⇧S"
         case .home: return "H"
         case .undo: return "⌘Z"
@@ -2228,10 +2583,10 @@ struct ContentView: View {
     private func performToolbarAction(for item: ToolbarItemID, closePopover: Bool = false) {
         let hasSelection = model.hasSelectedItems
         switch item {
-        case .pen, .sharpie, .fill, .shape, .text, .eraser, .select:
+        case .pen, .sharpie, .fill, .shape, .text, .eraser, .pointer, .select:
             if let tool = item.associatedTool {
-                let wasSelected = (model.currentTool == tool)
-                let hasOptions = (tool != .select)
+                let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
+                let hasOptions = (!tool.isSelectionTool)
                 let isInMoreMenu = closePopover || !model.pinnedToolbarItems.contains(item)
                 if isInMoreMenu {
                     if !wasSelected {
@@ -2845,7 +3200,7 @@ struct ContentView: View {
         let actionOrder: [ToolbarItemID] = model.isPDFMode
             ? [.copy, .paste, .fitContent, .openFile, .renameTissue]
             : [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
-        let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
+        let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
         let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportJPEG, .exportPDF]
         let configTopOrder: [ToolbarItemID] = model.isPDFMode
             ? [.darkMode, .singleTapOptions, .pencilOnly]
@@ -3223,6 +3578,344 @@ struct ContentView: View {
         }
         showingExporter = true
     }
+
+    @ViewBuilder
+    private func pdfFeatureOverlays(windowWidth: CGFloat, windowHeight: CGFloat) -> some View {
+        // Phase 1: Full-Text PDF Search Bar (⌘F)
+        if model.isPDFMode && model.showPDFSearchBar {
+            VStack {
+                HStack {
+                    Spacer()
+                    PDFSearchBarView(
+                        query: model.pdfSearchQuery,
+                        matchCount: model.pdfSearchMatches.count,
+                        activeMatchIndex: model.pdfActiveSearchMatchIndex,
+                        isSearching: model.isPDFSearching,
+                        focusTrigger: model.pdfSearchFocusTrigger,
+                        onQueryChange: { q in model.runPDFSearch(q) },
+                        onNext: { model.nextPDFSearchMatch() },
+                        onPrev: { model.prevPDFSearchMatch() },
+                        onClose: { model.closePDFSearch() }
+                    )
+                    .padding(.trailing, 18)
+                    .padding(.top, model.appSettings.toolbarDockEdge == .top ? 74 : 18)
+                }
+                Spacer()
+            }
+            .zIndex(34)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+
+        // Phase 1: Floating PDF Text Selection Action Bar anchored directly near selected text
+        if model.isPDFMode,
+           let pdf = model.pdfDocument,
+           let textSel = model.activePDFTextSelection,
+           !textSel.text.isEmpty {
+            let safeScale = max(model.currentViewportScale, 0.01)
+            let pr = pdf.pageRect(at: textSel.pageIndex)
+            let selScreenRect: CGRect = {
+                var minX = CGFloat.infinity
+                var minY = CGFloat.infinity
+                var maxX = -CGFloat.infinity
+                var maxY = -CGFloat.infinity
+                for nr in textSel.rects {
+                    let cx = pr.minX + CGFloat(nr.x) * pr.width
+                    let cy = pr.minY + CGFloat(nr.y) * pr.height
+                    let cw = CGFloat(nr.width) * pr.width
+                    let ch = CGFloat(nr.height) * pr.height
+                    let sx = cx * safeScale + model.currentViewportOffset.width
+                    let sy = cy * safeScale + model.currentViewportOffset.height
+                    minX = min(minX, sx)
+                    minY = min(minY, sy)
+                    maxX = max(maxX, sx + cw * safeScale)
+                    maxY = max(maxY, sy + ch * safeScale)
+                }
+                guard minX.isFinite, minY.isFinite else {
+                    return CGRect(x: windowWidth / 2 - 40, y: windowHeight / 2 - 12, width: 80, height: 24)
+                }
+                return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+            }()
+            let popoverHalfW: CGFloat = 175
+            let popoverHalfH: CGFloat = 24
+            let clampedX = min(
+                max(selScreenRect.midX, popoverHalfW + 14),
+                max(popoverHalfW + 14, windowWidth - popoverHalfW - 14)
+            )
+            let topClearance: CGFloat = model.appSettings.toolbarDockEdge == .top ? 88 : 24
+            let showBelow = selScreenRect.minY < (topClearance + popoverHalfH * 2 + 12)
+            let rawY = showBelow
+                ? selScreenRect.maxY + popoverHalfH + 12
+                : selScreenRect.minY - popoverHalfH - 12
+            let clampedY = min(
+                max(rawY, popoverHalfH + 12),
+                max(popoverHalfH + 12, windowHeight - popoverHalfH - 14)
+            )
+            PDFTextSelectionPopoverView(
+                selectedText: textSel.text,
+                onCreateMarkup: { kind, color in
+                    model.addPDFTextMarkup(
+                        pageIndex: textSel.pageIndex,
+                        kind: kind,
+                        rects: textSel.rects,
+                        color: color,
+                        quotedText: textSel.text
+                    )
+                },
+                onDismiss: { model.activePDFTextSelection = nil }
+            )
+            .position(x: clampedX, y: clampedY)
+            .zIndex(35)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        }
+
+        // Phase 2: Floating Sticky Note Editor Popover
+        if model.isPDFMode,
+           let activeNoteId = model.activePDFStickyNoteId,
+           let activeNote = model.pdfDocument?.stickyNotes.first(where: { $0.id == activeNoteId }) {
+            VStack {
+                Spacer()
+                PDFStickyNotePopoverView(
+                    note: activeNote,
+                    onUpdate: { updated in model.updatePDFStickyNote(updated) },
+                    onDelete: { model.deletePDFStickyNote(id: activeNote.id) },
+                    onDismiss: { model.activePDFStickyNoteId = nil }
+                )
+                .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 84 : 26)
+            }
+            .zIndex(36)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        }
+
+        // Phase 4: Interactive PDF AcroForm Fields Overlay
+        if model.isPDFMode, let pdf = model.pdfDocument, !model.pdfFormWidgets.isEmpty, !model.isPDFAnnotationMode {
+            let safeScale = max(model.currentViewportScale, 0.01)
+            let visRect = CGRect(
+                x: -model.currentViewportOffset.width / safeScale,
+                y: -model.currentViewportOffset.height / safeScale,
+                width: max(windowWidth, 1) / safeScale,
+                height: max(windowHeight, 1) / safeScale
+            )
+            let visiblePages = pdf.visiblePageIndices(in: visRect, activeSinglePage: model.currentPDFPageIndex)
+            PDFFormOverlayView(
+                pdfDocument: pdf,
+                widgets: model.pdfFormWidgets,
+                storedFields: pdf.formFields,
+                visiblePageIndices: visiblePages,
+                viewportOffset: model.currentViewportOffset,
+                viewportScale: safeScale,
+                isInteractive: true,
+                onUpdateField: { field in model.updatePDFFormField(field) }
+            )
+            .zIndex(18)
+        }
+
+        // Phase 5: OCR Status Toast Pill
+        if model.isPDFMode, let ocrStatus = model.pdfOCRStatusMessage {
+            VStack {
+                Spacer()
+                HStack(spacing: 8) {
+                    if model.isPDFOCRRunning {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "text.viewfinder")
+                            .foregroundColor(.accentColor)
+                    }
+                    Text(ocrStatus)
+                        .font(.system(size: 12, weight: .medium))
+                    if !model.isPDFOCRRunning {
+                        Button(action: { model.pdfOCRStatusMessage = nil }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCapsule()
+                .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
+            }
+            .zIndex(37)
+            .transition(.opacity)
+        }
+
+        // Phase 2: Full-Screen PDF Slideshow Presentation
+        if model.isPDFMode && model.showPDFSlideshow, let pdf = model.pdfDocument {
+            PDFSlideshowView(
+                pdfDocument: pdf,
+                pdfCache: model.pdfCache,
+                initialPageIndex: model.currentPDFPageIndex,
+                appearance: pdf.appearance,
+                strokes: model.strokes,
+                fills: model.fills,
+                shapes: model.shapes,
+                textLabels: model.textLabels,
+                placedImages: model.placedImages,
+                penPresets: model.penPresets,
+                sharpiePresets: model.sharpiePresets,
+                fillPresets: model.fillPresets,
+                shapePresets: model.shapePresets,
+                textPresets: model.textPresets,
+                onPageChange: { idx in model.currentPDFPageIndex = idx },
+                onDismiss: { model.showPDFSlideshow = false }
+            )
+            .zIndex(60)
+            .transition(.opacity)
+        }
+    }
+}
+
+private struct PDFFeatureSheetsModifier: ViewModifier {
+    @Bindable var model: DrawingModel
+    @Binding var exportData: Data?
+    @Binding var exportType: UTType
+    @Binding var exportName: String
+    @Binding var showingExporter: Bool
+
+    private var activeDocumentTitle: String {
+        model.currentBoardId.flatMap { id in model.boards.first(where: { $0.id == id })?.name } ?? "Document"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $model.showPDFSignatureDrawer) {
+                PDFSignatureDrawerView(
+                    onInsertSignature: { sig in
+                        model.showPDFSignatureDrawer = false
+                        model.insertSavedSignature(sig)
+                    },
+                    onDismiss: { model.showPDFSignatureDrawer = false }
+                )
+                .preferredColorScheme(model.appSettings.preferredColorScheme)
+            }
+            .sheet(isPresented: $model.showPDFContactSheet) {
+                if let pdf = model.pdfDocument {
+                    PDFContactSheetView(
+                        pdfDocument: pdf,
+                        pdfCache: model.pdfCache,
+                        currentPageIndex: model.currentPDFPageIndex,
+                        appearance: pdf.appearance,
+                        annotationCountForPage: { pIdx in
+                            pdf.textMarkups.filter { $0.pageIndex == pIdx }.count
+                                + pdf.stickyNotes.filter { $0.pageIndex == pIdx }.count
+                                + pdf.redactions.filter { $0.pageIndex == pIdx }.count
+                        },
+                        onSelectPage: { pIdx in
+                            model.showPDFContactSheet = false
+                            model.goToPDFPage(pIdx, recordHistory: true)
+                        },
+                        onToggleBookmark: { pIdx in
+                            if let existing = pdf.bookmarks.first(where: { $0.pageIndex == pIdx }) {
+                                model.deletePDFBookmark(id: existing.id)
+                            } else {
+                                model.addPDFBookmark(pageIndex: pIdx)
+                            }
+                        },
+                        onOrganizePages: { _ in
+                            model.showPDFContactSheet = false
+                            model.showPDFPageOrganizer = true
+                        },
+                        onDismiss: { model.showPDFContactSheet = false }
+                    )
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                }
+            }
+            .sheet(isPresented: $model.showPDFPageOrganizer) {
+                if let pdf = model.pdfDocument {
+                    PDFPageOrganizerView(
+                        pdfDocument: pdf,
+                        pdfCache: model.pdfCache,
+                        currentPageIndex: model.currentPDFPageIndex,
+                        renderRevision: model.pdfRenderRevision,
+                        onRotate: { indices, cw in model.rotatePDFPages(indices, clockwise: cw) },
+                        onDelete: { indices in model.deletePDFPages(indices) },
+                        onReorder: { order in model.reorderPDFPages(order) },
+                        onInsertBlank: { idx in model.insertBlankPDFPage(at: idx) },
+                        onMergePDF: { otherData, idx in model.mergePDFPages(otherPDFData: otherData, insertAt: idx) },
+                        onExtractPages: { indices in
+                            if let extracted = PDFPageEditor.extractPages(indices, from: pdf.pdfData) {
+                                exportData = extracted
+                                exportType = .pdf
+                                exportName = "\(activeDocumentTitle)-Extracted.pdf"
+                                model.showPDFPageOrganizer = false
+                                showingExporter = true
+                            }
+                        },
+                        onCropPages: { indices, rect in model.cropPDFPages(indices, cropRect: rect) },
+                        onSelectPage: { idx in
+                            model.showPDFPageOrganizer = false
+                            model.goToPDFPage(idx, recordHistory: true)
+                        },
+                        onClose: { model.showPDFPageOrganizer = false }
+                    )
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                }
+            }
+            .sheet(isPresented: $model.showPDFInspector) {
+                if let pdf = model.pdfDocument {
+                    let info = PDFFormAndSecurityEngine.inspectDocument(pdfData: pdf.pdfData, overrideMetadata: pdf.metadata)
+                    let counts = PDFInspectorAnnotationCounts(
+                        strokes: model.strokes.count,
+                        markups: pdf.textMarkups.count,
+                        stickyNotes: pdf.stickyNotes.count,
+                        bookmarks: pdf.bookmarks.count,
+                        redactions: pdf.redactions.count,
+                        formFields: pdf.formFields.count
+                    )
+                    PDFInspectorSheetView(
+                        documentName: activeDocumentTitle,
+                        info: info,
+                        counts: counts,
+                        onSaveMetadata: { meta in model.updatePDFMetadata(meta) },
+                        onOpenProtectExport: {
+                            model.showPDFInspector = false
+                            model.showPDFExportOptions = true
+                        },
+                        onDismiss: { model.showPDFInspector = false }
+                    )
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                }
+            }
+            .sheet(isPresented: $model.showPDFExportOptions) {
+                if let pdf = model.pdfDocument {
+                    let docName = activeDocumentTitle
+                    PDFExportOptionsSheet(
+                        documentTitle: docName,
+                        pageCount: pdf.pageCount,
+                        baseByteCount: pdf.pdfData.count,
+                        redactionCount: pdf.redactions.count,
+                        redactedPageCount: Set(pdf.redactions.map(\.pageIndex)).count,
+                        onExport: { filter, bakeRedactions, security in
+                            if let data = model.exportAdvancedPDFData(filter: filter, bakeRedactions: bakeRedactions, security: security) {
+                                exportData = data
+                                exportType = .pdf
+                                exportName = docName + ".pdf"
+                                model.showPDFExportOptions = false
+                                showingExporter = true
+                            }
+                        },
+                        onPrint: {
+                            model.showPDFExportOptions = false
+                            model.printCurrentPDF()
+                        },
+                        onClose: { model.showPDFExportOptions = false }
+                    )
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { model.pendingLockedPDFData != nil },
+                set: { if !$0 { model.cancelPendingPDFUnlock() } }
+            )) {
+                PDFPasswordUnlockSheet(
+                    documentName: model.pendingLockedPDFName ?? "Protected PDF",
+                    errorMessage: model.pdfUnlockError,
+                    onUnlock: { pw in model.unlockPendingPDF(with: pw) },
+                    onCancel: { model.cancelPendingPDFUnlock() }
+                )
+                .preferredColorScheme(model.appSettings.preferredColorScheme)
+            }
+    }
 }
 
 extension View {
@@ -3344,67 +4037,57 @@ extension View {
 }
 
 /// Fast hover tooltip showing tool name and optional keyboard shortcut badge (~120ms delay).
+/// On macOS, renders inside a click-through floating `NSPanel` anchored directly below the live
+/// mouse pointer (`NSEvent.mouseLocation`) so it never covers the hovered icon and is never
+/// clipped or obscured by sibling toolbar buttons or sub-toolbars.
 private struct FastTooltipModifier: ViewModifier {
     let label: String
     let shortcut: String?
     let edge: Edge
 
     #if os(macOS)
-    @State private var isVisible = false
-    @State private var pendingWork: DispatchWorkItem?
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var tooltipID = UUID()
     #endif
 
     func body(content: Content) -> some View {
         #if os(macOS)
         content
             .onHover { hovering in
-                pendingWork?.cancel()
-                pendingWork = nil
                 if hovering {
-                    let work = DispatchWorkItem {
-                        withAnimation(.easeOut(duration: 0.1)) {
-                            isVisible = true
-                        }
-                    }
-                    pendingWork = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+                    FastTooltipWindowController.shared.scheduleShow(
+                        token: tooltipID,
+                        label: label,
+                        shortcut: shortcut,
+                        colorScheme: colorScheme
+                    )
                 } else {
-                    isVisible = false
+                    FastTooltipWindowController.shared.scheduleHide(token: tooltipID)
                 }
+            }
+            .onChange(of: label) { _, newLabel in
+                FastTooltipWindowController.shared.updateIfShowing(
+                    token: tooltipID,
+                    label: newLabel,
+                    shortcut: shortcut,
+                    colorScheme: colorScheme
+                )
             }
             .onDisappear {
-                pendingWork?.cancel()
-                pendingWork = nil
-                isVisible = false
-            }
-            .overlay(alignment: overlayAlignment) {
-                if isVisible {
-                    tooltipPill
-                        .alignmentGuide(horizontalGuide) { d in
-                            switch edge {
-                            case .leading: return d[.trailing] + 8
-                            case .trailing: return d[.leading] - 8
-                            default: return d[HorizontalAlignment.center]
-                            }
-                        }
-                        .alignmentGuide(verticalGuide) { d in
-                            switch edge {
-                            case .top: return d[.bottom] + 8
-                            case .bottom: return d[.top] - 8
-                            default: return d[VerticalAlignment.center]
-                            }
-                        }
-                        .allowsHitTesting(false)
-                        .zIndex(100)
-                        .transition(.opacity)
-                }
+                FastTooltipWindowController.shared.hideImmediately(ifMatching: tooltipID)
             }
         #else
         content
         #endif
     }
+}
 
-    private var tooltipPill: some View {
+#if os(macOS)
+private struct FastTooltipPillView: View {
+    let label: String
+    let shortcut: String?
+
+    var body: some View {
         HStack(spacing: 5) {
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
@@ -3427,31 +4110,158 @@ private struct FastTooltipModifier: ViewModifier {
                 .stroke(Color.primary.opacity(0.14), lineWidth: 0.5)
         )
         .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        .padding(8)
+    }
+}
+
+@MainActor
+private final class FastTooltipWindowController {
+    static let shared = FastTooltipWindowController()
+
+    private var panel: NSPanel?
+    private var activeToken: UUID?
+    private var isVisible = false
+    private var showWork: DispatchWorkItem?
+    private var hideWork: DispatchWorkItem?
+    private var dismissMonitor: Any?
+
+    private init() {}
+
+    func scheduleShow(token: UUID, label: String, shortcut: String?, colorScheme: ColorScheme) {
+        hideWork?.cancel()
+        hideWork = nil
+        showWork?.cancel()
+        showWork = nil
+        activeToken = token
+
+        // Gliding directly between adjacent toolbar icons switches instantaneously (0ms).
+        if isVisible {
+            present(token: token, label: label, shortcut: shortcut, colorScheme: colorScheme)
+            return
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.activeToken == token else { return }
+            self.present(token: token, label: label, shortcut: shortcut, colorScheme: colorScheme)
+        }
+        showWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
-    private var overlayAlignment: Alignment {
-        switch edge {
-        case .top: return .top
-        case .bottom: return .bottom
-        case .leading: return .leading
-        case .trailing: return .trailing
+    func updateIfShowing(token: UUID, label: String, shortcut: String?, colorScheme: ColorScheme) {
+        guard isVisible, activeToken == token else { return }
+        present(token: token, label: label, shortcut: shortcut, colorScheme: colorScheme)
+    }
+
+    func scheduleHide(token: UUID) {
+        guard activeToken == token else { return }
+        showWork?.cancel()
+        showWork = nil
+        guard isVisible else {
+            activeToken = nil
+            return
+        }
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.activeToken == token else { return }
+            self.hideImmediately()
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+    }
+
+    func hideImmediately(ifMatching token: UUID? = nil) {
+        if let token, activeToken != token { return }
+        showWork?.cancel()
+        showWork = nil
+        hideWork?.cancel()
+        hideWork = nil
+        activeToken = nil
+        isVisible = false
+        panel?.orderOut(nil)
+        removeDismissMonitor()
+    }
+
+    private func present(token: UUID, label: String, shortcut: String?, colorScheme: ColorScheme) {
+        guard activeToken == token else { return }
+
+        let targetPanel = ensurePanel()
+        targetPanel.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+
+        let rootView = FastTooltipPillView(label: label, shortcut: shortcut)
+            .preferredColorScheme(colorScheme)
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        let fitting = hosting.fittingSize
+        let panelW = ceil(max(fitting.width, 32))
+        let panelH = ceil(max(fitting.height, 24))
+        hosting.frame = NSRect(x: 0, y: 0, width: panelW, height: panelH)
+        targetPanel.contentView = hosting
+
+        let mouse = NSEvent.mouseLocation
+        let screenFrame = (NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let shadowPad: CGFloat = 8
+        let cursorClearance: CGFloat = 22
+
+        // Place visible pill top 22pt below the mouse pointer hot spot (AppKit Y increases upward).
+        var originX = mouse.x - panelW / 2
+        var originY = (mouse.y - cursorClearance) + shadowPad - panelH
+
+        // Flip above the pointer only when the cursor is at the very bottom edge of the screen.
+        if originY + shadowPad < screenFrame.minY + 6 {
+            originY = (mouse.y + 12) - shadowPad
+        }
+        originX = max(
+            screenFrame.minX + 6 - shadowPad,
+            min(originX, screenFrame.maxX - panelW - 6 + shadowPad)
+        )
+
+        targetPanel.setFrame(
+            NSRect(x: originX.rounded(), y: originY.rounded(), width: panelW, height: panelH),
+            display: true
+        )
+        targetPanel.orderFrontRegardless()
+        isVisible = true
+        installDismissMonitorIfNeeded()
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let p = NSPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.ignoresMouseEvents = true
+        p.hidesOnDeactivate = true
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel = p
+        return p
+    }
+
+    private func installDismissMonitorIfNeeded() {
+        guard dismissMonitor == nil else { return }
+        dismissMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
+        ) { [weak self] event in
+            self?.hideImmediately()
+            return event
         }
     }
 
-    private var horizontalGuide: HorizontalAlignment {
-        switch edge {
-        case .leading: return .leading
-        case .trailing: return .trailing
-        default: return .center
-        }
-    }
-
-    private var verticalGuide: VerticalAlignment {
-        switch edge {
-        case .top: return .top
-        case .bottom: return .bottom
-        default: return .center
+    private func removeDismissMonitor() {
+        if let monitor = dismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            dismissMonitor = nil
         }
     }
 }
+#endif
 

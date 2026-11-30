@@ -1,0 +1,696 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { pdfPageRect } from '../engine/pdfLayout';
+import type { PDFLinkAnnotation, PDFPageTextData, PDFTextIndex } from '../engine/pdfTextEngine';
+import type {
+  CodableColor,
+  PDFCanvasDocument,
+  PDFNormalizedRect,
+  PDFTextMarkupKind,
+} from '../types/model';
+import { colorToCss } from '../types/model';
+import { Icon } from './Icons';
+
+export interface PDFTextLayerProps {
+  pdfDocument: PDFCanvasDocument;
+  textIndex: PDFTextIndex | null;
+  visiblePages: number[];
+  viewport: { offsetX: number; offsetY: number; scale: number };
+  /** When true, native transparent text spans are selectable and trigger the markup bar. */
+  enableTextSelection: boolean;
+  /** When true (default), internal/external PDF hyperlinks are clickable. */
+  enableLinks?: boolean;
+  onJumpToPage: (pageIndex: number) => void;
+  onCreateMarkup: (
+    pageIndex: number,
+    kind: PDFTextMarkupKind,
+    rects: PDFNormalizedRect[],
+    color: CodableColor,
+    quotedText: string
+  ) => void;
+}
+
+interface HighlightSwatch {
+  id: string;
+  name: string;
+  color: CodableColor;
+}
+
+const HIGHLIGHT_SWATCHES: readonly HighlightSwatch[] = [
+  { id: 'yellow', name: 'Yellow', color: { r: 1.0, g: 0.88, b: 0.20, a: 1.0 } },
+  { id: 'green', name: 'Green', color: { r: 0.35, g: 0.85, b: 0.45, a: 1.0 } },
+  { id: 'blue', name: 'Blue', color: { r: 0.30, g: 0.68, b: 1.0, a: 1.0 } },
+  { id: 'pink', name: 'Pink', color: { r: 1.0, g: 0.48, b: 0.68, a: 1.0 } },
+  { id: 'purple', name: 'Purple', color: { r: 0.72, g: 0.48, b: 1.0, a: 1.0 } },
+];
+
+const UNDERLINE_COLOR: CodableColor = { r: 0.0, g: 0.48, b: 1.0, a: 1.0 };
+const STRIKETHROUGH_COLOR: CodableColor = { r: 0.94, g: 0.26, b: 0.24, a: 1.0 };
+
+interface ActiveSelectionState {
+  pageIndex: number;
+  rects: PDFNormalizedRect[];
+  text: string;
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+function mergeSelectionRects(rects: PDFNormalizedRect[]): PDFNormalizedRect[] {
+  if (rects.length <= 1) return rects;
+  const sorted = [...rects].sort((a, b) => {
+    const minH = Math.min(a.height, b.height);
+    if (Math.abs(a.y - b.y) > Math.max(minH * 0.45, 0.002)) {
+      return a.y - b.y;
+    }
+    return a.x - b.x;
+  });
+
+  const merged: PDFNormalizedRect[] = [];
+  for (const r of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const minH = Math.min(prev.height, r.height);
+      const prevMidY = prev.y + prev.height * 0.5;
+      const currMidY = r.y + r.height * 0.5;
+      const sameLine = Math.abs(prevMidY - currMidY) <= Math.max(minH * 0.45, 0.003);
+      const gap = r.x - (prev.x + prev.width);
+      const closeHorizontally = gap <= Math.max(minH * 0.8, 0.01) && gap >= -Math.min(prev.width, r.width) - 0.02;
+      if (sameLine && closeHorizontally) {
+        const x0 = Math.min(prev.x, r.x);
+        const y0 = Math.min(prev.y, r.y);
+        const x1 = Math.max(prev.x + prev.width, r.x + r.width);
+        const y1 = Math.max(prev.y + prev.height, r.y + r.height);
+        merged[merged.length - 1] = {
+          x: x0,
+          y: y0,
+          width: x1 - x0,
+          height: y1 - y0,
+        };
+        continue;
+      }
+    }
+    merged.push(r);
+  }
+  return merged;
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // Fall back to execCommand below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
+  } catch {
+    // Ignore clipboard failure in restricted contexts
+  }
+}
+
+interface LinkHitTargetProps {
+  link: PDFLinkAnnotation;
+  onJumpToPage: (pageIndex: number) => void;
+}
+
+const LinkHitTarget: React.FC<LinkHitTargetProps> = ({ link, onJumpToPage }) => {
+  const [hovered, setHovered] = useState(false);
+
+  const sharedStyle: React.CSSProperties = {
+    position: 'absolute',
+    left: `${link.rect.x * 100}%`,
+    top: `${link.rect.y * 100}%`,
+    width: `${link.rect.width * 100}%`,
+    height: `${link.rect.height * 100}%`,
+    pointerEvents: 'auto',
+    cursor: 'pointer',
+    borderRadius: 3,
+    border: 'none',
+    padding: 0,
+    margin: 0,
+    background: hovered ? 'rgba(0, 122, 255, 0.14)' : 'transparent',
+    outline: hovered ? '1px solid rgba(0, 122, 255, 0.42)' : 'none',
+    transition: 'background-color 0.12s ease',
+    zIndex: 2,
+    display: 'block',
+  };
+
+  if (link.url) {
+    return (
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={link.url}
+        aria-label={`Open link ${link.url}`}
+        style={sharedStyle}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      />
+    );
+  }
+
+  if (link.destinationPageIndex !== undefined) {
+    const targetPage = link.destinationPageIndex;
+    return (
+      <button
+        type="button"
+        title={`Jump to page ${targetPage + 1}`}
+        aria-label={`Jump to page ${targetPage + 1}`}
+        style={sharedStyle}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onJumpToPage(targetPage);
+        }}
+      />
+    );
+  }
+
+  return null;
+};
+
+/**
+ * Transparent PDF text & link overlay aligned with visible PDF pages.
+ * Keeps empty non-text regions `pointer-events: none` so scrolling and panning
+ * work effortlessly, while enabling clickable hyperlinks, native browser text
+ * selection/copy, and a floating highlight/underline/strikethrough bar.
+ */
+export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
+  pdfDocument,
+  textIndex,
+  visiblePages,
+  viewport,
+  enableTextSelection,
+  enableLinks = true,
+  onJumpToPage,
+  onCreateMarkup,
+}) => {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const pageDivRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const isPointerSelectingRef = useRef(false);
+  const requestedPagesRef = useRef<Set<number>>(new Set());
+
+  const [pagesData, setPagesData] = useState<Record<number, PDFPageTextData>>({});
+  const [activeSelection, setActiveSelection] = useState<ActiveSelectionState | null>(null);
+  const [didCopy, setDidCopy] = useState(false);
+
+  // Reset cached page data when the PDF index instance changes
+  useEffect(() => {
+    requestedPagesRef.current = new Set();
+    setPagesData({});
+    setActiveSelection(null);
+  }, [textIndex]);
+
+  // Clear selection bar when text selection is toggled off
+  useEffect(() => {
+    if (!enableTextSelection) {
+      setActiveSelection(null);
+    }
+  }, [enableTextSelection]);
+
+  // Lazily load text & link metadata for currently visible pages
+  const visiblePagesKey = visiblePages.join(',');
+  useEffect(() => {
+    if (!textIndex || (!enableTextSelection && !enableLinks) || visiblePages.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    for (const pageIdx of visiblePages) {
+      if (requestedPagesRef.current.has(pageIdx)) continue;
+      requestedPagesRef.current.add(pageIdx);
+      void textIndex.getPageTextData(pageIdx).then((data) => {
+        if (cancelled) return;
+        setPagesData((prev) => ({ ...prev, [pageIdx]: data }));
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [textIndex, visiblePagesKey, enableTextSelection, enableLinks]);
+
+  const clearBrowserSelection = useCallback(() => {
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    setActiveSelection(null);
+  }, []);
+
+  const syncSelectionFromDOM = useCallback(() => {
+    if (!enableTextSelection) {
+      setActiveSelection(null);
+      return;
+    }
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setActiveSelection(null);
+      return;
+    }
+
+    const text = sel.toString().trim();
+    if (!text) {
+      setActiveSelection(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    const anchorNode = range.startContainer;
+
+    // Identify which rendered PDF page container owns this selection
+    let matchedPageIndex: number | null = null;
+    let matchedPageEl: HTMLDivElement | null = null;
+
+    for (const [pageIdx, el] of pageDivRefs.current.entries()) {
+      if (el.contains(anchorNode) || el.contains(range.commonAncestorContainer)) {
+        matchedPageIndex = pageIdx;
+        matchedPageEl = el;
+        break;
+      }
+    }
+
+    if (matchedPageIndex === null || !matchedPageEl) {
+      // Selection belongs to another UI element (e.g., Search Bar input), not PDF text
+      setActiveSelection(null);
+      return;
+    }
+
+    const pageBounds = matchedPageEl.getBoundingClientRect();
+    if (pageBounds.width <= 1 || pageBounds.height <= 1) {
+      setActiveSelection(null);
+      return;
+    }
+
+    const clientRects = Array.from(range.getClientRects());
+    const normalized: PDFNormalizedRect[] = [];
+
+    for (const cr of clientRects) {
+      if (cr.width < 1 || cr.height < 1) continue;
+      const ix0 = Math.max(cr.left, pageBounds.left);
+      const iy0 = Math.max(cr.top, pageBounds.top);
+      const ix1 = Math.min(cr.right, pageBounds.right);
+      const iy1 = Math.min(cr.bottom, pageBounds.bottom);
+      if (ix1 - ix0 < 1 || iy1 - iy0 < 1) continue;
+
+      const x0 = clamp01((ix0 - pageBounds.left) / pageBounds.width);
+      const y0 = clamp01((iy0 - pageBounds.top) / pageBounds.height);
+      const x1 = clamp01((ix1 - pageBounds.left) / pageBounds.width);
+      const y1 = clamp01((iy1 - pageBounds.top) / pageBounds.height);
+      if (x1 - x0 <= 0.0002 || y1 - y0 <= 0.0002) continue;
+
+      normalized.push({
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+      });
+    }
+
+    const merged = mergeSelectionRects(normalized);
+    if (merged.length === 0) {
+      setActiveSelection(null);
+      return;
+    }
+
+    setActiveSelection({
+      pageIndex: matchedPageIndex,
+      rects: merged,
+      text,
+    });
+  }, [enableTextSelection]);
+
+  // Listen to pointerup & selectionchange to update the floating action bar
+  useEffect(() => {
+    if (!enableTextSelection) return;
+
+    const handlePointerUp = () => {
+      if (isPointerSelectingRef.current) {
+        isPointerSelectingRef.current = false;
+      }
+      requestAnimationFrame(syncSelectionFromDOM);
+    };
+
+    const handleSelectionChange = () => {
+      if (isPointerSelectingRef.current) return;
+      syncSelectionFromDOM();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearBrowserSelection();
+        return;
+      }
+      if (e.shiftKey || e.key.startsWith('Arrow')) {
+        syncSelectionFromDOM();
+      }
+    };
+
+    window.addEventListener('pointerup', handlePointerUp);
+    document.addEventListener('selectionchange', handleSelectionChange);
+    window.addEventListener('keyup', handleKeyUp);
+
+    return () => {
+      window.removeEventListener('pointerup', handlePointerUp);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [enableTextSelection, syncSelectionFromDOM, clearBrowserSelection]);
+
+  // Project active selection popover coordinates dynamically from current viewport
+  const popoverPosition = useMemo(() => {
+    if (!activeSelection || !enableTextSelection || activeSelection.rects.length === 0) {
+      return null;
+    }
+    const pr = pdfPageRect(pdfDocument, activeSelection.pageIndex);
+    if (pr.width <= 0 || pr.height <= 0) return null;
+
+    const pageLeft = viewport.offsetX + pr.x * viewport.scale;
+    const pageTop = viewport.offsetY + pr.y * viewport.scale;
+    const pageW = pr.width * viewport.scale;
+    const pageH = pr.height * viewport.scale;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const r of activeSelection.rects) {
+      const x0 = pageLeft + r.x * pageW;
+      const y0 = pageTop + r.y * pageH;
+      const x1 = x0 + r.width * pageW;
+      const y1 = y0 + r.height * pageH;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
+    const rootWidth = rootRef.current?.clientWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1200);
+    const centerX = Math.max(150, Math.min(rootWidth - 150, (minX + maxX) * 0.5));
+    const placeBelow = minY < 96;
+    const top = placeBelow ? maxY + 10 : minY - 48;
+
+    return { left: centerX, top };
+  }, [activeSelection, enableTextSelection, pdfDocument, viewport]);
+
+  const handleApplyMarkup = (kind: PDFTextMarkupKind, color: CodableColor) => {
+    if (!activeSelection) return;
+    onCreateMarkup(
+      activeSelection.pageIndex,
+      kind,
+      activeSelection.rects,
+      color,
+      activeSelection.text
+    );
+    clearBrowserSelection();
+  };
+
+  const handleCopy = () => {
+    if (!activeSelection) return;
+    void copyTextToClipboard(activeSelection.text);
+    setDidCopy(true);
+    window.setTimeout(() => setDidCopy(false), 1100);
+  };
+
+  if (!enableTextSelection && !enableLinks) {
+    return null;
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      className="pdf-text-layer-root"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        zIndex: 6,
+      }}
+    >
+      {visiblePages.map((pageIdx) => {
+        const pr = pdfPageRect(pdfDocument, pageIdx);
+        if (pr.width <= 0 || pr.height <= 0) return null;
+
+        const screenLeft = viewport.offsetX + pr.x * viewport.scale;
+        const screenTop = viewport.offsetY + pr.y * viewport.scale;
+        const screenWidth = pr.width * viewport.scale;
+        const screenHeight = pr.height * viewport.scale;
+        const data = pagesData[pageIdx];
+
+        return (
+          <div
+            key={pageIdx}
+            ref={(el) => {
+              if (el) {
+                pageDivRefs.current.set(pageIdx, el);
+              } else {
+                pageDivRefs.current.delete(pageIdx);
+              }
+            }}
+            data-pdf-page-index={pageIdx}
+            style={{
+              position: 'absolute',
+              left: screenLeft,
+              top: screenTop,
+              width: screenWidth,
+              height: screenHeight,
+              pointerEvents: 'none',
+              overflow: 'hidden',
+            }}
+          >
+            {/* Native selectable transparent text spans */}
+            {enableTextSelection &&
+              data?.spans.map((span, idx) => {
+                const fontSizePx = Math.max(4, span.rect.height * screenHeight * 0.86);
+                return (
+                  <span
+                    key={idx}
+                    style={{
+                      position: 'absolute',
+                      left: `${span.rect.x * 100}%`,
+                      top: `${span.rect.y * 100}%`,
+                      width: `${span.rect.width * 100}%`,
+                      height: `${span.rect.height * 100}%`,
+                      fontSize: `${fontSizePx}px`,
+                      lineHeight: 1,
+                      color: 'transparent',
+                      WebkitTextFillColor: 'transparent',
+                      whiteSpace: 'pre',
+                      userSelect: 'text',
+                      WebkitUserSelect: 'text',
+                      pointerEvents: 'auto',
+                      cursor: 'text',
+                      zIndex: 1,
+                      transformOrigin: '0% 0%',
+                    }}
+                    onPointerDown={(e) => {
+                      // Allow primary-button drag to perform native text selection while letting
+                      // middle-click/modifier panning and wheel scrolling pass through to the canvas.
+                      if (e.button === 0 && !e.altKey && !e.metaKey && !e.ctrlKey) {
+                        e.stopPropagation();
+                        isPointerSelectingRef.current = true;
+                        setActiveSelection(null);
+                      }
+                    }}
+                  >
+                    {span.str}
+                  </span>
+                );
+              })}
+
+            {/* Clickable internal & external hyperlink hit targets */}
+            {enableLinks &&
+              data?.links.map((link) => (
+                <LinkHitTarget key={link.id} link={link} onJumpToPage={onJumpToPage} />
+              ))}
+          </div>
+        );
+      })}
+
+      {/* Floating Liquid Glass Text Selection Action Bar */}
+      {activeSelection && popoverPosition && (
+        <div
+          role="toolbar"
+          aria-label="Text selection actions"
+          className="glass-capsule pdf-selection-popover"
+          style={{
+            position: 'absolute',
+            left: popoverPosition.left,
+            top: popoverPosition.top,
+            transform: 'translateX(-50%)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 10px',
+            pointerEvents: 'auto',
+            zIndex: 25,
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+            color: 'var(--text)',
+          }}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onWheel={(e) => e.stopPropagation()}
+        >
+          {/* Copy */}
+          <button
+            type="button"
+            onClick={handleCopy}
+            title="Copy selected text"
+            aria-label="Copy selected text"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              height: 26,
+              padding: '0 9px',
+              borderRadius: 9999,
+              border: 'none',
+              background: 'var(--hover)',
+              color: didCopy ? '#34c759' : 'var(--text)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name={didCopy ? 'check' : 'copy'} size={13} />
+            <span>{didCopy ? 'Copied' : 'Copy'}</span>
+          </button>
+
+          <div
+            aria-hidden="true"
+            style={{ width: 1, height: 18, background: 'var(--surface-border)' }}
+          />
+
+          {/* 5 Highlight Color Swatches */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0 2px' }}>
+            {HIGHLIGHT_SWATCHES.map((swatch) => (
+              <button
+                key={swatch.id}
+                type="button"
+                onClick={() => handleApplyMarkup('highlight', swatch.color)}
+                title={`Highlight ${swatch.name}`}
+                aria-label={`Highlight ${swatch.name}`}
+                style={{
+                  width: 19,
+                  height: 19,
+                  borderRadius: 9999,
+                  border: '1px solid rgba(0, 0, 0, 0.22)',
+                  background: colorToCss(swatch.color),
+                  cursor: 'pointer',
+                  padding: 0,
+                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.16)',
+                  transition: 'transform 0.1s ease',
+                }}
+              />
+            ))}
+          </div>
+
+          <div
+            aria-hidden="true"
+            style={{ width: 1, height: 18, background: 'var(--surface-border)' }}
+          />
+
+          {/* Underline */}
+          <button
+            type="button"
+            onClick={() => handleApplyMarkup('underline', UNDERLINE_COLOR)}
+            title="Underline"
+            aria-label="Underline selected text"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: 9999,
+              border: 'none',
+              background: 'var(--hover)',
+              color: 'var(--text)',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <Icon name="underline" size={14} />
+          </button>
+
+          {/* Strikethrough */}
+          <button
+            type="button"
+            onClick={() => handleApplyMarkup('strikethrough', STRIKETHROUGH_COLOR)}
+            title="Strikethrough"
+            aria-label="Strikethrough selected text"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: 9999,
+              border: 'none',
+              background: 'var(--hover)',
+              color: 'var(--text)',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <Icon name="strikethrough" size={14} />
+          </button>
+
+          {/* Dismiss */}
+          <button
+            type="button"
+            onClick={clearBrowserSelection}
+            title="Dismiss selection"
+            aria-label="Dismiss selection"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              borderRadius: 9999,
+              border: 'none',
+              background: 'var(--hover)',
+              color: 'var(--text-secondary)',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

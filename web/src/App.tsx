@@ -3,13 +3,20 @@ import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
-import { PagesPopover } from './components/PagesPopover';
 import {
   PDFGoToPageModal,
   PDFReturnPill,
   PDFSidebar,
   usePDFOutline,
 } from './components/PDFNavigation';
+import { PDFSearchBar } from './components/PDFSearchBar';
+import { SignatureModal } from './components/SignatureModal';
+import { PDFContactSheet } from './components/PDFContactSheet';
+import { PDFSlideshow } from './components/PDFSlideshow';
+import { PDFPageOrganizer } from './components/PDFPageOrganizer';
+import { PDFInspectorModal } from './components/PDFInspectorModal';
+import { PDFPasswordUnlockModal, PDFProtectExportModal } from './components/PDFPasswordModals';
+import { PDFExportOptionsModal } from './components/PDFExportOptionsModal';
 import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
@@ -24,9 +31,32 @@ import {
   exportCanvasPDFBytes,
   exportScenesPDFBytes,
 } from './engine/pdfExport';
+import {
+  applyExportFiltersAndRedactions,
+  copyAllRecognizedText,
+  extractOrRecognizePageText,
+  printPDFBytes,
+} from './engine/pdfExportFiltersAndOCR';
+import {
+  checkAndUnlockPDF,
+  encryptPDFBytesWeb,
+  inspectPDFDocument,
+  type PDFDocumentInfo,
+} from './engine/pdfFormsAndSecurity';
+import {
+  cropPDFPages,
+  deletePDFPages,
+  extractPDFPages,
+  insertBlankPDFPage,
+  mergePDFPages,
+  reorderPDFPages,
+  rotatePDFPages,
+  type PDFEditableState,
+} from './engine/pdfPageEditor';
+import { acquireSharedPDFTextIndex, releaseSharedPDFTextIndex } from './engine/pdfTextEngine';
 import { isLineLikeShape } from './engine/geometry';
 import { PDF_DEFAULT_PAGE_GAP } from './engine/pdfLayout';
-import { extractPDFPageSizes } from './engine/pdfRenderer';
+import { extractPDFPageSizes, setPDFSessionPassword } from './engine/pdfRenderer';
 import {
   renderBoardThumbnailDataUrl,
   renderJPEGBlob,
@@ -40,10 +70,15 @@ import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
 import {
   generateId,
+  isSelectionTool,
   type BoardFolder,
   type BoardMeta,
   type PDFCanvasDocument,
+  type PDFExportFilter,
+  type PDFNormalizedRect,
+  type PDFSecurityOptions,
   type SaveData,
+  type SavedSignature,
   type Tool,
   type TrashEntry,
 } from './types/model';
@@ -69,6 +104,31 @@ export const App: React.FC = () => {
   const [showScenes, setShowScenes] = useState(false);
   const [showPDFSidebar, setShowPDFSidebar] = useState(false);
   const [showPDFGoToPage, setShowPDFGoToPage] = useState(false);
+  const [showPDFSearch, setShowPDFSearch] = useState(false);
+  const [pdfSearchQuery, setPdfSearchQuery] = useState('');
+  const [isPDFSearching, setIsPDFSearching] = useState(false);
+  const [pdfSearchFocusTrigger, setPdfSearchFocusTrigger] = useState(0);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [showContactSheet, setShowContactSheet] = useState(false);
+  const [showSlideshow, setShowSlideshow] = useState(false);
+  const [showPageOrganizer, setShowPageOrganizer] = useState(false);
+  const [showPDFInspector, setShowPDFInspector] = useState(false);
+  const [pdfInspectorInfo, setPdfInspectorInfo] = useState<PDFDocumentInfo | null>(null);
+  const [pdfInspectorLoading, setPdfInspectorLoading] = useState(false);
+  const [showProtectExport, setShowProtectExport] = useState(false);
+  const [showPDFExportOptions, setShowPDFExportOptions] = useState(false);
+  const [isExportingFilteredPDF, setIsExportingFilteredPDF] = useState(false);
+  const [isPrintingPDF, setIsPrintingPDF] = useState(false);
+  const [exportStatusMessage, setExportStatusMessage] = useState<string | null>(null);
+  const [pendingLockedPDF, setPendingLockedPDF] = useState<{
+    bytes: Uint8Array;
+    fileName: string;
+    fileHandle?: unknown;
+  } | null>(null);
+  const [pdfUnlockError, setPdfUnlockError] = useState<string | null>(null);
+  const [isUnlockingPDF, setIsUnlockingPDF] = useState(false);
+  const [ocrStatusMessage, setOcrStatusMessage] = useState<string | null>(null);
+  const ocrToastTimerRef = useRef<number | null>(null);
   const [showMore, setShowMore] = useState(false);
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -108,8 +168,82 @@ export const App: React.FC = () => {
     if (!state.pdfDocument || showWelcome) {
       setShowPDFSidebar(false);
       setShowPDFGoToPage(false);
+      setShowPDFSearch(false);
+      setPdfSearchQuery('');
+      setShowSignatureModal(false);
+      setShowContactSheet(false);
+      setShowSlideshow(false);
+      setShowPageOrganizer(false);
+      setShowPDFInspector(false);
+      setShowProtectExport(false);
+      setShowPDFExportOptions(false);
+      drawingStore.setPDFSearchState([], 0);
+      drawingStore.setActivePDFOverlayTool('none');
     }
   }, [state.pdfDocument, showWelcome]);
+
+  // Live debounced full-text PDF search (Phase 1)
+  useEffect(() => {
+    const pdfKey = state.pdfDocument?.pdfDataBase64;
+    if (!showPDFSearch || !pdfKey) return;
+    const trimmed = pdfSearchQuery.trim();
+    if (!trimmed) {
+      setIsPDFSearching(false);
+      drawingStore.setPDFSearchState([], 0);
+      return;
+    }
+
+    let cancelled = false;
+    setIsPDFSearching(true);
+    const index = acquireSharedPDFTextIndex(pdfKey);
+    const timer = window.setTimeout(() => {
+      void index
+        .search(trimmed)
+        .then((matches) => {
+          if (cancelled) return;
+          setIsPDFSearching(false);
+          drawingStore.setPDFSearchState(matches, 0);
+          if (matches.length > 0) {
+            drawingStore.goToPDFPage(matches[0].pageIndex, undefined, false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setIsPDFSearching(false);
+            drawingStore.setPDFSearchState([], 0);
+          }
+        });
+    }, 140);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      releaseSharedPDFTextIndex(pdfKey);
+    };
+  }, [showPDFSearch, pdfSearchQuery, state.pdfDocument?.pdfDataBase64]);
+
+  // Load Document Inspector info whenever opened (Phase 4)
+  useEffect(() => {
+    if (!showPDFInspector || !state.pdfDocument?.pdfDataBase64) return;
+    let cancelled = false;
+    setPdfInspectorLoading(true);
+    void inspectPDFDocument(state.pdfDocument.pdfDataBase64, state.pdfDocument.metadata)
+      .then((info) => {
+        if (!cancelled) {
+          setPdfInspectorInfo(info);
+          setPdfInspectorLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPdfInspectorInfo(null);
+          setPdfInspectorLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showPDFInspector, state.pdfDocument?.pdfDataBase64, state.pdfDocument?.metadata]);
 
   // Sync document title
   useEffect(() => {
@@ -508,84 +642,322 @@ export const App: React.FC = () => {
     }
   };
 
+  const finishImportPDFBytes = async (
+    bytes: Uint8Array,
+    fileName: string,
+    fileHandle?: unknown,
+    sessionPassword?: string
+  ) => {
+    const pageSizes = await extractPDFPageSizes(bytes);
+    if (pageSizes.length === 0) {
+      drawingStore.setError('This PDF contains no pages.');
+      return;
+    }
+    const pdfDataBase64 = bytesToBase64(bytes);
+    if (sessionPassword) {
+      setPDFSessionPassword(pdfDataBase64, sessionPassword);
+    }
+
+    // Re-opening the same unimported PDF resumes its existing entry with annotations intact
+    const existing = boardsRef.current.find(
+      (b) =>
+        b.isUnimported &&
+        b.linkedPDFName === fileName &&
+        b.pdfPageCount === pageSizes.length
+    );
+    if (existing) {
+      if (fileHandle) {
+        await boardStore.savePDFHandle(existing.id, fileHandle);
+      }
+      const loaded = (await boardStore.loadBoard(existing.id)) ?? {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        shapes: [],
+        textLabels: [],
+        scenes: [],
+      };
+      const rehydrated: SaveData = {
+        ...loaded,
+        pdfDocument: {
+          ...loaded.pdfDocument,
+          pdfDataBase64,
+          pageSizes,
+          pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
+          scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
+          appearance: loaded.pdfDocument?.appearance ?? 'original',
+          isUnimported: true,
+          linkedFileName: fileName,
+        },
+      };
+      await boardStore.saveBoard(existing.id, rehydrated);
+      setCurrentBoardId(existing.id);
+      drawingStore.loadSaveData(rehydrated);
+      setShowWelcome(false);
+      drawingStore.requestFitPDFPage();
+      syncBrowserBoardUrl(existing.id, 'push');
+      return;
+    }
+
+    const pdfDocument: PDFCanvasDocument = {
+      pdfDataBase64,
+      pageSizes,
+      pageGap: PDF_DEFAULT_PAGE_GAP,
+      scrollMode: 'continuous',
+      appearance: 'original',
+      isUnimported: true,
+      linkedFileName: fileName,
+    };
+    const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Tissue';
+    const newId = await createBoard(
+      undefined,
+      {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        shapes: [],
+        textLabels: [],
+        scenes: [],
+        pdfDocument,
+      },
+      baseName
+    );
+    if (newId && fileHandle) {
+      await boardStore.savePDFHandle(newId, fileHandle);
+    }
+  };
+
   const handleImportPDFFile = async (file: File, fileHandle?: unknown) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const pageSizes = await extractPDFPageSizes(bytes);
-      if (pageSizes.length === 0) {
-        drawingStore.setError('This PDF contains no pages.');
+      const check = await checkAndUnlockPDF(bytes);
+      if (check.status === 'password_required') {
+        setPendingLockedPDF({ bytes, fileName: file.name, fileHandle });
+        setPdfUnlockError(null);
         return;
       }
-      const pdfDataBase64 = bytesToBase64(bytes);
-
-      // Re-opening the same unimported PDF resumes its existing entry with annotations intact
-      const existing = boardsRef.current.find(
-        (b) =>
-          b.isUnimported &&
-          b.linkedPDFName === file.name &&
-          b.pdfPageCount === pageSizes.length
-      );
-      if (existing) {
-        if (fileHandle) {
-          await boardStore.savePDFHandle(existing.id, fileHandle);
-        }
-        const loaded = (await boardStore.loadBoard(existing.id)) ?? {
-          strokes: [],
-          placedImages: [],
-          fills: [],
-          shapes: [],
-          textLabels: [],
-          scenes: [],
-        };
-        const rehydrated: SaveData = {
-          ...loaded,
-          pdfDocument: {
-            pdfDataBase64,
-            pageSizes,
-            pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
-            scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
-            appearance: loaded.pdfDocument?.appearance ?? 'original',
-            isUnimported: true,
-            linkedFileName: file.name,
-          },
-        };
-        await boardStore.saveBoard(existing.id, rehydrated);
-        setCurrentBoardId(existing.id);
-        drawingStore.loadSaveData(rehydrated);
-        setShowWelcome(false);
-        drawingStore.requestFitPDFPage();
-        syncBrowserBoardUrl(existing.id, 'push');
+      if (check.status === 'error') {
+        drawingStore.setError(check.message || 'Could not read PDF file.');
         return;
       }
+      await finishImportPDFBytes(check.bytes, file.name, fileHandle);
+    } catch {
+      drawingStore.setError('Could not read PDF file. Ensure it is a valid PDF.');
+    }
+  };
 
-      const pdfDocument: PDFCanvasDocument = {
-        pdfDataBase64,
-        pageSizes,
-        pageGap: PDF_DEFAULT_PAGE_GAP,
-        scrollMode: 'continuous',
-        appearance: 'original',
-        isUnimported: true,
-        linkedFileName: file.name,
-      };
-      const baseName = file.name.replace(/\.pdf$/i, '') || 'PDF Tissue';
-      const newId = await createBoard(
-        undefined,
-        {
-          strokes: [],
-          placedImages: [],
-          fills: [],
-          shapes: [],
-          textLabels: [],
-          scenes: [],
-          pdfDocument,
-        },
-        baseName
-      );
-      if (newId && fileHandle) {
-        await boardStore.savePDFHandle(newId, fileHandle);
+  const handleUnlockPendingPDF = async (password: string) => {
+    if (!pendingLockedPDF) return;
+    setIsUnlockingPDF(true);
+    setPdfUnlockError(null);
+    try {
+      const res = await checkAndUnlockPDF(pendingLockedPDF.bytes, password);
+      if (res.status === 'ok') {
+        const target = pendingLockedPDF;
+        setPendingLockedPDF(null);
+        setIsUnlockingPDF(false);
+        await finishImportPDFBytes(res.bytes, target.fileName, target.fileHandle, res.password ?? password);
+      } else if (res.status === 'password_required') {
+        setIsUnlockingPDF(false);
+        setPdfUnlockError('Incorrect password. Please try again.');
+      } else {
+        setIsUnlockingPDF(false);
+        setPdfUnlockError(res.message || 'Could not unlock PDF.');
       }
     } catch {
-      drawingStore.setError('Could not read PDF file. Ensure it is a valid, unencrypted PDF.');
+      setIsUnlockingPDF(false);
+      setPdfUnlockError('Could not unlock PDF.');
+    }
+  };
+
+  // MARK: - Phase 1–5 PDF Action Handlers
+
+  const showTransientOCRToast = useCallback((message: string, durationMs = 4500) => {
+    setOcrStatusMessage(message);
+    if (ocrToastTimerRef.current !== null) window.clearTimeout(ocrToastTimerRef.current);
+    ocrToastTimerRef.current = window.setTimeout(() => {
+      setOcrStatusMessage(null);
+    }, durationMs);
+  }, []);
+
+  const currentPDFEditableState = (): PDFEditableState | null => {
+    const snap = drawingStore.getSnapshot();
+    if (!snap.pdfDocument) return null;
+    return {
+      pdfDocument: snap.pdfDocument,
+      strokes: snap.strokes,
+      placedImages: snap.placedImages,
+      fills: snap.fills,
+      shapes: snap.shapes,
+      textLabels: snap.textLabels,
+    };
+  };
+
+  const handleRotatePDFPages = async (indices: number[], clockwise: boolean) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await rotatePDFPages(indices, clockwise, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+  };
+
+  const handleDeletePDFPages = async (indices: number[]) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await deletePDFPages(indices, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+    else drawingStore.setError('A PDF must keep at least one page.');
+  };
+
+  const handleReorderPDFPages = async (newOrder: number[]) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await reorderPDFPages(newOrder, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+  };
+
+  const handleInsertBlankPDFPage = async (insertIndex: number) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await insertBlankPDFPage(insertIndex, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+  };
+
+  const handleMergeOtherPDF = async (otherBytes: Uint8Array, insertIndex: number) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await mergePDFPages(otherBytes, insertIndex, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+    else drawingStore.setError('Could not merge selected PDF.');
+  };
+
+  const handleExtractSelectedPDFPages = async (indices: number[]) => {
+    const doc = drawingStore.getSnapshot().pdfDocument;
+    if (!doc?.pdfDataBase64) return;
+    const extracted = await extractPDFPages(indices, doc.pdfDataBase64);
+    if (!extracted) {
+      drawingStore.setError('Could not extract selected pages.');
+      return;
+    }
+    const suffix = indices.map((i) => i + 1).slice(0, 4).join('-');
+    downloadBlob(
+      new Blob([extracted.buffer as ArrayBuffer], { type: 'application/pdf' }),
+      `${currentBoardName}-pages-${suffix}.pdf`
+    );
+  };
+
+  const handleCropPDFPages = async (indices: number[], cropRect: PDFNormalizedRect) => {
+    const editable = currentPDFEditableState();
+    if (!editable) return;
+    const res = await cropPDFPages(indices, cropRect, editable);
+    if (res) drawingStore.applyPDFPageEdit(res);
+  };
+
+  const buildAnnotatedPDFBytesForCurrent = async (): Promise<Uint8Array | null> => {
+    const data = drawingStore.exportSaveData();
+    if (!data.pdfDocument || !data.pdfDocument.pdfDataBase64) return null;
+    const expPresets = drawingStore.exportPresets;
+    return await exportAnnotatedPDFBytes({
+      pdfDocument: data.pdfDocument,
+      strokes: data.strokes,
+      placedImages: data.placedImages,
+      fills: data.fills,
+      shapes: data.shapes ?? [],
+      textLabels: data.textLabels ?? [],
+      ...expPresets,
+      isDarkMode: drawingStore.exportIsDarkMode,
+      isWarmPaper: drawingStore.exportIsWarmPaper,
+    });
+  };
+
+  const handleExportFilteredPDF = async (filter: PDFExportFilter, bakeRedactions: boolean) => {
+    const doc = drawingStore.getSnapshot().pdfDocument;
+    if (!doc) return;
+    setIsExportingFilteredPDF(true);
+    setExportStatusMessage('Preparing annotated PDF…');
+    try {
+      const baseBytes = await buildAnnotatedPDFBytesForCurrent();
+      if (!baseBytes) {
+        drawingStore.setError('Could not export PDF.');
+        return;
+      }
+      const processed = await applyExportFiltersAndRedactions(baseBytes, {
+        filter,
+        redactions: doc.redactions ?? [],
+        bakeRedactions,
+        onProgress: (done, total) => setExportStatusMessage(`Processing page ${done} of ${total}…`),
+      });
+      const suffix = filter === 'none' ? '' : `-${filter}`;
+      downloadBlob(
+        new Blob([processed.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        `${currentBoardName}${suffix}.pdf`
+      );
+      setShowPDFExportOptions(false);
+    } catch {
+      drawingStore.setError('Filtered PDF export failed.');
+    } finally {
+      setIsExportingFilteredPDF(false);
+      setExportStatusMessage(null);
+    }
+  };
+
+  const handleProtectAndExportPDF = async (options: PDFSecurityOptions) => {
+    setShowProtectExport(false);
+    try {
+      const baseBytes = await buildAnnotatedPDFBytesForCurrent();
+      if (!baseBytes) {
+        drawingStore.setError('Could not export PDF.');
+        return;
+      }
+      const res = await encryptPDFBytesWeb(baseBytes, options);
+      downloadBlob(
+        new Blob([res.bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        `${currentBoardName}-protected.pdf`
+      );
+      if (!res.encrypted && res.note) {
+        showTransientOCRToast(res.note, 6500);
+      }
+    } catch {
+      drawingStore.setError('Could not export protected PDF.');
+    }
+  };
+
+  const handlePrintCurrentPDF = async () => {
+    if (!drawingStore.getSnapshot().pdfDocument) return;
+    setIsPrintingPDF(true);
+    try {
+      const bytes = await buildAnnotatedPDFBytesForCurrent();
+      if (!bytes) {
+        drawingStore.setError('Could not prepare PDF for printing.');
+        return;
+      }
+      const ok = await printPDFBytes(bytes, currentBoardName);
+      if (!ok) {
+        drawingStore.setError('Browser blocked the print dialog. Allow popups or export the PDF first.');
+      }
+    } finally {
+      setIsPrintingPDF(false);
+    }
+  };
+
+  const handleRunOCRCurrentPage = async () => {
+    const snap = drawingStore.getSnapshot();
+    if (!snap.pdfDocument?.pdfDataBase64) return;
+    const pageIdx = snap.currentPDFPageIndex;
+    showTransientOCRToast(`Extracting text from page ${pageIdx + 1}…`, 10_000);
+    const blocks = await extractOrRecognizePageText(
+      snap.pdfDocument.pdfDataBase64,
+      pageIdx,
+      (status) => showTransientOCRToast(status, 6000)
+    );
+    if (blocks.length > 0) {
+      const text = copyAllRecognizedText(blocks);
+      if (text && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text).catch(() => {});
+        showTransientOCRToast(
+          `Copied ${blocks.length} text ${blocks.length === 1 ? 'line' : 'lines'} from page ${pageIdx + 1} to clipboard.`,
+          4500
+        );
+      }
     }
   };
 
@@ -942,9 +1314,28 @@ export const App: React.FC = () => {
 
   // Canvas keyboard shortcuts
   useEffect(() => {
-    if (showWelcome || showHelp || showAbout || showSettings || showClearConfirm || showRenameTissue || showImageCaptionModal || state.editingShapeLabelId !== null || state.showIntroVideo || state.showCanvasWalkthrough) return;
+    if (
+      showWelcome ||
+      showHelp ||
+      showAbout ||
+      showSettings ||
+      showClearConfirm ||
+      showRenameTissue ||
+      showImageCaptionModal ||
+      showSignatureModal ||
+      showContactSheet ||
+      showSlideshow ||
+      showPageOrganizer ||
+      showPDFInspector ||
+      showProtectExport ||
+      showPDFExportOptions ||
+      pendingLockedPDF !== null ||
+      state.editingShapeLabelId !== null ||
+      state.showIntroVideo ||
+      state.showCanvasWalkthrough
+    ) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
@@ -979,13 +1370,41 @@ export const App: React.FC = () => {
         }
         if (key === 'i') {
           e.preventDefault();
-          imageInputRef.current?.click();
+          if (state.pdfDocument) {
+            setShowPDFInspector((v) => !v);
+          } else {
+            imageInputRef.current?.click();
+          }
+          return;
+        }
+        if (state.pdfDocument && key === 'f') {
+          e.preventDefault();
+          setShowPDFSearch(true);
+          setPdfSearchFocusTrigger((n) => n + 1);
+          return;
+        }
+        if (state.pdfDocument && key === 'd') {
+          e.preventDefault();
+          drawingStore.toggleBookmarkCurrentPDFPage();
+          return;
+        }
+        if (state.pdfDocument && key === 'p') {
+          e.preventDefault();
+          void handlePrintCurrentPDF();
+          return;
+        }
+        if (state.pdfDocument && key === 'r') {
+          e.preventDefault();
+          void handleRotatePDFPages([state.currentPDFPageIndex], !e.shiftKey);
           return;
         }
         if (key === '=' || key === '+') {
           if (state.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(1.25);
+          } else if (state.pdfDocument) {
+            e.preventDefault();
+            drawingStore.zoomInPDF();
           }
           return;
         }
@@ -993,6 +1412,9 @@ export const App: React.FC = () => {
           if (state.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(0.8);
+          } else if (state.pdfDocument) {
+            e.preventDefault();
+            drawingStore.zoomOutPDF();
           }
           return;
         }
@@ -1031,6 +1453,20 @@ export const App: React.FC = () => {
             drawingStore.commitTextEditing();
             return;
           }
+          if (showPDFSearch) {
+            setShowPDFSearch(false);
+            setPdfSearchQuery('');
+            drawingStore.setPDFSearchState([], 0);
+            return;
+          }
+          if (state.activePDFOverlayTool !== 'none') {
+            drawingStore.setActivePDFOverlayTool('none');
+            return;
+          }
+          if (state.activePDFStickyNoteId) {
+            drawingStore.setActivePDFStickyNoteId(null);
+            return;
+          }
           if (isCustomizing) {
             setIsCustomizing(false);
             return;
@@ -1048,7 +1484,7 @@ export const App: React.FC = () => {
             return;
           }
           if (
-            state.currentTool === 'select' &&
+            isSelectionTool(state.currentTool) &&
             (drawingStore.hasAnySelectionOrLasso || state.showQuickMenu)
           ) {
             e.preventDefault();
@@ -1077,11 +1513,15 @@ export const App: React.FC = () => {
           drawingStore.selectTool(tool);
           const isUnpinned = !state.pinnedToolbarItems.includes(tool);
           setSettingsTool(
-            tool !== 'select' && tool !== 'text' && (isUnpinned || state.appSettings.revealSettingsOnSingleTap)
+            !isSelectionTool(tool) && tool !== 'text' && (isUnpinned || state.appSettings.revealSettingsOnSingleTap)
               ? tool
               : null
           );
         };
+        if (key === 'v' && !e.shiftKey && !state.isEditingText) {
+          selectToolWithMoreOptions('pointer');
+          return;
+        }
         if (key === 'h' && !e.shiftKey && !state.isEditingText) {
           closeBoard();
           return;
@@ -1182,6 +1622,18 @@ export const App: React.FC = () => {
     showClearConfirm,
     showRenameTissue,
     showImageCaptionModal,
+    showSignatureModal,
+    showContactSheet,
+    showSlideshow,
+    showPageOrganizer,
+    showPDFInspector,
+    showProtectExport,
+    showPDFExportOptions,
+    pendingLockedPDF,
+    showPDFSearch,
+    state.activePDFOverlayTool,
+    state.activePDFStickyNoteId,
+    state.currentPDFPageIndex,
     state.editingShapeLabelId,
     state.showIntroVideo,
     state.showCanvasWalkthrough,
@@ -1309,6 +1761,26 @@ export const App: React.FC = () => {
                 showPDFSidebar={showPDFSidebar}
                 onTogglePDFSidebar={() => setShowPDFSidebar((v) => !v)}
                 onOpenPDFGoToPage={() => setShowPDFGoToPage(true)}
+                showPDFSearch={showPDFSearch}
+                onOpenPDFSearch={() => {
+                  setShowPDFSearch((prev) => {
+                    if (prev) {
+                      setPdfSearchQuery('');
+                      drawingStore.setPDFSearchState([], 0);
+                      return false;
+                    }
+                    setPdfSearchFocusTrigger((n) => n + 1);
+                    return true;
+                  });
+                }}
+                onOpenSignatureModal={() => setShowSignatureModal(true)}
+                onOpenPageOrganizer={() => setShowPageOrganizer(true)}
+                onOpenSlideshow={() => setShowSlideshow(true)}
+                onRotateCurrentPage={() => void handleRotatePDFPages([state.currentPDFPageIndex], true)}
+                onOpenInspector={() => setShowPDFInspector(true)}
+                onRunOCR={() => void handleRunOCRCurrentPage()}
+                onPrintPDF={() => void handlePrintCurrentPDF()}
+                onOpenExportOptions={() => setShowPDFExportOptions(true)}
                 showMore={showMore}
                 setShowMore={setShowMore}
                 isCustomizing={isCustomizing}
@@ -1342,25 +1814,12 @@ export const App: React.FC = () => {
                 (!state.pdfDocument || state.isPDFAnnotationMode) && (
                   <ToolSettingsPill tool={settingsTool} />
                 )}
-              {showScenes && !isCustomizing && (
-                state.pdfDocument ? (
-                  <PagesPopover
-                    onClose={() => setShowScenes(false)}
-                    onExportAnnotatedPDF={() => handleExportPDF()}
-                    onOpenGoToPage={() => setShowPDFGoToPage(true)}
-                    onImportCurrentPDF={
-                      state.pdfDocument?.isUnimported && currentBoardId
-                        ? () => void handleImportUnimportedBoard(currentBoardId)
-                        : undefined
-                    }
-                  />
-                ) : (
-                  <ScenesPopover
-                    onClose={() => setShowScenes(false)}
-                    onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
-                    onExportScenesPDF={() => handleExportScenesPDF()}
-                  />
-                )
+              {showScenes && !isCustomizing && !state.pdfDocument && (
+                <ScenesPopover
+                  onClose={() => setShowScenes(false)}
+                  onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
+                  onExportScenesPDF={() => handleExportScenesPDF()}
+                />
               )}
             </div>
           )}
@@ -1371,8 +1830,152 @@ export const App: React.FC = () => {
               outlineLoading={pdfOutlineLoading}
               onClose={() => setShowPDFSidebar(false)}
               onOpenGoToPage={() => setShowPDFGoToPage(true)}
+              onOpenFind={() => {
+                setShowPDFSearch(true);
+                setPdfSearchFocusTrigger((n) => n + 1);
+              }}
             />
           )}
+
+          {state.pdfDocument && showPDFSearch && (
+            <div className={`pdf-search-bar-anchor dock-${state.appSettings.toolbarDockEdge}`}>
+              <PDFSearchBar
+                query={pdfSearchQuery}
+                matchCount={state.pdfSearchMatches.length}
+                activeMatchIndex={state.pdfActiveSearchMatchIndex}
+                isSearching={isPDFSearching}
+                focusTrigger={pdfSearchFocusTrigger}
+                onQueryChange={setPdfSearchQuery}
+                onNext={() => drawingStore.nextPDFSearchMatch()}
+                onPrev={() => drawingStore.prevPDFSearchMatch()}
+                onClose={() => {
+                  setShowPDFSearch(false);
+                  setPdfSearchQuery('');
+                  drawingStore.setPDFSearchState([], 0);
+                }}
+              />
+            </div>
+          )}
+
+          {state.pdfDocument && showSignatureModal && (
+            <SignatureModal
+              onSelectSignature={(sig: SavedSignature) => {
+                drawingStore.insertSavedSignature(sig);
+                setShowSignatureModal(false);
+              }}
+              onClose={() => setShowSignatureModal(false)}
+            />
+          )}
+
+          {state.pdfDocument && showContactSheet && (
+            <PDFContactSheet
+              pdfDocument={state.pdfDocument}
+              currentPageIndex={state.currentPDFPageIndex}
+              onSelectPage={(idx) => {
+                drawingStore.goToPDFPage(idx, undefined, true);
+                setShowContactSheet(false);
+              }}
+              onToggleBookmark={(idx) => {
+                const existing = (state.pdfDocument?.bookmarks ?? []).find((b) => b.pageIndex === idx);
+                if (existing) drawingStore.deletePDFBookmark(existing.id);
+                else drawingStore.addPDFBookmark(idx, `Page ${idx + 1}`);
+              }}
+              onOrganizePages={() => {
+                setShowContactSheet(false);
+                setShowPageOrganizer(true);
+              }}
+              onClose={() => setShowContactSheet(false)}
+            />
+          )}
+
+          {state.pdfDocument && showSlideshow && (
+            <PDFSlideshow
+              pdfDocument={state.pdfDocument}
+              initialPageIndex={state.currentPDFPageIndex}
+              strokes={state.strokes}
+              fills={state.fills}
+              shapes={state.shapes}
+              textLabels={state.textLabels}
+              placedImages={state.placedImages}
+              penPresets={drawingStore.exportPresets.penPresets}
+              sharpiePresets={drawingStore.exportPresets.sharpiePresets}
+              fillPresets={drawingStore.exportPresets.fillPresets}
+              shapePresets={drawingStore.exportPresets.shapePresets}
+              textPresets={drawingStore.exportPresets.textPresets}
+              onPageChange={(idx) => drawingStore.goToPDFPage(idx, undefined, false)}
+              onClose={() => setShowSlideshow(false)}
+            />
+          )}
+
+          {state.pdfDocument && showPageOrganizer && (
+            <PDFPageOrganizer
+              pdfDocument={state.pdfDocument}
+              currentPageIndex={state.currentPDFPageIndex}
+              boardName={currentBoardName}
+              onRotate={handleRotatePDFPages}
+              onDelete={handleDeletePDFPages}
+              onReorder={handleReorderPDFPages}
+              onInsertBlank={handleInsertBlankPDFPage}
+              onMergePDF={handleMergeOtherPDF}
+              onExtractPages={handleExtractSelectedPDFPages}
+              onCropPages={handleCropPDFPages}
+              onSelectPage={(idx) => {
+                drawingStore.goToPDFPage(idx, undefined, true);
+                setShowPageOrganizer(false);
+              }}
+              onClose={() => setShowPageOrganizer(false)}
+            />
+          )}
+
+          {state.pdfDocument && showPDFInspector && (
+            <PDFInspectorModal
+              documentName={currentBoardName}
+              info={pdfInspectorInfo}
+              loading={pdfInspectorLoading}
+              counts={{
+                strokes: state.strokes.length,
+                markups: state.pdfDocument.textMarkups?.length ?? 0,
+                stickyNotes: state.pdfDocument.stickyNotes?.length ?? 0,
+                bookmarks: state.pdfDocument.bookmarks?.length ?? 0,
+                redactions: state.pdfDocument.redactions?.length ?? 0,
+                formFields: state.pdfDocument.formFields?.length ?? 0,
+              }}
+              onSaveMetadata={(meta) => drawingStore.updatePDFMetadata(meta)}
+              onOpenProtectExport={() => {
+                setShowPDFInspector(false);
+                setShowProtectExport(true);
+              }}
+              onClose={() => setShowPDFInspector(false)}
+            />
+          )}
+
+          {state.pdfDocument && showProtectExport && (
+            <PDFProtectExportModal
+              onConfirm={(opts) => void handleProtectAndExportPDF(opts)}
+              onCancel={() => setShowProtectExport(false)}
+            />
+          )}
+
+          {state.pdfDocument && showPDFExportOptions && (() => {
+            const redactions = state.pdfDocument.redactions ?? [];
+            const redactedPages = new Set(redactions.map((r) => r.pageIndex)).size;
+            const approxBaseBytes = Math.round((state.pdfDocument.pdfDataBase64.length * 3) / 4);
+            return (
+              <PDFExportOptionsModal
+                documentTitle={currentBoardName}
+                pageCount={state.pdfDocument.pageSizes.length}
+                baseByteCount={approxBaseBytes}
+                redactionCount={redactions.length}
+                redactedPageCount={redactedPages}
+                isExporting={isExportingFilteredPDF}
+                isPrinting={isPrintingPDF}
+                statusMessage={exportStatusMessage}
+                onExport={(filter, bake) => handleExportFilteredPDF(filter, bake)}
+                onPrint={() => handlePrintCurrentPDF()}
+                onClose={() => setShowPDFExportOptions(false)}
+              />
+            );
+          })()}
 
           {state.pdfDocument && state.pdfReturnPill && (
             <PDFReturnPill pill={state.pdfReturnPill} />
@@ -1515,6 +2118,35 @@ export const App: React.FC = () => {
           />
         );
       })()}
+
+      {pendingLockedPDF && (
+        <PDFPasswordUnlockModal
+          documentName={pendingLockedPDF.fileName}
+          errorMessage={pdfUnlockError}
+          isUnlocking={isUnlockingPDF}
+          onUnlock={(pw) => void handleUnlockPendingPDF(pw)}
+          onCancel={() => {
+            setPendingLockedPDF(null);
+            setPdfUnlockError(null);
+            setIsUnlockingPDF(false);
+          }}
+        />
+      )}
+
+      {ocrStatusMessage && (
+        <div className="glass-capsule pdf-ocr-toast" role="status">
+          <Icon name="sparkles" size={14} />
+          <span>{ocrStatusMessage}</span>
+          <button
+            type="button"
+            className="row-icon-btn"
+            aria-label="Dismiss status"
+            onClick={() => setOcrStatusMessage(null)}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
 
       {state.lastErrorMessage && (
         <div className="glass-capsule error-toast">

@@ -14,6 +14,10 @@ struct CanvasSnapshot {
     let selectedShapeIds: Set<UUID>
     let selectedTextIds: Set<UUID>
     let selectionBoundary: [CGPoint]
+    let pdfTextMarkups: [PDFTextMarkup]
+    let pdfStickyNotes: [PDFStickyNote]
+    let pdfRedactions: [PDFRedaction]
+    let pdfLoupes: [PDFLoupe]
 
     init(
         strokes: [Stroke],
@@ -26,7 +30,11 @@ struct CanvasSnapshot {
         selectedFillIds: Set<UUID> = [],
         selectedShapeIds: Set<UUID> = [],
         selectedTextIds: Set<UUID> = [],
-        selectionBoundary: [CGPoint]
+        selectionBoundary: [CGPoint],
+        pdfTextMarkups: [PDFTextMarkup] = [],
+        pdfStickyNotes: [PDFStickyNote] = [],
+        pdfRedactions: [PDFRedaction] = [],
+        pdfLoupes: [PDFLoupe] = []
     ) {
         self.strokes = strokes
         self.placedImages = placedImages
@@ -39,6 +47,10 @@ struct CanvasSnapshot {
         self.selectedShapeIds = selectedShapeIds
         self.selectedTextIds = selectedTextIds
         self.selectionBoundary = selectionBoundary
+        self.pdfTextMarkups = pdfTextMarkups
+        self.pdfStickyNotes = pdfStickyNotes
+        self.pdfRedactions = pdfRedactions
+        self.pdfLoupes = pdfLoupes
     }
 }
 

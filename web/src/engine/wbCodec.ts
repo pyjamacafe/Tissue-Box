@@ -142,6 +142,13 @@ export function encodeWBJson(data: SaveData): string {
             pageGap: data.pdfDocument.pageGap,
             scrollMode: data.pdfDocument.scrollMode,
             appearance: data.pdfDocument.appearance,
+            ...(data.pdfDocument.textMarkups?.length ? { textMarkups: data.pdfDocument.textMarkups } : {}),
+            ...(data.pdfDocument.stickyNotes?.length ? { stickyNotes: data.pdfDocument.stickyNotes } : {}),
+            ...(data.pdfDocument.bookmarks?.length ? { bookmarks: data.pdfDocument.bookmarks } : {}),
+            ...(data.pdfDocument.redactions?.length ? { redactions: data.pdfDocument.redactions } : {}),
+            ...(data.pdfDocument.loupes?.length ? { loupes: data.pdfDocument.loupes } : {}),
+            ...(data.pdfDocument.formFields?.length ? { formFields: data.pdfDocument.formFields } : {}),
+            ...(data.pdfDocument.metadata ? { metadata: data.pdfDocument.metadata } : {}),
           },
         }
       : {}),
@@ -343,6 +350,27 @@ export function decodeWBJson(jsonText: string): SaveData {
       pageGap,
       scrollMode,
       appearance,
+      ...(Array.isArray(pd.textMarkups) && pd.textMarkups.length > 0
+        ? { textMarkups: pd.textMarkups as PDFCanvasDocument['textMarkups'] }
+        : {}),
+      ...(Array.isArray(pd.stickyNotes) && pd.stickyNotes.length > 0
+        ? { stickyNotes: pd.stickyNotes as PDFCanvasDocument['stickyNotes'] }
+        : {}),
+      ...(Array.isArray(pd.bookmarks) && pd.bookmarks.length > 0
+        ? { bookmarks: pd.bookmarks as PDFCanvasDocument['bookmarks'] }
+        : {}),
+      ...(Array.isArray(pd.redactions) && pd.redactions.length > 0
+        ? { redactions: pd.redactions as PDFCanvasDocument['redactions'] }
+        : {}),
+      ...(Array.isArray(pd.loupes) && pd.loupes.length > 0
+        ? { loupes: pd.loupes as PDFCanvasDocument['loupes'] }
+        : {}),
+      ...(Array.isArray(pd.formFields) && pd.formFields.length > 0
+        ? { formFields: pd.formFields as PDFCanvasDocument['formFields'] }
+        : {}),
+      ...(pd.metadata && typeof pd.metadata === 'object'
+        ? { metadata: pd.metadata as PDFCanvasDocument['metadata'] }
+        : {}),
     };
   }
 
@@ -384,6 +412,7 @@ const TBWB_HEADER_SIZE = 16;
 const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
 const TBWB_FLAG_IMAGE_STYLES = 0x0002;
 const TBWB_FLAG_PDF_DOCUMENT = 0x0004;
+const TBWB_FLAG_PDF_EXTRAS = 0x0008;
 const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
 const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
@@ -955,6 +984,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
 
   // Optional trailing PDF document canvas section (immediately after imageStyles)
   const hasPDFDocument = pdfDoc !== null;
+  let hasPDFExtras = false;
   if (pdfDoc) {
     writer.writeUInt32(pdfBlobIndex);
     writer.writeFloat64(pdfDoc.pageGap);
@@ -969,6 +999,31 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
       writer.writeFloat64(ps.width);
       writer.writeFloat64(ps.height);
     }
+    const meta = pdfDoc.metadata;
+    const hasMeta = Boolean(meta && (meta.title || meta.author || meta.subject || meta.keywords));
+    const hasAnyExtras = Boolean(
+      (pdfDoc.textMarkups && pdfDoc.textMarkups.length > 0) ||
+        (pdfDoc.stickyNotes && pdfDoc.stickyNotes.length > 0) ||
+        (pdfDoc.bookmarks && pdfDoc.bookmarks.length > 0) ||
+        (pdfDoc.redactions && pdfDoc.redactions.length > 0) ||
+        (pdfDoc.loupes && pdfDoc.loupes.length > 0) ||
+        (pdfDoc.formFields && pdfDoc.formFields.length > 0) ||
+        hasMeta
+    );
+    if (hasAnyExtras) {
+      writer.writeString(
+        JSON.stringify({
+          textMarkups: pdfDoc.textMarkups ?? [],
+          stickyNotes: pdfDoc.stickyNotes ?? [],
+          bookmarks: pdfDoc.bookmarks ?? [],
+          redactions: pdfDoc.redactions ?? [],
+          loupes: pdfDoc.loupes ?? [],
+          formFields: pdfDoc.formFields ?? [],
+          ...(hasMeta ? { metadata: meta } : {}),
+        })
+      );
+      hasPDFExtras = true;
+    }
   }
 
   const uncompressedVector = writer.finish();
@@ -977,7 +1032,8 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
   // 3. Compress vector section with raw RFC 1951 deflate if it shrinks the payload.
   let headerFlags =
     (hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0) |
-    (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0);
+    (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0) |
+    (hasPDFExtras ? TBWB_FLAG_PDF_EXTRAS : 0);
   let vectorPayload = uncompressedVector;
   if (uncompressedLen > 0) {
     const compressed = await deflateRaw(uncompressedVector);
@@ -1278,6 +1334,29 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       scrollMode,
       appearance,
     };
+    if ((headerFlags & TBWB_FLAG_PDF_EXTRAS) !== 0) {
+      try {
+        const extrasStr = reader.readString();
+        const parsed = JSON.parse(extrasStr) as Partial<{
+          textMarkups: PDFCanvasDocument['textMarkups'];
+          stickyNotes: PDFCanvasDocument['stickyNotes'];
+          bookmarks: PDFCanvasDocument['bookmarks'];
+          redactions: PDFCanvasDocument['redactions'];
+          loupes: PDFCanvasDocument['loupes'];
+          formFields: PDFCanvasDocument['formFields'];
+          metadata: PDFCanvasDocument['metadata'];
+        }>;
+        if (parsed.textMarkups?.length) pdfDocument.textMarkups = parsed.textMarkups;
+        if (parsed.stickyNotes?.length) pdfDocument.stickyNotes = parsed.stickyNotes;
+        if (parsed.bookmarks?.length) pdfDocument.bookmarks = parsed.bookmarks;
+        if (parsed.redactions?.length) pdfDocument.redactions = parsed.redactions;
+        if (parsed.loupes?.length) pdfDocument.loupes = parsed.loupes;
+        if (parsed.formFields?.length) pdfDocument.formFields = parsed.formFields;
+        if (parsed.metadata) pdfDocument.metadata = parsed.metadata;
+      } catch {
+        // Ignore malformed optional PDF extras payload
+      }
+    }
   }
 
   return {

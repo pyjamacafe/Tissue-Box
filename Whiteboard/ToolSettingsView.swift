@@ -20,7 +20,7 @@ struct ToolSettingsView: View {
                     case .shape: shapeSettings
                     case .text: EmptyView()
                     case .eraser: eraserSettings
-                    case .select: EmptyView()
+                    case .pointer, .select: EmptyView()
                     }
                 }
                 .padding(.horizontal, 14)
@@ -477,9 +477,10 @@ struct ToolSettingsView: View {
     // MARK: - Text
 
     private var textSettings: some View {
-        let labels = ["S", "M", "L", "XL"]
+        let currentSize = Int(round(model.activeTextFontSize))
+        let fmt = model.activeTextFormatState
         return VStack(spacing: 7) {
-            // Row 1: Color presets + Font Size
+            // Row 1: Color presets + Font Size Stepper (- [size] +)
             HStack(spacing: 10) {
                 squarePresetRow(
                     presets: model.appSettings.isDarkMode ? $model.textSettings.darkPresets : $model.textSettings.lightPresets,
@@ -487,64 +488,151 @@ struct ToolSettingsView: View {
                     selectedIndex: $model.textPresetIndex,
                     lastTapIndex: $lastTextTapIndex,
                     onSingleSelect: { idx in
-                        model.selectTextPreset(idx)
+                        if model.isEditingText && model.editingTextSelection.length > 0 {
+                            model.dispatchTextFormatCommand(.setColorPreset(idx))
+                        } else {
+                            model.selectTextPreset(idx)
+                        }
                     }
                 )
 
                 Divider().frame(height: 20)
 
-                HStack(spacing: 4) {
-                    ForEach(Array(model.textSettings.sizeOptions.enumerated()), id: \.offset) { idx, sz in
-                        let isSelected = abs(model.activeTextFontSize - sz) < 0.5
-                        Button(action: { model.setTextFontSize(sz) }) {
-                            Text(idx < labels.count ? labels[idx] : "\(Int(sz))")
-                                .font(.system(size: 11, weight: .semibold))
-                                .frame(width: 26, height: 24)
-                                .background(isSelected ? Color.accentColor : Color.primary.opacity(0.08))
-                                .foregroundColor(isSelected ? .white : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .contentShape(RoundedRectangle(cornerRadius: 6))
-                                .pencilHoverEffect()
-                        }
-                        .buttonStyle(.plain)
-                        .fastTooltip("Font Size \(Int(sz))pt")
-                        .pointingHand()
+                // Font Size Stepper: - [size] +
+                HStack(spacing: 2) {
+                    Button(action: {
+                        let next = max(8, model.activeTextFontSize - 2)
+                        model.setTextFontSize(next)
+                    }) {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 24, height: 24)
+                            .background(Color.primary.opacity(0.08))
+                            .foregroundColor(currentSize <= 8 ? .secondary.opacity(0.45) : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
                     }
+                    .buttonStyle(.plain)
+                    .disabled(currentSize <= 8)
+                    .fastTooltip("Decrease Font Size")
+                    .pointingHand()
+
+                    Text("\(currentSize)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .frame(minWidth: 28, minHeight: 24)
+                        .foregroundColor(.primary)
+
+                    Button(action: {
+                        let next = min(144, model.activeTextFontSize + 2)
+                        model.setTextFontSize(next)
+                    }) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 24, height: 24)
+                            .background(Color.primary.opacity(0.08))
+                            .foregroundColor(currentSize >= 144 ? .secondary.opacity(0.45) : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentSize >= 144)
+                    .fastTooltip("Increase Font Size")
+                    .pointingHand()
                 }
             }
 
             Divider()
 
-            // Row 2: Inline Markdown formatting buttons
+            // Row 2: Live WYSIWYG rich-text formatting buttons
             HStack(spacing: 5) {
                 textFormatButton(
                     systemImage: "bold",
                     tooltip: "Bold",
                     shortcut: "⌘B",
-                    isActive: model.activeTextIsBold && model.editingTextSelection.length == 0
+                    isActive: model.isEditingText ? fmt.isBold : model.activeTextIsBold
                 ) {
-                    model.toggleTextBold()
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleBold)
+                    } else {
+                        model.toggleTextBold()
+                    }
                 }
-                textFormatButton(systemImage: "italic", tooltip: "Italic", shortcut: "⌘I") {
-                    model.applyTextFormat(open: "*", close: "*")
+                textFormatButton(
+                    systemImage: "italic",
+                    tooltip: "Italic",
+                    shortcut: "⌘I",
+                    isActive: model.isEditingText && fmt.isItalic
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleItalic)
+                    } else {
+                        model.applyTextFormat(open: "*", close: "*")
+                    }
                 }
-                textFormatButton(systemImage: "underline", tooltip: "Underline", shortcut: "⌘U") {
-                    model.applyTextFormat(open: "<u>", close: "</u>")
+                textFormatButton(
+                    systemImage: "underline",
+                    tooltip: "Underline",
+                    shortcut: "⌘U",
+                    isActive: model.isEditingText && fmt.isUnderline
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleUnderline)
+                    } else {
+                        model.applyTextFormat(open: "<u>", close: "</u>")
+                    }
                 }
-                textFormatButton(systemImage: "strikethrough", tooltip: "Strikethrough", shortcut: "⌘⇧X") {
-                    model.applyTextFormat(open: "~~", close: "~~")
+                textFormatButton(
+                    systemImage: "strikethrough",
+                    tooltip: "Strikethrough",
+                    shortcut: "⌘⇧X",
+                    isActive: model.isEditingText && fmt.isStrikethrough
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleStrikethrough)
+                    } else {
+                        model.applyTextFormat(open: "~~", close: "~~")
+                    }
                 }
-                textFormatButton(systemImage: "chevron.left.forwardslash.chevron.right", tooltip: "Inline Code", shortcut: "⌘E") {
-                    model.applyTextFormat(open: "`", close: "`")
+                textFormatButton(
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    tooltip: "Inline Code",
+                    shortcut: "⌘E",
+                    isActive: model.isEditingText && fmt.isCode
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleCode)
+                    } else {
+                        model.applyTextFormat(open: "`", close: "`")
+                    }
                 }
 
                 Divider().frame(height: 18).padding(.horizontal, 2)
 
-                textFormatButton(systemImage: "textformat.superscript", tooltip: "Superscript", shortcut: "⌘⇧.") {
-                    model.applyTextFormat(open: "<sup>", close: "</sup>")
+                textFormatButton(
+                    systemImage: "textformat.superscript",
+                    tooltip: "Superscript",
+                    shortcut: "⌘⇧.",
+                    isActive: model.isEditingText && fmt.isSuperscript
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleSuperscript)
+                    } else {
+                        model.applyTextFormat(open: "<sup>", close: "</sup>")
+                    }
                 }
-                textFormatButton(systemImage: "textformat.subscript", tooltip: "Subscript", shortcut: "⌘⇧,") {
-                    model.applyTextFormat(open: "<sub>", close: "</sub>")
+                textFormatButton(
+                    systemImage: "textformat.subscript",
+                    tooltip: "Subscript",
+                    shortcut: "⌘⇧,",
+                    isActive: model.isEditingText && fmt.isSubscript
+                ) {
+                    if model.isEditingText {
+                        model.dispatchTextFormatCommand(.toggleSubscript)
+                    } else {
+                        model.applyTextFormat(open: "<sub>", close: "</sub>")
+                    }
                 }
             }
         }

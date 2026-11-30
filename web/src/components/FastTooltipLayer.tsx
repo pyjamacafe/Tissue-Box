@@ -22,6 +22,7 @@ export const FastTooltipLayer: React.FC = () => {
   const [tip, setTip] = useState<TooltipState | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const activeTriggerRef = useRef<HTMLElement | null>(null);
+  const pointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const isOpenRef = useRef(false);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -62,75 +63,71 @@ export const FastTooltipLayer: React.FC = () => {
       }
     };
 
-    const computeTip = (trigger: HTMLElement): TooltipState | null => {
+    const computeTip = (
+      trigger: HTMLElement,
+      pointer: { x: number; y: number } | null
+    ): TooltipState | null => {
       const label = trigger.getAttribute('data-tooltip');
       if (!label) return null;
       const shortcut = trigger.getAttribute('data-shortcut');
       const rect = trigger.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return null;
 
-      let placement: TooltipState['placement'] = 'top';
-      const explicit = trigger.getAttribute('data-tooltip-edge');
-      if (explicit === 'top' || explicit === 'bottom' || explicit === 'left' || explicit === 'right') {
-        placement = explicit;
-      } else if (trigger.closest('.dock-top')) {
-        placement = 'bottom';
-      } else if (trigger.closest('.dock-bottom')) {
-        placement = 'top';
-      } else if (trigger.closest('.dock-left')) {
-        placement = 'right';
-      } else if (trigger.closest('.dock-right')) {
-        placement = 'left';
-      } else if (rect.top < 56) {
-        placement = 'bottom';
-      }
-
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const gap = 8;
+      const estHalfW = Math.min(
+        180,
+        Math.max(48, (label.length * 6.8 + (shortcut ? shortcut.length * 7 + 16 : 0)) / 2 + 14)
+      );
 
-      if (placement === 'bottom') {
+      // Anchor directly below the live pointer so tooltips never cover the hovered icon.
+      if (pointer) {
+        const cursorClearance = 22;
+        const x = Math.max(estHalfW + 8, Math.min(pointer.x, vw - estHalfW - 8));
+        if (pointer.y + cursorClearance + 34 > vh) {
+          return {
+            label,
+            shortcut,
+            x,
+            y: Math.max(36, pointer.y - 12),
+            placement: 'top',
+          };
+        }
         return {
           label,
           shortcut,
-          x: Math.max(64, Math.min(rect.left + rect.width / 2, vw - 64)),
-          y: Math.min(rect.bottom + gap, vh - 36),
-          placement,
+          x,
+          y: pointer.y + cursorClearance,
+          placement: 'bottom',
         };
       }
-      if (placement === 'right') {
+
+      // Keyboard focus fallback: place below the focused button (flip above only near bottom edge).
+      const x = Math.max(estHalfW + 8, Math.min(rect.left + rect.width / 2, vw - estHalfW - 8));
+      if (rect.bottom + 42 > vh) {
         return {
           label,
           shortcut,
-          x: Math.min(rect.right + gap, vw - 120),
-          y: Math.max(24, Math.min(rect.top + rect.height / 2, vh - 24)),
-          placement,
-        };
-      }
-      if (placement === 'left') {
-        return {
-          label,
-          shortcut,
-          x: Math.max(120, rect.left - gap),
-          y: Math.max(24, Math.min(rect.top + rect.height / 2, vh - 24)),
-          placement,
+          x,
+          y: Math.max(36, rect.top - 10),
+          placement: 'top',
         };
       }
       return {
         label,
         shortcut,
-        x: Math.max(64, Math.min(rect.left + rect.width / 2, vw - 64)),
-        y: Math.max(36, rect.top - gap),
-        placement: 'top',
+        x,
+        y: rect.bottom + 10,
+        placement: 'bottom',
       };
     };
 
-    const showFor = (trigger: HTMLElement, immediate: boolean) => {
+    const showFor = (trigger: HTMLElement, immediate: boolean, usePointer: boolean) => {
       if ((trigger as HTMLButtonElement).disabled) return;
       clearTimers();
       const apply = () => {
         if (!trigger.isConnected) return;
-        const next = computeTip(trigger);
+        const next = computeTip(trigger, usePointer ? pointerPosRef.current : null);
         if (!next) return;
         detachAria();
         activeTriggerRef.current = trigger;
@@ -157,7 +154,7 @@ export const FastTooltipLayer: React.FC = () => {
 
     const scheduleHide = () => {
       clearTimers();
-      closeTimerRef.current = window.setTimeout(hideNow, 90);
+      closeTimerRef.current = window.setTimeout(hideNow, 70);
     };
 
     const findTrigger = (target: EventTarget | null): HTMLElement | null => {
@@ -167,13 +164,7 @@ export const FastTooltipLayer: React.FC = () => {
 
     const onPointerOver = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
-        if (closeTimerRef.current !== null) {
-          window.clearTimeout(closeTimerRef.current);
-          closeTimerRef.current = null;
-        }
-        return;
-      }
+      pointerPosRef.current = { x: e.clientX, y: e.clientY };
       const trigger = findTrigger(e.target);
       if (trigger) {
         if (trigger === activeTriggerRef.current && isOpenRef.current) {
@@ -183,19 +174,26 @@ export const FastTooltipLayer: React.FC = () => {
           }
           return;
         }
-        showFor(trigger, isOpenRef.current);
+        showFor(trigger, isOpenRef.current, true);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      pointerPosRef.current = { x: e.clientX, y: e.clientY };
+      const active = activeTriggerRef.current;
+      if (active && isOpenRef.current) {
+        const next = computeTip(active, pointerPosRef.current);
+        if (next) setTip(next);
       }
     };
 
     const onPointerOut = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
       const related = e.relatedTarget as Node | null;
-      if (popoverRef.current && related && popoverRef.current.contains(related)) {
-        return;
-      }
       const nextTrigger = findTrigger(related);
       if (nextTrigger) return;
-      if (findTrigger(e.target) || (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target))) {
+      if (findTrigger(e.target)) {
         scheduleHide();
       }
     };
@@ -203,7 +201,7 @@ export const FastTooltipLayer: React.FC = () => {
     const onFocusIn = (e: FocusEvent) => {
       const trigger = findTrigger(e.target);
       if (trigger && trigger.matches(':focus-visible')) {
-        showFor(trigger, false);
+        showFor(trigger, false, false);
       }
     };
 
@@ -222,6 +220,7 @@ export const FastTooltipLayer: React.FC = () => {
     };
 
     document.addEventListener('pointerover', onPointerOver);
+    document.addEventListener('pointermove', onPointerMove);
     document.addEventListener('pointerout', onPointerOut);
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
@@ -232,6 +231,7 @@ export const FastTooltipLayer: React.FC = () => {
       clearTimers();
       detachAria();
       document.removeEventListener('pointerover', onPointerOver);
+      document.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('pointerout', onPointerOut);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);

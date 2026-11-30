@@ -1376,4 +1376,386 @@ enum MarkdownTextEngine {
         #endif
         ctx.restoreGState()
     }
+
+    // MARK: - Live WYSIWYG Rich-Text Editing (NSAttributedString <-> Markdown)
+
+    #if os(iOS)
+    typealias RichColor = UIColor
+    typealias RichFont = UIFont
+    #else
+    typealias RichColor = NSColor
+    typealias RichFont = NSFont
+    #endif
+
+    static let tbBoldKey = NSAttributedString.Key("TissueBox.isBold")
+    static let tbItalicKey = NSAttributedString.Key("TissueBox.isItalic")
+    static let tbCodeKey = NSAttributedString.Key("TissueBox.isCode")
+    static let tbScriptKey = NSAttributedString.Key("TissueBox.script") // "sup" | "sub"
+    static let tbColorPresetKey = NSAttributedString.Key("TissueBox.colorPresetIndex")
+
+    static func richAttributes(
+        baseFontSize: CGFloat,
+        isBold: Bool,
+        isItalic: Bool,
+        isUnderline: Bool,
+        isStrikethrough: Bool,
+        isCode: Bool,
+        script: String?,
+        colorPresetIndex: Int?,
+        baseColor: RichColor,
+        presets: [Color],
+        paragraphStyle: NSParagraphStyle? = nil
+    ) -> [NSAttributedString.Key: Any] {
+        let isScript = (script == "sup" || script == "sub")
+        let effectiveSize = isScript ? max(7, baseFontSize * 0.72) : baseFontSize
+        let font = monospaceFont(size: effectiveSize, bold: isBold, italic: isItalic)
+        let fgColor: RichColor = {
+            if let idx = colorPresetIndex, presets.indices.contains(idx) {
+                return RichColor(presets[idx])
+            }
+            return baseColor
+        }()
+
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fgColor,
+            tbBoldKey: isBold,
+            tbItalicKey: isItalic,
+            tbCodeKey: isCode,
+        ]
+        if let paragraphStyle {
+            attrs[.paragraphStyle] = paragraphStyle
+        }
+        if isUnderline {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if isStrikethrough {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if isCode {
+            attrs[.backgroundColor] = RichColor.gray.withAlphaComponent(0.18)
+        }
+        if let script, isScript {
+            attrs[tbScriptKey] = script
+            attrs[.baselineOffset] = script == "sup" ? (baseFontSize * 0.28) : (-baseFontSize * 0.18)
+        }
+        if let idx = colorPresetIndex, presets.indices.contains(idx) {
+            attrs[tbColorPresetKey] = idx
+        }
+        return attrs
+    }
+
+    /// Converts stored Markdown text into a live WYSIWYG `NSMutableAttributedString` with zero visible formatting tokens.
+    static func attributedString(
+        fromMarkdown text: String,
+        baseFontSize: CGFloat,
+        baseBold: Bool,
+        baseColor: RichColor,
+        presets: [Color],
+        paragraphStyle: NSParagraphStyle? = nil
+    ) -> NSMutableAttributedString {
+        let out = NSMutableAttributedString()
+        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let defaultAttrs = richAttributes(
+            baseFontSize: baseFontSize,
+            isBold: baseBold,
+            isItalic: false,
+            isUnderline: false,
+            isStrikethrough: false,
+            isCode: false,
+            script: nil,
+            colorPresetIndex: nil,
+            baseColor: baseColor,
+            presets: presets,
+            paragraphStyle: paragraphStyle
+        )
+
+        var inCodeFence = false
+        for (lineIdx, rawLine) in rawLines.enumerated() {
+            if lineIdx > 0 {
+                out.append(NSAttributedString(string: "\n", attributes: defaultAttrs))
+            }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inCodeFence.toggle()
+                out.append(NSAttributedString(string: rawLine, attributes: defaultAttrs))
+                continue
+            }
+            if inCodeFence {
+                out.append(NSAttributedString(string: rawLine, attributes: defaultAttrs))
+                continue
+            }
+
+            // Preserve block-level Markdown prefix verbatim if present, while parsing inline spans cleanly.
+            let parsedLines = parse(rawLine)
+            guard let parsed = parsedLines.first else {
+                out.append(NSAttributedString(string: rawLine, attributes: defaultAttrs))
+                continue
+            }
+            let prefixText: String = {
+                switch parsed.kind {
+                case .paragraph, .codeBlock:
+                    return ""
+                case .heading(let lvl):
+                    return String(repeating: "#", count: lvl) + " "
+                case .bullet(let indent):
+                    return String(repeating: "  ", count: indent) + "- "
+                case .numbered(let marker, let indent):
+                    return String(repeating: "  ", count: indent) + "\(marker) "
+                case .checklist(let checked, let indent):
+                    return String(repeating: "  ", count: indent) + (checked ? "- [x] " : "- [ ] ")
+                case .blockquote:
+                    return "> "
+                }
+            }()
+            if !prefixText.isEmpty {
+                out.append(NSAttributedString(string: prefixText, attributes: defaultAttrs))
+            }
+
+            for span in parsed.spans {
+                let script: String? = span.isSuperscript ? "sup" : (span.isSubscript ? "sub" : nil)
+                let attrs = richAttributes(
+                    baseFontSize: baseFontSize,
+                    isBold: baseBold || span.isBold,
+                    isItalic: span.isItalic,
+                    isUnderline: span.isUnderline,
+                    isStrikethrough: span.isStrikethrough,
+                    isCode: span.isCode,
+                    script: script,
+                    colorPresetIndex: span.colorPresetIndex,
+                    baseColor: baseColor,
+                    presets: presets,
+                    paragraphStyle: paragraphStyle
+                )
+                out.append(NSAttributedString(string: span.text, attributes: attrs))
+            }
+        }
+        return out
+    }
+
+    /// Serializes a live WYSIWYG `NSAttributedString` back into canonical Tissue Box Markdown.
+    static func markdown(from attributed: NSAttributedString, baseBold: Bool) -> String {
+        let fullStr = attributed.string as NSString
+        guard fullStr.length > 0 else { return "" }
+
+        struct StyledRun: Equatable {
+            var text: String
+            var isBold: Bool
+            var isItalic: Bool
+            var isUnderline: Bool
+            var isStrikethrough: Bool
+            var isCode: Bool
+            var script: String?
+            var colorPresetIndex: Int?
+        }
+
+        func formatRun(_ r: StyledRun) -> String {
+            var s = r.text
+            guard !s.isEmpty else { return "" }
+            if r.isCode {
+                s = "`\(s)`"
+            } else {
+                if r.isBold && !baseBold { s = "**\(s)**" }
+                if r.isItalic { s = "*\(s)*" }
+                if r.isUnderline { s = "<u>\(s)</u>" }
+                if r.isStrikethrough { s = "~~\(s)~~" }
+            }
+            if r.script == "sup" { s = "<sup>\(s)</sup>" }
+            else if r.script == "sub" { s = "<sub>\(s)</sub>" }
+            if let cIdx = r.colorPresetIndex, (0..<8).contains(cIdx) {
+                s = "<c:\(cIdx + 1)>\(s)</c>"
+            }
+            return s
+        }
+
+        var lineStrings: [String] = []
+        var lineStart = 0
+        let totalLen = fullStr.length
+        while lineStart <= totalLen {
+            let searchRange = NSRange(location: lineStart, length: totalLen - lineStart)
+            let nlRange = fullStr.range(of: "\n", options: [], range: searchRange)
+            let lineEnd = nlRange.location == NSNotFound ? totalLen : nlRange.location
+            let lineRange = NSRange(location: lineStart, length: lineEnd - lineStart)
+
+            var runs: [StyledRun] = []
+            if lineRange.length > 0 {
+                attributed.enumerateAttributes(in: lineRange, options: []) { attrs, range, _ in
+                    let piece = fullStr.substring(with: range)
+                    let isBold = (attrs[tbBoldKey] as? Bool) ?? baseBold
+                    let isItalic = (attrs[tbItalicKey] as? Bool) ?? false
+                    let isUnderline = ((attrs[.underlineStyle] as? Int) ?? 0) != 0
+                    let isStrikethrough = ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0
+                    let isCode = (attrs[tbCodeKey] as? Bool) ?? false
+                    let script = attrs[tbScriptKey] as? String
+                    let colorIdx = attrs[tbColorPresetKey] as? Int
+
+                    if var last = runs.last,
+                       last.isBold == isBold,
+                       last.isItalic == isItalic,
+                       last.isUnderline == isUnderline,
+                       last.isStrikethrough == isStrikethrough,
+                       last.isCode == isCode,
+                       last.script == script,
+                       last.colorPresetIndex == colorIdx {
+                        last.text += piece
+                        runs[runs.count - 1] = last
+                    } else {
+                        runs.append(StyledRun(
+                            text: piece,
+                            isBold: isBold,
+                            isItalic: isItalic,
+                            isUnderline: isUnderline,
+                            isStrikethrough: isStrikethrough,
+                            isCode: isCode,
+                            script: script,
+                            colorPresetIndex: colorIdx
+                        ))
+                    }
+                }
+            }
+            lineStrings.append(runs.map(formatRun).joined())
+            if nlRange.location == NSNotFound { break }
+            lineStart = nlRange.location + 1
+        }
+        return lineStrings.joined(separator: "\n")
+    }
+
+    static func activeFormatState(
+        in storage: NSAttributedString,
+        selectedRange: NSRange,
+        typingAttributes: [NSAttributedString.Key: Any],
+        baseBold: Bool
+    ) -> ActiveTextFormatState {
+        let attrs: [NSAttributedString.Key: Any]
+        if selectedRange.length > 0 && selectedRange.location < storage.length {
+            attrs = storage.attributes(at: selectedRange.location, effectiveRange: nil)
+        } else if !typingAttributes.isEmpty {
+            attrs = typingAttributes
+        } else if selectedRange.location > 0 && selectedRange.location <= storage.length {
+            attrs = storage.attributes(at: selectedRange.location - 1, effectiveRange: nil)
+        } else {
+            attrs = [:]
+        }
+        let script = attrs[tbScriptKey] as? String
+        return ActiveTextFormatState(
+            isBold: (attrs[tbBoldKey] as? Bool) ?? baseBold,
+            isItalic: (attrs[tbItalicKey] as? Bool) ?? false,
+            isUnderline: ((attrs[.underlineStyle] as? Int) ?? 0) != 0,
+            isStrikethrough: ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0,
+            isCode: (attrs[tbCodeKey] as? Bool) ?? false,
+            isSuperscript: script == "sup",
+            isSubscript: script == "sub"
+        )
+    }
+
+    static func applyRichCommand(
+        _ command: TextRichFormatCommand,
+        to storage: NSTextStorage,
+        selectedRange: NSRange,
+        typingAttributes: inout [NSAttributedString.Key: Any],
+        baseFontSize: CGFloat,
+        baseBold: Bool,
+        baseColor: RichColor,
+        presets: [Color],
+        paragraphStyle: NSParagraphStyle? = nil
+    ) {
+        let currentState = activeFormatState(
+            in: storage,
+            selectedRange: selectedRange,
+            typingAttributes: typingAttributes,
+            baseBold: baseBold
+        )
+
+        func mutateAttrs(_ old: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+            var isBold = (old[tbBoldKey] as? Bool) ?? baseBold
+            var isItalic = (old[tbItalicKey] as? Bool) ?? false
+            var isUnderline = ((old[.underlineStyle] as? Int) ?? 0) != 0
+            var isStrikethrough = ((old[.strikethroughStyle] as? Int) ?? 0) != 0
+            var isCode = (old[tbCodeKey] as? Bool) ?? false
+            var script = old[tbScriptKey] as? String
+            var colorIdx = old[tbColorPresetKey] as? Int
+
+            switch command {
+            case .toggleBold: isBold = !currentState.isBold
+            case .toggleItalic: isItalic = !currentState.isItalic
+            case .toggleUnderline: isUnderline = !currentState.isUnderline
+            case .toggleStrikethrough: isStrikethrough = !currentState.isStrikethrough
+            case .toggleCode: isCode = !currentState.isCode
+            case .toggleSuperscript: script = currentState.isSuperscript ? nil : "sup"
+            case .toggleSubscript: script = currentState.isSubscript ? nil : "sub"
+            case .setColorPreset(let idx):
+                colorIdx = (colorIdx == idx) ? nil : idx
+            }
+
+            return richAttributes(
+                baseFontSize: baseFontSize,
+                isBold: isBold,
+                isItalic: isItalic,
+                isUnderline: isUnderline,
+                isStrikethrough: isStrikethrough,
+                isCode: isCode,
+                script: script,
+                colorPresetIndex: colorIdx,
+                baseColor: baseColor,
+                presets: presets,
+                paragraphStyle: (old[.paragraphStyle] as? NSParagraphStyle) ?? paragraphStyle
+            )
+        }
+
+        let safeLoc = max(0, min(selectedRange.location, storage.length))
+        let safeLen = max(0, min(selectedRange.length, storage.length - safeLoc))
+        if safeLen > 0 {
+            let targetRange = NSRange(location: safeLoc, length: safeLen)
+            storage.beginEditing()
+            var replacements: [(NSRange, [NSAttributedString.Key: Any])] = []
+            storage.enumerateAttributes(in: targetRange, options: []) { oldAttrs, subRange, _ in
+                replacements.append((subRange, mutateAttrs(oldAttrs)))
+            }
+            for (r, newAttrs) in replacements {
+                storage.setAttributes(newAttrs, range: r)
+            }
+            storage.endEditing()
+            typingAttributes = mutateAttrs(typingAttributes)
+        } else {
+            typingAttributes = mutateAttrs(typingAttributes)
+        }
+    }
+
+    static func rescaleAttributedStorage(
+        _ storage: NSTextStorage,
+        typingAttributes: inout [NSAttributedString.Key: Any],
+        newBaseFontSize: CGFloat,
+        baseBold: Bool,
+        baseColor: RichColor,
+        presets: [Color],
+        paragraphStyle: NSParagraphStyle? = nil
+    ) {
+        func rebuilt(_ old: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+            richAttributes(
+                baseFontSize: newBaseFontSize,
+                isBold: (old[tbBoldKey] as? Bool) ?? baseBold,
+                isItalic: (old[tbItalicKey] as? Bool) ?? false,
+                isUnderline: ((old[.underlineStyle] as? Int) ?? 0) != 0,
+                isStrikethrough: ((old[.strikethroughStyle] as? Int) ?? 0) != 0,
+                isCode: (old[tbCodeKey] as? Bool) ?? false,
+                script: old[tbScriptKey] as? String,
+                colorPresetIndex: old[tbColorPresetKey] as? Int,
+                baseColor: baseColor,
+                presets: presets,
+                paragraphStyle: paragraphStyle ?? (old[.paragraphStyle] as? NSParagraphStyle)
+            )
+        }
+        if storage.length > 0 {
+            storage.beginEditing()
+            var updates: [(NSRange, [NSAttributedString.Key: Any])] = []
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { oldAttrs, range, _ in
+                updates.append((range, rebuilt(oldAttrs)))
+            }
+            for (r, a) in updates {
+                storage.setAttributes(a, range: r)
+            }
+            storage.endEditing()
+        }
+        typingAttributes = rebuilt(typingAttributes)
+    }
 }

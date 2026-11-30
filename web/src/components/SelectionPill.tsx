@@ -1,6 +1,6 @@
 import React from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
-import { colorToCss, type ConnectorArrowhead, type StrokeDashStyle } from '../types/model';
+import { colorToCss, isSelectionTool, type ConnectorArrowhead, type StrokeDashStyle } from '../types/model';
 import { Icon, type IconName } from './Icons';
 
 const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
@@ -40,7 +40,7 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
     state.selectedShapeIds.length === 0 &&
     state.selectedTextIds.length === 0;
 
-  if (state.currentTool !== 'select' || !hasSelection || state.isEditingText) return null;
+  if (!isSelectionTool(state.currentTool) || !hasSelection || state.isEditingText) return null;
   if (mode === 'docked' && isImageOnlySelection) return null;
   if (mode === 'floatingImage' && !isImageOnlySelection) return null;
 

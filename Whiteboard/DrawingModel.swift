@@ -1371,7 +1371,46 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum Tool: String, CaseIterable {
-    case pen, sharpie, fill, shape, text, eraser, select
+    case pen, sharpie, fill, shape, text, eraser, pointer, select
+
+    var isSelectionTool: Bool {
+        self == .select || self == .pointer
+    }
+}
+
+struct PDFRedactionDraft: Equatable {
+    var pageIndex: Int
+    var startNorm: CGPoint
+    var currentNorm: CGPoint
+
+    var normalizedRect: PDFNormalizedRect {
+        let minX = max(0, min(1, min(startNorm.x, currentNorm.x)))
+        let minY = max(0, min(1, min(startNorm.y, currentNorm.y)))
+        let maxX = max(0, min(1, max(startNorm.x, currentNorm.x)))
+        let maxY = max(0, min(1, max(startNorm.y, currentNorm.y)))
+        return PDFNormalizedRect(x: Double(minX), y: Double(minY), width: Double(maxX - minX), height: Double(maxY - minY))
+    }
+}
+
+enum TextRichFormatCommand: Equatable {
+    case toggleBold
+    case toggleItalic
+    case toggleUnderline
+    case toggleStrikethrough
+    case toggleCode
+    case toggleSuperscript
+    case toggleSubscript
+    case setColorPreset(Int)
+}
+
+struct ActiveTextFormatState: Equatable {
+    var isBold: Bool = false
+    var isItalic: Bool = false
+    var isUnderline: Bool = false
+    var isStrikethrough: Bool = false
+    var isCode: Bool = false
+    var isSuperscript: Bool = false
+    var isSubscript: Bool = false
 }
 
 enum ToolbarDockEdge: String, CaseIterable, Codable {
@@ -1391,6 +1430,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     case fill
     case shape
     case text
+    case pointer
     case select
     case eraser
     case scenes
@@ -1420,7 +1460,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     var id: String { rawValue }
 
     static let defaultPinned: [ToolbarItemID] = [
-        .pen, .sharpie, .fill, .eraser, .select, .scenes
+        .pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes
     ]
 
     static var platformCases: [ToolbarItemID] {
@@ -1439,7 +1479,8 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .shape: return "Shapes"
         case .text: return "Text"
         case .eraser: return "Eraser"
-        case .select: return "Select"
+        case .pointer: return "Pointer"
+        case .select: return "Lasso"
         case .scenes: return "Scenes"
         case .home: return "Home"
         case .undo: return "Undo"
@@ -1474,6 +1515,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .shape: return "square.on.circle"
         case .text: return "character.textbox"
         case .eraser: return "eraser"
+        case .pointer: return "cursorarrow"
         case .select: return "lasso"
         case .scenes: return "rectangle.stack"
         case .home: return "house"
@@ -1509,6 +1551,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .shape: return .shape
         case .text: return .text
         case .eraser: return .eraser
+        case .pointer: return .pointer
         case .select: return .select
         default: return nil
         }
@@ -1894,6 +1937,13 @@ final class DrawingModel {
         let factor: CGFloat
     }
 
+    enum PDFOverlayTool: Equatable {
+        case none
+        case stickyNote
+        case redaction
+        case loupe
+    }
+
     var pdfDocument: PDFCanvasDocument? = nil {
         didSet { committedRevision &+= 1 }
     }
@@ -1911,6 +1961,52 @@ final class DrawingModel {
     var showPDFGoToPage: Bool = false
     var isPDFZoomLocked: Bool = false
     var isPDFAnnotationMode: Bool = false
+
+    // Phase 1–5 PDF Feature State
+    var showPDFSearchBar: Bool = false
+    var pdfSearchQuery: String = ""
+    var pdfSearchMatches: [PDFSearchMatch] = [] {
+        didSet { committedRevision &+= 1 }
+    }
+    var pdfActiveSearchMatchIndex: Int = 0 {
+        didSet { committedRevision &+= 1 }
+    }
+    var isPDFSearching: Bool = false
+    var pdfSearchFocusTrigger: Int = 0
+    var activePDFTextSelection: PDFTextSelectionResult? = nil {
+        didSet { committedRevision &+= 1 }
+    }
+    var activePDFOverlayTool: PDFOverlayTool = .none
+    var activePDFStickyNoteId: String? = nil
+    var activePDFRedactionDrag: PDFRedactionDraft? = nil
+    var selectionMarqueeRect: CGRect? = nil
+    var selectedPDFRedactionId: String? = nil {
+        didSet { committedRevision &+= 1 }
+    }
+    var selectedPDFLoupeId: String? = nil {
+        didSet { committedRevision &+= 1 }
+    }
+    var pendingTextFormatCommandId: Int = 0
+    var pendingTextFormatCommand: TextRichFormatCommand? = nil
+    var activeTextFormatState: ActiveTextFormatState = ActiveTextFormatState()
+    var showPDFSignatureDrawer: Bool = false
+    var showPDFContactSheet: Bool = false
+    var showPDFSlideshow: Bool = false
+    var showPDFPageOrganizer: Bool = false
+    var showPDFInspector: Bool = false
+    var showPDFExportOptions: Bool = false
+    var pendingLockedPDFData: Data? = nil
+    var pendingLockedPDFName: String? = nil
+    var pendingLockedPDFFolderId: String? = nil
+    var pendingLockedPDFPath: String? = nil
+    var pendingLockedPDFBookmark: Data? = nil
+    var pdfUnlockError: String? = nil
+    var pdfFormWidgets: [PDFFormWidget] = []
+    var pdfOCRBlocksByPage: [Int: [PDFOCRTextBlock]] = [:]
+    var isPDFOCRRunning: Bool = false
+    var pdfOCRStatusMessage: String? = nil
+    @ObservationIgnored private var pdfSearchToken: UUID = UUID()
+
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
     @ObservationIgnored var isPDFScrollingFast: Bool = false
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
@@ -1919,6 +2015,13 @@ final class DrawingModel {
     var isCurrentBoardUnimported: Bool { pdfDocument?.isUnimported == true }
     var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
     var canGoForwardPDFHistory: Bool { !pdfForwardStack.isEmpty }
+    var activePDFSearchMatchId: String? {
+        guard pdfSearchMatches.indices.contains(pdfActiveSearchMatchIndex) else { return nil }
+        return pdfSearchMatches[pdfActiveSearchMatchIndex].id
+    }
+    var isCurrentPDFPageBookmarked: Bool {
+        pdfDocument?.bookmarks.contains(where: { $0.pageIndex == currentPDFPageIndex }) == true
+    }
 
     var selectionLasso: [CGPoint] = []
     var selectionBoundary: [CGPoint] = []
@@ -3206,7 +3309,7 @@ final class DrawingModel {
         textSettings.lightColor = textSettings.lightPresets[index]
         textSettings.darkColor = textSettings.darkPresets[index]
         if isEditingText {
-            if editingTextSelection.length > 0 || !editingTextDraft.isEmpty {
+            if editingTextSelection.length > 0 {
                 let res = MarkdownTextEngine.applyColorTag(
                     in: editingTextDraft,
                     selection: editingTextSelection,
@@ -3564,8 +3667,16 @@ final class DrawingModel {
             selectedFillIds: selectedFillIds,
             selectedShapeIds: selectedShapeIds,
             selectedTextIds: selectedTextIds,
-            selectionBoundary: selectionBoundary
+            selectionBoundary: selectionBoundary,
+            pdfTextMarkups: pdfDocument?.textMarkups ?? [],
+            pdfStickyNotes: pdfDocument?.stickyNotes ?? [],
+            pdfRedactions: pdfDocument?.redactions ?? [],
+            pdfLoupes: pdfDocument?.loupes ?? []
         )
+    }
+
+    func recordUndoSnapshotForOverlayDrag() {
+        saveState()
     }
 
     private func saveState() {
@@ -3605,6 +3716,29 @@ final class DrawingModel {
         showPDFGoToPage = false
         isPDFZoomLocked = false
         isPDFAnnotationMode = false
+        showPDFSearchBar = false
+        pdfSearchQuery = ""
+        pdfSearchMatches = []
+        pdfActiveSearchMatchIndex = 0
+        isPDFSearching = false
+        activePDFTextSelection = nil
+        activePDFOverlayTool = .none
+        activePDFStickyNoteId = nil
+        activePDFRedactionDrag = nil
+        selectionMarqueeRect = nil
+        selectedPDFRedactionId = nil
+        selectedPDFLoupeId = nil
+        showPDFSignatureDrawer = false
+        showPDFContactSheet = false
+        showPDFSlideshow = false
+        showPDFPageOrganizer = false
+        showPDFInspector = false
+        showPDFExportOptions = false
+        pdfFormWidgets = []
+        pdfOCRBlocksByPage = [:]
+        isPDFOCRRunning = false
+        pdfOCRStatusMessage = nil
+        pdfSearchToken = UUID()
         pdfOutlineLoadToken = UUID()
         currentViewportCenter = .zero
         currentViewportScale = 1.0
@@ -3687,7 +3821,7 @@ final class DrawingModel {
 
     /// Returns the 4 quick-connect handles for the currently selected single 2D shape (if any).
     func activeQuickConnectHandles(scale: CGFloat = 1.0) -> [QuickConnectHandle] {
-        guard currentTool == .select,
+        guard currentTool.isSelectionTool,
               !isMoving,
               !isResizing,
               !isRotating,
@@ -4571,20 +4705,109 @@ final class DrawingModel {
             || !selectionLasso.isEmpty
     }
 
+    /// Rectangular marquee selection for the Pointer (Arrow) tool.
+    func beginMarqueeSelection(at point: CGPoint) {
+        selectionMarqueeRect = CGRect(origin: point, size: .zero)
+    }
+
+    func updateMarqueeSelection(from start: CGPoint, to current: CGPoint) {
+        selectionMarqueeRect = CGRect(
+            x: min(start.x, current.x),
+            y: min(start.y, current.y),
+            width: abs(current.x - start.x),
+            height: abs(current.y - start.y)
+        )
+    }
+
+    func endMarqueeSelection(scale: CGFloat = 1.0) {
+        guard let rect = selectionMarqueeRect else { return }
+        selectionMarqueeRect = nil
+        let minDrag = 6 / max(scale, 0.1)
+        if rect.width < minDrag && rect.height < minDrag {
+            _ = selectElement(at: rect.origin, scale: scale)
+            return
+        }
+
+        var hitStrokes = Set<UUID>()
+        var hitFills = Set<UUID>()
+        var hitImages = Set<UUID>()
+        var hitShapes = Set<UUID>()
+        var hitTexts = Set<UUID>()
+
+        spatialGrid.sync(with: strokes)
+        for idx in spatialGrid.queryIndices(in: rect) {
+            let stroke = strokes[idx]
+            guard !stroke.isEraser else { continue }
+            if stroke.points.contains(where: { rect.contains($0) }) {
+                hitStrokes.insert(stroke.id)
+            }
+        }
+
+        for fill in fills {
+            let box = fill.boundingBox()
+            if !box.isNull && box.intersects(rect) {
+                hitFills.insert(fill.id)
+            }
+        }
+
+        for img in placedImages {
+            if img.rotatedBoundingBox().intersects(rect) {
+                hitImages.insert(img.id)
+            }
+        }
+
+        for sh in shapes {
+            if sh.rotatedBoundingBox().intersects(rect) {
+                hitShapes.insert(sh.id)
+            }
+        }
+
+        for lbl in textLabels {
+            if lbl.rotatedBoundingBox().intersects(rect) {
+                hitTexts.insert(lbl.id)
+            }
+        }
+
+        guard !hitStrokes.isEmpty || !hitFills.isEmpty || !hitImages.isEmpty || !hitShapes.isEmpty || !hitTexts.isEmpty else {
+            clearSelection()
+            return
+        }
+
+        saveState()
+        selectedStrokeIds = hitStrokes
+        selectedFillIds = hitFills
+        selectedImageIds = hitImages
+        selectedShapeIds = hitShapes
+        selectedTextIds = hitTexts
+        selectedPDFRedactionId = nil
+        selectedPDFLoupeId = nil
+        selectionBoundary = [
+            CGPoint(x: rect.minX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY),
+            CGPoint(x: rect.minX, y: rect.maxY),
+        ]
+        resetSelectionRotationTracking()
+        updateUndoRedo()
+    }
+
     var hasSelectedItems: Bool {
         !selectedStrokeIds.isEmpty
             || !selectedImageIds.isEmpty
             || !selectedFillIds.isEmpty
             || !selectedShapeIds.isEmpty
             || !selectedTextIds.isEmpty
+            || selectedPDFRedactionId != nil
+            || selectedPDFLoupeId != nil
     }
 
-    /// Clears the active lasso selection and any in-progress lasso/transform while
-    /// keeping the Lasso/Select tool active.
+    /// Clears the active lasso/pointer selection and any in-progress marquee/transform while
+    /// keeping the active selection tool active.
     func clearLassoSelection() {
         if isRotating { commitRotate() }
         if isMoving || isResizing { commitMove() }
         selectionLasso.removeAll()
+        selectionMarqueeRect = nil
         pendingDeselectPoint = nil
         clearSelection()
         showDeleteMenu = false
@@ -4612,6 +4835,8 @@ final class DrawingModel {
         selectedFillIds.removeAll()
         selectedShapeIds.removeAll()
         selectedTextIds.removeAll()
+        selectedPDFRedactionId = nil
+        selectedPDFLoupeId = nil
         selectionBoundary.removeAll()
         resetSelectionRotationTracking()
     }
@@ -5539,6 +5764,16 @@ final class DrawingModel {
     func deleteSelected() {
         guard hasSelectedItems || !selectionBoundary.isEmpty else { return }
         saveState()
+        if let redId = selectedPDFRedactionId, var pdf = pdfDocument {
+            pdf.redactions.removeAll { $0.id == redId }
+            pdfDocument = pdf
+            selectedPDFRedactionId = nil
+        }
+        if let loupeId = selectedPDFLoupeId, var pdf = pdfDocument {
+            pdf.loupes.removeAll { $0.id == loupeId }
+            pdfDocument = pdf
+            selectedPDFLoupeId = nil
+        }
         if hasSelectedItems {
             strokes = strokes.filter { !selectedStrokeIds.contains($0.id) }
             for id in selectedImageIds { imageCache.removeValue(forKey: id) }
@@ -6293,10 +6528,12 @@ final class DrawingModel {
             previousTool = currentTool
         }
         currentTool = tool
+        activePDFOverlayTool = .none
+        activePDFRedactionDrag = nil
         if isPDFMode && !isPDFAnnotationMode {
             isPDFAnnotationMode = true
         }
-        if tool != .select {
+        if !tool.isSelectionTool {
             clearSelection()
         }
         showDeleteMenu = false
@@ -6378,7 +6615,19 @@ final class DrawingModel {
         selectedFillIds = prev.selectedFillIds
         selectedShapeIds = prev.selectedShapeIds
         selectedTextIds = prev.selectedTextIds
+        selectedPDFRedactionId = nil
+        selectedPDFLoupeId = nil
         selectionBoundary = prev.selectionBoundary
+        if var pdf = pdfDocument {
+            pdf.textMarkups = prev.pdfTextMarkups
+            pdf.stickyNotes = prev.pdfStickyNotes
+            pdf.redactions = prev.pdfRedactions
+            pdf.loupes = prev.pdfLoupes
+            pdfDocument = pdf
+            if let noteId = activePDFStickyNoteId, !pdf.stickyNotes.contains(where: { $0.id == noteId }) {
+                activePDFStickyNoteId = nil
+            }
+        }
         resetSelectionRotationTracking()
         spatialGrid.rebuild(with: strokes)
         pruneImageCache()
@@ -6399,7 +6648,19 @@ final class DrawingModel {
         selectedFillIds = next.selectedFillIds
         selectedShapeIds = next.selectedShapeIds
         selectedTextIds = next.selectedTextIds
+        selectedPDFRedactionId = nil
+        selectedPDFLoupeId = nil
         selectionBoundary = next.selectionBoundary
+        if var pdf = pdfDocument {
+            pdf.textMarkups = next.pdfTextMarkups
+            pdf.stickyNotes = next.pdfStickyNotes
+            pdf.redactions = next.pdfRedactions
+            pdf.loupes = next.pdfLoupes
+            pdfDocument = pdf
+            if let noteId = activePDFStickyNoteId, !pdf.stickyNotes.contains(where: { $0.id == noteId }) {
+                activePDFStickyNoteId = nil
+            }
+        }
         resetSelectionRotationTracking()
         spatialGrid.rebuild(with: strokes)
         pruneImageCache()
@@ -6538,13 +6799,16 @@ final class DrawingModel {
             let data = pdf.pdfData
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let outline = PDFCanvasCache.extractOutline(from: data)
+                let widgets = PDFFormAndSecurityEngine.extractFormWidgets(from: data)
                 Task { @MainActor [weak self] in
                     guard let self, self.pdfOutlineLoadToken == token else { return }
                     self.pdfOutlineItems = outline
+                    self.pdfFormWidgets = widgets
                 }
             }
         } else {
             pdfCache = nil
+            pdfFormWidgets = []
         }
     }
 
@@ -6859,6 +7123,515 @@ final class DrawingModel {
         }
     }
 
+    // MARK: - PDF Viewer Features (Phases 1–5)
+
+    // Phase 1: Search, Text Selection, Text Markup & Bookmarks
+
+    func openPDFSearch() {
+        guard isPDFMode else { return }
+        showPDFSearchBar = true
+        pdfSearchFocusTrigger &+= 1
+    }
+
+    func closePDFSearch() {
+        showPDFSearchBar = false
+        pdfSearchQuery = ""
+        pdfSearchMatches = []
+        pdfActiveSearchMatchIndex = 0
+        isPDFSearching = false
+        pdfSearchToken = UUID()
+    }
+
+    func runPDFSearch(_ query: String) {
+        pdfSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = UUID()
+        pdfSearchToken = token
+        guard !trimmed.isEmpty, let data = pdfDocument?.pdfData, !data.isEmpty else {
+            pdfSearchMatches = []
+            pdfActiveSearchMatchIndex = 0
+            isPDFSearching = false
+            return
+        }
+        isPDFSearching = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let hits = PDFTextEngine.search(query: trimmed, in: data)
+            Task { @MainActor [weak self] in
+                guard let self, self.pdfSearchToken == token else { return }
+                self.pdfSearchMatches = hits
+                self.pdfActiveSearchMatchIndex = 0
+                self.isPDFSearching = false
+                if let first = hits.first {
+                    self.goToPDFPage(first.pageIndex, recordHistory: false)
+                }
+            }
+        }
+    }
+
+    func nextPDFSearchMatch() {
+        guard !pdfSearchMatches.isEmpty else { return }
+        pdfActiveSearchMatchIndex = (pdfActiveSearchMatchIndex + 1) % pdfSearchMatches.count
+        goToPDFPage(pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex, recordHistory: false)
+    }
+
+    func prevPDFSearchMatch() {
+        guard !pdfSearchMatches.isEmpty else { return }
+        pdfActiveSearchMatchIndex = (pdfActiveSearchMatchIndex - 1 + pdfSearchMatches.count) % pdfSearchMatches.count
+        goToPDFPage(pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex, recordHistory: false)
+    }
+
+    func jumpToPDFSearchMatch(_ match: PDFSearchMatch) {
+        if let idx = pdfSearchMatches.firstIndex(where: { $0.id == match.id }) {
+            pdfActiveSearchMatchIndex = idx
+        }
+        goToPDFPage(match.pageIndex, recordHistory: true)
+    }
+
+    func addPDFTextMarkup(
+        pageIndex: Int,
+        kind: PDFTextMarkupKind,
+        rects: [PDFNormalizedRect],
+        color: CodableColor,
+        quotedText: String? = nil
+    ) {
+        guard var pdf = pdfDocument, !rects.isEmpty else { return }
+        saveState()
+        let markup = PDFTextMarkup(
+            pageIndex: pdf.clampedPageIndex(pageIndex),
+            kind: kind,
+            rects: rects,
+            color: color,
+            quotedText: quotedText
+        )
+        pdf.textMarkups.append(markup)
+        pdfDocument = pdf
+        activePDFTextSelection = nil
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func deletePDFTextMarkup(id: String) {
+        guard var pdf = pdfDocument else { return }
+        saveState()
+        pdf.textMarkups.removeAll { $0.id == id }
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func toggleBookmarkCurrentPDFPage() {
+        guard var pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let idx = pdf.clampedPageIndex(currentPDFPageIndex)
+        if let existing = pdf.bookmarks.firstIndex(where: { $0.pageIndex == idx }) {
+            pdf.bookmarks.remove(at: existing)
+        } else {
+            pdf.bookmarks.append(PDFBookmark(pageIndex: idx, title: "Page \(idx + 1)"))
+        }
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    func addPDFBookmark(pageIndex: Int, title: String? = nil) {
+        guard var pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let idx = pdf.clampedPageIndex(pageIndex)
+        if pdf.bookmarks.contains(where: { $0.pageIndex == idx }) { return }
+        let label = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Page \(idx + 1)"
+        pdf.bookmarks.append(PDFBookmark(pageIndex: idx, title: label))
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    func renamePDFBookmark(id: String, title: String) {
+        guard var pdf = pdfDocument, let idx = pdf.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pdf.bookmarks[idx].title = trimmed
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    func deletePDFBookmark(id: String) {
+        guard var pdf = pdfDocument else { return }
+        pdf.bookmarks.removeAll { $0.id == id }
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    // Phase 2: Sticky Notes, Signatures, Redactions & Loupes
+
+    func addPDFStickyNote(
+        pageIndex: Int,
+        normalizedX: Double,
+        normalizedY: Double,
+        style: PDFNoteStyle = .sticky
+    ) {
+        guard var pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        saveState()
+        let note = PDFStickyNote(
+            pageIndex: pdf.clampedPageIndex(pageIndex),
+            x: min(max(normalizedX, 0.02), 0.98),
+            y: min(max(normalizedY, 0.02), 0.98),
+            text: "",
+            style: style
+        )
+        pdf.stickyNotes.append(note)
+        pdfDocument = pdf
+        activePDFStickyNoteId = note.id
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func updatePDFStickyNote(_ note: PDFStickyNote, recordUndo: Bool = false) {
+        guard var pdf = pdfDocument, let idx = pdf.stickyNotes.firstIndex(where: { $0.id == note.id }) else { return }
+        if recordUndo { saveState() }
+        pdf.stickyNotes[idx] = note
+        pdfDocument = pdf
+        if recordUndo { updateUndoRedo() }
+        scheduleAutoSave()
+    }
+
+    func deletePDFStickyNote(id: String) {
+        guard var pdf = pdfDocument else { return }
+        saveState()
+        pdf.stickyNotes.removeAll { $0.id == id }
+        if activePDFStickyNoteId == id { activePDFStickyNoteId = nil }
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func insertSavedSignature(_ signature: SavedSignature) {
+        guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        let idx = pdf.clampedPageIndex(currentPDFPageIndex)
+        let pr = pdf.pageRect(at: idx)
+        let center: CGPoint
+        if pr.contains(currentViewportCenter) {
+            center = currentViewportCenter
+        } else {
+            center = CGPoint(x: pr.midX, y: pr.midY)
+        }
+        let targetWidth = min(max(pr.width * 0.28, 110), 220)
+        let sigStrokes = SavedSignatureStore.toCanvasStrokes(
+            signature: signature,
+            centeredAt: center,
+            width: targetWidth,
+            color: penColor
+        )
+        guard !sigStrokes.isEmpty else { return }
+        saveState()
+        strokes.append(contentsOf: sigStrokes)
+        spatialGrid.rebuild(with: strokes)
+        setPDFAnnotationMode(true)
+        selectTool(.pointer)
+        selectedStrokeIds = Set(sigStrokes.map(\.id))
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func beginPDFRedactionDrag(pageIndex: Int, startNorm: CGPoint) {
+        let clamped = CGPoint(x: min(max(startNorm.x, 0), 1), y: min(max(startNorm.y, 0), 1))
+        activePDFRedactionDrag = PDFRedactionDraft(pageIndex: pageIndex, startNorm: clamped, currentNorm: clamped)
+    }
+
+    func updatePDFRedactionDrag(to currentNorm: CGPoint) {
+        guard var drag = activePDFRedactionDrag else { return }
+        drag.currentNorm = CGPoint(x: min(max(currentNorm.x, 0), 1), y: min(max(currentNorm.y, 0), 1))
+        activePDFRedactionDrag = drag
+    }
+
+    func commitPDFRedactionDrag() {
+        guard let drag = activePDFRedactionDrag else { return }
+        activePDFRedactionDrag = nil
+        let rect = drag.normalizedRect
+        guard rect.width >= 0.008 && rect.height >= 0.006 else { return }
+        addPDFRedaction(pageIndex: drag.pageIndex, rect: rect, label: nil)
+    }
+
+    func addPDFRedaction(pageIndex: Int, rect: PDFNormalizedRect, label: String? = nil) {
+        guard var pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        saveState()
+        let r = PDFRedaction(pageIndex: pdf.clampedPageIndex(pageIndex), rect: rect, label: label)
+        pdf.redactions.append(r)
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func updatePDFRedaction(_ redaction: PDFRedaction, recordUndo: Bool = false) {
+        guard var pdf = pdfDocument, let idx = pdf.redactions.firstIndex(where: { $0.id == redaction.id }) else { return }
+        if recordUndo { saveState() }
+        pdf.redactions[idx] = redaction
+        pdfDocument = pdf
+        if recordUndo { updateUndoRedo() }
+        scheduleAutoSave()
+    }
+
+    func deletePDFRedaction(id: String) {
+        guard var pdf = pdfDocument else { return }
+        saveState()
+        pdf.redactions.removeAll { $0.id == id }
+        if selectedPDFRedactionId == id { selectedPDFRedactionId = nil }
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func addPDFLoupe(pageIndex: Int, centerX: Double, centerY: Double) {
+        guard var pdf = pdfDocument, pdf.pageCount > 0 else { return }
+        saveState()
+        let loupe = PDFLoupe(
+            pageIndex: pdf.clampedPageIndex(pageIndex),
+            centerX: min(max(centerX, 0.06), 0.94),
+            centerY: min(max(centerY, 0.06), 0.94),
+            radius: 0.13,
+            magnification: 2.0
+        )
+        pdf.loupes.append(loupe)
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func updatePDFLoupe(_ loupe: PDFLoupe, recordUndo: Bool = false) {
+        guard var pdf = pdfDocument, let idx = pdf.loupes.firstIndex(where: { $0.id == loupe.id }) else { return }
+        if recordUndo { saveState() }
+        pdf.loupes[idx] = loupe
+        pdfDocument = pdf
+        if recordUndo { updateUndoRedo() }
+        scheduleAutoSave()
+    }
+
+    func deletePDFLoupe(id: String) {
+        guard var pdf = pdfDocument else { return }
+        saveState()
+        pdf.loupes.removeAll { $0.id == id }
+        if selectedPDFLoupeId == id { selectedPDFLoupeId = nil }
+        pdfDocument = pdf
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    func dispatchTextFormatCommand(_ command: TextRichFormatCommand) {
+        pendingTextFormatCommandId &+= 1
+        pendingTextFormatCommand = command
+    }
+
+    // Phase 3: Page Organizer (Rotate, Delete, Reorder, Insert Blank, Merge, Crop)
+
+    private func currentPDFEditableState() -> PDFEditableState? {
+        guard let pdf = pdfDocument else { return nil }
+        return PDFEditableState(
+            pdfDocument: pdf,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels
+        )
+    }
+
+    func applyPDFPageEdit(_ result: PDFPageEditResult) {
+        if isEditingText { commitTextEditing() }
+        clearSelection()
+        pdfDocument = result.pdfDocument
+        strokes = result.strokes
+        placedImages = result.placedImages
+        fills = result.fills
+        shapes = result.shapes
+        textLabels = result.textLabels
+        currentPDFPageIndex = result.pdfDocument.clampedPageIndex(result.suggestedPageIndex)
+        spatialGrid.rebuild(with: strokes)
+        history.clear()
+        updateUndoRedo()
+        rebuildPDFCache()
+        needsPDFFit = true
+        pdfRenderRevision &+= 1
+        if let bid = currentBoardId, let idx = boards.firstIndex(where: { $0.id == bid }) {
+            boards[idx].pdfPageCount = result.pdfDocument.pageCount
+            boards[idx].isUnimported = result.pdfDocument.isUnimported
+            boards[idx].linkedPDFPath = result.pdfDocument.linkedFilePath
+            boards[idx].modified = Date()
+            saveBoards()
+            invalidateThumbnail(for: bid)
+        }
+        scheduleAutoSave()
+    }
+
+    func rotatePDFPages(_ indices: Set<Int>, clockwise: Bool) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.rotatePages(indices, clockwise: clockwise, state: state) else { return }
+        applyPDFPageEdit(res)
+    }
+
+    func deletePDFPages(_ indices: Set<Int>) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.deletePages(indices, state: state) else { return }
+        applyPDFPageEdit(res)
+    }
+
+    func reorderPDFPages(_ newOrder: [Int]) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.reorderPages(newOrder: newOrder, state: state) else { return }
+        applyPDFPageEdit(res)
+    }
+
+    func insertBlankPDFPage(at insertIndex: Int) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.insertBlankPage(at: insertIndex, state: state) else { return }
+        applyPDFPageEdit(res)
+    }
+
+    func mergePDFPages(otherPDFData: Data, insertAt insertIndex: Int) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.mergePDF(otherPDFData: otherPDFData, insertAt: insertIndex, state: state) else {
+            reportError("Could not merge PDF. Make sure the selected file is a valid, unencrypted PDF.")
+            return
+        }
+        applyPDFPageEdit(res)
+    }
+
+    func cropPDFPages(_ indices: Set<Int>, cropRect: PDFNormalizedRect) {
+        guard let state = currentPDFEditableState(),
+              let res = PDFPageEditor.cropPages(indices, normalizedCropRect: cropRect, state: state) else { return }
+        applyPDFPageEdit(res)
+    }
+
+    // Phase 4: AcroForms, Metadata & Password Unlock
+
+    func updatePDFFormField(_ field: PDFStoredFormField) {
+        guard var pdf = pdfDocument else { return }
+        if let idx = pdf.formFields.firstIndex(where: { $0.fieldName == field.fieldName }) {
+            pdf.formFields[idx] = field
+        } else {
+            pdf.formFields.append(field)
+        }
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    func updatePDFMetadata(_ metadata: PDFDocumentMetadata) {
+        guard var pdf = pdfDocument else { return }
+        pdf.metadata = metadata
+        pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    func unlockPendingPDF(with password: String) {
+        guard let locked = pendingLockedPDFData else { return }
+        guard let unlocked = PDFFormAndSecurityEngine.unlockPDF(locked, password: password) else {
+            pdfUnlockError = "Incorrect password. Please try again."
+            return
+        }
+        let name = pendingLockedPDFName
+        let folderId = pendingLockedPDFFolderId
+        pendingLockedPDFData = nil
+        pendingLockedPDFName = nil
+        pendingLockedPDFFolderId = nil
+        pendingLockedPDFPath = nil
+        pendingLockedPDFBookmark = nil
+        pdfUnlockError = nil
+        // Open unlocked copy directly as an imported PDF Tissue
+        _ = importPDFFile(data: unlocked, suggestedName: name, folderId: folderId)
+    }
+
+    func cancelPendingPDFUnlock() {
+        pendingLockedPDFData = nil
+        pendingLockedPDFName = nil
+        pendingLockedPDFFolderId = nil
+        pendingLockedPDFPath = nil
+        pendingLockedPDFBookmark = nil
+        pdfUnlockError = nil
+    }
+
+    // Phase 5: Advanced Export (Filters + Redaction Baking + Security), Print & On-Device OCR
+
+    func exportAdvancedPDFData(
+        filter: PDFExportFilter = .none,
+        bakeRedactions: Bool = true,
+        security: PDFSecurityOptions = PDFSecurityOptions()
+    ) -> Data? {
+        guard let pdf = pdfDocument else { return nil }
+        let base = StrokeRenderer.annotatedPDFData(
+            pdfDocument: pdf,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penSettings.lightPresets,
+            sharpiePresets: sharpieSettings.lightPresets,
+            fillPresets: fillSettings.lightPresets,
+            shapePresets: shapeSettings.lightPresets,
+            textPresets: textSettings.lightPresets
+        )
+        guard var data = base else { return nil }
+        if !pdf.formFields.isEmpty || pdf.metadata != nil {
+            if let withForms = PDFFormAndSecurityEngine.applyFormFieldsAndMetadata(
+                to: data,
+                formFields: pdf.formFields,
+                metadata: pdf.metadata,
+                security: nil
+            ) {
+                data = withForms
+            }
+        }
+        if filter != .none || (bakeRedactions && !pdf.redactions.isEmpty) {
+            if let filtered = PDFExportFilterEngine.processPDFData(
+                data,
+                filter: filter,
+                redactions: pdf.redactions,
+                bakeRedactions: bakeRedactions
+            ) {
+                data = filtered
+            }
+        }
+        if security.isEnabled {
+            if let encrypted = PDFExportFilterEngine.applySecurity(security, to: data) {
+                data = encrypted
+            }
+        }
+        return data
+    }
+
+    func printCurrentPDF() {
+        guard let data = exportAdvancedPDFData(filter: .none, bakeRedactions: true) else {
+            reportError("Nothing to print.")
+            return
+        }
+        let jobName = currentBoardId.flatMap { id in boards.first(where: { $0.id == id })?.name } ?? "Tissue Box PDF"
+        _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
+    }
+
+    func runPDFOCROnCurrentPage(copyToClipboard: Bool = true) {
+        guard let pdf = pdfDocument, !pdf.pdfData.isEmpty, !isPDFOCRRunning else { return }
+        let pageIdx = pdf.clampedPageIndex(currentPDFPageIndex)
+        let data = pdf.pdfData
+        isPDFOCRRunning = true
+        pdfOCRStatusMessage = "Recognizing text on Page \(pageIdx + 1)…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let blocks = PDFOCREngine.recognizeText(onPage: pageIdx, in: data)
+            let joined = PDFOCREngine.copyAllRecognizedText(for: blocks)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.pdfOCRBlocksByPage[pageIdx] = blocks
+                self.isPDFOCRRunning = false
+                if joined.isEmpty {
+                    self.pdfOCRStatusMessage = "No text detected on Page \(pageIdx + 1)."
+                } else {
+                    if copyToClipboard {
+                        #if os(macOS)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(joined, forType: .string)
+                        #else
+                        UIPasteboard.general.string = joined
+                        #endif
+                    }
+                    self.pdfOCRStatusMessage = "Recognized \(blocks.count) text blocks on Page \(pageIdx + 1) (copied)."
+                }
+            }
+        }
+    }
+
     /// Opens a PDF file (fast metadata-only page size extraction) into a bounded PDF Tissue.
     /// When `linkedFilePath` / `linkedBookmarkData` are provided, the PDF is opened as **Unimported**
     /// (zero PDF bytes copied to the library; only annotations and the file reference are stored).
@@ -6871,6 +7644,15 @@ final class DrawingModel {
         linkedBookmarkData: Data? = nil
     ) -> Bool {
         if isEditingText { commitTextEditing() }
+        if PDFFormAndSecurityEngine.isPasswordProtected(data) {
+            pendingLockedPDFData = data
+            pendingLockedPDFName = suggestedName
+            pendingLockedPDFFolderId = folderId
+            pendingLockedPDFPath = linkedFilePath
+            pendingLockedPDFBookmark = linkedBookmarkData
+            pdfUnlockError = nil
+            return false
+        }
         guard let pageSizes = PDFCanvasCache.extractPageSizes(from: data), !pageSizes.isEmpty else {
             reportError("Could not read PDF document. The file may be encrypted, empty, or corrupted.")
             return false
@@ -7556,20 +8338,8 @@ final class DrawingModel {
     }
 
     func pdfData(size: CGSize, offset: CGPoint = .zero) -> Data? {
-        if let pdf = pdfDocument {
-            return StrokeRenderer.annotatedPDFData(
-                pdfDocument: pdf,
-                strokes: strokes,
-                placedImages: placedImages,
-                fills: fills,
-                shapes: shapes,
-                textLabels: textLabels,
-                penPresets: penSettings.lightPresets,
-                sharpiePresets: sharpieSettings.lightPresets,
-                fillPresets: fillSettings.lightPresets,
-                shapePresets: shapeSettings.lightPresets,
-                textPresets: textSettings.lightPresets
-            )
+        if pdfDocument != nil {
+            return exportAdvancedPDFData(filter: .none, bakeRedactions: true)
         }
         return StrokeRenderer.pdfData(
             strokes: strokes,

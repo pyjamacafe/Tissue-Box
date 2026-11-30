@@ -1,4 +1,15 @@
-import type { CanvasShape, FillShape, PlacedImage, Point, Stroke, TextLabel } from '../types/model';
+import type {
+  CanvasShape,
+  FillShape,
+  PDFLoupe,
+  PDFRedaction,
+  PDFStickyNote,
+  PDFTextMarkup,
+  PlacedImage,
+  Point,
+  Stroke,
+  TextLabel,
+} from '../types/model';
 
 export interface CanvasSnapshot {
   strokes: Stroke[];
@@ -12,6 +23,10 @@ export interface CanvasSnapshot {
   selectedShapeIds?: string[];
   selectedTextIds?: string[];
   selectionBoundary: Point[];
+  pdfTextMarkups?: PDFTextMarkup[];
+  pdfStickyNotes?: PDFStickyNote[];
+  pdfRedactions?: PDFRedaction[];
+  pdfLoupes?: PDFLoupe[];
 }
 
 export class CanvasHistory {
@@ -112,5 +127,13 @@ function cloneSnapshot(s: CanvasSnapshot): CanvasSnapshot {
     selectedShapeIds: [...(s.selectedShapeIds ?? [])],
     selectedTextIds: [...(s.selectedTextIds ?? [])],
     selectionBoundary: s.selectionBoundary.map((p) => ({ x: p.x, y: p.y })),
+    pdfTextMarkups: s.pdfTextMarkups?.map((m) => ({
+      ...m,
+      color: { ...m.color },
+      rects: m.rects.map((r) => ({ ...r })),
+    })),
+    pdfStickyNotes: s.pdfStickyNotes?.map((n) => ({ ...n, color: { ...n.color } })),
+    pdfRedactions: s.pdfRedactions?.map((r) => ({ ...r, rect: { ...r.rect } })),
+    pdfLoupes: s.pdfLoupes?.map((l) => ({ ...l })),
   };
 }

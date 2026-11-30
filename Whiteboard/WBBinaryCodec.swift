@@ -37,6 +37,7 @@ nonisolated enum WBBinaryCodec {
     static let flagVectorDeflate: UInt16 = 0x0001
     static let flagImageStyles: UInt16 = 0x0002
     static let flagPDFDocument: UInt16 = 0x0004
+    static let flagPDFExtras: UInt16 = 0x0008
     static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
     private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
 
@@ -235,6 +236,7 @@ nonisolated enum WBBinaryCodec {
         }
 
         // Optional trailing PDF document section (when flagPDFDocument is set)
+        var hasPDFExtras = false
         if let pdf = saveData.pdfDocument, let pdfIdx = pdfBlobIndex {
             writer.writeUInt32(pdfIdx)
             writer.writeFloat64(pdf.pageGap)
@@ -245,6 +247,13 @@ nonisolated enum WBBinaryCodec {
                 writer.writeFloat64(sz.x)
                 writer.writeFloat64(sz.y)
             }
+            let extras = pdf.extrasPayload
+            if !extras.isEmpty,
+               let extrasData = try? JSONEncoder().encode(extras),
+               let extrasStr = String(data: extrasData, encoding: .utf8) {
+                writer.writeString(extrasStr)
+                hasPDFExtras = true
+            }
         }
 
         let uncompressedVector = writer.data
@@ -254,6 +263,9 @@ nonisolated enum WBBinaryCodec {
         var headerFlags: UInt16 = hasImageStyles ? flagImageStyles : 0
         if saveData.pdfDocument != nil {
             headerFlags |= flagPDFDocument
+        }
+        if hasPDFExtras {
+            headerFlags |= flagPDFExtras
         }
         let vectorPayload: Data
         if !uncompressedVector.isEmpty,
@@ -603,13 +615,21 @@ nonisolated enum WBBinaryCodec {
                 }
                 rawPDF = blobs[idx]
             }
-            pdfDocument = PDFCanvasDocument(
+            var doc = PDFCanvasDocument(
                 pdfData: rawPDF,
                 pageSizes: pageSizes,
                 pageGap: pageGap,
                 scrollMode: scrollMode,
                 appearance: appearance
             )
+            if (headerFlags & flagPDFExtras) != 0 {
+                let extrasStr = try reader.readString()
+                if let extrasData = extrasStr.data(using: .utf8),
+                   let extras = try? JSONDecoder().decode(PDFExtrasPayload.self, from: extrasData) {
+                    doc.applyExtras(extras)
+                }
+            }
+            pdfDocument = doc
         }
 
         return SaveData(

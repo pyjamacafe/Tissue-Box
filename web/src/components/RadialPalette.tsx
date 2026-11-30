@@ -3,6 +3,7 @@ import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   colorToCss,
   CONNECTOR_ARROWHEADS,
+  isSelectionTool,
   STROKE_DASH_STYLES,
   type CodableColor,
   type ConnectorArrowhead,
@@ -140,8 +141,10 @@ function backLabel(mode: Exclude<RingMode, { kind: 'colors' }>): string {
       return 'Text';
     case 'eraser':
       return 'Eraser';
+    case 'pointer':
+      return 'Pointer';
     case 'select':
-      return 'Select';
+      return 'Lasso';
   }
 }
 
@@ -313,7 +316,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
   })();
 
   const selectPreset = (idx: number) => {
-    if (state.currentTool === 'select' && drawingStore.hasSelection) {
+    if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
       const presets = drawingStore.penPresets;
       if (presets[idx]) {
         drawingStore.recolorSelected(presets[idx], idx);
@@ -455,7 +458,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
             7,
             8,
             { kind: 'tools' },
-            state.currentTool === 'select' && drawingStore.hasSelection ? 'Recolor Selection' : 'Colors'
+            isSelectionTool(state.currentTool) && drawingStore.hasSelection ? 'Recolor Selection' : 'Colors'
           )}
 
           <button
@@ -476,7 +479,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
       return (
         <>
           {presets.map((c, idx) => {
-            const isSelected = state.currentTool !== 'select' && activePresetIndex === idx;
+            const isSelected = !isSelectionTool(state.currentTool) && activePresetIndex === idx;
             const pos = slotOffset(idx, Math.max(presets.length, 1));
             return (
               <button

@@ -11,11 +11,17 @@ struct PDFSidebarView: View {
     enum Tab: String, CaseIterable {
         case contents = "Contents"
         case pages = "Pages"
+        case bookmarks = "Bookmarks"
+        case annotations = "Notes"
+        case search = "Search"
 
         var icon: String {
             switch self {
             case .contents: return "list.bullet.indent"
             case .pages: return "square.grid.2x2"
+            case .bookmarks: return "bookmark"
+            case .annotations: return "highlighter"
+            case .search: return "magnifyingglass"
             }
         }
     }
@@ -41,13 +47,47 @@ struct PDFSidebarView: View {
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.35)
-            if selectedTab == .contents {
+            switch selectedTab {
+            case .contents:
                 contentsTabBody
-            } else {
+            case .pages:
                 pagesTabBody
+            case .bookmarks:
+                PDFBookmarksListView(
+                    bookmarks: model.pdfDocument?.bookmarks ?? [],
+                    currentPageIndex: model.currentPDFPageIndex,
+                    onSelectPage: { idx in model.goToPDFPage(idx, recordHistory: true) },
+                    onAddBookmark: { idx in model.addPDFBookmark(pageIndex: idx) },
+                    onRenameBookmark: { id, title in model.renamePDFBookmark(id: id, title: title) },
+                    onDeleteBookmark: { id in model.deletePDFBookmark(id: id) }
+                )
+            case .annotations:
+                PDFAnnotationsListView(
+                    textMarkups: model.pdfDocument?.textMarkups ?? [],
+                    stickyNotes: model.pdfDocument?.stickyNotes ?? [],
+                    redactions: model.pdfDocument?.redactions ?? [],
+                    currentPageIndex: model.currentPDFPageIndex,
+                    onSelectPage: { idx in model.goToPDFPage(idx, recordHistory: true) },
+                    onDeleteMarkup: { id in model.deletePDFTextMarkup(id: id) },
+                    onDeleteStickyNote: { id in model.deletePDFStickyNote(id: id) },
+                    onDeleteRedaction: { id in model.deletePDFRedaction(id: id) }
+                )
+            case .search:
+                PDFSearchResultsListView(
+                    query: model.pdfSearchQuery,
+                    matches: model.pdfSearchMatches,
+                    activeMatchId: model.activePDFSearchMatchId,
+                    isSearching: model.isPDFSearching,
+                    onSelectMatch: { match in model.jumpToPDFSearchMatch(match) }
+                )
             }
         }
         .frame(width: 288)
+        .onChange(of: model.pdfSearchMatches.count) { _, count in
+            if count > 0 && model.showPDFSearchBar {
+                selectedTab = .search
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .liquidGlassSurface(cornerRadius: 20)
         .shadow(color: .black.opacity(model.appSettings.isDarkMode ? 0.35 : 0.14), radius: 18, y: 8)
@@ -141,23 +181,20 @@ struct PDFSidebarView: View {
             }
 
             // Segmented tab switcher
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(Tab.allCases, id: \.self) { tab in
                     let isSelected = selectedTab == tab
                     Button(action: { selectedTab = tab }) {
-                        HStack(spacing: 5) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(tab.rawValue)
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-                        .foregroundColor(isSelected ? .accentColor : .secondary)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .foregroundColor(isSelected ? .accentColor : .secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .help(tab.rawValue)
                     .pointingHand()
                 }
             }

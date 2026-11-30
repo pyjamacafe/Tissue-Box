@@ -1,4 +1,5 @@
 import CoreGraphics
+import PDFKit
 import SwiftUI
 import XCTest
 @testable import Whiteboard
@@ -1442,7 +1443,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(ShapeSettings().darkPresets[1]))
 
         // Default toolbar layout and 3-way theme cycle (Light -> Dark -> System -> Light)
-        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .fill, .eraser, .select, .scenes])
+        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes])
         XCTAssertEqual(fresh.appSettings.themeMode, .light)
         fresh.cycleThemeMode()
         XCTAssertEqual(fresh.appSettings.themeMode, .dark)
@@ -2907,5 +2908,555 @@ final class WhiteboardTests: XCTestCase {
         let restoredMeta = try XCTUnwrap(model.boards.first)
         XCTAssertTrue(restoredMeta.isUnimported)
         XCTAssertEqual(restoredMeta.linkedPDFPath, externalURL.path)
+    }
+
+    // MARK: - Preview PDF Expansion (Phases 1–5) Regression Tests
+
+    private func makeTestPDFWithText(pages: [(size: CGSize, text: String)]) -> Data {
+        let out = NSMutableData()
+        guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return Data() }
+        var defaultBox = CGRect(origin: .zero, size: pages.first?.size ?? CGSize(width: 612, height: 792))
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox, nil) else { return Data() }
+
+        for entry in pages {
+            var box = CGRect(origin: .zero, size: entry.size)
+            ctx.beginPage(mediaBox: &box)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(box)
+
+            let font = CTFontCreateWithName("Helvetica" as CFString, 22, nil)
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+            ]
+            let attrStr = NSAttributedString(string: entry.text, attributes: attrs)
+            let line = CTLineCreateWithAttributedString(attrStr)
+            ctx.saveGState()
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: 48, y: entry.size.height - 96)
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+            ctx.endPage()
+        }
+        ctx.closePDF()
+        return out as Data
+    }
+
+    func testPDFExtrasWBBinaryJSONAndBoardStoreRoundTrip() throws {
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 612, height: 792),
+        ])
+        let markup = PDFTextMarkup(
+            pageIndex: 0,
+            kind: .highlight,
+            rects: [PDFNormalizedRect(x: 0.1, y: 0.2, width: 0.35, height: 0.04)],
+            color: CodableColor(r: 1.0, g: 0.92, b: 0.23, a: 0.45),
+            quotedText: "Executive Summary"
+        )
+        let note = PDFStickyNote(
+            pageIndex: 1,
+            x: 0.42,
+            y: 0.31,
+            text: "Double check Q4 figures",
+            color: CodableColor(r: 1.0, g: 0.85, b: 0.25, a: 1.0),
+            style: .callout
+        )
+        let bookmark = PDFBookmark(pageIndex: 1, title: "Financials")
+        let redaction = PDFRedaction(
+            pageIndex: 0,
+            rect: PDFNormalizedRect(x: 0.2, y: 0.5, width: 0.25, height: 0.05),
+            label: "SSN"
+        )
+        let loupe = PDFLoupe(pageIndex: 0, centerX: 0.65, centerY: 0.45, radius: 0.14, magnification: 2.5)
+        let formField = PDFStoredFormField(fieldName: "full_name", kind: .text, textValue: "Ada Lovelace", boolValue: false)
+        let metadata = PDFDocumentMetadata(title: "Annual Report", author: "Tissue Box", subject: "Finance", keywords: "q4, summary")
+
+        let pdfDoc = PDFCanvasDocument(
+            pdfData: pdfBytes,
+            pageSizes: [CodablePoint(CGPoint(x: 612, y: 792)), CodablePoint(CGPoint(x: 612, y: 792))],
+            pageGap: 24,
+            scrollMode: .continuous,
+            appearance: .original,
+            textMarkups: [markup],
+            stickyNotes: [note],
+            bookmarks: [bookmark],
+            redactions: [redaction],
+            loupes: [loupe],
+            formFields: [formField],
+            metadata: metadata
+        )
+        let save = SaveData(strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: pdfDoc)
+
+        // 1. TBWB v2 Binary Codec with flagPDFExtras (0x0008)
+        let binary = try WBBinaryCodec.encode(save)
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(binary))
+        let flags = UInt16(binary[6]) | (UInt16(binary[7]) << 8)
+        XCTAssertNotEqual(flags & 0x0004, 0, "flagPDFDocument must be set")
+        XCTAssertNotEqual(flags & 0x0008, 0, "flagPDFExtras must be set when extras exist")
+
+        let decodedBin = try WBBinaryCodec.decode(binary)
+        let binPDF = try XCTUnwrap(decodedBin.pdfDocument)
+        XCTAssertEqual(binPDF.textMarkups, [markup])
+        XCTAssertEqual(binPDF.stickyNotes, [note])
+        XCTAssertEqual(binPDF.bookmarks, [bookmark])
+        XCTAssertEqual(binPDF.redactions, [redaction])
+        XCTAssertEqual(binPDF.loupes, [loupe])
+        XCTAssertEqual(binPDF.formFields, [formField])
+        XCTAssertEqual(binPDF.metadata, metadata)
+
+        // 2. JSON round-trip
+        let json = try JSONEncoder().encode(save)
+        let decodedJson = try JSONDecoder().decode(SaveData.self, from: json)
+        let jsonPDF = try XCTUnwrap(decodedJson.pdfDocument)
+        XCTAssertEqual(jsonPDF.textMarkups.count, 1)
+        XCTAssertEqual(jsonPDF.stickyNotes.first?.style, .callout)
+        XCTAssertEqual(jsonPDF.bookmarks.first?.title, "Financials")
+        XCTAssertEqual(jsonPDF.redactions.first?.label, "SSN")
+        XCTAssertEqual(jsonPDF.loupes.first?.magnification, 2.5)
+        XCTAssertEqual(jsonPDF.formFields.first?.textValue, "Ada Lovelace")
+        XCTAssertEqual(jsonPDF.metadata?.author, "Tissue Box")
+
+        // 3. BoardStore binary plist persistence round-trip
+        try store.saveBoardSync(id: "pdf_extras_board", saveData: save)
+        let loaded = try store.loadBoard(id: "pdf_extras_board")
+        let storedPDF = try XCTUnwrap(loaded.pdfDocument)
+        XCTAssertEqual(storedPDF.textMarkups, [markup])
+        XCTAssertEqual(storedPDF.stickyNotes, [note])
+        XCTAssertEqual(storedPDF.bookmarks, [bookmark])
+        XCTAssertEqual(storedPDF.redactions, [redaction])
+        XCTAssertEqual(storedPDF.loupes, [loupe])
+        XCTAssertEqual(storedPDF.formFields, [formField])
+        XCTAssertEqual(storedPDF.metadata, metadata)
+
+        // 4. Backward compatibility: empty extras does NOT set flagPDFExtras bit
+        let plainPDF = PDFCanvasDocument(
+            pdfData: pdfBytes,
+            pageSizes: [CodablePoint(CGPoint(x: 612, y: 792)), CodablePoint(CGPoint(x: 612, y: 792))]
+        )
+        let plainBin = try WBBinaryCodec.encode(SaveData(strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: plainPDF))
+        let plainFlags = UInt16(plainBin[6]) | (UInt16(plainBin[7]) << 8)
+        XCTAssertEqual(plainFlags & 0x0008, 0, "Empty extras should omit flagPDFExtras for clean backward compatibility")
+    }
+
+    @MainActor
+    func testPDFTextSearchMarkupsBookmarksStickyNotesSignaturesRedactionsAndLoupes() throws {
+        let pdfBytes = makeTestPDFWithText(pages: [
+            (CGSize(width: 612, height: 792), "Tissue Box Preview Reader Alpha"),
+            (CGSize(width: 612, height: 792), "Quarterly Preview Summary Beta"),
+        ])
+
+        // Phase 1: Full-text search across pages
+        let matches = PDFTextEngine.search(query: "Preview", in: pdfBytes)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches[0].pageIndex, 0)
+        XCTAssertEqual(matches[1].pageIndex, 1)
+        XCTAssertFalse(matches[0].rects.isEmpty)
+        XCTAssertTrue(matches[0].snippet.localizedCaseInsensitiveContains("Preview"))
+
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "SearchAndMarkup"))
+
+        // Bookmarks toggle + rename + delete
+        model.currentPDFPageIndex = 0
+        model.toggleBookmarkCurrentPDFPage()
+        XCTAssertEqual(model.pdfDocument?.bookmarks.count, 1)
+        let bmId = try XCTUnwrap(model.pdfDocument?.bookmarks.first?.id)
+        model.renamePDFBookmark(id: bmId, title: "Cover")
+        XCTAssertEqual(model.pdfDocument?.bookmarks.first?.title, "Cover")
+        model.toggleBookmarkCurrentPDFPage()
+        XCTAssertTrue(model.pdfDocument?.bookmarks.isEmpty ?? false)
+
+        // Text markups
+        model.addPDFTextMarkup(
+            pageIndex: 0,
+            kind: .underline,
+            rects: [PDFNormalizedRect(x: 0.1, y: 0.1, width: 0.3, height: 0.04)],
+            color: CodableColor(r: 0, g: 0.5, b: 1, a: 0.9),
+            quotedText: "Preview"
+        )
+        XCTAssertEqual(model.pdfDocument?.textMarkups.count, 1)
+
+        // Phase 2: Sticky Notes, Redactions, Loupes
+        model.addPDFStickyNote(pageIndex: 0, normalizedX: 0.5, normalizedY: 0.5, style: .sticky)
+        XCTAssertEqual(model.pdfDocument?.stickyNotes.count, 1)
+        var note = try XCTUnwrap(model.pdfDocument?.stickyNotes.first)
+        note.text = "Check footnote"
+        model.updatePDFStickyNote(note)
+        XCTAssertEqual(model.pdfDocument?.stickyNotes.first?.text, "Check footnote")
+
+        model.addPDFRedaction(pageIndex: 0, rect: PDFNormalizedRect(x: 0.1, y: 0.2, width: 0.2, height: 0.06), label: "REDACTED")
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 1)
+
+        model.addPDFLoupe(pageIndex: 0, centerX: 0.4, centerY: 0.4)
+        XCTAssertEqual(model.pdfDocument?.loupes.count, 1)
+
+        // Phase 2: SavedSignature normalize + insert as editable vector strokes
+        let rawSigStrokes: [[CGPoint]] = [
+            [CGPoint(x: 10, y: 40), CGPoint(x: 60, y: 10), CGPoint(x: 120, y: 45)],
+            [CGPoint(x: 130, y: 20), CGPoint(x: 180, y: 35)],
+        ]
+        let sig = try XCTUnwrap(SavedSignatureStore.normalize(rawStrokes: rawSigStrokes, name: "Test Sig"))
+        XCTAssertEqual(sig.strokes.count, 2)
+        XCTAssertGreaterThan(sig.aspectRatio, 1.0)
+        model.insertSavedSignature(sig)
+        XCTAssertEqual(model.strokes.count, 2)
+        XCTAssertEqual(model.selectedStrokeIds.count, 2)
+        XCTAssertTrue(model.isPDFAnnotationMode)
+    }
+
+    func testPDFPageEditorRotateDeleteReorderInsertMergeExtractAndCrop() throws {
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+        ])
+        let baseDoc = PDFCanvasDocument(
+            pdfData: pdfBytes,
+            pageSizes: [
+                CodablePoint(CGPoint(x: 600, y: 800)),
+                CodablePoint(CGPoint(x: 600, y: 800)),
+                CodablePoint(CGPoint(x: 600, y: 800)),
+            ],
+            pageGap: 24,
+            scrollMode: .continuous,
+            appearance: .original,
+            textMarkups: [
+                PDFTextMarkup(pageIndex: 0, kind: .highlight, rects: [PDFNormalizedRect(x: 0.1, y: 0.2, width: 0.2, height: 0.05)], color: CodableColor(r: 1, g: 0.9, b: 0.2, a: 0.5)),
+                PDFTextMarkup(pageIndex: 2, kind: .underline, rects: [PDFNormalizedRect(x: 0.2, y: 0.3, width: 0.2, height: 0.05)], color: CodableColor(r: 0, g: 0.48, b: 1, a: 0.9)),
+            ],
+            stickyNotes: [
+                PDFStickyNote(pageIndex: 1, x: 0.25, y: 0.25, text: "Middle page note"),
+            ],
+            bookmarks: [
+                PDFBookmark(pageIndex: 0, title: "Start"),
+                PDFBookmark(pageIndex: 2, title: "End"),
+            ]
+        )
+        let r0 = baseDoc.pageRect(at: 0)
+        let strokeOnP0 = Stroke(
+            points: [CGPoint(x: r0.minX + 100, y: r0.minY + 120), CGPoint(x: r0.minX + 200, y: r0.minY + 120)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false
+        )
+        let state0 = PDFEditableState(
+            pdfDocument: baseDoc,
+            strokes: [strokeOnP0],
+            placedImages: [],
+            fills: [],
+            shapes: [],
+            textLabels: []
+        )
+
+        // 1. Rotate page 0 clockwise: 600×800 -> 800×600
+        let rotated = try XCTUnwrap(PDFPageEditor.rotatePages([0], clockwise: true, state: state0))
+        XCTAssertEqual(rotated.pdfDocument.pageSizes[0].x, 800, accuracy: 1.0)
+        XCTAssertEqual(rotated.pdfDocument.pageSizes[0].y, 600, accuracy: 1.0)
+        XCTAssertEqual(rotated.pdfDocument.pageSizes[1].x, 600, accuracy: 1.0)
+        XCTAssertEqual(rotated.strokes.count, 1)
+
+        // 2. Reorder [2, 0, 1]: old page 2 -> index 0, old page 0 -> index 1, old page 1 -> index 2
+        let reordered = try XCTUnwrap(PDFPageEditor.reorderPages(newOrder: [2, 0, 1], state: PDFEditableState(
+            pdfDocument: rotated.pdfDocument,
+            strokes: rotated.strokes,
+            placedImages: rotated.placedImages,
+            fills: rotated.fills,
+            shapes: rotated.shapes,
+            textLabels: rotated.textLabels
+        )))
+        XCTAssertEqual(reordered.pdfDocument.pageCount, 3)
+        XCTAssertEqual(reordered.pdfDocument.bookmarks.first(where: { $0.title == "End" })?.pageIndex, 0)
+        XCTAssertEqual(reordered.pdfDocument.bookmarks.first(where: { $0.title == "Start" })?.pageIndex, 1)
+        XCTAssertEqual(reordered.pdfDocument.stickyNotes.first?.pageIndex, 2)
+
+        // 3. Delete page 2 (which has the sticky note) -> 2 pages remain, sticky note removed
+        let deleted = try XCTUnwrap(PDFPageEditor.deletePages([2], state: PDFEditableState(
+            pdfDocument: reordered.pdfDocument,
+            strokes: reordered.strokes,
+            placedImages: reordered.placedImages,
+            fills: reordered.fills,
+            shapes: reordered.shapes,
+            textLabels: reordered.textLabels
+        )))
+        XCTAssertEqual(deleted.pdfDocument.pageCount, 2)
+        XCTAssertTrue(deleted.pdfDocument.stickyNotes.isEmpty)
+        // Guard: deleting all pages returns nil
+        XCTAssertNil(PDFPageEditor.deletePages([0, 1], state: PDFEditableState(
+            pdfDocument: deleted.pdfDocument, strokes: [], placedImages: [], fills: [], shapes: [], textLabels: []
+        )))
+
+        // 4. Insert Blank Page at index 0 -> shifts existing bookmarks by +1
+        let inserted = try XCTUnwrap(PDFPageEditor.insertBlankPage(at: 0, state: PDFEditableState(
+            pdfDocument: deleted.pdfDocument,
+            strokes: deleted.strokes,
+            placedImages: deleted.placedImages,
+            fills: deleted.fills,
+            shapes: deleted.shapes,
+            textLabels: deleted.textLabels
+        )))
+        XCTAssertEqual(inserted.pdfDocument.pageCount, 3)
+        XCTAssertEqual(inserted.pdfDocument.bookmarks.first(where: { $0.title == "End" })?.pageIndex, 1)
+        XCTAssertEqual(inserted.pdfDocument.bookmarks.first(where: { $0.title == "Start" })?.pageIndex, 2)
+
+        // 5. Merge a 2-page PDF at the end -> 5 pages total
+        let otherPDF = makeTestMultiPagePDFData(pageSizes: [CGSize(width: 500, height: 700), CGSize(width: 500, height: 700)])
+        let merged = try XCTUnwrap(PDFPageEditor.mergePDF(otherPDFData: otherPDF, insertAt: 3, state: PDFEditableState(
+            pdfDocument: inserted.pdfDocument,
+            strokes: inserted.strokes,
+            placedImages: inserted.placedImages,
+            fills: inserted.fills,
+            shapes: inserted.shapes,
+            textLabels: inserted.textLabels
+        )))
+        XCTAssertEqual(merged.pdfDocument.pageCount, 5)
+
+        // 6. Extract subset of pages [0, 3] -> standalone 2-page PDF
+        let extractedData = try XCTUnwrap(PDFPageEditor.extractPages([0, 3], from: merged.pdfDocument.pdfData))
+        let extractedDoc = try XCTUnwrap(PDFKit.PDFDocument(data: extractedData))
+        XCTAssertEqual(extractedDoc.pageCount, 2)
+
+        // 7. Crop page 0 to inner 50% × 50% -> dimensions halved
+        let origSize0 = merged.pdfDocument.pageSizes[0]
+        let cropped = try XCTUnwrap(PDFPageEditor.cropPages(
+            [0],
+            normalizedCropRect: PDFNormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            state: PDFEditableState(
+                pdfDocument: merged.pdfDocument,
+                strokes: merged.strokes,
+                placedImages: merged.placedImages,
+                fills: merged.fills,
+                shapes: merged.shapes,
+                textLabels: merged.textLabels
+            )
+        ))
+        XCTAssertEqual(cropped.pdfDocument.pageSizes[0].x, origSize0.x * 0.5, accuracy: 2.0)
+        XCTAssertEqual(cropped.pdfDocument.pageSizes[0].y, origSize0.y * 0.5, accuracy: 2.0)
+    }
+
+    func testPDFFormsSecurityMetadataExportFiltersAndRedactionBaking() throws {
+        let pdfBytes = makeTestPDFWithText(pages: [
+            (CGSize(width: 612, height: 792), "CONFIDENTIAL SECRET CODE 12345"),
+            (CGSize(width: 612, height: 792), "PUBLIC SUMMARY PAGE TWO"),
+        ])
+
+        // Phase 4: Metadata update + Document Inspector
+        let customMeta = PDFDocumentMetadata(
+            title: "Project Orion",
+            author: "Piyush",
+            subject: "Confidential Brief",
+            keywords: "orion, pdf"
+        )
+        let withMeta = try XCTUnwrap(PDFFormAndSecurityEngine.applyFormFieldsAndMetadata(
+            to: pdfBytes,
+            formFields: [],
+            metadata: customMeta,
+            security: nil
+        ))
+        let info = PDFFormAndSecurityEngine.inspectDocument(pdfData: withMeta, overrideMetadata: nil)
+        XCTAssertEqual(info.pageCount, 2)
+        XCTAssertEqual(info.metadata.title, "Project Orion")
+        XCTAssertEqual(info.metadata.author, "Piyush")
+        XCTAssertFalse(info.isEncrypted)
+
+        // Phase 4: Password protection + unlock verification
+        let security = PDFSecurityOptions(
+            userPassword: "open-secret",
+            ownerPassword: "owner-secret",
+            allowPrinting: true,
+            allowCopying: false,
+            allowModifying: false
+        )
+        let encryptedData = try XCTUnwrap(PDFExportFilterEngine.applySecurity(security, to: withMeta))
+        XCTAssertTrue(PDFFormAndSecurityEngine.isPasswordProtected(encryptedData))
+        XCTAssertNil(PDFFormAndSecurityEngine.unlockPDF(encryptedData, password: "wrong-password"))
+        let unlockedData = try XCTUnwrap(PDFFormAndSecurityEngine.unlockPDF(encryptedData, password: "open-secret"))
+        XCTAssertFalse(PDFFormAndSecurityEngine.isPasswordProtected(unlockedData))
+
+        // Phase 5: Permanent Redaction Baking on page 0 ONLY (hybrid vector/raster)
+        let redaction = PDFRedaction(
+            pageIndex: 0,
+            rect: PDFNormalizedRect(x: 0.02, y: 0.02, width: 0.96, height: 0.25),
+            label: "REDACTED"
+        )
+        let bakedData = try XCTUnwrap(PDFExportFilterEngine.processPDFData(
+            pdfBytes,
+            filter: .none,
+            redactions: [redaction],
+            bakeRedactions: true
+        ))
+        // Page 0 was rasterized -> underlying text "SECRET" is PERMANENTLY DESTROYED
+        let secretHits = PDFTextEngine.search(query: "SECRET", in: bakedData)
+        XCTAssertTrue(secretHits.isEmpty, "Redacted page 0 text must be permanently destroyed after raster baking")
+        // Page 1 had no redactions -> stays crisp vector text ("SUMMARY" still searchable!)
+        let publicHits = PDFTextEngine.search(query: "SUMMARY", in: bakedData)
+        XCTAssertEqual(publicHits.count, 1)
+        XCTAssertEqual(publicHits[0].pageIndex, 1)
+
+        // Phase 5: Export Filters (Grayscale, B&W, Sepia, Reduce Size) produce valid 2-page PDFs
+        for filter in [PDFExportFilter.reduceSize, .grayscale, .blackAndWhite, .sepia] {
+            let filtered = try XCTUnwrap(PDFExportFilterEngine.processPDFData(
+                pdfBytes,
+                filter: filter,
+                redactions: [],
+                bakeRedactions: false
+            ))
+            let filteredDoc = try XCTUnwrap(PDFKit.PDFDocument(data: filtered))
+            XCTAssertEqual(filteredDoc.pageCount, 2, "Filter \(filter.rawValue) must preserve 2 pages")
+        }
+
+        // Phase 5: OCR reading-order text merging
+        let ordered = PDFOCREngine.copyAllRecognizedText(for: [
+            PDFOCRTextBlock(pageIndex: 0, text: "World", rect: PDFNormalizedRect(x: 0.5, y: 0.1, width: 0.2, height: 0.04)),
+            PDFOCRTextBlock(pageIndex: 0, text: "Hello", rect: PDFNormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.04)),
+            PDFOCRTextBlock(pageIndex: 0, text: "Second Line", rect: PDFNormalizedRect(x: 0.1, y: 0.3, width: 0.3, height: 0.04)),
+        ])
+        XCTAssertEqual(ordered, "Hello World\nSecond Line")
+    }
+
+    func testPDFUXRefinementsPointerOverlayUndoDragRedactAndWYSIWYG() throws {
+        let model = DrawingModel(store: store, userDefaults: UserDefaults(suiteName: "com.whiteboard.tests.pdfux.\(UUID().uuidString)")!)
+        let pdfBytes = makeTestPDFWithText(pages: [
+            (CGSize(width: 612, height: 792), "Sample PDF Page One"),
+        ])
+        model.pdfDocument = PDFCanvasDocument(
+            pdfData: pdfBytes,
+            pageSizes: [CodablePoint(CGPoint(x: 612, y: 792))]
+        )
+        model.isPDFAnnotationMode = true
+
+        // 1. Persistent overlay tools: placing a redaction, loupe, or sticky note keeps the tool active
+        model.activePDFOverlayTool = .redaction
+        model.beginPDFRedactionDrag(pageIndex: 0, startNorm: CGPoint(x: 0.4, y: 0.3))
+        model.updatePDFRedactionDrag(to: CGPoint(x: 0.1, y: 0.15))
+        model.commitPDFRedactionDrag()
+        XCTAssertEqual(model.activePDFOverlayTool, .redaction, "Redaction tool must stay active for consecutive placements")
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 1)
+        let firstRed = try XCTUnwrap(model.pdfDocument?.redactions.first)
+        XCTAssertEqual(firstRed.rect.x, 0.1, accuracy: 0.001)
+        XCTAssertEqual(firstRed.rect.y, 0.15, accuracy: 0.001)
+        XCTAssertEqual(firstRed.rect.width, 0.3, accuracy: 0.001)
+        XCTAssertEqual(firstRed.rect.height, 0.15, accuracy: 0.001)
+
+        // Tiny accidental drag is ignored
+        model.beginPDFRedactionDrag(pageIndex: 0, startNorm: CGPoint(x: 0.5, y: 0.5))
+        model.updatePDFRedactionDrag(to: CGPoint(x: 0.502, y: 0.502))
+        model.commitPDFRedactionDrag()
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 1)
+
+        // Loupe stays active and is undoable
+        model.activePDFOverlayTool = .loupe
+        model.addPDFLoupe(pageIndex: 0, centerX: 0.5, centerY: 0.5)
+        XCTAssertEqual(model.activePDFOverlayTool, .loupe, "Loupe tool must stay active for consecutive placements")
+        XCTAssertEqual(model.pdfDocument?.loupes.count, 1)
+
+        // Sticky note stays active and is undoable
+        model.activePDFOverlayTool = .stickyNote
+        model.addPDFStickyNote(pageIndex: 0, normalizedX: 0.2, normalizedY: 0.2, style: .sticky)
+        XCTAssertEqual(model.activePDFOverlayTool, .stickyNote)
+        XCTAssertEqual(model.pdfDocument?.stickyNotes.count, 1)
+
+        // Text markup is undoable
+        model.addPDFTextMarkup(
+            pageIndex: 0,
+            kind: .highlight,
+            rects: [PDFNormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.04)],
+            color: CodableColor(r: 1, g: 0.9, b: 0.2, a: 0.5),
+            quotedText: "Sample"
+        )
+        XCTAssertEqual(model.pdfDocument?.textMarkups.count, 1)
+
+        // 2. Undo / Redo across TextMarkup, StickyNote, Loupe, and Redaction
+        model.undo() // undo text markup
+        XCTAssertEqual(model.pdfDocument?.textMarkups.count, 0)
+        model.undo() // undo sticky note
+        XCTAssertEqual(model.pdfDocument?.stickyNotes.count, 0)
+        model.undo() // undo loupe
+        XCTAssertEqual(model.pdfDocument?.loupes.count, 0)
+        model.undo() // undo redaction
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 0)
+
+        model.redo() // restore redaction
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 1)
+        model.redo() // restore loupe
+        XCTAssertEqual(model.pdfDocument?.loupes.count, 1)
+
+        // 3. Pointer tool: rectangular marquee selection + selecting & deleting redaction/loupe with undo
+        model.selectTool(.pointer)
+        XCTAssertEqual(model.currentTool, .pointer)
+        XCTAssertTrue(model.currentTool.isSelectionTool)
+        XCTAssertEqual(model.activePDFOverlayTool, .none)
+
+        let insideStroke = Stroke(
+            points: [CGPoint(x: 120, y: 120), CGPoint(x: 160, y: 160)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false
+        )
+        let outsideStroke = Stroke(
+            points: [CGPoint(x: 500, y: 500), CGPoint(x: 540, y: 540)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false
+        )
+        model.strokes = [insideStroke, outsideStroke]
+        model.beginMarqueeSelection(at: CGPoint(x: 100, y: 100))
+        model.updateMarqueeSelection(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 200))
+        model.endMarqueeSelection(scale: 1.0)
+        XCTAssertEqual(model.selectedStrokeIds, [insideStroke.id])
+
+        // Delete selected redaction via Pointer tool and undo it back
+        let redId = try XCTUnwrap(model.pdfDocument?.redactions.first?.id)
+        model.clearSelection()
+        model.selectedPDFRedactionId = redId
+        model.deleteSelected()
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 0)
+        model.undo()
+        XCTAssertEqual(model.pdfDocument?.redactions.count, 1)
+
+        // 4. WYSIWYG rich-text <-> Markdown round-trip (zero visible formatting tokens)
+        let presets = TextSettings().lightPresets
+        let sampleMd = "Plain **bold** *italic* <u>under</u> ~~strike~~ `code` <sup>2</sup> <sub>n</sub> <c:2>red</c>"
+        let attr = MarkdownTextEngine.attributedString(
+            fromMarkdown: sampleMd,
+            baseFontSize: 16,
+            baseBold: false,
+            baseColor: .labelColor,
+            presets: presets
+        )
+        XCTAssertEqual(attr.string, "Plain bold italic under strike code 2 n red")
+        XCTAssertFalse(attr.string.contains("**"))
+        XCTAssertFalse(attr.string.contains("<u>"))
+        XCTAssertFalse(attr.string.contains("<c:2>"))
+
+        let serialized = MarkdownTextEngine.markdown(from: attr, baseBold: false)
+        XCTAssertEqual(serialized, sampleMd)
+
+        // Applying a rich command to a subrange mutates formatting live without inserting raw tokens
+        let storage = NSTextStorage(string: "Hello World", attributes: MarkdownTextEngine.richAttributes(
+            baseFontSize: 16,
+            isBold: false,
+            isItalic: false,
+            isUnderline: false,
+            isStrikethrough: false,
+            isCode: false,
+            script: nil,
+            colorPresetIndex: nil,
+            baseColor: .labelColor,
+            presets: presets
+        ))
+        var typing: [NSAttributedString.Key: Any] = [:]
+        MarkdownTextEngine.applyRichCommand(
+            .toggleBold,
+            to: storage,
+            selectedRange: NSRange(location: 6, length: 5),
+            typingAttributes: &typing,
+            baseFontSize: 16,
+            baseBold: false,
+            baseColor: .labelColor,
+            presets: presets
+        )
+        XCTAssertEqual(storage.string, "Hello World")
+        XCTAssertEqual(MarkdownTextEngine.markdown(from: storage, baseBold: false), "Hello **World**")
     }
 }

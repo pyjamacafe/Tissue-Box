@@ -852,7 +852,8 @@ enum StrokeRenderer {
             pageFills: [FillShape],
             pageShapes: [CanvasShape],
             pageStrokes: [Stroke],
-            pageTexts: [TextLabel]
+            pageTexts: [TextLabel],
+            pageIndex: Int
         ) -> Data? {
             let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
             var mediaBox = CGRect(origin: .zero, size: outSize)
@@ -876,6 +877,16 @@ enum StrokeRenderer {
                 ctx.scaleBy(x: sx, y: -sy)
                 ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
 
+                if !pdfDocument.textMarkups.isEmpty {
+                    PDFTextEngine.drawTextMarkups(
+                        pdfDocument.textMarkups,
+                        forPage: pageIndex,
+                        pageRect: pageRect,
+                        appearance: .original,
+                        in: ctx
+                    )
+                }
+
                 for img in pageImages {
                     drawPlacedImage(img, in: ctx, isDarkMode: false)
                 }
@@ -897,6 +908,23 @@ enum StrokeRenderer {
                 }
                 for lbl in pageTexts {
                     drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
+                }
+                if !pdfDocument.stickyNotes.isEmpty {
+                    PDFMarkupCanvasRenderer.drawStickyNotes(
+                        pdfDocument.stickyNotes,
+                        forPage: pageIndex,
+                        pageRect: pageRect,
+                        in: ctx
+                    )
+                }
+                if !pdfDocument.redactions.isEmpty {
+                    PDFMarkupCanvasRenderer.drawRedactions(
+                        pdfDocument.redactions,
+                        forPage: pageIndex,
+                        pageRect: pageRect,
+                        isPreview: false,
+                        in: ctx
+                    )
                 }
                 ctx.restoreGState()
             }
@@ -924,8 +952,11 @@ enum StrokeRenderer {
                 let pageShapes = shapes.filter { $0.rotatedBoundingBox().intersects(pageRect) }
                 let pageStrokes = strokes.filter { !$0.isEraser && GeometryEngine.strokeBounds($0).intersects(pageRect) }
                 let pageTexts = textLabels.filter { !$0.text.isEmpty && $0.rotatedBoundingBox().intersects(pageRect) }
+                let hasPageExtras = pdfDocument.textMarkups.contains(where: { $0.pageIndex == pageIndex })
+                    || pdfDocument.stickyNotes.contains(where: { $0.pageIndex == pageIndex })
+                    || pdfDocument.redactions.contains(where: { $0.pageIndex == pageIndex })
 
-                if pageImages.isEmpty && pageFills.isEmpty && pageShapes.isEmpty && pageStrokes.isEmpty && pageTexts.isEmpty {
+                if pageImages.isEmpty && pageFills.isEmpty && pageShapes.isEmpty && pageStrokes.isEmpty && pageTexts.isEmpty && !hasPageExtras {
                     continue
                 }
 
@@ -936,7 +967,8 @@ enum StrokeRenderer {
                     pageFills: pageFills,
                     pageShapes: pageShapes,
                     pageStrokes: pageStrokes,
-                    pageTexts: pageTexts
+                    pageTexts: pageTexts,
+                    pageIndex: pageIndex
                 ),
                    let stampedPage = PDFKit.PDFDocument(data: singleData)?.page(at: 0) {
                     outDoc.removePage(at: pageIndex)

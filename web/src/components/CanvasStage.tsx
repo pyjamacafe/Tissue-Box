@@ -35,6 +35,7 @@ import {
   PDF_MAX_SCALE,
   pdfClosestPageIndex,
   pdfFitPageViewport,
+  pdfPageIndexAtPoint,
   pdfPageRect,
   pdfSpreadRect,
   pdfVisiblePageIndices,
@@ -44,10 +45,285 @@ import {
   releaseSharedPDFTileCache,
   type PDFPageTileCache,
 } from '../engine/pdfRenderer';
-import { colorToCss, type Point } from '../types/model';
-import { toggleMarkdownWrap } from '../engine/markdown';
+import {
+  acquireSharedPDFTextIndex,
+  drawPDFSearchHighlights,
+  drawPDFTextMarkups,
+  releaseSharedPDFTextIndex,
+  type PDFTextIndex,
+} from '../engine/pdfTextEngine';
+import { extractPDFFormWidgets, type PDFFormWidget } from '../engine/pdfFormsAndSecurity';
+import { PDFTextLayer } from './PDFTextLayer';
+import {
+  drawPDFLoupes,
+  drawPDFRedactions,
+  PDFMarkupOverlays,
+} from './PDFMarkupOverlays';
+import { PDFFormLayer } from './PDFFormLayer';
+import {
+  colorToCss,
+  isSelectionTool,
+  type ActiveRichTextState,
+  type CodableColor,
+  type Point,
+  type RichTextFormatCommand,
+} from '../types/model';
+import {
+  editableDomToMarkdown,
+  markdownPlainText,
+  markdownToEditableHtml,
+} from '../engine/markdown';
 import { ToolSettingsPill } from './ToolSettingsPill';
 import { SelectionPill } from './SelectionPill';
+
+function findEditorAncestor(
+  node: Node | null,
+  root: HTMLElement,
+  predicate: (el: HTMLElement) => boolean
+): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1 && predicate(cur as HTMLElement)) {
+      return cur as HTMLElement;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function unwrapEditorElement(el: HTMLElement, sel: Selection | null): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  const firstMoved = el.firstChild;
+  const lastMoved = el.lastChild;
+  while (el.firstChild) {
+    parent.insertBefore(el.firstChild, el);
+  }
+  parent.removeChild(el);
+  if (sel && firstMoved && lastMoved) {
+    const r = document.createRange();
+    r.setStartBefore(firstMoved);
+    r.setEndAfter(lastMoved);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+}
+
+function readEditorRichState(
+  root: HTMLElement,
+  baseBold: boolean
+): { fmt: ActiveRichTextState; hasRangeSelection: boolean } {
+  const sel = window.getSelection();
+  const inside = Boolean(
+    sel &&
+      sel.rangeCount > 0 &&
+      sel.anchorNode &&
+      root.contains(sel.anchorNode) &&
+      sel.focusNode &&
+      root.contains(sel.focusNode)
+  );
+  const hasRangeSelection = Boolean(inside && sel && !sel.isCollapsed);
+
+  let isBold = baseBold;
+  let isItalic = false;
+  let isUnderline = false;
+  let isStrikethrough = false;
+  let isCode = false;
+  let isSuperscript = false;
+  let isSubscript = false;
+
+  if (inside && sel) {
+    let cur: Node | null = sel.anchorNode;
+    while (cur && cur !== root) {
+      if (cur.nodeType === 1) {
+        const el = cur as HTMLElement;
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'STRONG' || tag === 'B') isBold = true;
+        if (tag === 'EM' || tag === 'I') isItalic = true;
+        if (tag === 'U') isUnderline = true;
+        if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') isStrikethrough = true;
+        if (tag === 'CODE') isCode = true;
+        if (tag === 'SUP') isSuperscript = true;
+        if (tag === 'SUB') isSubscript = true;
+        const fw = (el.style.fontWeight || '').toLowerCase();
+        if (fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600) isBold = true;
+        const fs = (el.style.fontStyle || '').toLowerCase();
+        if (fs === 'italic' || fs === 'oblique') isItalic = true;
+        const td = `${el.style.textDecorationLine || ''} ${el.style.textDecoration || ''}`.toLowerCase();
+        if (td.includes('underline')) isUnderline = true;
+        if (td.includes('line-through')) isStrikethrough = true;
+      }
+      cur = cur.parentNode;
+    }
+
+    try {
+      if (document.queryCommandState('bold')) isBold = true;
+      if (document.queryCommandState('italic')) isItalic = true;
+      if (document.queryCommandState('underline')) isUnderline = true;
+      if (document.queryCommandState('strikeThrough')) isStrikethrough = true;
+      if (document.queryCommandState('superscript')) isSuperscript = true;
+      if (document.queryCommandState('subscript')) isSubscript = true;
+    } catch {
+      // Ignore unsupported queryCommandState in non-interactive contexts
+    }
+  }
+
+  return {
+    fmt: {
+      isBold,
+      isItalic,
+      isUnderline,
+      isStrikethrough,
+      isCode,
+      isSuperscript,
+      isSubscript,
+    },
+    hasRangeSelection,
+  };
+}
+
+function executeRichTextCommand(
+  root: HTMLElement,
+  cmd: RichTextFormatCommand,
+  presets: CodableColor[],
+  baseBold: boolean
+): void {
+  root.focus();
+  const sel = window.getSelection();
+  if (!sel) return;
+  if (sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
+    const endRange = document.createRange();
+    endRange.selectNodeContents(root);
+    endRange.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(endRange);
+  }
+
+  try {
+    document.execCommand('styleWithCSS', false, 'false');
+  } catch {
+    // Ignore
+  }
+
+  switch (cmd.kind) {
+    case 'bold':
+      document.execCommand('bold');
+      return;
+    case 'italic':
+      document.execCommand('italic');
+      return;
+    case 'underline':
+      document.execCommand('underline');
+      return;
+    case 'strikethrough':
+      document.execCommand('strikeThrough');
+      return;
+    case 'superscript': {
+      const { fmt } = readEditorRichState(root, baseBold);
+      if (fmt.isSubscript) {
+        document.execCommand('subscript');
+      }
+      document.execCommand('superscript');
+      return;
+    }
+    case 'subscript': {
+      const { fmt } = readEditorRichState(root, baseBold);
+      if (fmt.isSuperscript) {
+        document.execCommand('superscript');
+      }
+      document.execCommand('subscript');
+      return;
+    }
+    case 'code': {
+      const range = sel.getRangeAt(0);
+      const existingCode = findEditorAncestor(
+        range.commonAncestorContainer,
+        root,
+        (el) => el.tagName.toUpperCase() === 'CODE'
+      );
+      if (existingCode) {
+        if (range.collapsed) {
+          // Exit <code> cleanly by moving caret to a zero-width anchor right after it
+          const anchor = document.createTextNode('\u200B');
+          if (existingCode.nextSibling) {
+            existingCode.parentNode?.insertBefore(anchor, existingCode.nextSibling);
+          } else {
+            existingCode.parentNode?.appendChild(anchor);
+          }
+          const nextRange = document.createRange();
+          nextRange.setStart(anchor, 1);
+          nextRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+        } else {
+          unwrapEditorElement(existingCode, sel);
+        }
+      } else if (!range.collapsed) {
+        const codeEl = document.createElement('code');
+        codeEl.appendChild(range.extractContents());
+        range.insertNode(codeEl);
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(codeEl);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      } else {
+        const codeEl = document.createElement('code');
+        const zw = document.createTextNode('\u200B');
+        codeEl.appendChild(zw);
+        range.insertNode(codeEl);
+        const nextRange = document.createRange();
+        nextRange.setStart(zw, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      return;
+    }
+    case 'colorPreset': {
+      const preset = presets[cmd.presetIndex];
+      if (!preset) return;
+      const css = colorToCss(preset);
+      const range = sel.getRangeAt(0);
+      const existingColor = findEditorAncestor(
+        range.commonAncestorContainer,
+        root,
+        (el) => el.hasAttribute('data-tb-color')
+      );
+      if (existingColor) {
+        const curIdx = parseInt(existingColor.getAttribute('data-tb-color') ?? '-1', 10);
+        if (curIdx === cmd.presetIndex) {
+          unwrapEditorElement(existingColor, sel);
+        } else {
+          existingColor.setAttribute('data-tb-color', String(cmd.presetIndex));
+          existingColor.style.color = css;
+        }
+      } else if (!range.collapsed) {
+        const span = document.createElement('span');
+        span.setAttribute('data-tb-color', String(cmd.presetIndex));
+        span.style.color = css;
+        span.appendChild(range.extractContents());
+        range.insertNode(span);
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(span);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      } else {
+        const span = document.createElement('span');
+        span.setAttribute('data-tb-color', String(cmd.presetIndex));
+        span.style.color = css;
+        const zw = document.createTextNode('\u200B');
+        span.appendChild(zw);
+        range.insertNode(span);
+        const nextRange = document.createRange();
+        nextRange.setStart(zw, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      return;
+    }
+  }
+}
 
 interface CanvasStageProps {
   onBeginDraw?: () => void;
@@ -92,7 +368,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
-  const inlineTextRef = useRef<HTMLTextAreaElement>(null);
+  const inlineTextRef = useRef<HTMLDivElement>(null);
+  const lastRichCmdIdRef = useRef<number>(0);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
   const [viewport, setViewport] = useState({ offsetX: 0, offsetY: 0, scale: 1 });
@@ -115,6 +392,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   currentPDFPageRef.current = state.currentPDFPageIndex;
 
   const pdfCacheRef = useRef<PDFPageTileCache | null>(null);
+  const [pdfTextIndex, setPdfTextIndex] = useState<PDFTextIndex | null>(null);
+  const [pdfFormWidgets, setPdfFormWidgets] = useState<PDFFormWidget[]>([]);
   const [pdfTileRevision, setPdfTileRevision] = useState(0);
   const pdfRenderDebounceRef = useRef<number | null>(null);
   const pdfInitializedKeyRef = useRef<string | null>(null);
@@ -125,6 +404,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const wheelRafRef = useRef<number | null>(null);
   const isPDFScrollingFastRef = useRef(false);
   const scrollSettleTimerRef = useRef<number | null>(null);
+  const marqueeStartRef = useRef<Point | null>(null);
+  const draggingPDFOverlayRef = useRef<
+    | { kind: 'loupe'; id: string; pageIndex: number; offsetNorm: Point }
+    | { kind: 'redaction'; id: string; pageIndex: number; offsetNorm: Point }
+    | null
+  >(null);
 
   const stopScrollInertia = () => {
     if (inertiaRafRef.current !== null) {
@@ -273,24 +558,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     });
   };
 
-  // Manage shared lazy PDFPageTileCache lifecycle
+  // Manage shared lazy PDFPageTileCache, PDFTextIndex & Form Widgets lifecycle
   const pdfDataKey = state.pdfDocument?.pdfDataBase64 ?? null;
   useEffect(() => {
     if (!pdfDataKey) {
       pdfCacheRef.current = null;
       pdfInitializedKeyRef.current = null;
+      setPdfTextIndex(null);
+      setPdfFormWidgets([]);
       return;
     }
+    let cancelled = false;
     const cache = acquireSharedPDFTileCache(pdfDataKey);
+    const textIdx = acquireSharedPDFTextIndex(pdfDataKey);
     pdfCacheRef.current = cache;
+    setPdfTextIndex(textIdx);
     setPdfTileRevision((r) => r + 1);
+    void extractPDFFormWidgets(pdfDataKey).then((widgets) => {
+      if (!cancelled) setPdfFormWidgets(widgets);
+    });
     return () => {
+      cancelled = true;
       if (pdfRenderDebounceRef.current !== null) {
         window.clearTimeout(pdfRenderDebounceRef.current);
         pdfRenderDebounceRef.current = null;
       }
       pdfCacheRef.current = null;
+      setPdfTextIndex(null);
+      setPdfFormWidgets([]);
       releaseSharedPDFTileCache(pdfDataKey);
+      releaseSharedPDFTextIndex(pdfDataKey);
     };
   }, [pdfDataKey]);
 
@@ -305,12 +602,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const isPDFReadingMode = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
   const defaultToolCursor = useMemo(() => {
+    if (state.activePDFOverlayTool !== 'none') return 'crosshair';
     if (isPDFReadingMode) return 'grab';
     switch (state.currentTool) {
       case 'shape':
         return 'crosshair';
       case 'text':
         return 'text';
+      case 'pointer':
       case 'select':
       case 'pen':
       case 'sharpie':
@@ -318,7 +617,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       case 'fill':
         return 'default';
     }
-  }, [state.currentTool, isPDFReadingMode]);
+  }, [state.currentTool, state.activePDFOverlayTool, isPDFReadingMode]);
 
   const defaultToolCursorRef = useRef(defaultToolCursor);
   defaultToolCursorRef.current = defaultToolCursor;
@@ -554,30 +853,80 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   }, [state.pendingSceneNavigation]);
 
-  // Auto-focus inline text editor whenever it opens
+  const syncInlineEditorState = (el: HTMLDivElement) => {
+    const snap = drawingStore.getSnapshot();
+    const { fmt, hasRangeSelection } = readEditorRichState(el, snap.editingTextIsBold);
+    drawingStore.setActiveRichTextState(fmt);
+    drawingStore.setEditingTextSelection(0, hasRangeSelection ? 1 : 0);
+  };
+
+  const applyRichCommandAndSync = (cmd: RichTextFormatCommand) => {
+    const el = inlineTextRef.current;
+    if (!el) return;
+    const snap = drawingStore.getSnapshot();
+    executeRichTextCommand(el, cmd, drawingStore.textPresets, snap.editingTextIsBold);
+    const md = editableDomToMarkdown(el, snap.editingTextIsBold);
+    drawingStore.setEditingTextDraft(md);
+    syncInlineEditorState(el);
+  };
+
+  // Initialize WYSIWYG rich HTML and focus whenever a text editing session opens
   useEffect(() => {
-    if (state.isEditingText && inlineTextRef.current) {
-      const el = inlineTextRef.current;
-      el.focus();
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
-      drawingStore.setEditingTextSelection(len, len);
+    if (!state.isEditingText) {
+      drawingStore.setActiveRichTextState({
+        isBold: false,
+        isItalic: false,
+        isUnderline: false,
+        isStrikethrough: false,
+        isCode: false,
+        isSuperscript: false,
+        isSubscript: false,
+      });
+      return;
     }
+    const el = inlineTextRef.current;
+    if (!el) return;
+    const snap = drawingStore.getSnapshot();
+    el.innerHTML = markdownToEditableHtml(
+      snap.editingTextDraft,
+      drawingStore.textPresets,
+      snap.editingTextIsBold
+    );
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    syncInlineEditorState(el);
   }, [state.isEditingText, state.editingTextId]);
 
-  // Restore focus & selection after programmatic formatting (e.g. clicking a text color swatch)
+  // Execute toolbar-dispatched WYSIWYG rich-text formatting commands
   useEffect(() => {
-    if (!state.isEditingText || !inlineTextRef.current) return;
-    const sel = state.editingTextSelection;
-    requestAnimationFrame(() => {
-      if (!inlineTextRef.current) return;
-      inlineTextRef.current.focus();
-      const maxLen = inlineTextRef.current.value.length;
-      const start = Math.max(0, Math.min(sel.start, maxLen));
-      const end = Math.max(start, Math.min(sel.end, maxLen));
-      inlineTextRef.current.setSelectionRange(start, end);
-    });
-  }, [state.editingTextSelectionRevision]);
+    if (!state.isEditingText || !state.pendingRichTextCommand) return;
+    if (state.pendingRichTextCommand.id === lastRichCmdIdRef.current) return;
+    lastRichCmdIdRef.current = state.pendingRichTextCommand.id;
+    applyRichCommandAndSync(state.pendingRichTextCommand.command);
+  }, [state.isEditingText, state.pendingRichTextCommand]);
+
+  // Keep toolbar active formatting state in sync as user moves caret or selects text
+  useEffect(() => {
+    if (!state.isEditingText) return;
+    const handleSelectionChange = () => {
+      const el = inlineTextRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (!sel || !sel.anchorNode || !el.contains(sel.anchorNode)) return;
+      syncInlineEditorState(el);
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [state.isEditingText]);
 
   useEffect(() => {
     if (!hasMeasuredSize || !state.needsRecenter) return;
@@ -746,6 +1095,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         ctx.rect(pr.x, pr.y, pr.width, pr.height);
         ctx.clip();
 
+        if (pdfDoc.textMarkups && pdfDoc.textMarkups.length > 0) {
+          drawPDFTextMarkups(ctx, pdfDoc.textMarkups, pageIdx, pr, pdfDoc.appearance);
+        }
+        if (state.pdfSearchMatches.length > 0) {
+          const activeMatchId =
+            state.pdfSearchMatches[state.pdfActiveSearchMatchIndex]?.id ?? null;
+          drawPDFSearchHighlights(ctx, state.pdfSearchMatches, activeMatchId, pageIdx, pr);
+        }
+
         for (const img of state.placedImages) {
           if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
           const cached = imageCacheRef.current.get(img.id);
@@ -794,6 +1152,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           if (state.isEditingText && state.editingTextId === lbl.id) continue;
           if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
           drawTextLabel(ctx, lbl, textPresets, state.appSettings.isDarkMode);
+        }
+
+        if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
+          drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
+        }
+        if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
+          drawPDFRedactions(ctx, pdfDoc.redactions, pageIdx, pr, true);
         }
 
         ctx.restore();
@@ -874,6 +1239,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     pdfTileRevision,
     state.pdfDocument,
     state.currentPDFPageIndex,
+    state.pdfSearchMatches,
+    state.pdfActiveSearchMatchIndex,
     state.appSettings.showPDFPageShadow,
     state.committedRevision,
     state.strokes,
@@ -1173,8 +1540,92 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
       }
 
+      // Live rectangular marquee selection (Pointer tool), drag-to-redact preview, and selected PDF overlay rings
+      if (
+        state.selectionMarqueeRect &&
+        (state.selectionMarqueeRect.width > 0.5 || state.selectionMarqueeRect.height > 0.5)
+      ) {
+        const mr = state.selectionMarqueeRect;
+        const tl = toScreen({ x: mr.x, y: mr.y });
+        const w = mr.width * safeScale;
+        const h = mr.height * safeScale;
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 122, 255, 0.12)';
+        ctx.fillRect(tl.x, tl.y, w, h);
+        ctx.strokeStyle = 'rgba(0, 122, 255, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(tl.x, tl.y, w, h);
+        ctx.restore();
+      }
+
+      if (state.activePDFRedactionDrag && state.pdfDocument) {
+        const drag = state.activePDFRedactionDrag;
+        const pr = pdfPageRect(state.pdfDocument, drag.pageIndex);
+        const nx = Math.min(drag.startNorm.x, drag.currentNorm.x);
+        const ny = Math.min(drag.startNorm.y, drag.currentNorm.y);
+        const nw = Math.abs(drag.currentNorm.x - drag.startNorm.x);
+        const nh = Math.abs(drag.currentNorm.y - drag.startNorm.y);
+        const tl = toScreen({ x: pr.x + nx * pr.width, y: pr.y + ny * pr.height });
+        const w = nw * pr.width * safeScale;
+        const h = nh * pr.height * safeScale;
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+        ctx.fillRect(tl.x, tl.y, w, h);
+        ctx.strokeStyle = '#ff3b30';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(tl.x, tl.y, w, h);
+        ctx.restore();
+      }
+
+      if (state.pdfDocument) {
+        if (state.selectedPDFRedactionId) {
+          const red = (state.pdfDocument.redactions ?? []).find(
+            (r) => r.id === state.selectedPDFRedactionId
+          );
+          if (red) {
+            const pr = pdfPageRect(state.pdfDocument, red.pageIndex);
+            const tl = toScreen({
+              x: pr.x + red.rect.x * pr.width,
+              y: pr.y + red.rect.y * pr.height,
+            });
+            const w = red.rect.width * pr.width * safeScale;
+            const h = red.rect.height * pr.height * safeScale;
+            ctx.save();
+            ctx.strokeStyle = '#007aff';
+            ctx.lineWidth = 2.2;
+            ctx.setLineDash([6, 4]);
+            ctx.lineDashOffset = -phase;
+            ctx.strokeRect(tl.x - 2, tl.y - 2, w + 4, h + 4);
+            ctx.restore();
+          }
+        }
+        if (state.selectedPDFLoupeId) {
+          const loupe = (state.pdfDocument.loupes ?? []).find(
+            (l) => l.id === state.selectedPDFLoupeId
+          );
+          if (loupe) {
+            const pr = pdfPageRect(state.pdfDocument, loupe.pageIndex);
+            const center = toScreen({
+              x: pr.x + loupe.centerX * pr.width,
+              y: pr.y + loupe.centerY * pr.height,
+            });
+            const r = loupe.radius * Math.min(pr.width, pr.height) * safeScale + 3;
+            ctx.save();
+            ctx.strokeStyle = '#007aff';
+            ctx.lineWidth = 2.4;
+            ctx.setLineDash([6, 4]);
+            ctx.lineDashOffset = -phase;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, r, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
       // Rotation handle + live angle readout pill
-      if (state.currentTool === 'select') {
+      if (isSelectionTool(state.currentTool)) {
         const geom = drawingStore.rotationHandleGeometry(safeScale);
         if (geom) {
           const stemStart = toScreen(geom.stemStart);
@@ -1268,6 +1719,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     state.isQuickConnecting,
     state.selectionLasso,
     state.selectionBoundary,
+    state.selectionMarqueeRect,
+    state.activePDFRedactionDrag,
+    state.selectedPDFRedactionId,
+    state.selectedPDFLoupeId,
     state.selectedStrokeIds,
     state.selectedFillIds,
     state.selectedImageIds,
@@ -1406,7 +1861,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
       return;
     }
-    if (state.currentTool !== 'select') {
+    if (state.activePDFOverlayTool !== 'none') {
+      applyCursor('crosshair');
+      return;
+    }
+    if (!isSelectionTool(state.currentTool)) {
       applyCursor(defaultToolCursorRef.current);
       return;
     }
@@ -1598,6 +2057,101 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const isMiddleClick = e.button === 1;
+
+    // Phase 2: Active PDF overlay tool (Sticky Note / Redaction drag / Loupe)
+    if (
+      state.pdfDocument &&
+      state.activePDFOverlayTool !== 'none' &&
+      !isMiddleClick &&
+      e.button === 0
+    ) {
+      const cpClick = toCanvas(e.clientX, e.clientY);
+      const hitPage = pdfPageIndexAtPoint(
+        state.pdfDocument,
+        cpClick,
+        state.currentPDFPageIndex
+      );
+      if (hitPage !== null) {
+        const pr = pdfPageRect(state.pdfDocument, hitPage);
+        const nx = (cpClick.x - pr.x) / Math.max(pr.width, 1);
+        const ny = (cpClick.y - pr.y) / Math.max(pr.height, 1);
+        if (state.activePDFOverlayTool === 'stickyNote') {
+          drawingStore.addPDFStickyNote(hitPage, nx, ny);
+        } else if (state.activePDFOverlayTool === 'redaction') {
+          activePointerId.current = e.pointerId;
+          activePointerTypeRef.current = e.pointerType;
+          drawingStore.beginPDFRedactionDrag(hitPage, { x: nx, y: ny });
+        } else if (state.activePDFOverlayTool === 'loupe') {
+          drawingStore.addPDFLoupe(hitPage, nx, ny);
+        }
+        return;
+      }
+    }
+
+    // Pointer tool dragging/selecting PDF Loupes and Redactions
+    if (
+      state.pdfDocument &&
+      state.currentTool === 'pointer' &&
+      state.activePDFOverlayTool === 'none' &&
+      !isMiddleClick &&
+      e.button === 0
+    ) {
+      const cpClick = toCanvas(e.clientX, e.clientY);
+      const hitPage = pdfPageIndexAtPoint(
+        state.pdfDocument,
+        cpClick,
+        state.currentPDFPageIndex
+      );
+      if (hitPage !== null) {
+        const pr = pdfPageRect(state.pdfDocument, hitPage);
+        const nx = (cpClick.x - pr.x) / Math.max(pr.width, 1);
+        const ny = (cpClick.y - pr.y) / Math.max(pr.height, 1);
+        const loupes = state.pdfDocument.loupes ?? [];
+        for (let i = loupes.length - 1; i >= 0; i--) {
+          const l = loupes[i];
+          if (l.pageIndex !== hitPage) continue;
+          const cx = pr.x + l.centerX * pr.width;
+          const cy = pr.y + l.centerY * pr.height;
+          const r = l.radius * Math.min(pr.width, pr.height);
+          if (Math.hypot(cpClick.x - cx, cpClick.y - cy) <= r + 8) {
+            activePointerId.current = e.pointerId;
+            activePointerTypeRef.current = e.pointerType;
+            drawingStore.selectPDFLoupe(l.id);
+            drawingStore.recordUndoForOverlayDrag();
+            draggingPDFOverlayRef.current = {
+              kind: 'loupe',
+              id: l.id,
+              pageIndex: hitPage,
+              offsetNorm: { x: nx - l.centerX, y: ny - l.centerY },
+            };
+            return;
+          }
+        }
+        const redactions = state.pdfDocument.redactions ?? [];
+        for (let i = redactions.length - 1; i >= 0; i--) {
+          const r = redactions[i];
+          if (r.pageIndex !== hitPage) continue;
+          if (
+            nx >= r.rect.x - 0.01 &&
+            nx <= r.rect.x + r.rect.width + 0.01 &&
+            ny >= r.rect.y - 0.01 &&
+            ny <= r.rect.y + r.rect.height + 0.01
+          ) {
+            activePointerId.current = e.pointerId;
+            activePointerTypeRef.current = e.pointerType;
+            drawingStore.selectPDFRedaction(r.id);
+            drawingStore.recordUndoForOverlayDrag();
+            draggingPDFOverlayRef.current = {
+              kind: 'redaction',
+              id: r.id,
+              pageIndex: hitPage,
+              offsetNorm: { x: nx - r.rect.x, y: ny - r.rect.y },
+            };
+            return;
+          }
+        }
+      }
+    }
     if (pdfReadingModeRef.current && e.pointerType === 'pen') {
       drawingStore.setPDFAnnotationMode(true);
     }
@@ -1610,7 +2164,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       isPDFSingleFingerScroll ||
       (stylusModeActive &&
         e.pointerType === 'touch' &&
-        state.currentTool !== 'select' &&
+        !isSelectionTool(state.currentTool) &&
         state.currentTool !== 'text');
 
     if (isMiddleClick || isFingerPan || spaceHeld.current) {
@@ -1657,7 +2211,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (state.isEditingText) {
       drawingStore.commitTextEditing();
       const existing = drawingStore.hitTestTextLabel(cp);
-      if (existing && (state.currentTool === 'text' || state.currentTool === 'select')) {
+      if (existing && (state.currentTool === 'text' || isSelectionTool(state.currentTool))) {
         drawingStore.selectElement(cp, scale);
         lastTextTapRef.current = { id: existing.id, time: Date.now() };
         lastSelectTapRef.current = Date.now();
@@ -1674,7 +2228,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       activeTouchStartTimeRef.current = nowMs;
     }
 
-    if (state.currentTool === 'select') {
+    if (isSelectionTool(state.currentTool)) {
       const hasSel = drawingStore.hasSelection || state.selectionBoundary.length > 0;
       if (hasSel) {
         if (drawingStore.hitTestRotateHandle(cp, scale)) {
@@ -1773,6 +2327,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           drawingStore.beginMove(cp, scale);
           return;
         }
+        if (state.currentTool === 'pointer' && drawingStore.hasElement(cp, scale)) {
+          drawingStore.selectElement(cp, scale);
+          lastSelectTapRef.current = Date.now();
+          drawingStore.beginMove(cp, scale);
+          return;
+        }
         const hitOtherText = drawingStore.hitTestTextLabel(cp);
         if (hitOtherText) {
           const now = Date.now();
@@ -1783,7 +2343,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           return;
         }
         drawingStore.clearSelection();
-        drawingStore.pendingDeselectPoint = cp;
+        if (state.currentTool === 'pointer') {
+          marqueeStartRef.current = cp;
+          drawingStore.beginMarqueeSelection(cp);
+        } else {
+          drawingStore.pendingDeselectPoint = cp;
+        }
+        return;
+      }
+
+      if (state.currentTool === 'pointer' && drawingStore.hasElement(cp, scale)) {
+        drawingStore.selectElement(cp, scale);
+        lastSelectTapRef.current = Date.now();
+        drawingStore.beginMove(cp, scale);
         return;
       }
 
@@ -1805,7 +2377,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
       lastEmptyTapRef.current = onElement ? 0 : now;
-      drawingStore.beginLasso(cp);
+      if (state.currentTool === 'pointer') {
+        marqueeStartRef.current = cp;
+        drawingStore.beginMarqueeSelection(cp);
+      } else {
+        drawingStore.beginLasso(cp);
+      }
       return;
     }
 
@@ -1982,7 +2559,56 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const cp = toCanvas(e.clientX, e.clientY);
     const scale = Math.max(viewportRef.current.scale, 0.01);
 
-    if (state.currentTool === 'select') {
+    if (state.activePDFRedactionDrag && state.pdfDocument) {
+      const pr = pdfPageRect(state.pdfDocument, state.activePDFRedactionDrag.pageIndex);
+      drawingStore.updatePDFRedactionDrag({
+        x: (cp.x - pr.x) / Math.max(pr.width, 1),
+        y: (cp.y - pr.y) / Math.max(pr.height, 1),
+      });
+      return;
+    }
+
+    if (draggingPDFOverlayRef.current && state.pdfDocument) {
+      const drag = draggingPDFOverlayRef.current;
+      const pr = pdfPageRect(state.pdfDocument, drag.pageIndex);
+      const nx = (cp.x - pr.x) / Math.max(pr.width, 1) - drag.offsetNorm.x;
+      const ny = (cp.y - pr.y) / Math.max(pr.height, 1) - drag.offsetNorm.y;
+      if (drag.kind === 'loupe') {
+        const existing = (state.pdfDocument.loupes ?? []).find((l) => l.id === drag.id);
+        if (existing) {
+          drawingStore.updatePDFLoupe(
+            {
+              ...existing,
+              centerX: Math.min(Math.max(nx, 0.04), 0.96),
+              centerY: Math.min(Math.max(ny, 0.04), 0.96),
+            },
+            false
+          );
+        }
+      } else {
+        const existing = (state.pdfDocument.redactions ?? []).find((r) => r.id === drag.id);
+        if (existing) {
+          drawingStore.updatePDFRedaction(
+            {
+              ...existing,
+              rect: {
+                ...existing.rect,
+                x: Math.min(Math.max(nx, 0), Math.max(0, 1 - existing.rect.width)),
+                y: Math.min(Math.max(ny, 0), Math.max(0, 1 - existing.rect.height)),
+              },
+            },
+            false
+          );
+        }
+      }
+      return;
+    }
+
+    if (isSelectionTool(state.currentTool)) {
+      if (marqueeStartRef.current) {
+        drawingStore.updateMarqueeSelection(marqueeStartRef.current, cp);
+        return;
+      }
       if (state.isQuickConnecting) {
         drawingStore.updateShape(cp, e.shiftKey, scale);
         return;
@@ -2090,9 +2716,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
+    if (state.activePDFRedactionDrag) {
+      drawingStore.commitPDFRedactionDrag();
+      updateDynamicCursor(e.clientX, e.clientY);
+      return;
+    }
+    if (draggingPDFOverlayRef.current) {
+      draggingPDFOverlayRef.current = null;
+      updateDynamicCursor(e.clientX, e.clientY);
+      return;
+    }
+
     const scale = Math.max(viewportRef.current.scale, 0.01);
-    if (state.currentTool === 'select') {
-      if (state.isQuickConnecting) {
+    if (isSelectionTool(state.currentTool)) {
+      if (marqueeStartRef.current) {
+        marqueeStartRef.current = null;
+        drawingStore.endMarqueeSelection(scale);
+      } else if (state.isQuickConnecting) {
         drawingStore.endShape();
       } else if (drawingStore.pendingDeselectPoint) {
         const tap = drawingStore.pendingDeselectPoint;
@@ -2211,8 +2851,66 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       <canvas ref={bgCanvasRef} className="canvas-layer" />
       <canvas ref={committedCanvasRef} className="canvas-layer" />
       <canvas ref={liveCanvasRef} className="canvas-layer" />
+      {state.pdfDocument && (() => {
+        const safeScale = Math.max(viewport.scale, 0.01);
+        const visRect = {
+          x: -viewport.offsetX / safeScale,
+          y: -viewport.offsetY / safeScale,
+          width: canvasSize.width / safeScale,
+          height: canvasSize.height / safeScale,
+        };
+        const visiblePages = pdfVisiblePageIndices(
+          state.pdfDocument,
+          visRect,
+          state.currentPDFPageIndex
+        );
+        return (
+          <>
+            <PDFTextLayer
+              pdfDocument={state.pdfDocument}
+              textIndex={pdfTextIndex}
+              visiblePages={visiblePages}
+              viewport={viewport}
+              enableTextSelection={!state.isPDFAnnotationMode}
+              enableLinks={!state.isPDFAnnotationMode}
+              onJumpToPage={(idx) => drawingStore.goToPDFPage(idx, undefined, true)}
+              onCreateMarkup={(pageIndex, kind, rects, color, quotedText) =>
+                drawingStore.addPDFTextMarkup(pageIndex, kind, rects, color, quotedText)
+              }
+            />
+            {pdfFormWidgets.length > 0 && !state.isPDFAnnotationMode && (
+              <PDFFormLayer
+                pdfDocument={state.pdfDocument}
+                widgets={pdfFormWidgets}
+                storedFields={state.pdfDocument.formFields ?? []}
+                visiblePageIndices={visiblePages}
+                viewport={viewport}
+                interactive={!state.isPDFAnnotationMode}
+                onUpdateField={(field) => drawingStore.updatePDFFormField(field)}
+              />
+            )}
+            <PDFMarkupOverlays
+              pdfDocument={state.pdfDocument}
+              offsetX={viewport.offsetX}
+              offsetY={viewport.offsetY}
+              scale={safeScale}
+              viewportWidth={canvasSize.width}
+              viewportHeight={canvasSize.height}
+              activeSinglePage={state.currentPDFPageIndex}
+              activeNoteId={state.activePDFStickyNoteId}
+              onActiveNoteIdChange={(id) => drawingStore.setActivePDFStickyNoteId(id)}
+              onUpdateStickyNote={(n) => drawingStore.updatePDFStickyNote(n)}
+              onDeleteStickyNote={(id) => drawingStore.deletePDFStickyNote(id)}
+              onDeleteRedaction={(id) => drawingStore.deletePDFRedaction(id)}
+              onUpdateLoupe={(l) => drawingStore.updatePDFLoupe(l)}
+              onDeleteLoupe={(id) => drawingStore.deletePDFLoupe(id)}
+              interactive
+            />
+          </>
+        );
+      })()}
       {state.isToolbarVisible &&
-        state.currentTool === 'select' &&
+        isSelectionTool(state.currentTool) &&
         !state.isEditingText &&
         state.selectedImageIds.length > 0 &&
         state.selectedStrokeIds.length === 0 &&
@@ -2261,19 +2959,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {state.isEditingText && (() => {
         const safeScale = Math.max(viewport.scale, 0.1);
         const scaledFont = Math.max(10, state.editingTextFontSize * safeScale);
-        const lines = state.editingTextDraft.split('\n');
+        const visiblePlain = markdownPlainText(state.editingTextDraft);
+        const lines = visiblePlain.split('\n');
         const longest = lines.reduce((m, l) => Math.max(m, l.replace(/\t/g, '    ').length), 0);
         const minW = Math.max(120 * safeScale, scaledFont * 6.8, (longest + 2) * scaledFont * 0.65 + 24);
         const minH = Math.max(scaledFont * 1.4, lines.length * scaledFont * 1.28 + 10);
         const left = state.editingTextPosition.x * safeScale + viewport.offsetX;
         const top = state.editingTextPosition.y * safeScale + viewport.offsetY;
-        const approxBarHalfW = 190;
+        const approxBarHalfW = 195;
         const barCenterX = Math.max(
           approxBarHalfW + 12,
           Math.min(left + minW / 2, canvasSize.width - approxBarHalfW - 12)
         );
-        const showBelow = top < 108;
-        const barTop = showBelow ? Math.min(top + minH + 10, canvasSize.height - 92) : top - 10;
+        const showBelow = top < 118;
+        const barTop = showBelow ? Math.min(top + minH + 16, canvasSize.height - 96) : top - 16;
         return (
           <>
             <div
@@ -2287,107 +2986,89 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             >
               <ToolSettingsPill tool="text" />
             </div>
-            <textarea
-            ref={inlineTextRef}
-            className="inline-text-editor"
-            value={state.editingTextDraft}
-            placeholder="Type text…"
-            spellCheck={false}
-            style={{
-              left,
-              top,
-              width: minW,
-              height: minH,
-              fontSize: scaledFont,
-              lineHeight: 1.28,
-              fontWeight: state.editingTextIsBold ? 700 : 400,
-              color: colorToCss(drawingStore.editingTextDisplayColor),
-              transform: state.editingTextRotation
-                ? `rotate(${state.editingTextRotation}rad)`
-                : undefined,
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              drawingStore.setEditingTextDraft(e.target.value);
-              drawingStore.setEditingTextSelection(
-                e.target.selectionStart ?? e.target.value.length,
-                e.target.selectionEnd ?? e.target.value.length
-              );
-            }}
-            onSelect={(e) => {
-              const el = e.currentTarget;
-              drawingStore.setEditingTextSelection(
-                el.selectionStart ?? el.value.length,
-                el.selectionEnd ?? el.value.length
-              );
-            }}
-            onKeyUp={(e) => {
-              const el = e.currentTarget;
-              drawingStore.setEditingTextSelection(
-                el.selectionStart ?? el.value.length,
-                el.selectionEnd ?? el.value.length
-              );
-            }}
-            onMouseUp={(e) => {
-              const el = e.currentTarget;
-              drawingStore.setEditingTextSelection(
-                el.selectionStart ?? el.value.length,
-                el.selectionEnd ?? el.value.length
-              );
-            }}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              const mod = e.metaKey || e.ctrlKey;
-              if (mod && !e.altKey) {
-                const k = e.key.toLowerCase();
-                let markers: [string, string] | null = null;
-                if (k === 'b' && !e.shiftKey) markers = ['**', '**'];
-                else if (k === 'i' && !e.shiftKey) markers = ['*', '*'];
-                else if (k === 'u' && !e.shiftKey) markers = ['<u>', '</u>'];
-                else if (k === 'x' && e.shiftKey) markers = ['~~', '~~'];
-                else if ((k === 'e' || k === '`') && !e.shiftKey) markers = ['`', '`'];
-                else if ((k === '.' || k === '>') && e.shiftKey) markers = ['<sup>', '</sup>'];
-                else if ((k === ',' || k === '<') && e.shiftKey) markers = ['<sub>', '</sub>'];
-                if (markers) {
+            <div
+              ref={inlineTextRef}
+              contentEditable
+              suppressContentEditableWarning
+              className={`inline-text-editor rich-text-editor ${
+                state.editingTextDraft.length === 0 ? 'is-empty' : ''
+              }`}
+              data-placeholder="Type text…"
+              spellCheck={false}
+              style={{
+                left,
+                top,
+                minWidth: minW,
+                minHeight: minH,
+                fontSize: scaledFont,
+                lineHeight: 1.28,
+                fontWeight: state.editingTextIsBold ? 700 : 400,
+                color: colorToCss(drawingStore.editingTextDisplayColor),
+                transform: state.editingTextRotation
+                  ? `rotate(${state.editingTextRotation}rad)`
+                  : undefined,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onInput={(e) => {
+                const el = e.currentTarget;
+                const md = editableDomToMarkdown(el, state.editingTextIsBold);
+                drawingStore.setEditingTextDraft(md);
+                syncInlineEditorState(el);
+              }}
+              onKeyUp={(e) => {
+                syncInlineEditorState(e.currentTarget);
+              }}
+              onMouseUp={(e) => {
+                syncInlineEditorState(e.currentTarget);
+              }}
+              onPaste={(e) => {
+                e.preventDefault();
+                const plain = e.clipboardData.getData('text/plain');
+                if (plain) {
+                  document.execCommand('insertText', false, plain);
+                  const el = e.currentTarget;
+                  drawingStore.setEditingTextDraft(editableDomToMarkdown(el, state.editingTextIsBold));
+                  syncInlineEditorState(el);
+                }
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                const mod = e.metaKey || e.ctrlKey;
+                if (mod && !e.altKey) {
+                  const k = e.key.toLowerCase();
+                  let cmd: RichTextFormatCommand | null = null;
+                  if (k === 'b' && !e.shiftKey) cmd = { kind: 'bold' };
+                  else if (k === 'i' && !e.shiftKey) cmd = { kind: 'italic' };
+                  else if (k === 'u' && !e.shiftKey) cmd = { kind: 'underline' };
+                  else if (k === 'x' && e.shiftKey) cmd = { kind: 'strikethrough' };
+                  else if ((k === 'e' || k === '`') && !e.shiftKey) cmd = { kind: 'code' };
+                  else if ((k === '.' || k === '>') && e.shiftKey) cmd = { kind: 'superscript' };
+                  else if ((k === ',' || k === '<') && e.shiftKey) cmd = { kind: 'subscript' };
+                  if (cmd) {
+                    e.preventDefault();
+                    applyRichCommandAndSync(cmd);
+                    return;
+                  }
+                }
+                if (e.key === 'Escape') {
                   e.preventDefault();
                   const el = e.currentTarget;
-                  const res = toggleMarkdownWrap(
-                    el.value,
-                    el.selectionStart ?? el.value.length,
-                    el.selectionEnd ?? el.value.length,
-                    markers[0],
-                    markers[1]
-                  );
-                  drawingStore.setEditingTextDraft(res.text);
-                  requestAnimationFrame(() => {
-                    if (inlineTextRef.current) {
-                      inlineTextRef.current.setSelectionRange(res.selectionStart, res.selectionEnd);
-                    }
-                  });
-                  return;
+                  drawingStore.setEditingTextDraft(editableDomToMarkdown(el, state.editingTextIsBold));
+                  drawingStore.commitTextEditing();
+                } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.preventDefault();
+                  document.execCommand('insertText', false, '\t');
+                  const el = e.currentTarget;
+                  drawingStore.setEditingTextDraft(editableDomToMarkdown(el, state.editingTextIsBold));
+                  syncInlineEditorState(el);
+                } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  drawingStore.setEditingTextDraft(editableDomToMarkdown(el, state.editingTextIsBold));
+                  drawingStore.commitTextEditing();
                 }
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                drawingStore.commitTextEditing();
-              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-                e.preventDefault();
-                const el = e.currentTarget;
-                const start = el.selectionStart ?? el.value.length;
-                const end = el.selectionEnd ?? el.value.length;
-                const nextText = el.value.slice(0, start) + '\t' + el.value.slice(end);
-                drawingStore.setEditingTextDraft(nextText);
-                requestAnimationFrame(() => {
-                  if (inlineTextRef.current) {
-                    inlineTextRef.current.setSelectionRange(start + 1, start + 1);
-                  }
-                });
-              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                drawingStore.commitTextEditing();
-              }
-            }}
-          />
+              }}
+            />
           </>
         );
       })()}

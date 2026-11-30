@@ -30,8 +30,6 @@ const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
   { kind: 'arrow', label: 'Arrow', icon: 'arrowShape' },
 ];
 
-const TEXT_SIZE_LABELS = ['S', 'M', 'L', 'XL'];
-
 const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
   none: { label: 'None', icon: 'capNone' },
   arrow: { label: 'Arrow', icon: 'capArrow' },
@@ -52,7 +50,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
   const editingSlotRef = useRef<{ kind: PresetKind; index: number } | null>(null);
   const lastTapRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
 
-  if (tool === 'select') return null;
+  if (tool === 'select' || tool === 'pointer') return null;
 
   const openColorPicker = (kind: PresetKind, index: number, current: CodableColor) => {
     editingSlotRef.current = { kind, index };
@@ -375,105 +373,163 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
         </>
       )}
 
-      {tool === 'text' && (
-        <div className="text-floating-rows">
-          <div className="text-floating-row">
-            {renderPresetRow('text', drawingStore.textPresets, state.textPresetIndex, (i) =>
-              drawingStore.selectTextPreset(i)
-            )}
-            <div className="pill-divider" />
-            <div className="eraser-mode-row">
-              {state.textSettings.sizeOptions.map((sz, idx) => (
+      {tool === 'text' && (() => {
+        const currentFontSize = Math.round(drawingStore.activeTextFontSize);
+        const fmt = state.activeRichTextState;
+        return (
+          <div className="text-floating-rows">
+            <div className="text-floating-row">
+              {renderPresetRow('text', drawingStore.textPresets, state.textPresetIndex, (i) => {
+                if (
+                  state.isEditingText &&
+                  state.editingTextSelection.end > state.editingTextSelection.start
+                ) {
+                  drawingStore.dispatchRichTextCommand({ kind: 'colorPreset', presetIndex: i });
+                } else {
+                  drawingStore.selectTextPreset(i);
+                }
+              })}
+              <div className="pill-divider" />
+              <div className="text-size-stepper">
                 <button
-                  key={sz}
                   type="button"
-                  className={`mini-icon-btn text-size-btn ${
-                    Math.abs(drawingStore.activeTextFontSize - sz) < 0.5 ? 'active' : ''
-                  }`}
-                  data-tooltip={`Font Size ${sz}pt`}
-                  onClick={() => drawingStore.setTextFontSize(sz)}
+                  className="mini-icon-btn text-stepper-btn"
+                  disabled={currentFontSize <= 8}
+                  data-tooltip="Decrease Font Size"
+                  onClick={() => drawingStore.setTextFontSize(Math.max(8, drawingStore.activeTextFontSize - 2))}
                 >
-                  {TEXT_SIZE_LABELS[idx] ?? sz}
+                  −
                 </button>
-              ))}
+                <span className="text-size-value" title={`Font Size ${currentFontSize}pt`}>
+                  {currentFontSize}
+                </span>
+                <button
+                  type="button"
+                  className="mini-icon-btn text-stepper-btn"
+                  disabled={currentFontSize >= 144}
+                  data-tooltip="Increase Font Size"
+                  onClick={() => drawingStore.setTextFontSize(Math.min(144, drawingStore.activeTextFontSize + 2))}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="text-floating-divider" />
+
+            <div className="text-floating-row text-format-row">
+              <button
+                type="button"
+                className={`mini-icon-btn ${
+                  (state.isEditingText ? fmt.isBold : drawingStore.activeTextIsBold) ? 'active' : ''
+                }`}
+                data-tooltip="Bold"
+                data-shortcut={`${modKey}B`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'bold' });
+                  } else {
+                    drawingStore.toggleTextBold();
+                  }
+                }}
+              >
+                <Icon name="bold" size={14} />
+              </button>
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isItalic ? 'active' : ''}`}
+                data-tooltip="Italic"
+                data-shortcut={`${modKey}I`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'italic' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('*', '*');
+                  }
+                }}
+              >
+                <Icon name="italic" size={14} />
+              </button>
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isUnderline ? 'active' : ''}`}
+                data-tooltip="Underline"
+                data-shortcut={`${modKey}U`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'underline' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('<u>', '</u>');
+                  }
+                }}
+              >
+                <Icon name="underline" size={14} />
+              </button>
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isStrikethrough ? 'active' : ''}`}
+                data-tooltip="Strikethrough"
+                data-shortcut={`${modKey}⇧X`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'strikethrough' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('~~', '~~');
+                  }
+                }}
+              >
+                <Icon name="strikethrough" size={14} />
+              </button>
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isCode ? 'active' : ''}`}
+                data-tooltip="Inline Code"
+                data-shortcut={`${modKey}E`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'code' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('`', '`');
+                  }
+                }}
+              >
+                <Icon name="code" size={14} />
+              </button>
+              <div className="pill-divider short" />
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isSuperscript ? 'active' : ''}`}
+                data-tooltip="Superscript"
+                data-shortcut={`${modKey}⇧.`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'superscript' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('<sup>', '</sup>');
+                  }
+                }}
+              >
+                <Icon name="superscript" size={15} />
+              </button>
+              <button
+                type="button"
+                className={`mini-icon-btn ${state.isEditingText && fmt.isSubscript ? 'active' : ''}`}
+                data-tooltip="Subscript"
+                data-shortcut={`${modKey}⇧,`}
+                onClick={() => {
+                  if (state.isEditingText) {
+                    drawingStore.dispatchRichTextCommand({ kind: 'subscript' });
+                  } else {
+                    drawingStore.applyTextMarkdownFormat('<sub>', '</sub>');
+                  }
+                }}
+              >
+                <Icon name="subscript" size={15} />
+              </button>
             </div>
           </div>
-
-          <div className="text-floating-divider" />
-
-          <div className="text-floating-row text-format-row">
-            <button
-              type="button"
-              className={`mini-icon-btn ${
-                drawingStore.activeTextIsBold &&
-                state.editingTextSelection.end === state.editingTextSelection.start
-                  ? 'active'
-                  : ''
-              }`}
-              data-tooltip="Bold"
-              data-shortcut={`${modKey}B`}
-              onClick={() => drawingStore.toggleTextBold()}
-            >
-              <Icon name="bold" size={14} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Italic"
-              data-shortcut={`${modKey}I`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('*', '*')}
-            >
-              <Icon name="italic" size={14} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Underline"
-              data-shortcut={`${modKey}U`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('<u>', '</u>')}
-            >
-              <Icon name="underline" size={14} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Strikethrough"
-              data-shortcut={`${modKey}⇧X`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('~~', '~~')}
-            >
-              <Icon name="strikethrough" size={14} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Inline Code"
-              data-shortcut={`${modKey}E`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('`', '`')}
-            >
-              <Icon name="code" size={14} />
-            </button>
-            <div className="pill-divider short" />
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Superscript"
-              data-shortcut={`${modKey}⇧.`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('<sup>', '</sup>')}
-            >
-              <Icon name="superscript" size={15} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              data-tooltip="Subscript"
-              data-shortcut={`${modKey}⇧,`}
-              onClick={() => drawingStore.applyTextMarkdownFormat('<sub>', '</sub>')}
-            >
-              <Icon name="subscript" size={15} />
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tool === 'eraser' && (
         <>
