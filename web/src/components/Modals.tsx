@@ -1,5 +1,6 @@
 import React from 'react';
 import { Icon, type IconName } from './Icons';
+import { formatDesktopPlatformLabel, getDesktopBridge } from '../utils/desktopBridge';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
@@ -170,46 +171,59 @@ export const HelpModal: React.FC<{
   );
 };
 
-export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
-  <div className="modal-backdrop" onClick={onClose}>
-    <div className="glass-surface modal-card about-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="modal-header">
-        <h2>About Tissue Box</h2>
-        <button type="button" className="primary-pill-btn" onClick={onClose}>
-          Done
-        </button>
-      </div>
-      <div className="modal-body about-body">
-        <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="about-logo" />
-        <h1>Tissue Box</h1>
-        <div className="about-version">Version {__APP_VERSION__} (Web / PWA)</div>
-        <p className="about-tagline">
-          Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.
-        </p>
-        <a
-          className="glass-capsule about-link"
-          href="https://github.com/pyjamacafe/Tissue-Box"
-          target="_blank"
-          rel="noreferrer"
-        >
-          <Icon name="externalLink" size={14} />
-          <span>Check Source</span>
-        </a>
+export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const desktop = getDesktopBridge();
+  const versionLabel = desktop
+    ? `Version ${desktop.version || __APP_VERSION__} (Desktop · ${formatDesktopPlatformLabel(desktop)})`
+    : `Version ${__APP_VERSION__} (Web / PWA)`;
 
-        <div className="license-box">
-          <h4>MIT License</h4>
-          <pre>{`Copyright (c) 2025-2026 Piyush Itankar
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="glass-surface modal-card about-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>About Tissue Box</h2>
+          <button type="button" className="primary-pill-btn" onClick={onClose}>
+            Done
+          </button>
+        </div>
+        <div className="modal-body about-body">
+          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="about-logo" />
+          <h1>Tissue Box</h1>
+          <div className="about-version">{versionLabel}</div>
+          <p className="about-tagline">
+            Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.
+          </p>
+          <a
+            className="glass-capsule about-link"
+            href="https://github.com/pyjamacafe/Tissue-Box"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => {
+              if (desktop) {
+                e.preventDefault();
+                void desktop.openExternal('https://github.com/pyjamacafe/Tissue-Box');
+              }
+            }}
+          >
+            <Icon name="externalLink" size={14} />
+            <span>Check Source</span>
+          </a>
+
+          <div className="license-box">
+            <h4>MIT License</h4>
+            <pre>{`Copyright (c) 2025-2026 Piyush Itankar
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.`}</pre>
+          </div>
         </div>
       </div>
     </div>
-  </div>
-);
+  );
+};
 
 interface ConfirmModalProps {
   title: string;

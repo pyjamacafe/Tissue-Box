@@ -1,6 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { downloadBlob } from '../engine/pdfExport';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
+import {
+  formatDesktopPlatformLabel,
+  getDesktopBridge,
+  type DesktopUpdateSettings,
+  type DesktopUpdateStatus,
+} from '../utils/desktopBridge';
 import {
   colorToHex,
   hexToColor,
@@ -36,6 +42,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const [banner, setBanner] = useState<{ message: string; isError: boolean } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [paletteDark, setPaletteDark] = useState(state.appSettings.isDarkMode);
+  const desktop = getDesktopBridge();
+  const [updateSettings, setUpdateSettings] = useState<DesktopUpdateSettings>({
+    autoCheck: true,
+    autoDownload: true,
+  });
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus>({ state: 'idle' });
+
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    void desktop.getUpdateSettings().then((s) => {
+      if (active) setUpdateSettings(s);
+    });
+    void desktop.getUpdateStatus().then((st) => {
+      if (active) setUpdateStatus(st);
+    });
+    const unsubscribe = desktop.onUpdateStatus((st) => {
+      setUpdateStatus(st);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [desktop]);
 
   const getPresetsFor = (tool: PaletteTool): CodableColor[] => {
     switch (tool) {
@@ -516,6 +546,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               </p>
             </div>
           </section>
+
+          {desktop && (
+            <section className="help-section">
+              <h3>Desktop App &amp; Updates</h3>
+              <div className="help-card settings-card">
+                <div className="settings-row">
+                  <span>Installed Build</span>
+                  <span className="settings-muted-value">
+                    v{desktop.version || __APP_VERSION__} · {formatDesktopPlatformLabel(desktop)}
+                  </span>
+                </div>
+
+                <label className="settings-row">
+                  <span>Automatic Updates</span>
+                  <input
+                    type="checkbox"
+                    className="settings-switch"
+                    checked={updateSettings.autoCheck}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      void desktop
+                        .setUpdateSettings({ autoCheck: enabled, autoDownload: enabled })
+                        .then(setUpdateSettings);
+                    }}
+                  />
+                </label>
+
+                <div className="settings-row">
+                  <span className="settings-update-status">
+                    {updateStatus.state === 'checking' && 'Checking for updates…'}
+                    {updateStatus.state === 'downloading' &&
+                      `Downloading v${updateStatus.version ?? ''}… ${updateStatus.percent ?? 0}%`}
+                    {updateStatus.state === 'downloaded' &&
+                      `Version ${updateStatus.version ?? ''} is ready to install.`}
+                    {updateStatus.state === 'available' &&
+                      `Version ${updateStatus.version ?? ''} is available.`}
+                    {updateStatus.state === 'not-available' &&
+                      `Up to date (v${desktop.version || __APP_VERSION__}).`}
+                    {updateStatus.state === 'error' &&
+                      (updateStatus.message || 'Update check failed.')}
+                    {updateStatus.state === 'unsupported' &&
+                      (updateStatus.message || 'Updates are enabled in packaged releases.')}
+                    {updateStatus.state === 'idle' && 'Checks GitHub Releases only — never uploads files.'}
+                  </span>
+
+                  {updateStatus.state === 'downloaded' ? (
+                    <button
+                      type="button"
+                      className="primary-pill-btn settings-inline-btn"
+                      onClick={() => void desktop.quitAndInstallUpdate()}
+                    >
+                      <span>Restart &amp; Update</span>
+                    </button>
+                  ) : updateStatus.state === 'available' ? (
+                    <button
+                      type="button"
+                      className="primary-pill-btn settings-inline-btn"
+                      onClick={() => void desktop.downloadUpdate()}
+                    >
+                      <Icon name="download" size={13} />
+                      <span>Download</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-inline-btn"
+                      disabled={
+                        updateStatus.state === 'checking' ||
+                        updateStatus.state === 'downloading'
+                      }
+                      onClick={() => void desktop.checkForUpdates()}
+                    >
+                      <Icon name="restore" size={13} />
+                      <span>
+                        {updateStatus.state === 'checking' ? 'Checking…' : 'Check Now'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <p className="settings-footnote">
+                  Your canvas and PDF viewer are strictly isolated from the network. Turning off Automatic
+                  Updates keeps the desktop app 100% air-gapped.
+                </p>
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </div>

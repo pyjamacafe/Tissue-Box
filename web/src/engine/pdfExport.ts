@@ -85,6 +85,7 @@ import {
   tokenizeCodeBlock,
 } from './markdown';
 import { stripDataUrlPrefix } from './wbCodec';
+import { getDesktopBridge } from '../utils/desktopBridge';
 
 function toPdfRgb(c: CodableColor) {
   return rgb(
@@ -1502,6 +1503,18 @@ export async function exportAnnotatedPDFBytes(params: {
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    void blob.arrayBuffer().then((buf) =>
+      desktop.saveFile({
+        defaultName: filename,
+        bytes: new Uint8Array(buf),
+        mimeType: blob.type || undefined,
+      })
+    );
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
 import { ConfirmModal, PromptModal } from './Modals';
+import { isDesktopApp } from '../utils/desktopBridge';
 
 type SidebarSection =
   | { kind: 'all' }
@@ -559,11 +560,35 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         </header>
 
         <div className="welcome-privacy-banner" role="note" aria-label="Local storage privacy notice">
-          <Icon name="lock" size={13} className="welcome-privacy-icon" />
-          <span>
-            <strong>100% Local &amp; Private:</strong> No files are uploaded to any server — all your
-            tissues, PDFs, and data are saved locally on this device and never uploaded anywhere.
-          </span>
+          <div className="welcome-privacy-copy">
+            <Icon name="lock" size={13} className="welcome-privacy-icon" />
+            <span>
+              {isDesktopApp() ? (
+                <>
+                  <strong>100% Local &amp; Private:</strong> Runs offline on your computer — your
+                  tissues, PDFs, and annotations stay strictly on this device and are never uploaded
+                  anywhere.
+                </>
+              ) : (
+                <>
+                  <strong>100% Local &amp; Private:</strong> No files are uploaded to any server —
+                  all your tissues, PDFs, and data stay locally on this device (even offline).
+                </>
+              )}
+            </span>
+          </div>
+          {!isDesktopApp() && (
+            <a
+              className="welcome-privacy-download"
+              href="https://github.com/pyjamacafe/Tissue-Box/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              title="Download Tissue Box for Windows (.exe), Linux (.deb / .AppImage), or macOS (.dmg)"
+            >
+              <Icon name="download" size={12} />
+              <span>Desktop App</span>
+            </a>
+          )}
         </div>
 
         <div className="welcome-content">

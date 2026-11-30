@@ -65,6 +65,7 @@ import { bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
+import { getDesktopBridge, type DesktopOpenFilePayload, type DesktopUpdateStatus } from './utils/desktopBridge';
 import {
   generateId,
   isSelectionTool,
@@ -133,6 +134,9 @@ export const App: React.FC = () => {
   const [showAbout, setShowAbout] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showZoomPill, setShowZoomPill] = useState(false);
+  const [libraryReady, setLibraryReady] = useState(false);
+  const [desktopUpdateStatus, setDesktopUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
+  const [updateToastDismissedVersion, setUpdateToastDismissedVersion] = useState<string | null>(null);
   const [radialPalette, setRadialPalette] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -366,6 +370,7 @@ export const App: React.FC = () => {
         }
       }
       setIsResolvingInitialUrl(false);
+      setLibraryReady(true);
     })();
   }, []);
 
@@ -836,6 +841,91 @@ export const App: React.FC = () => {
       drawingStore.setError('Could not read PDF file. Ensure it is a valid PDF.');
     }
   };
+
+  const handleImportWBFileRef = useRef(handleImportWBFile);
+  handleImportWBFileRef.current = handleImportWBFile;
+  const handleImportPDFFileRef = useRef(handleImportPDFFile);
+  handleImportPDFFileRef.current = handleImportPDFFile;
+
+  // Desktop OS file-open integration (double-click / Open With / CLI args for .wb & .pdf)
+  // and PWA Launch Handler (`window.launchQueue`) integration once IndexedDB library is ready.
+  useEffect(() => {
+    if (!libraryReady) return;
+
+    const openIncomingFile = async (file: File) => {
+      if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+        await handleImportPDFFileRef.current(file);
+      } else if (file.name.toLowerCase().endsWith('.wb')) {
+        await handleImportWBFileRef.current(file);
+      }
+    };
+
+    const payloadToFile = (payload: DesktopOpenFilePayload): File => {
+      const mimeType = payload.name.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : 'application/octet-stream';
+      const copy = new Uint8Array(payload.bytes.byteLength);
+      copy.set(payload.bytes);
+      return new File([copy.buffer], payload.name, { type: mimeType });
+    };
+
+    const desktop = getDesktopBridge();
+    let unsubscribeOpenFile: (() => void) | undefined;
+    if (desktop) {
+      unsubscribeOpenFile = desktop.onOpenFile((payload) => {
+        void openIncomingFile(payloadToFile(payload));
+      });
+      void desktop.consumePendingFiles().then(async (pending) => {
+        for (const payload of pending) {
+          await openIncomingFile(payloadToFile(payload));
+        }
+      });
+    }
+
+    const win = window as unknown as {
+      launchQueue?: {
+        setConsumer: (
+          consumer: (launchParams: {
+            files?: Array<{ getFile: () => Promise<File> }>;
+          }) => void | Promise<void>
+        ) => void;
+      };
+    };
+    if (win.launchQueue?.setConsumer) {
+      win.launchQueue.setConsumer(async (launchParams) => {
+        if (!launchParams.files || launchParams.files.length === 0) return;
+        for (const handle of launchParams.files) {
+          try {
+            const file = await handle.getFile();
+            await openIncomingFile(file);
+          } catch {
+            // ignore unreadable handle
+          }
+        }
+      });
+    }
+
+    return () => {
+      unsubscribeOpenFile?.();
+    };
+  }, [libraryReady]);
+
+  // Desktop auto-update status subscription
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop) return;
+    let active = true;
+    void desktop.getUpdateStatus().then((status) => {
+      if (active) setDesktopUpdateStatus(status);
+    });
+    const unsubscribe = desktop.onUpdateStatus((status) => {
+      setDesktopUpdateStatus(status);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const handleUnlockPendingPDF = async (password: string) => {
     if (!pendingLockedPDF) return;
@@ -2343,6 +2433,54 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+
+      {!state.lastErrorMessage &&
+        desktopUpdateStatus &&
+        (desktopUpdateStatus.state === 'downloaded' ||
+          desktopUpdateStatus.state === 'available') &&
+        updateToastDismissedVersion !== (desktopUpdateStatus.version ?? 'latest') && (() => {
+          const desktop = getDesktopBridge();
+          if (!desktop) return null;
+          const isReady = desktopUpdateStatus.state === 'downloaded';
+          const verLabel = desktopUpdateStatus.version ? `v${desktopUpdateStatus.version}` : 'new version';
+          return (
+            <div className="glass-capsule update-toast" role="status" aria-live="polite">
+              <Icon name="download" size={14} className="update-toast-icon" />
+              <span>
+                {isReady
+                  ? `Tissue Box ${verLabel} is ready to install.`
+                  : `Tissue Box ${verLabel} is available.`}
+              </span>
+              {isReady ? (
+                <button
+                  type="button"
+                  className="accent-chip-btn"
+                  onClick={() => void desktop.quitAndInstallUpdate()}
+                >
+                  Restart &amp; Update
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="accent-chip-btn"
+                  onClick={() => void desktop.downloadUpdate()}
+                >
+                  Download
+                </button>
+              )}
+              <button
+                type="button"
+                className="row-icon-btn"
+                title="Dismiss"
+                onClick={() =>
+                  setUpdateToastDismissedVersion(desktopUpdateStatus.version ?? 'latest')
+                }
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          );
+        })()}
 
       <FastTooltipLayer />
     </div>

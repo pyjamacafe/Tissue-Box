@@ -1,0 +1,109 @@
+name: Build Desktop App (Windows & Linux)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "web/**"
+      - ".github/workflows/build-desktop.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "web/**"
+      - ".github/workflows/build-desktop.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    name: Windows (x64 & ARM64 .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install & test web
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+
+      - name: Install desktop dependencies & typecheck
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Package Windows x64 & ARM64 (.exe)
+        working-directory: desktop
+        run: npm run dist:win
+
+      - name: Verify updater metadata
+        shell: bash
+        run: |
+          ls -la desktop/release
+          test -f desktop/release/latest.yml
+          grep -q "Windows-x64.exe" desktop/release/latest.yml
+          grep -q "Windows-arm64.exe" desktop/release/latest.yml
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissueBox-Windows-x64-arm64
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.exe.blockmap
+            desktop/release/latest.yml
+
+  build-linux:
+    name: Linux (x64 & ARM64 .deb & .AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install & test web
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+
+      - name: Install desktop dependencies & typecheck
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Package Linux x64 & ARM64 (.deb & .AppImage)
+        working-directory: desktop
+        run: npm run dist:linux
+
+      - name: Verify updater metadata
+        shell: bash
+        run: |
+          ls -la desktop/release
+          test -f desktop/release/latest-linux.yml
+          test -f desktop/release/latest-linux-arm64.yml
+          grep -q "\.deb" desktop/release/latest-linux.yml
+          grep -q "\.deb" desktop/release/latest-linux-arm64.yml
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissueBox-Linux-x64-arm64
+          path: |
+            desktop/release/*.deb
+            desktop/release/*.AppImage
+            desktop/release/latest-linux.yml
+            desktop/release/latest-linux-arm64.yml

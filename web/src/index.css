@@ -1854,13 +1854,52 @@ kbd {
 .welcome-privacy-banner {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 22px;
   font-size: 12px;
   line-height: 1.4;
   color: var(--text-secondary);
   background: rgba(52, 199, 89, 0.08);
   border-bottom: 1px solid rgba(52, 199, 89, 0.22);
+}
+
+.welcome-privacy-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.welcome-privacy-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1f7a34;
+  background: rgba(52, 199, 89, 0.14);
+  border: 1px solid rgba(52, 199, 89, 0.28);
+  text-decoration: none;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.welcome-privacy-download:hover {
+  background: rgba(52, 199, 89, 0.22);
+  border-color: rgba(52, 199, 89, 0.42);
+}
+
+.theme-dark .welcome-privacy-download {
+  color: #30d158;
+  background: rgba(48, 209, 88, 0.14);
+  border-color: rgba(48, 209, 88, 0.3);
+}
+
+.theme-dark .welcome-privacy-download:hover {
+  background: rgba(48, 209, 88, 0.24);
 }
 
 .theme-dark .welcome-privacy-banner {
@@ -2351,7 +2390,8 @@ kbd {
 
 /* Toasts */
 .undo-toast,
-.error-toast {
+.error-toast,
+.update-toast {
   position: fixed;
   bottom: 22px;
   left: 50%;
@@ -2366,6 +2406,27 @@ kbd {
 
 .error-toast {
   border-color: var(--danger);
+}
+
+.update-toast {
+  border-color: rgba(0, 122, 255, 0.38);
+}
+
+.update-toast-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.settings-muted-value {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-update-status {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  min-width: 0;
 }
 
 /* Global Settings Modal */

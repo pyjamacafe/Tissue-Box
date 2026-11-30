@@ -86,6 +86,12 @@ import { BoardStore } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
 import { buildBoardUrl, parseBoardIdFromLocation } from '../utils/boardUrl';
 import {
+  formatDesktopPlatformLabel,
+  getDesktopBridge,
+  isDesktopApp,
+  type TissueBoxDesktopBridge,
+} from '../utils/desktopBridge';
+import {
   DEFAULT_LIGHT_PRESETS,
   generateId,
   type CanvasShape,
@@ -2805,5 +2811,20 @@ describe('Bounded PDF Document Canvas Mode', () => {
     const reloaded = await localBoardStore.loadBoard('pdf-legacy-1');
     expect(reloaded?.pdfDocument?.pdfDataBase64).toBe(pdfBase64);
     expect(reloaded?.pdfDocument?.isUnimported).toBeUndefined();
+  });
+});
+
+describe('Desktop Bridge helpers', () => {
+  it('returns null outside Electron and formats Windows/Linux x64/ARM64 labels', () => {
+    expect(getDesktopBridge()).toBeNull();
+    expect(isDesktopApp()).toBe(false);
+
+    const mk = (platform: string, arch: string) =>
+      ({ isDesktop: true, platform, arch, version: '2.24.0', packageType: 'deb' }) as TissueBoxDesktopBridge;
+
+    expect(formatDesktopPlatformLabel(mk('win32', 'x64'))).toBe('Windows x64');
+    expect(formatDesktopPlatformLabel(mk('win32', 'arm64'))).toBe('Windows ARM64');
+    expect(formatDesktopPlatformLabel(mk('linux', 'x64'))).toBe('Linux x64');
+    expect(formatDesktopPlatformLabel(mk('linux', 'arm64'))).toBe('Linux ARM64');
   });
 });

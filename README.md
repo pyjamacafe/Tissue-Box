@@ -63,7 +63,21 @@ Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tis
 - **`WhiteboardTests`** — Unit test suite covering geometry, flood fill, history, persistence, trash/restore, color sync, and exports.
 
 ## Releases & Installation
-Pre-built macOS releases (`.dmg` and `.zip` with `SHA256SUMS.txt`) are published automatically via GitHub Actions on version tags (`v*`).
+Pre-built releases are published automatically via GitHub Actions on version tags (`v*`) with `SHA256SUMS.txt`:
+- **Windows (x64 & ARM64):** `.exe` installers (`TissueBox-*-Windows-x64.exe`, `TissueBox-*-Windows-arm64.exe`) with automatic updates from GitHub Releases.
+- **Linux (x64 & ARM64):** `.deb` packages (`TissueBox-*-Linux-amd64.deb`, `TissueBox-*-Linux-arm64.deb`) and `.AppImage` (`TissueBox-*-Linux-x86_64.AppImage`, `TissueBox-*-Linux-arm64.AppImage`) with automatic updates from GitHub Releases.
+- **macOS (Apple Silicon):** `.dmg` and `.zip` (`TissueBox-*-macOS-arm64.dmg`).
+- **iOS / iPadOS:** unsigned `.ipa`.
+- **Web / PWA:** [pyjamacafe.github.io/Tissue-Box](https://pyjamacafe.github.io/Tissue-Box/) (100% local, works offline).
+
+### Windows & Linux Desktop Installation
+- **Windows:** Download the `x64` or `arm64` `.exe` installer from [GitHub Releases](https://github.com/pyjamacafe/Tissue-Box/releases/latest) and run it. Future updates download and apply automatically in the background (can be toggled off in **Settings → Desktop App & Updates**).
+- **Debian / Ubuntu (`.deb`):** Download the `amd64` or `arm64` `.deb` from [GitHub Releases](https://github.com/pyjamacafe/Tissue-Box/releases/latest) and install with:
+  ```bash
+  sudo apt install ./TissueBox-*-Linux-*.deb
+  ```
+  Subsequent updates check GitHub Releases automatically and prompt for authorization to upgrade.
+- **Other Linux distros (`.AppImage`):** Download the `x86_64` or `arm64` `.AppImage`, mark it executable (`chmod +x`), and launch — updates apply automatically in-place without root privileges.
 
 ### Quick Install on macOS (Latest Release)
 Run this command in Terminal to download the latest macOS release, install **Tissue Box.app** into `/Applications`, remove the Gatekeeper quarantine flag, and set permissions:

@@ -9,6 +9,7 @@ import {
   renderPDFPageSnapshot,
 } from './pdfRenderer';
 import { base64ToBytes, bytesToBase64 } from './wbCodec';
+import { getDesktopBridge } from '../utils/desktopBridge';
 
 // ============================================================================
 // Filtered PDF Export & Permanent Redaction Baking
@@ -346,6 +347,11 @@ export function estimateFilteredPDFBytes(
 export async function printPDFBytes(pdfBytes: Uint8Array, title?: string): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined' || pdfBytes.length === 0) {
     return false;
+  }
+
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    return await desktop.printPDF(pdfBytes, title);
   }
 
   const copy = new Uint8Array(pdfBytes.byteLength);

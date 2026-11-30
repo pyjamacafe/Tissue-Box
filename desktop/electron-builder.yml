@@ -1,0 +1,87 @@
+appId: com.pyjamacafe.tissuebox
+productName: Tissue Box
+executableName: tissue-box
+copyright: Copyright © 2025-2026 Piyush Itankar
+
+directories:
+  buildResources: build
+  output: release
+
+asar: true
+compression: normal
+
+files:
+  - dist-electron/**/*
+  - web-dist/**/*
+  - build/icon.png
+  - package.json
+
+fileAssociations:
+  - ext: wb
+    name: Tissue Box Document
+    description: Tissue Box vector sketching document
+    mimeType: application/x-tissue-box
+    role: Editor
+  - ext: pdf
+    name: PDF Document
+    description: Portable Document Format
+    mimeType: application/pdf
+    role: Editor
+
+publish:
+  provider: github
+  owner: pyjamacafe
+  repo: Tissue-Box
+  releaseType: release
+
+win:
+  icon: build/icon.ico
+  verifyUpdateCodeSignature: false
+  artifactName: TissueBox-${version}-Windows-${arch}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+
+nsis:
+  buildUniversalInstaller: false
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Tissue Box
+  deleteAppDataOnUninstall: false
+
+linux:
+  icon: build/icons
+  syncDesktopName: true
+  maintainer: Piyush Itankar <piyush@pyjamacafe.com>
+  vendor: Piyush Itankar
+  category: Graphics;Office;Utility
+  synopsis: Quick vector sketching and local PDF annotation
+  description: Quick vector sketching like on a café napkin and 100% local offline PDF annotation.
+  mimeTypes:
+    - application/pdf
+    - application/x-tissue-box
+  desktop:
+    entry:
+      Name: Tissue Box
+      Comment: Quick vector sketching and local PDF annotation
+      StartupWMClass: tissue-box
+  artifactName: TissueBox-${version}-Linux-${arch}.${ext}
+  # AppImage is intentionally built before deb so FpmTarget's resources/package-type ("deb")
+  # marker is only embedded into .deb packages and never leaked into .AppImage builds.
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64
+
+deb:
+  packageName: tissue-box
