@@ -10,7 +10,7 @@ import {
 import { Icon, type IconName } from './Icons';
 import { parsePDFPageQuery } from './PDFNavigation';
 
-export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions';
+export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions' | 'fitment';
 
 interface ToolbarProps {
   settingsTool: Tool | null;
@@ -20,7 +20,7 @@ interface ToolbarProps {
   showPDFSidebar: boolean;
   onTogglePDFSidebar: () => void;
   activePDFSubBar?: ActivePDFSubBar;
-  onTogglePDFSubBar?: (bar: 'pages' | 'viewOptions') => void;
+  onTogglePDFSubBar?: (bar: 'pages' | 'viewOptions' | 'fitment') => void;
   onClosePDFSubBar?: () => void;
   onTogglePDFAnnotate?: () => void;
   pageJumpFocusTrigger?: number;
@@ -41,7 +41,6 @@ interface ToolbarProps {
   onHome: () => void;
   onImportImage: () => void;
   onOpenWB: () => void;
-  onImportCurrentPDF?: () => void;
   onExportWB: () => void;
   onExportPNG: () => void;
   onExportJPEG: () => void;
@@ -430,14 +429,13 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               };
 
               const zm = state.pdfZoomMode;
+              const zoomLocked = state.isPDFZoomLocked;
+              const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
               const fitIcon: IconName =
                 zm === 'fitWidth' ? 'arrowsH' : zm === 'fitHeight' ? 'arrowsV' : 'center';
-              const fitTooltip =
-                zm === 'fitWidth'
-                  ? 'Page Fit: Fit Width (Click for Fit Height)'
-                  : zm === 'fitHeight'
-                    ? 'Page Fit: Fit Height (Click for Free Zoom)'
-                    : 'Page Fit: Free Zoom (Click for Fit Width)';
+              const fitModeLabel =
+                zm === 'fitWidth' ? 'Fit Width' : zm === 'fitHeight' ? 'Fit Height' : 'Free Zoom';
+              const fitTooltip = `Page Fitment (${fitModeLabel})`;
 
               return (
                 <>
@@ -519,19 +517,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     >
                       <Icon name="chevronRight" size={14} />
                     </button>
-
-                    {props.onImportCurrentPDF && (
-                      <button
-                        type="button"
-                        className="toolbar-import-pill"
-                        data-tooltip="Import PDF into All Tissues"
-                        aria-label="Import PDF into All Tissues"
-                        onClick={() => props.onImportCurrentPDF?.()}
-                      >
-                        <Icon name="download" size={13} />
-                        {!isVertical && <span>Import</span>}
-                      </button>
-                    )}
                   </div>
 
                   {/* 3. Divider */}
@@ -584,8 +569,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     <button
                       type="button"
                       className="toolbar-btn compact"
-                      data-tooltip="Zoom Out"
-                      aria-label="Zoom Out"
+                      disabled={zoomLocked}
+                      data-tooltip={zoomLocked ? zoomLockedTip : 'Zoom Out'}
+                      title={zoomLocked ? zoomLockedTip : undefined}
+                      aria-label={zoomLocked ? zoomLockedTip : 'Zoom Out'}
                       onClick={() => drawingStore.zoomOutPDF()}
                     >
                       <Icon name="zoomOut" size={15} />
@@ -593,8 +580,14 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     <button
                       type="button"
                       className="toolbar-zoom-pct-btn"
-                      data-tooltip="Actual Size (100%)"
-                      aria-label={`Zoom ${Math.round(state.zoomDisplayScale * 100)}% — click for 100% actual size`}
+                      disabled={zoomLocked}
+                      data-tooltip={zoomLocked ? zoomLockedTip : 'Actual Size (100%)'}
+                      title={zoomLocked ? zoomLockedTip : undefined}
+                      aria-label={
+                        zoomLocked
+                          ? zoomLockedTip
+                          : `Zoom ${Math.round(state.zoomDisplayScale * 100)}% — click for 100% actual size`
+                      }
                       onClick={() => drawingStore.setPDFZoomMode('free')}
                     >
                       <span>{Math.round(state.zoomDisplayScale * 100)}%</span>
@@ -602,22 +595,24 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     <button
                       type="button"
                       className="toolbar-btn compact"
-                      data-tooltip="Zoom In"
-                      aria-label="Zoom In"
+                      disabled={zoomLocked}
+                      data-tooltip={zoomLocked ? zoomLockedTip : 'Zoom In'}
+                      title={zoomLocked ? zoomLockedTip : undefined}
+                      aria-label={zoomLocked ? zoomLockedTip : 'Zoom In'}
                       onClick={() => drawingStore.zoomInPDF()}
                     >
                       <Icon name="zoomIn" size={15} />
                     </button>
                   </div>
 
-                  {/* 9. Separate Page Fitment button: Fit Width <-> Fit Height <-> Free Zoom */}
+                  {/* 9. Page Fitment sub-toolbar toggle */}
                   <button
                     type="button"
-                    className={`toolbar-btn compact ${zm !== 'free' ? 'subtle-active' : ''}`}
+                    className={`toolbar-btn compact ${activeSubBar === 'fitment' || zm !== 'free' ? 'subtle-active' : ''}`}
                     data-tooltip={fitTooltip}
                     aria-label={fitTooltip}
-                    aria-pressed={zm !== 'free'}
-                    onClick={() => drawingStore.cyclePDFZoomMode()}
+                    aria-expanded={activeSubBar === 'fitment'}
+                    onClick={() => props.onTogglePDFSubBar?.('fitment')}
                   >
                     <Icon name={fitIcon} size={15} />
                   </button>
@@ -830,21 +825,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     >
                       <Icon name="chevronRight" size={14} />
                     </button>
-                    {props.onImportCurrentPDF && (
-                      <button
-                        type="button"
-                        className="toolbar-import-pill"
-                        data-tooltip="Import PDF into All Tissues"
-                        aria-label="Import PDF into All Tissues"
-                        onClick={() => {
-                          props.setShowMore(false);
-                          props.onImportCurrentPDF?.();
-                        }}
-                      >
-                        <Icon name="download" size={13} />
-                        <span>Import</span>
-                      </button>
-                    )}
                   </div>
                 </React.Fragment>
               );
@@ -1056,26 +1036,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         const scrollMode = state.pdfDocument?.scrollMode ?? 'continuous';
         const appearance = state.pdfDocument?.appearance ?? 'original';
         const showShadow = state.appSettings.showPDFPageShadow !== false;
-        const layoutIcon: IconName =
-          scrollMode === 'twoPage'
-            ? 'scrollTwoPage'
-            : scrollMode === 'singlePage'
-              ? 'scrollSingle'
-              : 'scrollContinuous';
-        const layoutLabel =
-          scrollMode === 'continuous'
-            ? 'Layout: Continuous (Click for Two Page)'
-            : scrollMode === 'twoPage'
-              ? 'Layout: Two Page (Click for Single Page)'
-              : 'Layout: Single Page (Click for Continuous)';
-        const appearanceIcon: IconName =
-          appearance === 'original' ? 'sun' : appearance === 'smartInvert' ? 'moon' : 'circleFull';
-        const appearanceLabel =
-          appearance === 'original'
-            ? 'Appearance: Original (Click for Dim)'
-            : appearance === 'dim'
-              ? 'Appearance: Dim (Click for Smart Invert)'
-              : 'Appearance: Smart Invert (Click for Original)';
         return (
           <div
             className={`glass-surface pdf-annotation-subbar pdf-view-options-subbar ${isVertical ? 'vertical' : ''}`}
@@ -1083,66 +1043,181 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             aria-label="PDF View Options"
             onPointerDown={(e) => e.stopPropagation()}
           >
+            {/* Group 1 — Layout */}
             <button
               type="button"
-              className={`toolbar-btn ${scrollMode !== 'continuous' ? 'subtle-active' : ''}`}
-              data-tooltip={layoutLabel}
-              aria-label={layoutLabel}
-              onClick={() => {
-                const next =
-                  scrollMode === 'continuous'
-                    ? 'twoPage'
-                    : scrollMode === 'twoPage'
-                      ? 'singlePage'
-                      : 'continuous';
-                drawingStore.setPDFScrollMode(next);
-              }}
+              className={`toolbar-btn ${scrollMode === 'continuous' ? 'subtle-active' : ''}`}
+              data-tooltip="Continuous Scroll"
+              aria-label="Continuous Scroll"
+              aria-pressed={scrollMode === 'continuous'}
+              onClick={() => drawingStore.setPDFScrollMode('continuous')}
             >
-              <Icon name={layoutIcon} size={16} />
+              <Icon name="scrollContinuous" size={16} />
             </button>
             <button
               type="button"
-              className={`toolbar-btn ${appearance !== 'original' ? 'subtle-active' : ''}`}
-              data-tooltip={appearanceLabel}
-              aria-label={appearanceLabel}
-              onClick={() => drawingStore.cyclePDFAppearance()}
+              className={`toolbar-btn ${scrollMode === 'twoPage' ? 'subtle-active' : ''}`}
+              data-tooltip="Two Page Spread"
+              aria-label="Two Page Spread"
+              aria-pressed={scrollMode === 'twoPage'}
+              onClick={() => drawingStore.setPDFScrollMode('twoPage')}
             >
-              <Icon name={appearanceIcon} size={16} />
+              <Icon name="scrollTwoPage" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${scrollMode === 'singlePage' ? 'subtle-active' : ''}`}
+              data-tooltip="Single Page"
+              aria-label="Single Page"
+              aria-pressed={scrollMode === 'singlePage'}
+              onClick={() => drawingStore.setPDFScrollMode('singlePage')}
+            >
+              <Icon name="scrollSingle" size={16} />
+            </button>
+
+            <div className="toolbar-divider" />
+
+            {/* Group 2 — Appearance */}
+            <button
+              type="button"
+              className={`toolbar-btn ${appearance === 'original' ? 'subtle-active' : ''}`}
+              data-tooltip="Appearance: Original"
+              aria-label="Original Appearance"
+              aria-pressed={appearance === 'original'}
+              onClick={() => drawingStore.setPDFAppearance('original')}
+            >
+              <Icon name="sun" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${appearance === 'dim' ? 'subtle-active' : ''}`}
+              data-tooltip="Appearance: Dim"
+              aria-label="Dim Appearance"
+              aria-pressed={appearance === 'dim'}
+              onClick={() => drawingStore.setPDFAppearance('dim')}
+            >
+              <Icon name="circleFull" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${appearance === 'smartInvert' ? 'subtle-active' : ''}`}
+              data-tooltip="Appearance: Smart Invert"
+              aria-label="Smart Invert Appearance"
+              aria-pressed={appearance === 'smartInvert'}
+              onClick={() => drawingStore.setPDFAppearance('smartInvert')}
+            >
+              <Icon name="moon" size={16} />
+            </button>
+
+            <div className="toolbar-divider" />
+
+            {/* Group 3 — Page Edge */}
+            <button
+              type="button"
+              className={`toolbar-btn ${showShadow ? 'subtle-active' : ''}`}
+              data-tooltip="Page Shadow"
+              aria-label="Page Shadow"
+              aria-pressed={showShadow}
+              onClick={() => drawingStore.setAppSettings({ showPDFPageShadow: true })}
+            >
+              <Icon name="imageBorder" size={16} />
             </button>
             <button
               type="button"
               className={`toolbar-btn ${!showShadow ? 'subtle-active' : ''}`}
-              data-tooltip={showShadow ? 'Page Edge: Shadow (Click for Border)' : 'Page Edge: Border (Click for Shadow)'}
-              aria-label="Toggle Page Edge Shadow or Border"
-              onClick={() => drawingStore.setAppSettings({ showPDFPageShadow: !showShadow })}
+              data-tooltip="Page Border"
+              aria-label="Page Border"
+              aria-pressed={!showShadow}
+              onClick={() => drawingStore.setAppSettings({ showPDFPageShadow: false })}
             >
-              <Icon name={showShadow ? 'imageBorder' : 'rectShape'} size={16} />
+              <Icon name="rectShape" size={16} />
             </button>
+
+            <div className="toolbar-divider" />
+
+            {/* Group 4 — Zoom Lock */}
             <button
               type="button"
               className={`toolbar-btn ${state.isPDFZoomLocked ? 'subtle-active' : ''}`}
-              data-tooltip={state.isPDFZoomLocked ? 'Zoom: Locked (Click to Unlock)' : 'Zoom: Unlocked (Click to Lock)'}
+              data-tooltip={state.isPDFZoomLocked ? 'Unlock Zoom' : 'Lock Zoom'}
               data-shortcut={`${modKey}L`}
-              aria-label="Toggle PDF Zoom Lock"
+              aria-label={state.isPDFZoomLocked ? 'Unlock PDF Zoom' : 'Lock PDF Zoom'}
               aria-pressed={state.isPDFZoomLocked}
               onClick={() => drawingStore.togglePDFZoomLock()}
             >
               <Icon name={state.isPDFZoomLocked ? 'lock' : 'lockOpen'} size={15} />
             </button>
+
+            {/* Group 5 — Presentation */}
             {props.onOpenSlideshow && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Present Slideshow"
-                aria-label="Present Slideshow"
-                onClick={() => {
-                  props.onClosePDFSubBar?.();
-                  props.onOpenSlideshow?.();
-                }}
-              >
-                <Icon name="playRect" size={16} />
-              </button>
+              <>
+                <div className="toolbar-divider" />
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  data-tooltip="Present Slideshow"
+                  aria-label="Present Slideshow"
+                  onClick={() => {
+                    props.onClosePDFSubBar?.();
+                    props.onOpenSlideshow?.();
+                  }}
+                >
+                  <Icon name="playRect" size={16} />
+                </button>
+              </>
             )}
+          </div>
+        );
+      })()}
+
+      {/* Fitment Sub-Toolbar */}
+      {isPDFMode && props.activePDFSubBar === 'fitment' && !props.isCustomizing && (() => {
+        const zm = state.pdfZoomMode;
+        const zoomLocked = state.isPDFZoomLocked;
+        const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
+        return (
+          <div
+            className={`glass-surface pdf-annotation-subbar pdf-fitment-subbar ${isVertical ? 'vertical' : ''}`}
+            role="toolbar"
+            aria-label="PDF Page Fitment"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`toolbar-btn ${zm === 'fitWidth' ? 'subtle-active' : ''}`}
+              disabled={zoomLocked}
+              data-tooltip={zoomLocked ? zoomLockedTip : 'Fit Width'}
+              title={zoomLocked ? zoomLockedTip : undefined}
+              aria-label={zoomLocked ? zoomLockedTip : 'Fit Width'}
+              aria-pressed={zm === 'fitWidth'}
+              onClick={() => drawingStore.setPDFZoomMode('fitWidth')}
+            >
+              <Icon name="arrowsH" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${zm === 'fitHeight' ? 'subtle-active' : ''}`}
+              disabled={zoomLocked}
+              data-tooltip={zoomLocked ? zoomLockedTip : 'Fit Height'}
+              title={zoomLocked ? zoomLockedTip : undefined}
+              aria-label={zoomLocked ? zoomLockedTip : 'Fit Height'}
+              aria-pressed={zm === 'fitHeight'}
+              onClick={() => drawingStore.setPDFZoomMode('fitHeight')}
+            >
+              <Icon name="arrowsV" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${zm === 'free' ? 'subtle-active' : ''}`}
+              disabled={zoomLocked}
+              data-tooltip={zoomLocked ? zoomLockedTip : 'Free Zoom (100%)'}
+              title={zoomLocked ? zoomLockedTip : undefined}
+              aria-label={zoomLocked ? zoomLockedTip : 'Free Zoom (100%)'}
+              aria-pressed={zm === 'free'}
+              onClick={() => drawingStore.setPDFZoomMode('free')}
+            >
+              <Icon name="center" size={16} />
+            </button>
           </div>
         );
       })()}

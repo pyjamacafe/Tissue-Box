@@ -56,7 +56,7 @@ struct ContentView: View {
     @State private var exportType: UTType = .data
 
     enum ExportFormat: String { case wb, png, jpeg, pdf, scenesPDF, singleScenePDF }
-    enum ActivePDFSubBar: Equatable { case none, pages, viewOptions }
+    enum ActivePDFSubBar: Equatable { case none, pages, viewOptions, fitment }
 
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
@@ -751,6 +751,24 @@ struct ContentView: View {
             }
                 .keyboardShortcut("l", modifiers: .command)
             Button("") {
+                if model.isPDFMode && !model.showWelcome && model.selectedImageIds.isEmpty {
+                    model.zoomInPDF()
+                }
+            }
+                .keyboardShortcut("=", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome && model.selectedImageIds.isEmpty {
+                    model.zoomOutPDF()
+                }
+            }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.setPDFZoomMode(.free)
+                }
+            }
+                .keyboardShortcut("0", modifiers: .command)
+            Button("") {
                 let prior = model.currentTool
                 model.selectTool(.eraser)
                 switch prior {
@@ -950,6 +968,9 @@ struct ContentView: View {
             } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .viewOptions {
                 pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .fitment {
+                pdfFitmentSubBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -1003,8 +1024,12 @@ struct ContentView: View {
     }
 
     private var zoomIndicatorPill: some View {
-        HStack(spacing: 6) {
-            Button(action: { model.needsResetZoom = true }) {
+        let isZoomLocked = model.isPDFMode && model.isPDFZoomLocked
+        return HStack(spacing: 6) {
+            Button(action: {
+                guard !isZoomLocked else { return }
+                model.needsResetZoom = true
+            }) {
                 Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 8)
@@ -1012,19 +1037,26 @@ struct ContentView: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Reset Zoom to 100%")
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Reset Zoom to 100%")
             .pointingHand()
 
             Divider().frame(height: 16)
 
-            Button(action: { model.needsFitToContent = true }) {
+            Button(action: {
+                guard !isZoomLocked else { return }
+                model.needsFitToContent = true
+            }) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11, weight: .semibold))
                     .frame(width: 26, height: 26)
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(model.isPDFMode ? "Fit Page" : "Fit All Content")
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : (model.isPDFMode ? "Fit Page" : "Fit All Content"))
             .pointingHand()
         }
         .padding(.horizontal, 6)
@@ -1443,6 +1475,25 @@ struct ContentView: View {
         }
     }
 
+    private func togglePDFFitmentSubBar() {
+        showSettings = false
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if activePDFSubBar == .fitment {
+                activePDFSubBar = .none
+            } else {
+                activePDFSubBar = .fitment
+                settingsTool = nil
+                if model.showPDFSearchBar {
+                    model.closePDFSearch()
+                }
+                if model.isPDFAnnotationMode {
+                    exitPDFAnnotationMode()
+                }
+            }
+        }
+    }
+
     private func togglePDFFindSubBar() {
         showSettings = false
         cancelPDFPageNumberInput()
@@ -1518,7 +1569,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfReaderToolbarContent(isVertical: Bool) -> some View {
-        // 1 & 2. Sidebar toggle + Page Navigation (< | 1 / 12 | > [+ Import])
+        // 1 & 2. Sidebar toggle + Page Navigation (< | 1 / 12 | >)
         pdfPagesToolbarGroup
 
         // 3. Divider
@@ -1589,7 +1640,8 @@ struct ContentView: View {
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        // 8 & 9. Zoom Level control (- | 100% | +) + Separate Page Fitment button
+        // 8 & 9. Zoom Level control (- | 100% | +) + Dedicated Page Fitment sub-toolbar toggle
+        let isZoomLocked = model.isPDFZoomLocked
         let zoomLayout = isVertical
             ? AnyLayout(VStackLayout(spacing: 1))
             : AnyLayout(HStackLayout(spacing: 1))
@@ -1601,15 +1653,21 @@ struct ContentView: View {
                 Image(systemName: "minus.magnifyingglass")
                     .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
                     .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfZoomOut" ? Color.primary.opacity(0.14) : .clear)
+                    .background((hoveredTool == "pdfZoomOut" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
                     .foregroundColor(.primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .fastTooltip("Zoom Out", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfZoomOut" : nil }
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .fastTooltip(
+                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom Out",
+                shortcut: isZoomLocked ? nil : "⌘-",
+                edge: toolbarTooltipEdge
+            )
+            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomOut" : nil }
             .pointingHand()
 
             // 100% Zoom Level readout button -> resets to 100% actual size / Free Zoom
@@ -1622,15 +1680,21 @@ struct ContentView: View {
                     .lineLimit(1)
                     .padding(.horizontal, isVertical ? 4 : 7)
                     .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfZoomReset" ? Color.primary.opacity(0.14) : .clear)
+                    .background((hoveredTool == "pdfZoomReset" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
                     .foregroundColor(.primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .fastTooltip("Actual Size (100%)", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfZoomReset" : nil }
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .fastTooltip(
+                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Actual Size (100%)",
+                shortcut: isZoomLocked ? nil : "⌘0",
+                edge: toolbarTooltipEdge
+            )
+            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomReset" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1640,39 +1704,46 @@ struct ContentView: View {
                 Image(systemName: "plus.magnifyingglass")
                     .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
                     .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfZoomIn" ? Color.primary.opacity(0.14) : .clear)
+                    .background((hoveredTool == "pdfZoomIn" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
                     .foregroundColor(.primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .fastTooltip("Zoom In", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfZoomIn" : nil }
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .fastTooltip(
+                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom In",
+                shortcut: isZoomLocked ? nil : "⌘+",
+                edge: toolbarTooltipEdge
+            )
+            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomIn" : nil }
             .pointingHand()
         }
 
-        // 9. Dedicated Page Fitment button (Fit Width <-> Fit Height <-> Free Zoom)
-        Button(action: {
-            showSettings = false
-            model.cyclePDFZoomMode()
-        }) {
+        // 9. Dedicated Page Fitment sub-toolbar toggle (Fit Width / Fit Height / Free Zoom)
+        Button(action: togglePDFFitmentSubBar) {
             Image(systemName: model.pdfZoomMode.systemImage)
                 .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
                 .background(
-                    model.pdfZoomMode != .free
-                        ? Color.accentColor.opacity(0.16)
-                        : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
+                    activePDFSubBar == .fitment
+                        ? Color.accentColor.opacity(0.18)
+                        : (model.pdfZoomMode != .free
+                            ? Color.accentColor.opacity(0.10)
+                            : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear))
                 )
-                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
+                .foregroundColor(activePDFSubBar == .fitment || model.pdfZoomMode != .free ? .accentColor : .primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
                 .pencilHoverEffect()
         }
         .buttonStyle(.plain)
         .fastTooltip(
-            "Page Fit: \(model.pdfZoomMode.title) (Click for \(model.pdfZoomMode.nextMode.title))",
+            isZoomLocked
+                ? "Page Fitment (\(model.pdfZoomMode.title)) · Zoom Locked"
+                : "Page Fitment (\(model.pdfZoomMode.title))",
             edge: toolbarTooltipEdge
         )
         .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
@@ -1815,64 +1886,106 @@ struct ContentView: View {
         let appearance = model.pdfDocument?.appearance ?? .original
         let showShadow = model.appSettings.showPDFPageShadow
 
-        let layoutIcon: String = {
-            switch scrollMode {
-            case .continuous: return "rectangle.grid.1x2"
-            case .twoPage: return "book"
-            case .singlePage: return "rectangle"
-            }
-        }()
-        let nextLayoutLabel: String = {
-            switch scrollMode {
-            case .continuous: return "Two Page"
-            case .twoPage: return "Single Page"
-            case .singlePage: return "Continuous"
-            }
-        }()
-
         return layout {
-            // 1. Layout toggle (Continuous -> Two Page -> Single Page)
+            // Group 1 — Layout (Continuous, Two Page, Single Page)
             pdfSubBarIconButton(
-                id: "pdfOptLayout",
-                systemImage: layoutIcon,
-                isActive: scrollMode != .continuous,
-                tooltip: "Layout: \(scrollMode.title) (Click for \(nextLayoutLabel))"
+                id: "pdfOptLayoutContinuous",
+                systemImage: "rectangle.grid.1x2",
+                isActive: scrollMode == .continuous,
+                tooltip: "Continuous Scroll"
             ) {
-                model.togglePDFScrollMode()
+                model.setPDFScrollMode(.continuous)
             }
 
-            // 2. Appearance toggle (Original -> Dim -> Smart Invert)
             pdfSubBarIconButton(
-                id: "pdfOptAppearance",
-                systemImage: appearance.systemImage,
-                isActive: appearance != .original,
-                tooltip: "Appearance: \(appearance.title) (Click to cycle)"
+                id: "pdfOptLayoutTwoPage",
+                systemImage: "book",
+                isActive: scrollMode == .twoPage,
+                tooltip: "Two Page"
             ) {
-                model.cyclePDFAppearance()
+                model.setPDFScrollMode(.twoPage)
             }
 
-            // 3. Page Edge toggle (Shadow <-> Border)
             pdfSubBarIconButton(
-                id: "pdfOptEdge",
-                systemImage: showShadow ? "shadow" : "square",
+                id: "pdfOptLayoutSinglePage",
+                systemImage: "rectangle",
+                isActive: scrollMode == .singlePage,
+                tooltip: "Single Page"
+            ) {
+                model.setPDFScrollMode(.singlePage)
+            }
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // Group 2 — Appearance (Original, Dim, Smart Invert)
+            pdfSubBarIconButton(
+                id: "pdfOptAppearOriginal",
+                systemImage: "sun.max",
+                isActive: appearance == .original,
+                tooltip: "Original"
+            ) {
+                model.setPDFAppearance(.original)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfOptAppearDim",
+                systemImage: "circle.lefthalf.filled",
+                isActive: appearance == .dim,
+                tooltip: "Dim"
+            ) {
+                model.setPDFAppearance(.dim)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfOptAppearInvert",
+                systemImage: "moon.stars",
+                isActive: appearance == .smartInvert,
+                tooltip: "Smart Invert"
+            ) {
+                model.setPDFAppearance(.smartInvert)
+            }
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // Group 3 — Page Edge (Page Shadow, Page Border)
+            pdfSubBarIconButton(
+                id: "pdfOptEdgeShadow",
+                systemImage: "shadow",
+                isActive: showShadow,
+                tooltip: "Page Shadow"
+            ) {
+                model.setPDFPageShadow(true)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfOptEdgeBorder",
+                systemImage: "square",
                 isActive: !showShadow,
-                tooltip: showShadow ? "Page Edge: Shadow (Click for Border)" : "Page Edge: Border (Click for Shadow)"
+                tooltip: "Page Border"
             ) {
-                model.setPDFPageShadow(!showShadow)
+                model.setPDFPageShadow(false)
             }
 
-            // 4. Zoom Lock toggle (Unlocked <-> Locked, ⌘L)
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // Group 4 — Zoom Lock (⌘L)
             pdfSubBarIconButton(
                 id: "pdfOptZoomLock",
                 systemImage: model.isPDFZoomLocked ? "lock.fill" : "lock.open",
                 isActive: model.isPDFZoomLocked,
-                tooltip: model.isPDFZoomLocked ? "Zoom: Locked (Click to Unlock)" : "Zoom: Unlocked (Click to Lock)",
+                tooltip: model.isPDFZoomLocked ? "Unlock Zoom" : "Lock Zoom",
                 shortcut: "⌘L"
             ) {
                 model.togglePDFZoomLock()
             }
 
-            // 5. Present Slideshow
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            // Group 5 — Presentation
             pdfSubBarIconButton(
                 id: "pdfOptPresent",
                 systemImage: "play.rectangle",
@@ -1891,15 +2004,63 @@ struct ContentView: View {
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
+    private var pdfFitmentSubBar: some View {
+        let isVertical = model.appSettings.toolbarDockEdge.isVertical
+        let layout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+        let isLocked = model.isPDFZoomLocked
+
+        return layout {
+            pdfSubBarIconButton(
+                id: "pdfFitWidth",
+                systemImage: "arrow.left.and.right",
+                isActive: model.pdfZoomMode == .fitWidth,
+                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Fit Width",
+                isDisabled: isLocked
+            ) {
+                model.setPDFZoomMode(.fitWidth)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfFitHeight",
+                systemImage: "arrow.up.and.down",
+                isActive: model.pdfZoomMode == .fitHeight,
+                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Fit Height",
+                isDisabled: isLocked
+            ) {
+                model.setPDFZoomMode(.fitHeight)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfFitFree",
+                systemImage: "viewfinder",
+                isActive: model.pdfZoomMode == .free,
+                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Free Zoom (100%)",
+                shortcut: isLocked ? nil : "⌘0",
+                isDisabled: isLocked
+            ) {
+                model.setPDFZoomMode(.free)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, isVertical ? 6 : 10)
+        .padding(.vertical, isVertical ? 10 : 5)
+        .liquidGlassCapsule()
+        .defaultPointerOnContainer()
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
+    }
+
     private func pdfSubBarIconButton(
         id: String,
         systemImage: String,
         isActive: Bool,
         tooltip: String,
         shortcut: String? = nil,
+        isDisabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredTool == id
+        let isHovered = hoveredTool == id && !isDisabled
         return Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: toolbarNavBtnW > 30 ? 15.5 : 14, weight: .semibold))
@@ -1917,8 +2078,10 @@ struct ContentView: View {
                 .pencilHoverEffect()
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.42 : 1.0)
         .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? id : nil }
+        .onHover { hovering in hoveredTool = (hovering && !isDisabled) ? id : nil }
         .pointingHand()
     }
 
@@ -2111,32 +2274,6 @@ struct ContentView: View {
             .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "nextPage" : nil }
             .pointingHand()
-
-            if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
-                Button(action: {
-                    showSettings = false
-                    model.importUnimportedBoard(id: bid)
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Import")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .frame(minHeight: toolbarBtnMinH - 4)
-                    .background(Color.accentColor.opacity(0.16))
-                    .foregroundColor(.accentColor)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .fastTooltip("Import PDF into All Tissues", edge: toolbarTooltipEdge)
-                .pointingHand()
-                .padding(.leading, 4)
-            }
         }
     }
 

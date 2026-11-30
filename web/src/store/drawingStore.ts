@@ -677,7 +677,11 @@ export class DrawingStore {
           pdfBackStack: nextBack,
           pdfForwardStack: nextForward,
           currentPDFPageIndex: idx,
-          pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
+          pendingPDFPageJump: {
+            pageIndex: idx,
+            fit: !this.state.isPDFZoomLocked,
+            nonce: ++this.pdfJumpCounter,
+          },
         },
         true
       );
@@ -689,7 +693,11 @@ export class DrawingStore {
       {
         pdfDocument: nextDoc,
         currentPDFPageIndex: idx,
-        pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
+        pendingPDFPageJump: {
+          pageIndex: idx,
+          fit: !this.state.isPDFZoomLocked,
+          nonce: ++this.pdfJumpCounter,
+        },
       },
       true
     );
@@ -715,7 +723,7 @@ export class DrawingStore {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
     const clamped = clampPDFPageIndex(doc, idx);
-    const shouldFit = fit ?? doc.scrollMode === 'singlePage';
+    const shouldFit = this.state.isPDFZoomLocked ? false : (fit ?? doc.scrollMode === 'singlePage');
     const originPage = this.state.currentPDFPageIndex;
 
     let nextBack = this.state.pdfBackStack;
@@ -856,16 +864,6 @@ export class DrawingStore {
     this.setPDFAppearance(next);
   }
 
-  markCurrentPDFImported(): void {
-    const doc = this.state.pdfDocument;
-    if (!doc || !doc.isUnimported) return;
-    const nextDoc: PDFCanvasDocument = { ...doc };
-    delete nextDoc.isUnimported;
-    delete nextDoc.linkedFileName;
-    this.emit({ pdfDocument: nextDoc }, true);
-    this.scheduleAutoSave();
-  }
-
   nextPDFPage(): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
@@ -899,7 +897,7 @@ export class DrawingStore {
   }
 
   zoomInPDF(): void {
-    if (!this.state.pdfDocument) return;
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
     this.emit({
       pdfZoomMode: 'free',
       pendingPDFZoomStep: { factor: 1.25, nonce: ++this.pdfJumpCounter },
@@ -907,7 +905,7 @@ export class DrawingStore {
   }
 
   zoomOutPDF(): void {
-    if (!this.state.pdfDocument) return;
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
     this.emit({
       pdfZoomMode: 'free',
       pendingPDFZoomStep: { factor: 0.8, nonce: ++this.pdfJumpCounter },
@@ -915,13 +913,14 @@ export class DrawingStore {
   }
 
   markPDFZoomFree(): void {
-    if (this.state.pdfDocument && this.state.pdfZoomMode !== 'free') {
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
+    if (this.state.pdfZoomMode !== 'free') {
       this.emit({ pdfZoomMode: 'free' });
     }
   }
 
   setPDFZoomMode(mode: PDFZoomMode): void {
-    if (!this.state.pdfDocument) return;
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
     this.emit({
       pdfZoomMode: mode,
       pendingPDFZoomModeApply: { mode, nonce: ++this.pdfJumpCounter },
@@ -929,7 +928,7 @@ export class DrawingStore {
   }
 
   cyclePDFZoomMode(): void {
-    if (!this.state.pdfDocument) return;
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
     const next: PDFZoomMode =
       this.state.pdfZoomMode === 'fitWidth'
         ? 'fitHeight'
@@ -963,7 +962,7 @@ export class DrawingStore {
 
   requestFitPDFPage(): void {
     const doc = this.state.pdfDocument;
-    if (!doc || doc.pageSizes.length === 0) return;
+    if (!doc || doc.pageSizes.length === 0 || this.state.isPDFZoomLocked) return;
     const idx = clampPDFPageIndex(doc, this.state.currentPDFPageIndex);
     this.emit({
       pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
@@ -3696,8 +3695,12 @@ export class DrawingStore {
     this.persistToolbarLayout();
   }
 
-  toggleToolbarVisible(): void {
+  toggleToolbarVisibility(): void {
     this.emit({ isToolbarVisible: !this.state.isToolbarVisible });
+  }
+
+  toggleToolbarVisible(): void {
+    this.toggleToolbarVisibility();
   }
 
   requestDefaultSceneCapture(): void {
@@ -3751,6 +3754,7 @@ export class DrawingStore {
     if (this.state.needsFitToContent) this.emit({ needsFitToContent: false });
   }
   requestResetZoom(): void {
+    if (this.state.pdfDocument && this.state.isPDFZoomLocked) return;
     this.emit({ needsResetZoom: true });
   }
   consumeResetZoom(): void {

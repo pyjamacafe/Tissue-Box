@@ -5,7 +5,6 @@ import { ConfirmModal, PromptModal } from './Modals';
 
 type SidebarSection =
   | { kind: 'all' }
-  | { kind: 'unimported' }
   | { kind: 'recents' }
   | { kind: 'trash' }
   | { kind: 'folder'; id: string };
@@ -22,7 +21,6 @@ interface WelcomeScreenProps {
   onCycleThemeMode: () => void;
   onCreateBoard: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
-  onImportUnimportedBoard: (id: string) => void;
   onOpenWBFile: () => void;
   onDropWBFile: (file: File) => void;
   onDropPDFFile: (file: File) => void;
@@ -67,7 +65,7 @@ function timeGroupLabel(b: BoardMeta): string {
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
-  const [section, setSection] = useState<SidebarSection>({ kind: 'all' });
+  const [section, setSection] = useState<SidebarSection>({ kind: 'recents' });
   const [viewMode, setViewMode] = useState<ViewMode>(
     () => (localStorage.getItem('tissuebox.viewMode') as ViewMode) || 'thumbnails'
   );
@@ -165,22 +163,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [section, contextMenu, searchText]);
 
-  const recentBoards = useMemo(() => {
-    const cutoff = Date.now() - 7 * 86_400_000;
-    return props.boards.filter((b) => b.modified >= cutoff);
-  }, [props.boards]);
+  const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
 
-  const unimportedCount = useMemo(
-    () => props.boards.filter((b) => b.isUnimported).length,
-    [props.boards]
-  );
+  const recentBoards = useMemo(() => {
+    const cutoff = Date.now() - 30 * 86_400_000;
+    const sorted = [...props.boards].sort((a, b) => boardRecency(b) - boardRecency(a));
+    const withinWindow = sorted.filter((b) => boardRecency(b) >= cutoff);
+    return (withinWindow.length > 0 ? withinWindow : sorted).slice(0, 24);
+  }, [props.boards]);
 
   const filteredBoards = useMemo(() => {
     let list = props.boards;
     if (section.kind === 'recents') {
       list = recentBoards;
-    } else if (section.kind === 'unimported') {
-      list = props.boards.filter((b) => b.isUnimported);
     } else if (section.kind === 'folder') {
       const folder = props.folders.find((f) => f.id === section.id);
       const idSet = new Set(folder?.boardIds ?? []);
@@ -196,6 +191,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       if (sortMode === 'name') return a.name.localeCompare(b.name);
       if (sortMode === 'created') return b.created - a.created;
+      if (section.kind === 'recents') return boardRecency(b) - boardRecency(a);
       return b.modified - a.modified;
     });
   }, [props.boards, props.folders, recentBoards, section, searchText, sortMode]);
@@ -215,8 +211,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const sectionTitle =
     section.kind === 'all'
       ? 'All Tissues'
-      : section.kind === 'unimported'
-      ? 'Unimported'
       : section.kind === 'recents'
       ? 'Recents'
       : section.kind === 'trash'
@@ -288,6 +282,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           <div className="sidebar-section-label">Library</div>
           <button
             type="button"
+            className={`sidebar-row ${section.kind === 'recents' ? 'active' : ''}`}
+            onClick={() => {
+              setSection({ kind: 'recents' });
+              setSidebarOpen(false);
+            }}
+          >
+            <Icon name="clock" size={15} />
+            <span className="sidebar-row-label">Recents</span>
+            <span className="sidebar-count">{recentBoards.length}</span>
+          </button>
+
+          <button
+            type="button"
             className={`sidebar-row ${section.kind === 'all' ? 'active' : ''} ${
               dropTargetKey === 'all' ? 'drop-target' : ''
             }`}
@@ -311,34 +318,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             <Icon name="thumbnails" size={15} />
             <span className="sidebar-row-label">All Tissues</span>
             <span className="sidebar-count">{props.boards.length}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-row ${section.kind === 'unimported' ? 'active' : ''}`}
-            onClick={() => {
-              setSection({ kind: 'unimported' });
-              setSidebarOpen(false);
-            }}
-          >
-            <Icon name="externalLink" size={15} />
-            <span className="sidebar-row-label">Unimported</span>
-            <span className={`sidebar-count ${unimportedCount > 0 ? 'unimported-accent' : ''}`}>
-              {unimportedCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-row ${section.kind === 'recents' ? 'active' : ''}`}
-            onClick={() => {
-              setSection({ kind: 'recents' });
-              setSidebarOpen(false);
-            }}
-          >
-            <Icon name="clock" size={15} />
-            <span className="sidebar-row-label">Recents</span>
-            <span className="sidebar-count">{recentBoards.length}</span>
           </button>
 
           <button
@@ -514,12 +493,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 </button>
                 <button
                   type="button"
-                  className="titlebar-icon-btn"
+                  className="secondary-pill-btn"
                   title="Open .wb or .pdf File (Ctrl/⌘O)"
                   aria-label="Open .wb or .pdf File"
                   onClick={props.onOpenWBFile}
                 >
-                  <Icon name="openFile" size={17} />
+                  <Icon name="openFile" size={15} />
+                  <span>Open</span>
                 </button>
                 <select
                   className="sort-select"
@@ -667,20 +647,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               </div>
             </div>
           ) : viewMode === 'thumbnails' ? (
-            (() => {
-              const importedCards =
-                section.kind === 'all'
-                  ? filteredBoards.filter((b) => !b.isUnimported)
-                  : filteredBoards;
-              const unimportedCards =
-                section.kind === 'all'
-                  ? filteredBoards.filter((b) => b.isUnimported)
-                  : [];
-
-              const renderBoardCard = (board: BoardMeta) => (
+            <div className="boards-grid">
+              {filteredBoards.map((board) => (
                 <div
                   key={board.id}
-                  className="board-card"
+                  className={`board-card ${board.isPDF ? 'is-pdf' : ''}`}
                   draggable
                   onDragStart={() => setDraggedBoardId(board.id)}
                   onDragEnd={() => {
@@ -719,11 +690,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         >
                           PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
                         </span>
-                        {board.isUnimported && (
-                          <span className="card-unimported-badge" title="Linked PDF (not imported)">
-                            Unimported
-                          </span>
-                        )}
                       </div>
                     )}
                     <button
@@ -768,29 +734,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         />
                       ) : (
                         <>
-                          <div className="board-card-name">{board.name}</div>
+                          <div className="board-card-name" title={board.name}>
+                            {board.name}
+                          </div>
                           <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
                         </>
                       )}
                     </div>
                     {inlineRenameId !== board.id && (
                       <div className="board-card-footer-actions">
-                        {board.isUnimported && (
-                          <button
-                            type="button"
-                            className="unimported-import-btn"
-                            data-tooltip="Import PDF into All Tissues"
-                            aria-label="Import PDF into All Tissues"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              cancelPendingOpen();
-                              props.onImportUnimportedBoard(board.id);
-                            }}
-                          >
-                            <Icon name="download" size={12} />
-                            <span>Import</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           className="row-icon-btn destructive card-delete-btn"
@@ -808,26 +760,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     )}
                   </div>
                 </div>
-              );
-
-              return (
-                <>
-                  {importedCards.length > 0 && (
-                    <div className="boards-grid">{importedCards.map(renderBoardCard)}</div>
-                  )}
-                  {unimportedCards.length > 0 && (
-                    <div className="unimported-section">
-                      <div className="unimported-section-header">
-                        <Icon name="externalLink" size={13} />
-                        <span>Unimported PDFs</span>
-                        <span className="unimported-section-count">{unimportedCards.length}</span>
-                      </div>
-                      <div className="boards-grid">{unimportedCards.map(renderBoardCard)}</div>
-                    </div>
-                  )}
-                </>
-              );
-            })()
+              ))}
+            </div>
           ) : (
             <div className="boards-list-groups">
               {timeGroups.map((group) => (
@@ -891,26 +825,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                                   PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
                                 </span>
                               )}
-                              {board.isUnimported && (
-                                <span className="list-unimported-badge">Unimported</span>
-                              )}
                             </div>
                             <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
                           </>
                         )}
                       </div>
                       <div className="list-board-actions" onClick={(e) => e.stopPropagation()}>
-                        {board.isUnimported && (
-                          <button
-                            type="button"
-                            className="unimported-import-btn"
-                            data-tooltip="Import PDF into All Tissues"
-                            onClick={() => props.onImportUnimportedBoard(board.id)}
-                          >
-                            <Icon name="download" size={12} />
-                            <span>Import</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           className="row-icon-btn"

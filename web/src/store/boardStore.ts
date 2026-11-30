@@ -49,8 +49,6 @@ export class BoardStore {
   private memoryBoards = new Map<string, StoredBoardRecord>();
   private memoryThumbs = new Map<string, string>();
   private memoryPDFBlobs = new Map<string, string>();
-  /** Session-only PDF bytes for unimported PDFs (never duplicated into IndexedDB pdfBlobs). */
-  private sessionPDFBlobs = new Map<string, string>();
   private persistedPDFKeys = new Set<string>();
   private readonly useMemory: boolean;
 
@@ -127,19 +125,9 @@ export class BoardStore {
     await this.idbPut(STORE_META, 'index', index);
   }
 
-  // MARK: - Board Content (with split PDF blob storage + unimported file-handle references)
-
-  async savePDFHandle(boardId: string, handle: unknown): Promise<void> {
-    if (this.useMemory || !handle) return;
-    try {
-      await this.idbPut(STORE_PDF_HANDLES, boardId, handle);
-    } catch {
-      // ignore if browser refuses cloning handle
-    }
-  }
+  // MARK: - Board Content (with deduplicated split PDF blob storage)
 
   async deletePDFHandle(boardId: string): Promise<void> {
-    this.sessionPDFBlobs.delete(boardId);
     if (this.useMemory) return;
     try {
       await this.idbDelete(STORE_PDF_HANDLES, boardId);
@@ -148,7 +136,7 @@ export class BoardStore {
     }
   }
 
-  private async readPDFBase64FromHandle(boardId: string): Promise<string | null> {
+  private async readLegacyPDFBase64FromHandle(boardId: string): Promise<string | null> {
     if (this.useMemory) return null;
     try {
       const handle = await this.idbGet<{
@@ -167,9 +155,7 @@ export class BoardStore {
       const file = await handle.getFile();
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (bytes.length === 0) return null;
-      const b64 = bytesToBase64(bytes);
-      this.sessionPDFBlobs.set(boardId, b64);
-      return b64;
+      return bytesToBase64(bytes);
     } catch {
       return null;
     }
@@ -182,26 +168,35 @@ export class BoardStore {
     if (!raw) return null;
 
     const copy: StoredBoardRecord = this.useMemory ? structuredClone(raw) : { ...raw };
-    if (copy.pdfDocument && !copy.pdfDocument.pdfDataBase64) {
-      if (copy.pdfDocument.isUnimported) {
-        const sessionHit = this.sessionPDFBlobs.get(id);
-        if (sessionHit) {
-          copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: sessionHit };
-        } else {
-          const fromHandle = await this.readPDFBase64FromHandle(id);
-          if (fromHandle) {
-            copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: fromHandle };
-          }
-        }
-      } else if (copy.pdfBlobKey) {
+    if (copy.pdfDocument) {
+      let pdfBase64 = copy.pdfDocument.pdfDataBase64;
+      let migratedFromLegacyHandle = false;
+      if (!pdfBase64 && copy.pdfBlobKey) {
         const blob = this.useMemory
           ? this.memoryPDFBlobs.get(copy.pdfBlobKey)
           : await this.idbGet<string>(STORE_PDF_BLOBS, copy.pdfBlobKey);
         if (blob) {
-          copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: blob };
+          pdfBase64 = blob;
           this.persistedPDFKeys.add(copy.pdfBlobKey);
         }
       }
+      if (!pdfBase64) {
+        const fromHandle = await this.readLegacyPDFBase64FromHandle(id);
+        if (fromHandle) {
+          pdfBase64 = fromHandle;
+          migratedFromLegacyHandle = true;
+        }
+      }
+      const nextPdf = { ...copy.pdfDocument, pdfDataBase64: pdfBase64 };
+      delete nextPdf.isUnimported;
+      copy.pdfDocument = nextPdf;
+      delete copy.pdfBlobKey;
+      if (migratedFromLegacyHandle) {
+        // Persist recovered legacy PDF directly into IndexedDB as a normal local Tissue
+        await this.saveBoard(id, copy);
+        await this.deletePDFHandle(id);
+      }
+      return copy;
     }
     delete copy.pdfBlobKey;
     return copy;
@@ -210,27 +205,17 @@ export class BoardStore {
   async saveBoard(id: string, data: SaveData): Promise<void> {
     let record: StoredBoardRecord = data;
     if (data.pdfDocument) {
-      if (data.pdfDocument.isUnimported) {
-        // Keep PDF bytes in session memory only; never clone into IndexedDB pdfBlobs until imported
-        if (data.pdfDocument.pdfDataBase64) {
-          this.sessionPDFBlobs.set(id, data.pdfDocument.pdfDataBase64);
-        }
-        record = {
-          ...data,
-          pdfDocument: {
-            ...data.pdfDocument,
-            pdfDataBase64: '',
-          },
-        };
-      } else if (data.pdfDocument.pdfDataBase64) {
-        const blobKey = computePDFBlobKey(data.pdfDocument.pdfDataBase64);
+      const sanitizedPdf = { ...data.pdfDocument };
+      delete sanitizedPdf.isUnimported;
+      if (sanitizedPdf.pdfDataBase64) {
+        const blobKey = computePDFBlobKey(sanitizedPdf.pdfDataBase64);
         if (!this.persistedPDFKeys.has(blobKey)) {
           if (this.useMemory) {
-            this.memoryPDFBlobs.set(blobKey, data.pdfDocument.pdfDataBase64);
+            this.memoryPDFBlobs.set(blobKey, sanitizedPdf.pdfDataBase64);
           } else {
             const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
             if (!existing) {
-              await this.idbPut(STORE_PDF_BLOBS, blobKey, data.pdfDocument.pdfDataBase64);
+              await this.idbPut(STORE_PDF_BLOBS, blobKey, sanitizedPdf.pdfDataBase64);
             }
           }
           this.persistedPDFKeys.add(blobKey);
@@ -238,10 +223,15 @@ export class BoardStore {
         record = {
           ...data,
           pdfDocument: {
-            ...data.pdfDocument,
+            ...sanitizedPdf,
             pdfDataBase64: '',
           },
           pdfBlobKey: blobKey,
+        };
+      } else {
+        record = {
+          ...data,
+          pdfDocument: sanitizedPdf,
         };
       }
     }
@@ -254,7 +244,6 @@ export class BoardStore {
   }
 
   async deleteBoardData(id: string): Promise<void> {
-    this.sessionPDFBlobs.delete(id);
     if (this.useMemory) {
       this.memoryBoards.delete(id);
       return;
@@ -266,7 +255,7 @@ export class BoardStore {
   // MARK: - Thumbnails
 
   private thumbKey(boardId: string, isDark: boolean): string {
-    return `${boardId}_${isDark ? 'dark' : 'light'}`;
+    return `${boardId}_${isDark ? 'dark' : 'light'}_v2`;
   }
 
   async loadThumbnail(boardId: string, isDark: boolean): Promise<string | null> {

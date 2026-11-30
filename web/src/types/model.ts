@@ -258,7 +258,9 @@ export interface PDFCanvasDocument {
   pageGap: number;
   scrollMode: PDFScrollMode;
   appearance: PDFPageAppearance;
+  /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   isUnimported?: boolean;
+  /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   linkedFileName?: string;
   textMarkups?: PDFTextMarkup[];
   stickyNotes?: PDFStickyNote[];
@@ -303,10 +305,13 @@ export interface BoardMeta {
   name: string;
   created: number; // epoch ms
   modified: number; // epoch ms
+  lastOpened?: number; // epoch ms
   isPinned: boolean;
   isPDF?: boolean;
   pdfPageCount?: number;
+  /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   isUnimported?: boolean;
+  /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   linkedPDFName?: string;
 }
 

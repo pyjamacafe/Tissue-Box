@@ -14,7 +14,6 @@ struct WelcomeView: View {
 
     enum SidebarSelection: Hashable {
         case all
-        case unimported
         case recents
         case trash
         case folder(String)
@@ -42,7 +41,7 @@ struct WelcomeView: View {
     @AppStorage("boardSort") private var sortRaw: String = SortMode.modified.rawValue
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var selection: SidebarSelection = .all
+    @State private var selection: SidebarSelection = .recents
     @State private var searchText = ""
     @State private var isSearchPresented = false
 
@@ -91,11 +90,23 @@ struct WelcomeView: View {
     private var sectionTitle: String {
         switch selection {
         case .all: return "All Tissues"
-        case .unimported: return "Unimported"
         case .recents: return "Recents"
         case .trash: return "Recently Deleted"
         case .folder(let id):
             return model.folders.first(where: { $0.id == id })?.name ?? "Folder"
+        }
+    }
+
+    private func syncWelcomeFolderName(for sel: SidebarSelection) {
+        switch sel {
+        case .folder(let id):
+            model.welcomeFolderName = model.folders.first(where: { $0.id == id })?.name
+        case .recents:
+            model.welcomeFolderName = "Recents"
+        case .trash:
+            model.welcomeFolderName = "Recently Deleted"
+        case .all:
+            model.welcomeFolderName = nil
         }
     }
 
@@ -138,6 +149,7 @@ struct WelcomeView: View {
         .accentColor(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
         .onAppear {
             model.loadTrash()
+            syncWelcomeFolderName(for: selection)
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 model.prepareFirstLaunchOnboardingIfNeeded()
             }
@@ -170,18 +182,7 @@ struct WelcomeView: View {
             return handled
         }
         .onChange(of: selection) { _, newSelection in
-            switch newSelection {
-            case .folder(let id):
-                model.welcomeFolderName = model.folders.first(where: { $0.id == id })?.name
-            case .recents:
-                model.welcomeFolderName = "Recents"
-            case .unimported:
-                model.welcomeFolderName = "Unimported"
-            case .trash:
-                model.welcomeFolderName = "Recently Deleted"
-            case .all:
-                model.welcomeFolderName = nil
-            }
+            syncWelcomeFolderName(for: newSelection)
         }
         .background(welcomeKeyboardShortcuts)
         .alert("New Folder", isPresented: $showNewFolder) {
@@ -282,6 +283,13 @@ struct WelcomeView: View {
                     sidebarSectionLabel("Library")
 
                     sidebarRow(
+                        target: .recents,
+                        icon: "clock",
+                        title: "Recents",
+                        count: recentBoards.count
+                    )
+
+                    sidebarRow(
                         target: .all,
                         icon: "square.grid.2x2",
                         title: "All Tissues",
@@ -290,22 +298,6 @@ struct WelcomeView: View {
                         onDropBoardIds: { ids in
                             for id in ids { model.moveBoard(boardId: id, toFolder: nil) }
                         }
-                    )
-
-                    let unimportedCount = model.boards.filter(\.isUnimported).count
-                    sidebarRow(
-                        target: .unimported,
-                        icon: "link",
-                        title: "Unimported",
-                        count: unimportedCount,
-                        tint: unimportedCount > 0 ? .orange : nil
-                    )
-
-                    sidebarRow(
-                        target: .recents,
-                        icon: "clock",
-                        title: "Recents",
-                        count: recentBoards.count
                     )
 
                     sidebarRow(
@@ -755,103 +747,45 @@ struct WelcomeView: View {
 
     // MARK: - Boards Grid / List
 
-    private var boardsContent: some View {
-        let importedBoards = selection == .all ? displayedBoards.filter { !$0.isUnimported } : displayedBoards
-        let unimportedBoards = selection == .all ? displayedBoards.filter { $0.isUnimported } : []
+    private static let cardThumbHeight: CGFloat = 186
+    private static let canvasCardWidth: CGFloat = 186
+    private static let pdfCardWidth: CGFloat = 138
+    private static let cardFooterHeight: CGFloat = 54
+    private static let cardTotalHeight: CGFloat = cardThumbHeight + 1 + cardFooterHeight
 
-        return ScrollView {
+    private var boardsContent: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if displayedBoards.isEmpty {
                     emptyState
                 } else if viewMode == .thumbnails {
-                    if !importedBoards.isEmpty {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 18)],
-                            spacing: 18
-                        ) {
-                            ForEach(importedBoards) { board in
-                                thumbnailCell(board)
-                            }
+                    WrappingCardFlowLayout(horizontalSpacing: 18, verticalSpacing: 18) {
+                        ForEach(displayedBoards) { board in
+                            thumbnailCell(board)
                         }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 20)
                     }
-
-                    if !unimportedBoards.isEmpty {
-                        if !importedBoards.isEmpty {
-                            Divider()
-                                .padding(.horizontal, 24)
-                                .padding(.bottom, 14)
-                        }
-                        HStack(spacing: 6) {
-                            Image(systemName: "link")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.orange)
-                            Text("Unimported PDFs")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            Text("\(unimportedBoards.count)")
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundColor(.orange)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.top, importedBoards.isEmpty ? 18 : 2)
-
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 18)],
-                            spacing: 18
-                        ) {
-                            ForEach(unimportedBoards) { board in
-                                thumbnailCell(board)
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.top, 12)
-                        .padding(.bottom, 20)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !importedBoards.isEmpty {
-                            if sortMode == .name || selection == .all {
-                                VStack(spacing: 4) {
-                                    ForEach(importedBoards) { board in
-                                        boardRow(board)
-                                    }
-                                }
-                            } else {
-                                ForEach(groupedBoards) { group in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(group.title)
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(.secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.bottom, 2)
-                                        ForEach(group.boards) { board in
-                                            boardRow(board)
-                                        }
-                                    }
+                        if sortMode == .name || selection == .all {
+                            VStack(spacing: 4) {
+                                ForEach(displayedBoards) { board in
+                                    boardRow(board)
                                 }
                             }
-                        }
-
-                        if !unimportedBoards.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "link")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(.orange)
-                                    Text("Unimported PDFs")
+                        } else {
+                            ForEach(groupedBoards) { group in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(group.title)
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundColor(.secondary)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 2)
-                                ForEach(unimportedBoards) { board in
-                                    boardRow(board)
+                                        .padding(.horizontal, 8)
+                                        .padding(.bottom, 2)
+                                    ForEach(group.boards) { board in
+                                        boardRow(board)
+                                    }
                                 }
                             }
                         }
@@ -870,25 +804,34 @@ struct WelcomeView: View {
 
     private func thumbnailCell(_ board: BoardMeta) -> some View {
         let _ = model.thumbnailRevision
-        let img = model.thumbnail(for: board.id)
+        let isPDF = board.pdfPageCount != nil
+        let cardWidth = isPDF ? Self.pdfCardWidth : Self.canvasCardWidth
+        let thumbHeight = Self.cardThumbHeight
+        let thumbRequestSize = isPDF ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372)
+        let img = model.thumbnail(for: board.id, size: thumbRequestSize)
         let isHovered = hoveredBoard == board.id
         let folderBadge = (selection == .all || selection == .recents) ? model.folderName(forBoardId: board.id) : nil
 
         return VStack(spacing: 0) {
-            // Uniform 4:3 preview area — overlay guarantees identical card height for all boards
+            // Canvas cards: exact 1:1 square (186×186); PDF cards: vertical portrait (138×186).
+            // Both card types share the exact same preview height (186) + divider (1) + footer (54) = 241pt.
             ZStack(alignment: .topTrailing) {
                 Color.clear
-                    .aspectRatio(4 / 3, contentMode: .fit)
+                    .frame(width: cardWidth, height: thumbHeight)
                     .overlay {
                         if let img {
                             #if os(macOS)
                             Image(nsImage: img)
                                 .resizable()
-                                .aspectRatio(contentMode: .fill)
+                                .scaledToFill()
+                                .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+                                .clipped()
                             #else
                             Image(uiImage: img)
                                 .resizable()
-                                .aspectRatio(contentMode: .fill)
+                                .scaledToFill()
+                                .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+                                .clipped()
                             #endif
                         } else {
                             BlankCanvasPreview(
@@ -911,19 +854,9 @@ struct WelcomeView: View {
                 }
 
                 if let pages = board.pdfPageCount {
-                    HStack(spacing: 5) {
-                        pdfBadgePill(pageCount: pages)
-                        if board.isUnimported {
-                            Text("Unimported")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2.5)
-                                .background(Color.orange.opacity(0.88), in: Capsule())
-                        }
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    pdfBadgePill(pageCount: pages)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
 
                 // Clean overflow menu (revealed on hover on macOS, always subtly visible on iOS)
@@ -949,24 +882,28 @@ struct WelcomeView: View {
                     .transition(.opacity)
                 }
             }
+            .frame(width: cardWidth, height: thumbHeight)
 
-            Divider().opacity(0.45)
+            Rectangle()
+                .fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
+                .frame(height: 1)
 
-            // Metadata footer
-            HStack(alignment: .center, spacing: 6) {
-                VStack(alignment: .leading, spacing: 4) {
+            // Fixed-height metadata footer so Canvas and PDF cards match heights identically
+            HStack(alignment: .center, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     if renamingId == board.id {
                         TextField("Name", text: $renameText)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 13))
+                            .font(.system(size: 12.5))
                             .focused($renameFocused)
                             .onSubmit { finishRename(board.id) }
                     } else {
                         Text(board.name)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
+                            .truncationMode(.tail)
 
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Text(relativeDate(board.modified))
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
@@ -981,48 +918,26 @@ struct WelcomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if renamingId != board.id {
-                    HStack(spacing: 4) {
-                        if board.isUnimported {
-                            Button {
-                                model.importUnimportedBoard(id: board.id)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "square.and.arrow.down")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("Import")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundColor(.accentColor)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.accentColor.opacity(0.14))
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Import PDF into All Tissues")
-                            .pointingHand()
-                        }
-
-                        Button {
-                            trashBoards([board])
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
-                                .frame(width: 26, height: 26)
-                                .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Move to Trash")
-                        .pointingHand()
+                    Button {
+                        trashBoards([board])
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
+                            .frame(width: 24, height: 24)
+                            .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help("Move to Trash")
+                    .pointingHand()
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 10)
+            .frame(width: cardWidth, height: Self.cardFooterHeight)
         }
+        .frame(width: cardWidth, height: Self.cardTotalHeight)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .background(
             RoundedRectangle(cornerRadius: 12)
@@ -1058,7 +973,8 @@ struct WelcomeView: View {
 
     private func boardRow(_ board: BoardMeta) -> some View {
         let _ = model.thumbnailRevision
-        let img = model.thumbnail(for: board.id, size: CGSize(width: 120, height: 90))
+        let isPDF = board.pdfPageCount != nil
+        let img = model.thumbnail(for: board.id, size: isPDF ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372))
         let isHovered = hoveredBoard == board.id
         let folderBadge = (selection == .all || selection == .recents) ? model.folderName(forBoardId: board.id) : nil
 
@@ -1069,9 +985,17 @@ struct WelcomeView: View {
                 .overlay {
                     if let img {
                         #if os(macOS)
-                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 52, height: 39, alignment: .top)
+                            .clipped()
                         #else
-                        Image(uiImage: img).resizable().aspectRatio(contentMode: .fill)
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 52, height: 39, alignment: .top)
+                            .clipped()
                         #endif
                     } else {
                         BlankCanvasPreview(
@@ -1115,27 +1039,6 @@ struct WelcomeView: View {
                         .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-
-                if board.isUnimported {
-                    Button {
-                        model.importUnimportedBoard(id: board.id)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("Import")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        .foregroundColor(.accentColor)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.14))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Import PDF into All Tissues")
-                    .pointingHand()
-                }
 
                 if let pages = board.pdfPageCount {
                     pdfBadgePill(pageCount: pages)
@@ -1416,7 +1319,6 @@ struct WelcomeView: View {
         if !searchText.isEmpty { return "magnifyingglass" }
         switch selection {
         case .folder: return "folder"
-        case .unimported: return "link"
         case .recents: return "clock"
         case .all, .trash: return "square.and.pencil"
         }
@@ -1426,7 +1328,6 @@ struct WelcomeView: View {
         if !searchText.isEmpty { return "No results for \"\(searchText)\"" }
         switch selection {
         case .folder: return "\(sectionTitle) is empty"
-        case .unimported: return "No unimported PDFs"
         case .recents: return "No recent tissues"
         case .all, .trash: return "Pull out your first tissue"
         }
@@ -1441,12 +1342,10 @@ struct WelcomeView: View {
         switch selection {
         case .folder:
             return "Create a new tissue here, or drag existing tissues from All Tissues onto \"\(sectionTitle)\" in the sidebar."
-        case .unimported:
-            return "PDFs you open appear here without duplicating the file until you choose to import them."
         case .recents:
-            return "Tissues you open or sketch on will show up here for quick access."
+            return "Tissues and PDFs you open or sketch on will show up here for quick access."
         case .all, .trash:
-            return "Sketch ideas quickly like on a café napkin, or open an existing .wb file."
+            return "Sketch ideas quickly like on a café napkin, or open an existing .wb or .pdf file."
         }
     }
 
@@ -1504,7 +1403,7 @@ struct WelcomeView: View {
                     .liquidGlassProminentButton()
                     .pointingHand()
 
-                    if selection == .all {
+                    if selection == .all || (selection == .recents && model.boards.isEmpty) {
                         Button(action: { model.pendingAction = .open }) {
                             Label("Open File…", systemImage: "folder")
                                 .font(.system(size: 13, weight: .medium))
@@ -1629,16 +1528,33 @@ struct WelcomeView: View {
     // MARK: - Computed Data
 
     private var recentBoards: [BoardMeta] {
+        var byId: [String: BoardMeta] = [:]
+        byId.reserveCapacity(model.boards.count)
+        for board in model.boards {
+            byId[board.id] = board
+        }
+
         var seen = Set<String>()
         var result: [BoardMeta] = []
+
+        // Include recently opened boards first (persisted across launches)
         for url in model.recentFiles {
             let id = url.deletingPathExtension().lastPathComponent
-            guard !seen.contains(id) else { continue }
+            guard !seen.contains(id), let board = byId[id] else { continue }
             seen.insert(id)
-            if let board = model.boards.first(where: { $0.id == id }) {
-                result.append(board)
-            }
+            result.append(board)
             if result.count >= 12 { break }
+        }
+
+        // Fill with most recently modified boards so Recents is never unexpectedly empty
+        // when boards exist (e.g. freshly seeded starter tissue, imported PDFs, or restored tissues).
+        if result.count < 12 {
+            for board in model.boards.sorted(by: { $0.modified > $1.modified }) {
+                guard !seen.contains(board.id) else { continue }
+                seen.insert(board.id)
+                result.append(board)
+                if result.count >= 12 { break }
+            }
         }
         return result
     }
@@ -1648,8 +1564,6 @@ struct WelcomeView: View {
         switch selection {
         case .all:
             base = model.boards
-        case .unimported:
-            base = model.boards.filter(\.isUnimported)
         case .recents:
             base = recentBoards
         case .folder(let folderId):
@@ -1735,6 +1649,75 @@ struct WelcomeView: View {
         if !name.isEmpty { model.renameBoard(id: id, to: name) }
         renamingId = nil
         renameFocused = false
+    }
+}
+
+// MARK: - Wrapping Variable-Width Card Flow Layout
+
+/// Lays out variable-width icon cards (square Canvas cards + vertical portrait PDF cards of identical height)
+/// left-to-right in wrapping rows with consistent spacing.
+private struct WrappingCardFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 18
+    var verticalSpacing: CGFloat = 18
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard !subviews.isEmpty else {
+            return CGSize(width: proposal.width ?? 0, height: 0)
+        }
+        let availableWidth = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > availableWidth + 0.5 {
+                maxRowWidth = max(maxRowWidth, x - horizontalSpacing)
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        maxRowWidth = max(maxRowWidth, max(0, x - horizontalSpacing))
+        let totalHeight = y + rowHeight
+        let finalWidth = availableWidth.isFinite ? availableWidth : maxRowWidth
+        return CGSize(width: finalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard !subviews.isEmpty else { return }
+        let maxX = bounds.maxX
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > maxX + 0.5 {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: size.width, height: size.height)
+            )
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

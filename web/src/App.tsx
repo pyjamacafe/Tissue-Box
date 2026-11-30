@@ -121,7 +121,6 @@ export const App: React.FC = () => {
   const [pendingLockedPDF, setPendingLockedPDF] = useState<{
     bytes: Uint8Array;
     fileName: string;
-    fileHandle?: unknown;
   } | null>(null);
   const [pdfUnlockError, setPdfUnlockError] = useState<string | null>(null);
   const [isUnlockingPDF, setIsUnlockingPDF] = useState(false);
@@ -192,7 +191,7 @@ export const App: React.FC = () => {
     }
   }, [state.pdfDocument, state.isPDFAnnotationMode]);
 
-  const handleTogglePDFSubBar = useCallback((bar: 'pages' | 'viewOptions') => {
+  const handleTogglePDFSubBar = useCallback((bar: 'pages' | 'viewOptions' | 'fitment') => {
     setShowMore(false);
     setShowScenes(false);
     setSettingsTool(null);
@@ -475,12 +474,12 @@ export const App: React.FC = () => {
         name: defaultName,
         created: now,
         modified: now,
+        lastOpened: now,
         isPinned: false,
         ...(pdfDoc
           ? {
               isPDF: true,
               pdfPageCount: pdfDoc.pageSizes.length,
-              ...(pdfDoc.isUnimported ? { isUnimported: true, linkedPDFName: pdfDoc.linkedFileName } : {}),
             }
           : {}),
       };
@@ -532,13 +531,25 @@ export const App: React.FC = () => {
       fills: [],
       scenes: [],
     };
-    if (data.pdfDocument?.isUnimported && !data.pdfDocument.pdfDataBase64) {
-      const label = data.pdfDocument.linkedFileName || 'this PDF';
+    if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
+      const label =
+        data.pdfDocument.linkedFileName ||
+        boardsRef.current.find((b) => b.id === id)?.name ||
+        'this PDF';
       drawingStore.setError(
-        `Original PDF "${label}" needs to be re-opened to re-link it. Your annotations are still preserved.`
+        `Original PDF "${label}" could not be loaded from local storage. Re-open the PDF file to restore it.`
       );
       return;
     }
+    const now = Date.now();
+    const updatedBoards = boardsRef.current.map((b) => {
+      if (b.id !== id) return b;
+      const next: BoardMeta = { ...b, lastOpened: now };
+      delete next.isUnimported;
+      delete next.linkedPDFName;
+      return next;
+    });
+    void persistIndex(updatedBoards, foldersRef.current);
     setCurrentBoardId(id);
     drawingStore.loadSaveData(data);
     setShowWelcome(false);
@@ -558,7 +569,7 @@ export const App: React.FC = () => {
       syncBrowserBoardUrl(id, 'push');
     }
     drawingStore.notifyEnteredCanvasForWalkthrough();
-  }, []);
+  }, [persistIndex]);
 
   const handleFinishWelcomeWalkthrough = async () => {
     drawingStore.finishWelcomeWalkthroughForCanvas();
@@ -669,13 +680,12 @@ export const App: React.FC = () => {
       name: res.name,
       created: now,
       modified: now,
+      lastOpened: now,
       isPinned: false,
       ...(pdfDoc
         ? {
             isPDF: true,
             pdfPageCount: pdfDoc.pageSizes.length,
-            ...(pdfDoc.isUnimported ? { isUnimported: true } : {}),
-            ...(pdfDoc.linkedFileName ? { linkedPDFName: pdfDoc.linkedFileName } : {}),
           }
         : {}),
     };
@@ -723,7 +733,6 @@ export const App: React.FC = () => {
   const finishImportPDFBytes = async (
     bytes: Uint8Array,
     fileName: string,
-    fileHandle?: unknown,
     sessionPassword?: string
   ) => {
     const pageSizes = await extractPDFPageSizes(bytes);
@@ -736,18 +745,15 @@ export const App: React.FC = () => {
       setPDFSessionPassword(pdfDataBase64, sessionPassword);
     }
 
-    // Re-opening the same unimported PDF resumes its existing entry with annotations intact
-    const existing = boardsRef.current.find(
+    // Transparently migrate any legacy unimported entry matching this file into a normal local Tissue
+    const legacyExisting = boardsRef.current.find(
       (b) =>
         b.isUnimported &&
         b.linkedPDFName === fileName &&
         b.pdfPageCount === pageSizes.length
     );
-    if (existing) {
-      if (fileHandle) {
-        await boardStore.savePDFHandle(existing.id, fileHandle);
-      }
-      const loaded = (await boardStore.loadBoard(existing.id)) ?? {
+    if (legacyExisting) {
+      const loaded = (await boardStore.loadBoard(legacyExisting.id)) ?? {
         strokes: [],
         placedImages: [],
         fills: [],
@@ -755,25 +761,37 @@ export const App: React.FC = () => {
         textLabels: [],
         scenes: [],
       };
+      const migratedPdf: PDFCanvasDocument = {
+        ...loaded.pdfDocument,
+        pdfDataBase64,
+        pageSizes,
+        pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
+        scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
+        appearance: loaded.pdfDocument?.appearance ?? 'original',
+      };
+      delete migratedPdf.isUnimported;
+      delete migratedPdf.linkedFileName;
       const rehydrated: SaveData = {
         ...loaded,
-        pdfDocument: {
-          ...loaded.pdfDocument,
-          pdfDataBase64,
-          pageSizes,
-          pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
-          scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
-          appearance: loaded.pdfDocument?.appearance ?? 'original',
-          isUnimported: true,
-          linkedFileName: fileName,
-        },
+        pdfDocument: migratedPdf,
       };
-      await boardStore.saveBoard(existing.id, rehydrated);
-      setCurrentBoardId(existing.id);
+      await boardStore.saveBoard(legacyExisting.id, rehydrated);
+      await boardStore.deletePDFHandle(legacyExisting.id);
+      await boardStore.invalidateThumbnails(legacyExisting.id);
+      const now = Date.now();
+      const updatedBoards = boardsRef.current.map((b) => {
+        if (b.id !== legacyExisting.id) return b;
+        const copy: BoardMeta = { ...b, modified: now, lastOpened: now };
+        delete copy.isUnimported;
+        delete copy.linkedPDFName;
+        return copy;
+      });
+      await persistIndex(updatedBoards, foldersRef.current);
+      setCurrentBoardId(legacyExisting.id);
       drawingStore.loadSaveData(rehydrated);
       setShowWelcome(false);
       drawingStore.requestFitPDFPage();
-      syncBrowserBoardUrl(existing.id, 'push');
+      syncBrowserBoardUrl(legacyExisting.id, 'push');
       return;
     }
 
@@ -783,11 +801,9 @@ export const App: React.FC = () => {
       pageGap: PDF_DEFAULT_PAGE_GAP,
       scrollMode: 'continuous',
       appearance: 'original',
-      isUnimported: true,
-      linkedFileName: fileName,
     };
     const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Tissue';
-    const newId = await createBoard(
+    await createBoard(
       undefined,
       {
         strokes: [],
@@ -800,17 +816,14 @@ export const App: React.FC = () => {
       },
       baseName
     );
-    if (newId && fileHandle) {
-      await boardStore.savePDFHandle(newId, fileHandle);
-    }
   };
 
-  const handleImportPDFFile = async (file: File, fileHandle?: unknown) => {
+  const handleImportPDFFile = async (file: File) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const check = await checkAndUnlockPDF(bytes);
       if (check.status === 'password_required') {
-        setPendingLockedPDF({ bytes, fileName: file.name, fileHandle });
+        setPendingLockedPDF({ bytes, fileName: file.name });
         setPdfUnlockError(null);
         return;
       }
@@ -818,7 +831,7 @@ export const App: React.FC = () => {
         drawingStore.setError(check.message || 'Could not read PDF file.');
         return;
       }
-      await finishImportPDFBytes(check.bytes, file.name, fileHandle);
+      await finishImportPDFBytes(check.bytes, file.name);
     } catch {
       drawingStore.setError('Could not read PDF file. Ensure it is a valid PDF.');
     }
@@ -834,7 +847,7 @@ export const App: React.FC = () => {
         const target = pendingLockedPDF;
         setPendingLockedPDF(null);
         setIsUnlockingPDF(false);
-        await finishImportPDFBytes(res.bytes, target.fileName, target.fileHandle, res.password ?? password);
+        await finishImportPDFBytes(res.bytes, target.fileName, res.password ?? password);
       } else if (res.status === 'password_required') {
         setIsUnlockingPDF(false);
         setPdfUnlockError('Incorrect password. Please try again.');
@@ -1030,7 +1043,7 @@ export const App: React.FC = () => {
         if (!handle) return;
         const file = await handle.getFile();
         if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
-          await handleImportPDFFile(file, handle);
+          await handleImportPDFFile(file);
         } else {
           await handleImportWBFile(file);
         }
@@ -1043,49 +1056,6 @@ export const App: React.FC = () => {
     wbInputRef.current?.click();
   };
 
-  const handleImportUnimportedBoard = async (boardId: string) => {
-    const now = Date.now();
-    if (boardId === currentBoardIdRef.current && state.pdfDocument?.isUnimported) {
-      drawingStore.markCurrentPDFImported();
-      const fullData = drawingStore.exportSaveData();
-      await boardStore.saveBoard(boardId, fullData);
-      await boardStore.deletePDFHandle(boardId);
-      const updated = boardsRef.current.map((b) => {
-        if (b.id !== boardId) return b;
-        const copy: BoardMeta = { ...b, modified: now };
-        delete copy.isUnimported;
-        delete copy.linkedPDFName;
-        return copy;
-      });
-      await persistIndex(updated, foldersRef.current);
-      return;
-    }
-
-    const loaded = await boardStore.loadBoard(boardId);
-    if (!loaded?.pdfDocument?.pdfDataBase64) {
-      const meta = boardsRef.current.find((b) => b.id === boardId);
-      const label = meta?.linkedPDFName || meta?.name || 'this PDF';
-      drawingStore.setError(
-        `Could not import "${label}" because the original file needs to be re-opened first.`
-      );
-      return;
-    }
-    const nextPdf: PDFCanvasDocument = { ...loaded.pdfDocument };
-    delete nextPdf.isUnimported;
-    delete nextPdf.linkedFileName;
-    await boardStore.saveBoard(boardId, { ...loaded, pdfDocument: nextPdf });
-    await boardStore.deletePDFHandle(boardId);
-    await boardStore.invalidateThumbnails(boardId);
-    const updated = boardsRef.current.map((b) => {
-      if (b.id !== boardId) return b;
-      const copy: BoardMeta = { ...b, modified: now };
-      delete copy.isUnimported;
-      delete copy.linkedPDFName;
-      return copy;
-    });
-    await persistIndex(updated, foldersRef.current);
-  };
-
   const handleExportWB = async (overrideBoardId?: string) => {
     const data = overrideBoardId
       ? (await boardStore.loadBoard(overrideBoardId)) ?? {
@@ -1096,7 +1066,7 @@ export const App: React.FC = () => {
         }
       : drawingStore.exportSaveData();
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
-      drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+      drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
       return;
     }
     const name = overrideBoardId
@@ -1116,7 +1086,7 @@ export const App: React.FC = () => {
     if (!data) return;
     if (data.pdfDocument) {
       if (!data.pdfDocument.pdfDataBase64) {
-        drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+        drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
         return;
       }
       const blob = await renderPDFPageImageBlob({
@@ -1170,7 +1140,7 @@ export const App: React.FC = () => {
     if (!data) return;
     if (data.pdfDocument) {
       if (!data.pdfDocument.pdfDataBase64) {
-        drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+        drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
         return;
       }
       const blob = await renderPDFPageImageBlob({
@@ -1226,7 +1196,7 @@ export const App: React.FC = () => {
       return;
     }
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
-      drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+      drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
       return;
     }
     const expPresets = drawingStore.exportPresets;
@@ -1360,6 +1330,84 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onGlobalKey);
   }, [showSettings]);
 
+  // Dedicated capture-phase Tab listener to hide/show toolbar cleanly in Web & WebView
+  // before browser focus traversal or button handlers consume the Tab keypress.
+  useEffect(() => {
+    if (
+      showWelcome ||
+      showHelp ||
+      showAbout ||
+      showSettings ||
+      showClearConfirm ||
+      showRenameTissue ||
+      showImageCaptionModal ||
+      showSignatureModal ||
+      showContactSheet ||
+      showSlideshow ||
+      showPageOrganizer ||
+      showPDFInspector ||
+      showProtectExport ||
+      showPDFExportOptions ||
+      pendingLockedPDF !== null ||
+      state.editingShapeLabelId !== null ||
+      state.showIntroVideo ||
+      state.showCanvasWalkthrough
+    ) {
+      return;
+    }
+
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
+    };
+
+    const onTabCapture = (e: KeyboardEvent) => {
+      const isTab = e.key === 'Tab' || e.code === 'Tab' || e.keyCode === 9;
+      if (!isTab || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (drawingStore.getSnapshot().isEditingText) return;
+      if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        activeEl !== document.body &&
+        !isTypingTarget(activeEl)
+      ) {
+        activeEl.blur();
+      }
+      drawingStore.toggleToolbarVisibility();
+    };
+
+    window.addEventListener('keydown', onTabCapture, { capture: true });
+    return () => window.removeEventListener('keydown', onTabCapture, { capture: true });
+  }, [
+    showWelcome,
+    showHelp,
+    showAbout,
+    showSettings,
+    showClearConfirm,
+    showRenameTissue,
+    showImageCaptionModal,
+    showSignatureModal,
+    showContactSheet,
+    showSlideshow,
+    showPageOrganizer,
+    showPDFInspector,
+    showProtectExport,
+    showPDFExportOptions,
+    pendingLockedPDF,
+    state.editingShapeLabelId,
+    state.showIntroVideo,
+    state.showCanvasWalkthrough,
+  ]);
+
   // Canvas keyboard shortcuts
   useEffect(() => {
     if (
@@ -1445,23 +1493,34 @@ export const App: React.FC = () => {
           void handleRotatePDFPages([state.currentPDFPageIndex], !e.shiftKey);
           return;
         }
-        if (key === '=' || key === '+') {
+        if (key === '=' || key === '+' || e.code === 'NumpadAdd') {
           if (state.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(1.25);
           } else if (state.pdfDocument) {
             e.preventDefault();
-            drawingStore.zoomInPDF();
+            if (!state.isPDFZoomLocked) {
+              drawingStore.zoomInPDF();
+            }
           }
           return;
         }
-        if (key === '-') {
+        if (key === '-' || e.code === 'NumpadSubtract') {
           if (state.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(0.8);
           } else if (state.pdfDocument) {
             e.preventDefault();
-            drawingStore.zoomOutPDF();
+            if (!state.isPDFZoomLocked) {
+              drawingStore.zoomOutPDF();
+            }
+          }
+          return;
+        }
+        if ((key === '0' || e.code === 'Numpad0') && state.pdfDocument) {
+          e.preventDefault();
+          if (!state.isPDFZoomLocked) {
+            drawingStore.setPDFZoomMode('free');
           }
           return;
         }
@@ -1545,12 +1604,6 @@ export const App: React.FC = () => {
             drawingStore.setQuickMenu(false);
             return;
           }
-        }
-        if (e.key === 'Tab') {
-          if (state.isEditingText) return;
-          e.preventDefault();
-          drawingStore.toggleToolbarVisible();
-          return;
         }
         if (e.key === 'Backspace' || e.key === 'Delete') {
           if (drawingStore.hasSelection) {
@@ -1754,6 +1807,7 @@ export const App: React.FC = () => {
     state.selectedImageIds,
     state.showQuickMenu,
     state.pdfDocument,
+    state.isPDFZoomLocked,
     state.isPDFAnnotationMode,
     showScenes,
     activePDFSubBar,
@@ -1812,7 +1866,6 @@ export const App: React.FC = () => {
           onCycleThemeMode={() => drawingStore.cycleThemeMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
           onOpenBoard={(id) => openBoard(id)}
-          onImportUnimportedBoard={(id) => handleImportUnimportedBoard(id)}
           onOpenWBFile={() => void handleOpenFilePicker()}
           onDropWBFile={handleImportWBFile}
           onDropPDFFile={handleImportPDFFile}
@@ -1901,11 +1954,6 @@ export const App: React.FC = () => {
                     onHome={closeBoard}
                     onImportImage={() => imageInputRef.current?.click()}
                     onOpenWB={() => void handleOpenFilePicker()}
-                    onImportCurrentPDF={
-                      state.pdfDocument?.isUnimported && currentBoardId
-                        ? () => void handleImportUnimportedBoard(currentBoardId)
-                        : undefined
-                    }
                     onExportWB={() => handleExportWB()}
                     onExportPNG={() => handleExportPNG()}
                     onExportJPEG={() => handleExportJPEG()}
@@ -1977,36 +2025,63 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {!state.isToolbarVisible && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="toolbar-restore-hint"
+                  aria-label="Show Toolbar (Tab)"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => drawingStore.toggleToolbarVisibility()}
+                >
+                  Press <kbd>Tab</kbd> to show toolbar
+                </button>
+              )}
+
               {state.pdfDocument && state.pdfReturnPill && (
                 <PDFReturnPill pill={state.pdfReturnPill} />
               )}
 
-              {showZoomPill && state.isToolbarVisible && (
-                <div
-                  className={`glass-capsule zoom-pill ${
-                    state.appSettings.toolbarDockEdge === 'bottom' ? 'raised' : ''
-                  }`}
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="zoom-label-btn"
-                    title="Reset Zoom to 100%"
-                    onClick={() => drawingStore.requestResetZoom()}
+              {showZoomPill && state.isToolbarVisible && (() => {
+                const isMac =
+                  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+                const lockedTip = `Zoom Locked (${isMac ? '⌘' : 'Ctrl+'}L to unlock)`;
+                const zoomLocked = Boolean(state.pdfDocument && state.isPDFZoomLocked);
+                return (
+                  <div
+                    className={`glass-capsule zoom-pill ${
+                      state.appSettings.toolbarDockEdge === 'bottom' ? 'raised' : ''
+                    }`}
+                    onPointerDown={(e) => e.stopPropagation()}
                   >
-                    {Math.round(state.zoomDisplayScale * 100)}%
-                  </button>
-                  <div className="pill-divider short" />
-                  <button
-                    type="button"
-                    className="zoom-icon-btn"
-                    title={state.pdfDocument ? 'Fit Page' : 'Fit All Content'}
-                    onClick={() => drawingStore.requestFitToContent()}
-                  >
-                    <Icon name="fit" size={13} />
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      className="zoom-label-btn"
+                      disabled={zoomLocked}
+                      title={zoomLocked ? lockedTip : 'Reset Zoom to 100%'}
+                      onClick={() => drawingStore.requestResetZoom()}
+                    >
+                      {Math.round(state.zoomDisplayScale * 100)}%
+                    </button>
+                    <div className="pill-divider short" />
+                    <button
+                      type="button"
+                      className="zoom-icon-btn"
+                      disabled={zoomLocked}
+                      title={
+                        zoomLocked
+                          ? lockedTip
+                          : state.pdfDocument
+                            ? 'Fit Page'
+                            : 'Fit All Content'
+                      }
+                      onClick={() => drawingStore.requestFitToContent()}
+                    >
+                      <Icon name="fit" size={13} />
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -2016,7 +2091,7 @@ export const App: React.FC = () => {
             onClose={() => setRadialPalette((p) => (p.open ? { ...p, open: false } : p))}
           />
 
-          <QuickSelectionMenu />
+          {state.isToolbarVisible && <QuickSelectionMenu />}
 
           {state.pdfDocument && showSignatureModal && (
             <SignatureModal

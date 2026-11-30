@@ -1179,8 +1179,9 @@ export async function renderBoardThumbnailDataUrl(params: {
   width?: number;
   height?: number;
 }): Promise<string | null> {
-  const w = params.width ?? 400;
-  const h = params.height ?? 300;
+  const isPDFThumb = Boolean(params.pdfDocument && params.pdfDocument.pageSizes.length > 0);
+  const w = params.width ?? (isPDFThumb ? 312 : 372);
+  const h = params.height ?? (isPDFThumb ? 420 : 372);
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
   const shapePresets = params.shapePresets ?? params.penPresets;
@@ -1200,9 +1201,14 @@ export async function renderBoardThumbnailDataUrl(params: {
 
     drawPDFDeskBackdrop(ctx, w, h, params.isDarkMode);
 
-    const sc = Math.min((w - 28) / pr.width, (h - 24) / pr.height);
+    const isPortraitPage = pr.height >= pr.width;
+    const sc = isPortraitPage
+      ? Math.max(w / pr.width, h / pr.height)
+      : Math.min((w - 20) / pr.width, (h - 20) / pr.height);
     const ox = (w - pr.width * sc) / 2 - pr.x * sc;
-    const oy = (h - pr.height * sc) / 2 - pr.y * sc;
+    const oy = isPortraitPage
+      ? -pr.y * sc
+      : (h - pr.height * sc) / 2 - pr.y * sc;
 
     ctx.save();
     ctx.translate(ox, oy);
@@ -1210,15 +1216,17 @@ export async function renderBoardThumbnailDataUrl(params: {
 
     // Page shadow & paper sheet
     ctx.save();
-    ctx.shadowColor = params.isDarkMode ? 'rgba(0, 0, 0, 0.5)' : 'rgba(0, 0, 0, 0.18)';
-    ctx.shadowBlur = 14 / Math.max(sc, 0.1);
-    ctx.shadowOffsetY = 4 / Math.max(sc, 0.1);
+    if (!isPortraitPage) {
+      ctx.shadowColor = params.isDarkMode ? 'rgba(0, 0, 0, 0.5)' : 'rgba(0, 0, 0, 0.18)';
+      ctx.shadowBlur = 14 / Math.max(sc, 0.1);
+      ctx.shadowOffsetY = 4 / Math.max(sc, 0.1);
+    }
     ctx.fillStyle = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
     ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
     ctx.restore();
 
     try {
-      const targetRenderW = Math.max(200, Math.round(pr.width * sc * 1.5));
+      const targetRenderW = Math.max(320, Math.round(pr.width * sc * 1.5));
       const snap = await renderPDFPageSnapshot(pdfDoc.pdfDataBase64, 0, targetRenderW);
       if (snap) {
         ctx.save();

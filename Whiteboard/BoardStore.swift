@@ -789,20 +789,22 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
     }
 
     /// Tightly clamps `(offset, scale)` to the bounded document region so users never wander into empty void.
+    /// When `lockScale` is true (PDF Zoom Lock), `scale` is preserved verbatim and only `offset` is clamped.
     func clampedViewport(
         offset: CGSize,
         scale: CGFloat,
         viewportSize: CGSize,
-        currentPageIndex: Int
+        currentPageIndex: Int,
+        lockScale: Bool = false
     ) -> (offset: CGSize, scale: CGFloat) {
         guard !pageSizes.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else {
-            return (offset, min(max(scale, 0.15), 6.0))
+            return (offset, lockScale ? max(scale, 0.01) : min(max(scale, 0.15), 6.0))
         }
         let safeIdx = clampedPageIndex(currentPageIndex)
         let fitScale = pageFitScale(for: viewportSize, pageIndex: safeIdx)
         let minScale = max(0.15, fitScale * 0.85)
         let maxScale: CGFloat = 6.0
-        let s = min(max(scale, minScale), maxScale)
+        let s = lockScale ? max(scale, 0.01) : min(max(scale, minScale), maxScale)
 
         let bounds = activeBounds(currentPageIndex: safeIdx)
         let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
@@ -896,7 +898,8 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
     func viewportForPage(
         _ index: Int,
         scale: CGFloat? = nil,
-        viewportSize: CGSize
+        viewportSize: CGSize,
+        lockScale: Bool = false
     ) -> (offset: CGSize, scale: CGFloat) {
         let safeIdx = clampedPageIndex(index)
         let targetScale = scale ?? defaultDisplayScale(for: viewportSize, pageIndex: safeIdx)
@@ -917,7 +920,13 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
                 height: topMargin - pr.minY * targetScale
             )
         }
-        return clampedViewport(offset: rawOffset, scale: targetScale, viewportSize: viewportSize, currentPageIndex: safeIdx)
+        return clampedViewport(
+            offset: rawOffset,
+            scale: targetScale,
+            viewportSize: viewportSize,
+            currentPageIndex: safeIdx,
+            lockScale: lockScale
+        )
     }
 
     /// Returns the best-matching page index for an annotation whose canvas bounding box is `bounds`
@@ -1642,7 +1651,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     private func encodeBoardData(_ saveData: SaveData) throws -> Data {
-        let needsAssets = !saveData.placedImages.isEmpty || (saveData.pdfDocument != nil && saveData.pdfDocument?.isUnimported == false)
+        let needsAssets = !saveData.placedImages.isEmpty || (saveData.pdfDocument != nil && !(saveData.pdfDocument?.pdfData.isEmpty ?? true))
         if needsAssets {
             ensureDirectoryExists(assetsDirectory)
         }
@@ -1655,19 +1664,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
         var pdfRef: StoredPDFRef? = nil
         if let pdf = saveData.pdfDocument {
             let extras = pdf.extrasPayload
-            if pdf.isUnimported {
-                // Keep only path/bookmark + page geometry; never duplicate the external PDF into assets/
-                pdfRef = StoredPDFRef(
-                    assetName: "",
-                    pageSizes: pdf.pageSizes,
-                    pageGap: pdf.pageGap,
-                    scrollMode: pdf.scrollMode,
-                    appearance: pdf.appearance,
-                    linkedFilePath: pdf.linkedFilePath,
-                    linkedBookmarkData: pdf.linkedBookmarkData,
-                    extras: extras
-                )
-            } else {
+            if !pdf.pdfData.isEmpty {
+                // Always store full PDF bytes in the local deduplicated asset store.
                 let assetName = cachedPDFAssetName(for: pdf.pdfData)
                 let pdfURL = pdfAssetURL(named: assetName)
                 if !fileManager.fileExists(atPath: pdfURL.path) {
@@ -1679,6 +1677,18 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     pageGap: pdf.pageGap,
                     scrollMode: pdf.scrollMode,
                     appearance: pdf.appearance,
+                    extras: extras
+                )
+            } else if pdf.isUnimported {
+                // Backward-compatibility fallback for a legacy linked board whose external file is currently missing.
+                pdfRef = StoredPDFRef(
+                    assetName: "",
+                    pageSizes: pdf.pageSizes,
+                    pageGap: pdf.pageGap,
+                    scrollMode: pdf.scrollMode,
+                    appearance: pdf.appearance,
+                    linkedFilePath: pdf.linkedFilePath,
+                    linkedBookmarkData: pdf.linkedBookmarkData,
                     extras: extras
                 )
             }

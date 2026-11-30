@@ -1187,31 +1187,48 @@ enum StrokeRenderer {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
-        // Desk backdrop
-        ctx.setFillColor(PDFCanvasRenderer.deskBackdropCGColor(isDarkMode: isDarkMode))
-        ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        // Portrait card framing: fill edge-to-edge aligned to the top of page 1 for portrait/near-square pages,
+        // or frame cleanly on a subtle desk backdrop for wide landscape slides so titles aren't clipped off.
+        let isPortraitTarget = h >= w
+        let isWideLandscapePage = pageRect.width > pageRect.height * 1.15
+        let sc: CGFloat
+        let targetRect: CGRect
 
-        // Fit page 1 cleanly with subtle desk margin
-        let pad: CGFloat = 12
-        let availW = max(CGFloat(w) - pad * 2, 16)
-        let availH = max(CGFloat(h) - pad * 2, 16)
-        let sc = min(availW / pageRect.width, availH / pageRect.height)
-        let drawW = pageRect.width * sc
-        let drawH = pageRect.height * sc
-        let originX = (CGFloat(w) - drawW) / 2
-        let originY = (CGFloat(h) - drawH) / 2
-        let targetRect = CGRect(x: originX, y: originY, width: drawW, height: drawH)
+        if isPortraitTarget && !isWideLandscapePage {
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
 
-        // Subtle shadow + white paper
-        ctx.saveGState()
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -2),
-            blur: 8,
-            color: CGColor(gray: 0, alpha: isDarkMode ? 0.55 : 0.18)
-        )
-        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
-        ctx.fill(targetRect)
-        ctx.restoreGState()
+            sc = max(CGFloat(w) / pageRect.width, CGFloat(h) / pageRect.height)
+            let drawW = pageRect.width * sc
+            let drawH = pageRect.height * sc
+            let originX = (CGFloat(w) - drawW) / 2
+            // CGContext origin is bottom-left (y-up), so placing maxY at h aligns the top of page 1 to the card top.
+            let originY = CGFloat(h) - drawH
+            targetRect = CGRect(x: originX, y: originY, width: drawW, height: drawH)
+        } else {
+            ctx.setFillColor(PDFCanvasRenderer.deskBackdropCGColor(isDarkMode: isDarkMode))
+            ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+
+            let pad: CGFloat = 10
+            let availW = max(CGFloat(w) - pad * 2, 16)
+            let availH = max(CGFloat(h) - pad * 2, 16)
+            sc = min(availW / pageRect.width, availH / pageRect.height)
+            let drawW = pageRect.width * sc
+            let drawH = pageRect.height * sc
+            let originX = (CGFloat(w) - drawW) / 2
+            let originY = (CGFloat(h) - drawH) / 2
+            targetRect = CGRect(x: originX, y: originY, width: drawW, height: drawH)
+
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -2),
+                blur: 8,
+                color: CGColor(gray: 0, alpha: isDarkMode ? 0.55 : 0.18)
+            )
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(targetRect)
+            ctx.restoreGState()
+        }
 
         // Draw Page 1 content
         PDFCanvasCache.drawPDFPage(page1, into: targetRect, in: ctx)

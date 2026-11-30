@@ -609,7 +609,7 @@ function buildUpdatedDocumentShell(
   newBytes: Uint8Array,
   newSizes: PDFPageSize[]
 ): PDFCanvasDocument {
-  // Bytes changed — clear `isUnimported` & `linkedFileName` while preserving formFields & metadata.
+  // Preserve document settings, formFields, and metadata when PDF bytes change.
   return {
     pdfDataBase64: bytesToBase64(newBytes),
     pageSizes: newSizes,

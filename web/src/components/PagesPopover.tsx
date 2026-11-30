@@ -12,7 +12,6 @@ interface PagesPopoverProps {
   onClose: () => void;
   onExportAnnotatedPDF?: () => void;
   onOpenGoToPage?: () => void;
-  onImportCurrentPDF?: () => void;
   onOpenPageOrganizer?: () => void;
   onOpenContactSheet?: () => void;
   onOpenSlideshow?: () => void;
@@ -26,7 +25,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
   onClose,
   onExportAnnotatedPDF,
   onOpenGoToPage,
-  onImportCurrentPDF,
   onOpenPageOrganizer,
   onOpenContactSheet,
   onOpenSlideshow,
@@ -209,26 +207,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           )}
         </div>
       </div>
-
-      {onImportCurrentPDF && (
-        <div className="pages-unimported-banner">
-          <span className="pages-unimported-label">
-            <Icon name="externalLink" size={13} />
-            <span>Unimported PDF</span>
-          </span>
-          <button
-            type="button"
-            className="pages-unimported-import-pill"
-            aria-label="Import PDF into All Tissues"
-            onClick={() => {
-              onImportCurrentPDF();
-              setStatusMessage('PDF imported into All Tissues');
-            }}
-          >
-            Import
-          </button>
-        </div>
-      )}
 
       <div className="pages-controls">
         <div className="pages-control-row">

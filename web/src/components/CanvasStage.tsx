@@ -779,6 +779,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const step = state.pendingPDFZoomStep;
     if (!hasMeasuredSize || !doc || !step) return;
     drawingStore.consumePendingPDFZoomStep();
+    if (state.isPDFZoomLocked || pdfZoomLockedRef.current) return;
     stopScrollInertia();
     const cur = viewportRef.current;
     const sz = canvasSizeRef.current;
@@ -798,7 +799,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       currentPDFPageRef.current
     );
     animateToViewport(target, false);
-  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomStep]);
+  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomStep, state.isPDFZoomLocked]);
 
   // Handle Fit Width / Fit Height / Free Zoom mode toggles
   useEffect(() => {
@@ -806,6 +807,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const req = state.pendingPDFZoomModeApply;
     if (!hasMeasuredSize || !doc || !req) return;
     drawingStore.consumePendingPDFZoomModeApply();
+    if (state.isPDFZoomLocked || pdfZoomLockedRef.current) return;
     stopScrollInertia();
     const target = pdfViewportForZoomMode(
       doc,
@@ -815,12 +817,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       viewportRef.current
     );
     animateToViewport(target, false);
-  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomModeApply]);
+  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomModeApply, state.isPDFZoomLocked]);
 
-  // Re-apply Fit Width / Fit Height smoothly on viewport resize
+  // Re-apply Fit Width / Fit Height smoothly on viewport resize (disabled while PDF Zoom Lock is active)
   useEffect(() => {
     const doc = state.pdfDocument;
-    if (!hasMeasuredSize || !doc || state.pdfZoomMode === 'free') return;
+    if (!hasMeasuredSize || !doc || state.pdfZoomMode === 'free' || pdfZoomLockedRef.current) return;
     const target = pdfViewportForZoomMode(
       doc,
       state.pdfZoomMode,
@@ -855,14 +857,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       drawingStore.consumePendingPDFPageJump();
       pdfInitializedKeyRef.current = doc.pdfDataBase64;
       if (jump.restoreViewport && jump.restoreViewport.scale > 0.05) {
+        const curScale = Math.max(viewportRef.current.scale, 0.15);
+        const sz = canvasSizeRef.current;
+        const restoreTarget =
+          !isFirstInit && pdfZoomLockedRef.current
+            ? (() => {
+                const centerX = (sz.width / 2 - jump.restoreViewport!.offsetX) / jump.restoreViewport!.scale;
+                const centerY = (sz.height / 2 - jump.restoreViewport!.offsetY) / jump.restoreViewport!.scale;
+                return {
+                  offsetX: sz.width / 2 - centerX * curScale,
+                  offsetY: sz.height / 2 - centerY * curScale,
+                  scale: curScale,
+                };
+              })()
+            : jump.restoreViewport;
         const clamped = clampPDFViewport(
           doc,
-          jump.restoreViewport,
-          canvasSizeRef.current,
+          restoreTarget,
+          sz,
           jump.pageIndex
         );
         animateToViewport(clamped, isFirstInit || doc.scrollMode === 'singlePage');
-      } else if (jump.fit || doc.scrollMode === 'singlePage') {
+      } else if ((jump.fit || doc.scrollMode === 'singlePage') && (isFirstInit || !pdfZoomLockedRef.current)) {
         const fitted = pdfFitPageViewport(doc, jump.pageIndex, canvasSizeRef.current);
         animateToViewport(fitted, isFirstInit);
       } else {
@@ -870,17 +886,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const curScale = Math.max(viewportRef.current.scale, 0.15);
         const sz = canvasSizeRef.current;
         const marginTop = Math.min(84, sz.height * 0.14);
+        const offsetY =
+          doc.scrollMode === 'singlePage'
+            ? sz.height / 2 - (pr.y + pr.height / 2) * curScale
+            : marginTop - pr.y * curScale;
         const target = clampPDFViewport(
           doc,
           {
             offsetX: sz.width / 2 - (pr.x + pr.width / 2) * curScale,
-            offsetY: marginTop - pr.y * curScale,
+            offsetY,
             scale: curScale,
           },
           sz,
           jump.pageIndex
         );
-        animateToViewport(target, isFirstInit);
+        animateToViewport(target, isFirstInit || doc.scrollMode === 'singlePage');
       }
     } else if (isFirstInit) {
       pdfInitializedKeyRef.current = doc.pdfDataBase64;
@@ -989,6 +1009,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   useEffect(() => {
     if (!hasMeasuredSize || !state.needsFitToContent) return;
     drawingStore.consumeFitToContent();
+    if (pdfZoomLockedRef.current) return;
     const box = boundingBox(state.strokes, state.placedImages, state.fills, 60, state.shapes, state.textLabels);
     if (box) {
       const sz = canvasSizeRef.current;
@@ -1004,6 +1025,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   useEffect(() => {
     if (state.needsResetZoom) {
       drawingStore.consumeResetZoom();
+      if (pdfZoomLockedRef.current) return;
       animateTo(state.currentViewportCenter, 1);
     }
   }, [state.needsResetZoom]);
@@ -1849,8 +1871,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
       }
     };
+    const onGesture = (e: Event) => {
+      if (pdfZoomLockedRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('gesturestart', onGesture, { passive: false });
+    el.addEventListener('gesturechange', onGesture, { passive: false });
+    el.addEventListener('gestureend', onGesture, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGesture);
+      el.removeEventListener('gesturechange', onGesture);
+      el.removeEventListener('gestureend', onGesture);
+    };
   }, []);
 
   const toCanvas = (clientX: number, clientY: number): Point => {
@@ -2554,6 +2590,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           const dy = center.y - lastPinchCenter.current.y;
           const mx = center.x - rect.left;
           const my = center.y - rect.top;
+          if (pdfDocRef.current && !pdfZoomLockedRef.current && Math.abs(factor - 1) > 0.005) {
+            drawingStore.markPDFZoomFree();
+          }
           setClampedViewport((v) => {
             if (pdfZoomLockedRef.current) {
               return {

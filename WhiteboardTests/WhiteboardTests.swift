@@ -2873,25 +2873,60 @@ final class WhiteboardTests: XCTestCase {
     }
 
     @MainActor
-    func testUnimportedPDFSaveDeduplicationTrashRestoreAndResetState() throws {
+    func testExternalPDFOpensAsNormalLocalTissueAndExportsPortableWB() throws {
         let model = DrawingModel(store: store, userDefaults: testDefaults)
         let pdfBytes = makeTestMultiPagePDFData(pageSizes: [CGSize(width: 600, height: 800)])
-        let externalURL = tempDir.appendingPathComponent("linked_test.pdf")
+        let externalURL = tempDir.appendingPathComponent("external_notes.pdf")
         try pdfBytes.write(to: externalURL)
 
-        XCTAssertTrue(model.importPDFFile(
-            data: pdfBytes,
-            suggestedName: "LinkedDoc",
-            linkedFilePath: externalURL.path,
-            linkedBookmarkData: nil
-        ))
+        // Opening an external PDF saves it immediately as a normal local Tissue (isUnimported == false)
+        model.openExternalFile(url: externalURL)
         let boardId = try XCTUnwrap(model.currentBoardId)
-        XCTAssertTrue(model.isCurrentBoardUnimported)
+        let meta = try XCTUnwrap(model.boards.first(where: { $0.id == boardId }))
+        XCTAssertFalse(meta.isUnimported, "Opened external PDF must be saved as a normal local Tissue")
+        XCTAssertNil(meta.linkedPDFPath)
+        XCTAssertEqual(meta.pdfPageCount, 1)
+        XCTAssertFalse(model.pdfDocument?.isUnimported ?? true)
+        XCTAssertTrue(
+            model.recentFiles.contains(where: { $0.deletingPathExtension().lastPathComponent == boardId }),
+            "Opened PDF Tissue must appear immediately in Recents"
+        )
 
-        // Pressing Cmd+S (`save()`) must persist via BoardStore without duplicating raw PDF bytes into Boards/<id>.wb
+        // Add an annotation, save, and delete the original external PDF on disk to verify self-contained local storage
+        model.strokes.append(Stroke(
+            points: [CGPoint(x: 50, y: 50), CGPoint(x: 180, y: 120)],
+            codableColor: CodableColor(r: 0, g: 0, b: 0, a: 1),
+            lineWidth: 3.0,
+            isEraser: false,
+            presetIndex: 0
+        ))
         model.save()
+        try FileManager.default.removeItem(at: externalURL)
+
         let savedOnDisk = try Data(contentsOf: store.boardURL(for: boardId))
-        XCTAssertFalse(WBBinaryCodec.isBinaryWB(savedOnDisk), "Managed board Cmd+S should use BoardStore binary plist, not raw embedded TBWB")
+        XCTAssertFalse(WBBinaryCodec.isBinaryWB(savedOnDisk), "Managed board Cmd+S should use BoardStore binary plist")
+
+        // Reloading after external source deletion still succeeds with full PDF bytes & annotations intact
+        let reloadedModel = DrawingModel(store: store, userDefaults: testDefaults)
+        reloadedModel.loadBoard(id: boardId)
+        XCTAssertEqual(reloadedModel.pdfDocument?.pdfData, pdfBytes)
+        XCTAssertEqual(reloadedModel.strokes.count, 1)
+
+        // Exporting as .wb produces a complete portable TBWB package containing full PDF bytes + annotations
+        let exportedWB = try XCTUnwrap(reloadedModel.wbData(forBoardId: boardId))
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(exportedWB))
+        let decodedWB = try DrawingModel.decodeWBData(exportedWB)
+        XCTAssertEqual(decodedWB.pdfDocument?.pdfData, pdfBytes)
+        XCTAssertEqual(decodedWB.strokes.count, 1)
+        XCTAssertFalse(decodedWB.pdfDocument?.isUnimported ?? true)
+
+        // Backward compatibility: pre-existing boards.json entries with isUnimported: true still decode cleanly
+        let legacyJSON = """
+        {"id":"legacy01","name":"Legacy PDF","created":0,"modified":0,"isPinned":false,"pdfPageCount":2,"isUnimported":true}
+        """.data(using: .utf8)!
+        let decodedLegacyMeta = try JSONDecoder().decode(BoardMeta.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacyMeta.isUnimported)
+        XCTAssertEqual(decodedLegacyMeta.pdfPageCount, 2)
 
         // Resetting canvas state via createBoard clears fast-scroll and pending zoom step
         model.isPDFScrollingFast = true
@@ -2901,13 +2936,13 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertFalse(model.isPDFScrollingFast)
         XCTAssertNil(model.pendingPDFZoomStep)
 
-        // Trashing and restoring an Unimported PDF preserves isUnimported & linkedPDFPath metadata
-        model.trashBoard(id: boardId, name: "LinkedDoc")
+        // Trashing and restoring preserves PDF Tissue cleanly as a normal local Tissue
+        model.trashBoard(id: boardId, name: meta.name)
         let trashId = try XCTUnwrap(model.trashedBoards.first?.id)
         XCTAssertTrue(model.restoreBoard(id: trashId))
         let restoredMeta = try XCTUnwrap(model.boards.first)
-        XCTAssertTrue(restoredMeta.isUnimported)
-        XCTAssertEqual(restoredMeta.linkedPDFPath, externalURL.path)
+        XCTAssertFalse(restoredMeta.isUnimported)
+        XCTAssertEqual(restoredMeta.pdfPageCount, 1)
     }
 
     // MARK: - Preview PDF Expansion (Phases 1–5) Regression Tests
@@ -3520,5 +3555,140 @@ final class WhiteboardTests: XCTestCase {
         let actualViewport = pdfDoc.viewport(for: .free, pageIndex: 0, viewportSize: wideViewport)
         XCTAssertEqual(actualViewport.scale, 1.0, accuracy: 0.0001)
         XCTAssertEqual(PDFPageAppearance.smartInvert.systemImage, "moon.fill")
+    }
+
+    @MainActor
+    func testPDFZoomLockPreventsAllZoomChangesAndUnlockRestoresZoom() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 612, height: 792),
+        ])
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "ZoomLockDoc"))
+        let pdfDoc = try XCTUnwrap(model.pdfDocument)
+
+        // Establish a known zoom mode and viewport scale before locking
+        model.setPDFZoomMode(.fitWidth)
+        model.pendingPDFZoomModeApply = nil
+        model.pendingPDFZoomStep = nil
+        model.zoomDisplayScale = 1.45
+        model.currentViewportScale = 1.45
+        let revBeforeLock = model.pdfZoomModeRevision
+
+        // Lock zoom
+        model.togglePDFZoomLock()
+        XCTAssertTrue(model.isPDFZoomLocked)
+
+        // All zoom commands must be complete no-ops while locked
+        model.zoomInPDF()
+        XCTAssertNil(model.pendingPDFZoomStep, "zoomInPDF must be ignored when zoom is locked")
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth, "zoomInPDF must not alter pdfZoomMode when locked")
+        XCTAssertEqual(model.zoomDisplayScale, 1.45, accuracy: 0.0001)
+
+        model.zoomOutPDF()
+        XCTAssertNil(model.pendingPDFZoomStep, "zoomOutPDF must be ignored when zoom is locked")
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth, "zoomOutPDF must not alter pdfZoomMode when locked")
+        XCTAssertEqual(model.zoomDisplayScale, 1.45, accuracy: 0.0001)
+
+        for targetMode in [PDFZoomMode.fitHeight, PDFZoomMode.free, PDFZoomMode.fitWidth] {
+            model.setPDFZoomMode(targetMode)
+            XCTAssertEqual(model.pdfZoomMode, .fitWidth, "setPDFZoomMode(\(targetMode)) must be ignored when locked")
+            XCTAssertNil(model.pendingPDFZoomModeApply)
+            XCTAssertEqual(model.pdfZoomModeRevision, revBeforeLock)
+        }
+
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth, "cyclePDFZoomMode must be ignored when locked")
+        XCTAssertNil(model.pendingPDFZoomModeApply)
+        XCTAssertEqual(model.pdfZoomModeRevision, revBeforeLock)
+
+        // Viewport clamping & page navigation with lockScale: true preserve exact scale across window resizes
+        let lockedScale: CGFloat = 0.65
+        let hugeWindow = CGSize(width: 2400, height: 1800)
+        let clampedLocked = pdfDoc.clampedViewport(
+            offset: CGSize(width: 0, height: -200),
+            scale: lockedScale,
+            viewportSize: hugeWindow,
+            currentPageIndex: 0,
+            lockScale: true
+        )
+        XCTAssertEqual(clampedLocked.scale, lockedScale, accuracy: 0.0001, "Locked clamp must preserve scale on resize")
+
+        let navLocked = pdfDoc.viewportForPage(1, scale: lockedScale, viewportSize: hugeWindow, lockScale: true)
+        XCTAssertEqual(navLocked.scale, lockedScale, accuracy: 0.0001, "Locked page navigation must preserve scale")
+
+        // Locking clears any pending zoom requests queued right before lock
+        model.togglePDFZoomLock()
+        XCTAssertFalse(model.isPDFZoomLocked)
+        model.zoomInPDF()
+        XCTAssertNotNil(model.pendingPDFZoomStep)
+        model.togglePDFZoomLock()
+        XCTAssertTrue(model.isPDFZoomLocked)
+        XCTAssertNil(model.pendingPDFZoomStep, "Locking zoom must cancel any pending zoom step")
+
+        // Unlocking restores full zoom control
+        model.togglePDFZoomLock()
+        XCTAssertFalse(model.isPDFZoomLocked)
+
+        model.setPDFZoomMode(.fitHeight)
+        XCTAssertEqual(model.pdfZoomMode, .fitHeight)
+        XCTAssertEqual(model.pendingPDFZoomModeApply, .fitHeight)
+        XCTAssertGreaterThan(model.pdfZoomModeRevision, revBeforeLock)
+
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .free)
+
+        model.zoomInPDF()
+        XCTAssertNotNil(model.pendingPDFZoomStep)
+        XCTAssertEqual(model.pendingPDFZoomStep?.factor ?? 0, 1.25, accuracy: 0.0001)
+
+        model.zoomOutPDF()
+        XCTAssertEqual(model.pendingPDFZoomStep?.factor ?? 0, 0.8, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testPDFPortraitThumbnailAndViewOptionSetters() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 612, height: 792),
+        ])
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "PortraitCard"))
+        let pdfDoc = try XCTUnwrap(model.pdfDocument)
+
+        // Direct view option setters work for expanded View Options sub-toolbar
+        model.setPDFScrollMode(.twoPage)
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .twoPage)
+        model.setPDFScrollMode(.singlePage)
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .singlePage)
+        model.setPDFScrollMode(.continuous)
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .continuous)
+
+        model.setPDFAppearance(.dim)
+        XCTAssertEqual(model.pdfDocument?.appearance, .dim)
+        model.setPDFAppearance(.smartInvert)
+        XCTAssertEqual(model.pdfDocument?.appearance, .smartInvert)
+        model.setPDFAppearance(.original)
+        XCTAssertEqual(model.pdfDocument?.appearance, .original)
+
+        model.setPDFPageShadow(false)
+        XCTAssertFalse(model.appSettings.showPDFPageShadow)
+        model.setPDFPageShadow(true)
+        XCTAssertTrue(model.appSettings.showPDFPageShadow)
+
+        // Portrait PDF thumbnail renders at exact vertical portrait dimensions (276x372)
+        let portraitSize = CGSize(width: 276, height: 372)
+        let thumb = StrokeRenderer.renderPDFThumbnail(
+            pdfDocument: pdfDoc,
+            strokes: [],
+            placedImages: [],
+            penPresets: model.penSettings.lightPresets,
+            sharpiePresets: model.sharpieSettings.lightPresets,
+            isDarkMode: false,
+            size: portraitSize
+        )
+        let rendered = try XCTUnwrap(thumb)
+        XCTAssertEqual(rendered.size.width, portraitSize.width, accuracy: 1.0)
+        XCTAssertEqual(rendered.size.height, portraitSize.height, accuracy: 1.0)
     }
 }

@@ -2687,4 +2687,123 @@ describe('Bounded PDF Document Canvas Mode', () => {
     store.consumePendingViewportPan();
     expect(store.getSnapshot().pendingViewportPan).toBeNull();
   });
+
+  it('enforces PDF Zoom Lock across all zoom actions, restores zooming on unlock, persists PDFs locally, and toggles toolbar visibility', async () => {
+    const store = new DrawingStore();
+    const pdfBase64 = 'JVBERi0xLjQKJSB0ZXN0IHBkZg==';
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: pdfBase64,
+      pageSizes: [
+        { width: 612, height: 792 },
+        { width: 612, height: 792 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+    store.loadSaveData({ strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: doc });
+    store.consumePendingPDFPageJump();
+    store.setPDFZoomMode('fitWidth');
+    store.consumePendingPDFZoomModeApply();
+    store.reportViewport({ x: 0, y: 120 }, 1.35);
+
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().currentViewportScale).toBeCloseTo(1.35, 3);
+    expect(store.getSnapshot().isPDFZoomLocked).toBe(false);
+
+    // Lock zoom and verify EVERY zoom mutation entry point is a no-op
+    store.togglePDFZoomLock();
+    expect(store.getSnapshot().isPDFZoomLocked).toBe(true);
+
+    store.zoomInPDF();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomStep).toBeNull();
+    expect(store.getSnapshot().currentViewportScale).toBeCloseTo(1.35, 3);
+
+    store.zoomOutPDF();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomStep).toBeNull();
+    expect(store.getSnapshot().currentViewportScale).toBeCloseTo(1.35, 3);
+
+    store.setPDFZoomMode('fitHeight');
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomModeApply).toBeNull();
+
+    store.setPDFZoomMode('free');
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomModeApply).toBeNull();
+
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomModeApply).toBeNull();
+
+    store.markPDFZoomFree();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+
+    store.requestResetZoom();
+    expect(store.getSnapshot().needsResetZoom).toBe(false);
+
+    store.requestFitPDFPage();
+    expect(store.getSnapshot().pendingPDFPageJump).toBeNull();
+
+    store.requestFitToContent();
+    expect(store.getSnapshot().pendingPDFPageJump).toBeNull();
+
+    // Unlocking restores all zoom actions cleanly
+    store.setPDFZoomLocked(false);
+    expect(store.getSnapshot().isPDFZoomLocked).toBe(false);
+
+    store.setPDFZoomMode('fitHeight');
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitHeight');
+    expect(store.getSnapshot().pendingPDFZoomModeApply?.mode).toBe('fitHeight');
+    store.consumePendingPDFZoomModeApply();
+
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('free');
+    expect(store.getSnapshot().pendingPDFZoomModeApply?.mode).toBe('free');
+    store.consumePendingPDFZoomModeApply();
+
+    store.zoomInPDF();
+    expect(store.getSnapshot().pendingPDFZoomStep?.factor).toBeCloseTo(1.25, 3);
+    store.consumePendingPDFZoomStep();
+
+    store.zoomOutPDF();
+    expect(store.getSnapshot().pendingPDFZoomStep?.factor).toBeCloseTo(0.8, 3);
+    store.consumePendingPDFZoomStep();
+
+    // Direct View Options setters (layout & appearance)
+    store.setPDFScrollMode('twoPage');
+    expect(store.getSnapshot().pdfDocument?.scrollMode).toBe('twoPage');
+    store.setPDFScrollMode('singlePage');
+    expect(store.getSnapshot().pdfDocument?.scrollMode).toBe('singlePage');
+    store.setPDFScrollMode('continuous');
+    expect(store.getSnapshot().pdfDocument?.scrollMode).toBe('continuous');
+
+    store.setPDFAppearance('dim');
+    expect(store.getSnapshot().pdfDocument?.appearance).toBe('dim');
+    store.setPDFAppearance('smartInvert');
+    expect(store.getSnapshot().pdfDocument?.appearance).toBe('smartInvert');
+    store.setPDFAppearance('original');
+    expect(store.getSnapshot().pdfDocument?.appearance).toBe('original');
+
+    // Toolbar visibility toggle (Tab shortcut target)
+    expect(store.getSnapshot().isToolbarVisible).toBe(true);
+    store.toggleToolbarVisibility();
+    expect(store.getSnapshot().isToolbarVisible).toBe(false);
+    store.toggleToolbarVisibility();
+    expect(store.getSnapshot().isToolbarVisible).toBe(true);
+
+    // Local persistence always saves full PDF bytes (even for legacy isUnimported entries)
+    const localBoardStore = new BoardStore(true);
+    await localBoardStore.saveBoard('pdf-legacy-1', {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: { ...doc, isUnimported: true },
+    });
+    const reloaded = await localBoardStore.loadBoard('pdf-legacy-1');
+    expect(reloaded?.pdfDocument?.pdfDataBase64).toBe(pdfBase64);
+    expect(reloaded?.pdfDocument?.isUnimported).toBeUndefined();
+  });
 });

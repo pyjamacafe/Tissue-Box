@@ -2033,8 +2033,6 @@ final class DrawingModel {
     var pendingLockedPDFData: Data? = nil
     var pendingLockedPDFName: String? = nil
     var pendingLockedPDFFolderId: String? = nil
-    var pendingLockedPDFPath: String? = nil
-    var pendingLockedPDFBookmark: Data? = nil
     var pdfUnlockError: String? = nil
     var pdfFormWidgets: [PDFFormWidget] = []
     @ObservationIgnored private var pdfSearchToken: UUID = UUID()
@@ -2044,7 +2042,6 @@ final class DrawingModel {
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }
-    var isCurrentBoardUnimported: Bool { pdfDocument?.isUnimported == true }
     var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
     var canGoForwardPDFHistory: Bool { !pdfForwardStack.isEmpty }
     var activePDFSearchMatchId: String? {
@@ -2149,7 +2146,7 @@ final class DrawingModel {
     @ObservationIgnored private var isInitializing = true
 
     @ObservationIgnored private let recentKey = "recentFiles"
-    @ObservationIgnored private let maxRecent = 5
+    @ObservationIgnored private let maxRecent = 12
     @ObservationIgnored private let defaultsKey = "savedDefaults"
     @ObservationIgnored private let toolbarLayoutKey = "pinnedToolbarItems"
     @ObservationIgnored private let welcomeWalkthroughKey = "hasCompletedWelcomeWalkthrough_v1"
@@ -3092,15 +3089,22 @@ final class DrawingModel {
         do {
             let restored = try store.restoreBoard(id: id, newBoardId: newId)
             let now = Date()
-            let pdf = restored.saveData.pdfDocument
+            var saveData = restored.saveData
+            if var pdf = saveData.pdfDocument, pdf.isUnimported, !pdf.pdfData.isEmpty {
+                pdf.linkedFilePath = nil
+                pdf.linkedBookmarkData = nil
+                saveData.pdfDocument = pdf
+                try? store.saveBoardSync(id: newId, saveData: saveData)
+            }
+            let pdf = saveData.pdfDocument
             let meta = BoardMeta(
                 id: newId,
                 name: restored.name,
                 created: now,
                 modified: now,
                 pdfPageCount: pdf?.pageCount,
-                isUnimported: pdf?.isUnimported ?? false,
-                linkedPDFPath: pdf?.linkedFilePath
+                isUnimported: false,
+                linkedPDFPath: nil
             )
             boards.insert(meta, at: 0)
             saveBoards()
@@ -3125,7 +3129,22 @@ final class DrawingModel {
         if isEditingText { commitTextEditing() }
         flushAutoSave()
         do {
-            let save = try store.loadBoard(id: id)
+            var save = try store.loadBoard(id: id)
+            var migratedLegacyPDF = false
+            if var pdf = save.pdfDocument {
+                if pdf.isUnimported && pdf.pdfData.isEmpty {
+                    let pathHint = pdf.linkedFilePath ?? "its original location"
+                    reportError("Original PDF could not be found at \(pathHint). Your annotations are still preserved.")
+                    return
+                }
+                if pdf.isUnimported && !pdf.pdfData.isEmpty {
+                    // Seamlessly migrate legacy linked PDF board into a normal self-contained local Tissue.
+                    pdf.linkedFilePath = nil
+                    pdf.linkedBookmarkData = nil
+                    save.pdfDocument = pdf
+                    migratedLegacyPDF = true
+                }
+            }
             resetCanvasState()
             strokes = save.strokes
             placedImages = save.placedImages
@@ -3136,11 +3155,6 @@ final class DrawingModel {
             pdfDocument = save.pdfDocument
             rebuildPDFCache()
             if let pdf = save.pdfDocument {
-                if pdf.isUnimported && pdf.pdfData.isEmpty {
-                    let pathHint = pdf.linkedFilePath ?? "its original location"
-                    reportError("Original PDF could not be found at \(pathHint). Your annotations are still preserved.")
-                    return
-                }
                 currentPDFPageIndex = 0
                 needsPDFFit = true
                 if let idx = boards.firstIndex(where: { $0.id == id }) {
@@ -3149,12 +3163,15 @@ final class DrawingModel {
                         boards[idx].pdfPageCount = pdf.pageCount
                         changed = true
                     }
-                    if boards[idx].isUnimported != pdf.isUnimported {
-                        boards[idx].isUnimported = pdf.isUnimported
-                        boards[idx].linkedPDFPath = pdf.linkedFilePath
+                    if boards[idx].isUnimported || boards[idx].linkedPDFPath != nil {
+                        boards[idx].isUnimported = false
+                        boards[idx].linkedPDFPath = nil
                         changed = true
                     }
                     if changed { saveBoards() }
+                }
+                if migratedLegacyPDF {
+                    try? store.saveBoardSync(id: id, saveData: save)
                 }
             }
             currentBoardId = id
@@ -6942,6 +6959,12 @@ final class DrawingModel {
 
     func togglePDFZoomLock() {
         isPDFZoomLocked.toggle()
+        if isPDFZoomLocked {
+            pendingPDFZoomStep = nil
+            pendingPDFZoomModeApply = nil
+            needsResetZoom = false
+            needsFitToContent = false
+        }
     }
 
     func togglePDFAnnotationMode() {
@@ -6979,26 +7002,26 @@ final class DrawingModel {
     }
 
     func zoomInPDF() {
-        guard isPDFMode else { return }
+        guard isPDFMode, !isPDFZoomLocked else { return }
         pdfZoomMode = .free
         pendingPDFZoomStep = PDFPendingZoomStep(factor: 1.25)
     }
 
     func zoomOutPDF() {
-        guard isPDFMode else { return }
+        guard isPDFMode, !isPDFZoomLocked else { return }
         pdfZoomMode = .free
         pendingPDFZoomStep = PDFPendingZoomStep(factor: 0.8)
     }
 
     func setPDFZoomMode(_ mode: PDFZoomMode) {
-        guard isPDFMode else { return }
+        guard isPDFMode, !isPDFZoomLocked else { return }
         pdfZoomMode = mode
         pendingPDFZoomModeApply = mode
         pdfZoomModeRevision &+= 1
     }
 
     func cyclePDFZoomMode() {
-        guard isPDFMode else { return }
+        guard isPDFMode, !isPDFZoomLocked else { return }
         setPDFZoomMode(pdfZoomMode.nextMode)
     }
 
@@ -7509,8 +7532,8 @@ final class DrawingModel {
         pdfRenderRevision &+= 1
         if let bid = currentBoardId, let idx = boards.firstIndex(where: { $0.id == bid }) {
             boards[idx].pdfPageCount = result.pdfDocument.pageCount
-            boards[idx].isUnimported = result.pdfDocument.isUnimported
-            boards[idx].linkedPDFPath = result.pdfDocument.linkedFilePath
+            boards[idx].isUnimported = false
+            boards[idx].linkedPDFPath = nil
             boards[idx].modified = Date()
             saveBoards()
             invalidateThumbnail(for: bid)
@@ -7588,10 +7611,8 @@ final class DrawingModel {
         pendingLockedPDFData = nil
         pendingLockedPDFName = nil
         pendingLockedPDFFolderId = nil
-        pendingLockedPDFPath = nil
-        pendingLockedPDFBookmark = nil
         pdfUnlockError = nil
-        // Open unlocked copy directly as an imported PDF Tissue
+        // Open unlocked copy directly as a normal local PDF Tissue
         _ = importPDFFile(data: unlocked, suggestedName: name, folderId: folderId)
     }
 
@@ -7599,8 +7620,6 @@ final class DrawingModel {
         pendingLockedPDFData = nil
         pendingLockedPDFName = nil
         pendingLockedPDFFolderId = nil
-        pendingLockedPDFPath = nil
-        pendingLockedPDFBookmark = nil
         pdfUnlockError = nil
     }
 
@@ -7663,24 +7682,19 @@ final class DrawingModel {
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
     }
 
-    /// Opens a PDF file (fast metadata-only page size extraction) into a bounded PDF Tissue.
-    /// When `linkedFilePath` / `linkedBookmarkData` are provided, the PDF is opened as **Unimported**
-    /// (zero PDF bytes copied to the library; only annotations and the file reference are stored).
+    /// Opens a PDF file (fast metadata-only page size extraction) and saves it directly into the
+    /// local board store as a normal Tissue in **All Tissues** and **Recents**.
     @discardableResult
     func importPDFFile(
         data: Data,
         suggestedName: String? = nil,
-        folderId: String? = nil,
-        linkedFilePath: String? = nil,
-        linkedBookmarkData: Data? = nil
+        folderId: String? = nil
     ) -> Bool {
         if isEditingText { commitTextEditing() }
         if PDFFormAndSecurityEngine.isPasswordProtected(data) {
             pendingLockedPDFData = data
             pendingLockedPDFName = suggestedName
             pendingLockedPDFFolderId = folderId
-            pendingLockedPDFPath = linkedFilePath
-            pendingLockedPDFBookmark = linkedBookmarkData
             pdfUnlockError = nil
             return false
         }
@@ -7691,7 +7705,6 @@ final class DrawingModel {
 
         flushAutoSave()
 
-        let isUnimported = linkedFilePath != nil || linkedBookmarkData != nil
         let rawBase = (suggestedName ?? "Imported PDF")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = rawBase.isEmpty ? "Imported PDF" : rawBase
@@ -7708,9 +7721,7 @@ final class DrawingModel {
             pageSizes: pageSizes,
             pageGap: 24.0,
             scrollMode: .continuous,
-            appearance: .original,
-            linkedFilePath: linkedFilePath,
-            linkedBookmarkData: linkedBookmarkData
+            appearance: .original
         )
 
         let id = String(UUID().uuidString.prefix(8).lowercased())
@@ -7720,11 +7731,11 @@ final class DrawingModel {
             created: Date(),
             modified: Date(),
             pdfPageCount: pdfDoc.pageCount,
-            isUnimported: isUnimported,
-            linkedPDFPath: linkedFilePath
+            isUnimported: false,
+            linkedPDFPath: nil
         )
         boards.insert(meta, at: 0)
-        if !isUnimported, let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+        if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
             folders[idx].boardIds.insert(id, at: 0)
         }
         saveBoards()
@@ -7758,41 +7769,20 @@ final class DrawingModel {
         return true
     }
 
-    /// Opens an external PDF temporarily as an **Unimported** linked entry (without cloning the PDF bytes).
-    /// If an unimported entry for the exact same file path already exists, resumes it with all annotations intact.
+    /// Opens an external PDF file and saves a full local copy into the library as a normal Tissue
+    /// so it immediately appears in **All Tissues** and **Recents**.
     @discardableResult
     func importPDFFile(url: URL, folderId: String? = nil) -> Bool {
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
 
-        let standardizedPath = url.standardizedFileURL.path
-        if let existing = boards.first(where: { $0.isUnimported && $0.linkedPDFPath == standardizedPath }) {
-            loadBoard(id: existing.id)
-            return true
-        }
-
         do {
             let data = try Data(contentsOf: url)
             let name = url.deletingPathExtension().lastPathComponent
-            #if os(macOS)
-            let bookmark = try? url.bookmarkData(
-                options: [.withSecurityScope],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            #else
-            let bookmark = try? url.bookmarkData(
-                options: [.minimalBookmark],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            #endif
             return importPDFFile(
                 data: data,
                 suggestedName: name,
-                folderId: folderId,
-                linkedFilePath: standardizedPath,
-                linkedBookmarkData: bookmark
+                folderId: folderId
             )
         } catch {
             reportError("Could not open PDF: \(error.localizedDescription)")
@@ -7800,74 +7790,24 @@ final class DrawingModel {
         }
     }
 
-    /// Promotes an **Unimported** linked PDF board into a regular imported Tissue in All Tissues,
-    /// copying the PDF bytes into the library blob store and preserving all annotations.
-    @discardableResult
-    func importUnimportedBoard(id: String) -> Bool {
-        guard let idx = boards.firstIndex(where: { $0.id == id }) else { return false }
-
-        if id == currentBoardId, var pdf = pdfDocument {
-            if pdf.pdfData.isEmpty {
-                if let loaded = BoardStore.readLinkedPDFData(
-                    bookmarkData: pdf.linkedBookmarkData,
-                    filePath: pdf.linkedFilePath
-                ) {
-                    pdf.pdfData = loaded
-                } else {
-                    reportError("Original PDF could not be found on disk to import.")
-                    return false
-                }
-            }
-            pdf.linkedFilePath = nil
-            pdf.linkedBookmarkData = nil
-            pdfDocument = pdf
-            boards[idx].isUnimported = false
-            boards[idx].linkedPDFPath = nil
-            boards[idx].modified = Date()
-            saveBoards()
-            flushAutoSave()
-            let persisted = SaveData(
-                strokes: strokes,
-                placedImages: placedImages,
-                fills: fills,
-                scenes: scenes,
-                shapes: shapes,
-                textLabels: textLabels,
-                pdfDocument: pdf
-            )
-            do {
-                try store.saveBoardSync(id: id, saveData: persisted)
-            } catch {
-                reportError(error.localizedDescription)
-                return false
-            }
-            return true
-        }
-
-        do {
-            var save = try store.loadBoard(id: id)
-            guard var pdf = save.pdfDocument, !pdf.pdfData.isEmpty else {
-                let pathHint = boards[idx].linkedPDFPath ?? "its original location"
-                reportError("Could not import PDF because the original file was not found at \(pathHint).")
-                return false
-            }
-            pdf.linkedFilePath = nil
-            pdf.linkedBookmarkData = nil
-            save.pdfDocument = pdf
-            try store.saveBoardSync(id: id, saveData: save)
-            boards[idx].isUnimported = false
-            boards[idx].linkedPDFPath = nil
-            boards[idx].modified = Date()
-            saveBoards()
-            invalidateThumbnail(for: id)
-            return true
-        } catch {
-            reportError("Could not import PDF: \(error.localizedDescription)")
-            return false
-        }
-    }
-
     // MARK: - Save / Load / Export
+
+    /// Normalizes a `PDFCanvasDocument` for portable `.wb` export so the complete PDF bytes are
+    /// always embedded inside the archive with no local-path links.
+    private static func portablePDFDocument(_ pdf: PDFCanvasDocument?) -> PDFCanvasDocument? {
+        guard var pdf else { return nil }
+        if pdf.pdfData.isEmpty, (pdf.linkedBookmarkData != nil || pdf.linkedFilePath != nil) {
+            if let loaded = BoardStore.readLinkedPDFData(
+                bookmarkData: pdf.linkedBookmarkData,
+                filePath: pdf.linkedFilePath
+            ) {
+                pdf.pdfData = loaded
+            }
+        }
+        pdf.linkedFilePath = nil
+        pdf.linkedBookmarkData = nil
+        return pdf
+    }
 
     /// Lossless, image-optimized binary `.wb` v2 export payload (`TBWB`, single-file portable).
     func saveData() -> Data? {
@@ -7879,7 +7819,7 @@ final class DrawingModel {
             scenes: scenes,
             shapes: shapes,
             textLabels: textLabels,
-            pdfDocument: pdfDocument
+            pdfDocument: Self.portablePDFDocument(pdfDocument)
         )
         return try? WBBinaryCodec.encode(data)
     }
@@ -8067,8 +8007,7 @@ final class DrawingModel {
     }
 
     func save() {
-        // For managed library boards, persist via BoardStore so PDF blob deduplication
-        // and Unimported zero-duplication are always preserved.
+        // For managed library boards, persist via BoardStore so PDF blob deduplication is preserved.
         if let boardId = currentBoardId {
             pendingAutoSaveBoardId = boardId
             flushAutoSave(drainBackgroundQueue: true)
@@ -8222,7 +8161,8 @@ final class DrawingModel {
     }
 
     func wbData(forBoardId id: String) -> Data? {
-        guard let save = saveData(forBoardId: id) else { return nil }
+        guard var save = saveData(forBoardId: id) else { return nil }
+        save.pdfDocument = Self.portablePDFDocument(save.pdfDocument)
         return try? WBBinaryCodec.encode(save)
     }
 
@@ -8502,20 +8442,27 @@ final class DrawingModel {
             ? SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels, pdfDocument: pdfDocument)
             : nil
         let boardStore = self.store
-        let renderSize = CGSize(width: 320, height: 240)
+        let isPDFBoard = boards.first(where: { $0.id == boardId })?.pdfPageCount != nil
+        let renderSize = isPDFBoard
+            ? CGSize(width: 276, height: 372)
+            : CGSize(width: 372, height: 372)
+        let expectedAspect = renderSize.width / renderSize.height
 
         thumbnailQueue.async { [weak self] in
             var rendered: PlatformImage?
 
-            // 1. Fast path: load pre-rendered PNG thumbnail directly from disk
+            // 1. Fast path: load pre-rendered PNG thumbnail directly from disk when its aspect matches
             if inMemorySave == nil,
                let diskData = boardStore.loadDiskThumbnail(for: boardId, isDark: isDark),
-               let img = PlatformImage(data: diskData) {
+               let img = PlatformImage(data: diskData),
+               img.size.width > 0, img.size.height > 0,
+               abs((img.size.width / img.size.height) - expectedAspect) < 0.08 {
                 rendered = img
             } else {
                 // 2. Render from board data and persist PNG thumbnail to disk
                 let save = inMemorySave ?? boardStore.loadBoardData(id: boardId)
                 if let save, let pdf = save.pdfDocument {
+                    let pdfRenderSize = CGSize(width: 276, height: 372)
                     rendered = StrokeRenderer.renderPDFThumbnail(
                         pdfDocument: pdf,
                         strokes: save.strokes,
@@ -8529,12 +8476,13 @@ final class DrawingModel {
                         shapePresets: lightShapeP,
                         textPresets: lightTextP,
                         isDarkMode: isDark,
-                        size: renderSize
+                        size: pdfRenderSize
                     )
                     if let rendered, let png = StrokeRenderer.encodeThumbnailPNG(rendered) {
                         boardStore.saveDiskThumbnail(for: boardId, isDark: isDark, pngData: png)
                     }
                 } else if let save, (!save.strokes.isEmpty || !save.placedImages.isEmpty || !save.fills.isEmpty || !save.shapes.isEmpty || !save.textLabels.isEmpty) {
+                    let canvasRenderSize = CGSize(width: 372, height: 372)
                     rendered = StrokeRenderer.renderThumbnail(
                         strokes: save.strokes,
                         placedImages: save.placedImages,
@@ -8547,7 +8495,7 @@ final class DrawingModel {
                         shapePresets: shapeP,
                         textPresets: textP,
                         isDarkMode: isDark,
-                        size: renderSize
+                        size: canvasRenderSize
                     )
                     if let rendered, let png = StrokeRenderer.encodeThumbnailPNG(rendered) {
                         boardStore.saveDiskThumbnail(for: boardId, isDark: isDark, pngData: png)
