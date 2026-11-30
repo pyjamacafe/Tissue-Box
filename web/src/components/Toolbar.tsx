@@ -212,7 +212,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     if (tool) {
       props.setShowScenes(false);
       const hasOptions = tool !== 'select' && tool !== 'text';
-      const isInMoreMenu = closeMore || !state.pinnedToolbarItems.includes(id);
+      const isInMoreMenu = closeMore || (!isPDFMode && !state.pinnedToolbarItems.includes(id));
       if (isInMoreMenu) {
         if (state.currentTool !== tool) {
           drawingStore.selectTool(tool);

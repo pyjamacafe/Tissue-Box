@@ -4228,6 +4228,8 @@ kbd {
   padding: 5px 10px;
   border-radius: 999px;
   margin-top: 6px;
+  pointer-events: auto;
+  cursor: default;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   animation: pdfSubbarIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -4237,6 +4239,12 @@ kbd {
   margin-top: 0;
   margin-left: 6px;
   padding: 10px 5px;
+}
+
+.pdf-annotation-subbar.vertical .toolbar-divider {
+  width: 22px;
+  height: 1px;
+  margin: 2px 0;
 }
 
 @keyframes pdfSubbarIn {

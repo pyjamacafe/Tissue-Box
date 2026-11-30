@@ -1404,7 +1404,7 @@ struct ContentView: View {
         .padding(.vertical, isVertical ? 10 : 5)
         .liquidGlassCapsule()
         .defaultPointerOnContainer()
-        .onTapGesture { }
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
     private var pdfPagesToolbarGroup: some View {
