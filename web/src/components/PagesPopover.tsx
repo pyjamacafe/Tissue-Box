@@ -11,11 +11,13 @@ import { Icon } from './Icons';
 interface PagesPopoverProps {
   onClose: () => void;
   onExportAnnotatedPDF?: () => void;
+  onOpenGoToPage?: () => void;
 }
 
 export const PagesPopover: React.FC<PagesPopoverProps> = ({
   onClose,
   onExportAnnotatedPDF,
+  onOpenGoToPage,
 }) => {
   const state = useDrawingState();
   const pdfDoc = state.pdfDocument;
@@ -191,6 +193,21 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           >
             <Icon name="chevronRight" size={14} />
           </button>
+          {onOpenGoToPage && (
+            <button
+              type="button"
+              className="mini-icon-btn"
+              aria-label="Go to Page or Section"
+              data-tooltip="Go to Page or Section"
+              data-shortcut="⌘G"
+              onClick={() => {
+                onClose();
+                onOpenGoToPage();
+              }}
+            >
+              <Icon name="search" size={14} />
+            </button>
+          )}
           {onExportAnnotatedPDF && (
             <button
               type="button"
@@ -259,6 +276,35 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
               onClick={() => handleAppearance('smartInvert')}
             >
               <span>Smart Invert</span>
+            </button>
+          </div>
+        </div>
+        <div className="pages-control-row">
+          <span className="pages-control-label">Zoom</span>
+          <div className="pages-segmented" role="group" aria-label="PDF Zoom Lock">
+            <button
+              type="button"
+              className="pages-seg-btn"
+              aria-pressed={!state.isPDFZoomLocked}
+              onClick={() => {
+                drawingStore.setPDFZoomLocked(false);
+                setStatusMessage('PDF zoom unlocked');
+              }}
+            >
+              <Icon name="lockOpen" size={12} />
+              <span>Unlocked</span>
+            </button>
+            <button
+              type="button"
+              className="pages-seg-btn"
+              aria-pressed={state.isPDFZoomLocked}
+              onClick={() => {
+                drawingStore.setPDFZoomLocked(true);
+                setStatusMessage('PDF zoom locked with single-finger scroll');
+              }}
+            >
+              <Icon name="lock" size={12} />
+              <span>Locked</span>
             </button>
           </div>
         </div>

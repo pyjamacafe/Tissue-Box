@@ -4,6 +4,12 @@ import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
 import { PagesPopover } from './components/PagesPopover';
+import {
+  PDFGoToPageModal,
+  PDFReturnPill,
+  PDFSidebar,
+  usePDFOutline,
+} from './components/PDFNavigation';
 import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
@@ -56,6 +62,8 @@ export const App: React.FC = () => {
   // Canvas overlay & modal state
   const [settingsTool, setSettingsTool] = useState<Tool | null>(null);
   const [showScenes, setShowScenes] = useState(false);
+  const [showPDFSidebar, setShowPDFSidebar] = useState(false);
+  const [showPDFGoToPage, setShowPDFGoToPage] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -85,6 +93,18 @@ export const App: React.FC = () => {
 
   const currentBoardName =
     boards.find((b) => b.id === currentBoardId)?.name ?? 'Tissue';
+
+  const { outline: pdfOutline, loading: pdfOutlineLoading } = usePDFOutline(
+    state.pdfDocument?.pdfDataBase64 ?? null
+  );
+
+  // Close PDF navigation overlays when leaving PDF mode or switching board
+  useEffect(() => {
+    if (!state.pdfDocument || showWelcome) {
+      setShowPDFSidebar(false);
+      setShowPDFGoToPage(false);
+    }
+  }, [state.pdfDocument, showWelcome]);
 
   // Sync document title
   useEffect(() => {
@@ -762,6 +782,31 @@ export const App: React.FC = () => {
           }
           return;
         }
+        if (state.pdfDocument && key === '\\') {
+          e.preventDefault();
+          setShowPDFSidebar((v) => !v);
+          return;
+        }
+        if (state.pdfDocument && key === 'g') {
+          e.preventDefault();
+          setShowPDFGoToPage((v) => !v);
+          return;
+        }
+        if (state.pdfDocument && key === '[') {
+          e.preventDefault();
+          drawingStore.goBackPDFHistory();
+          return;
+        }
+        if (state.pdfDocument && key === ']') {
+          e.preventDefault();
+          drawingStore.goForwardPDFHistory();
+          return;
+        }
+        if (state.pdfDocument && key === 'l') {
+          e.preventDefault();
+          drawingStore.togglePDFZoomLock();
+          return;
+        }
         return;
       }
 
@@ -774,6 +819,10 @@ export const App: React.FC = () => {
           }
           if (isCustomizing) {
             setIsCustomizing(false);
+            return;
+          }
+          if (showPDFGoToPage) {
+            setShowPDFGoToPage(false);
             return;
           }
           if (showScenes) {
@@ -930,6 +979,7 @@ export const App: React.FC = () => {
     state.showQuickMenu,
     state.pdfDocument,
     showScenes,
+    showPDFGoToPage,
     showMore,
     isCustomizing,
   ]);
@@ -1041,6 +1091,8 @@ export const App: React.FC = () => {
                 setSettingsTool={setSettingsTool}
                 showScenes={showScenes}
                 setShowScenes={setShowScenes}
+                showPDFSidebar={showPDFSidebar}
+                onTogglePDFSidebar={() => setShowPDFSidebar((v) => !v)}
                 showMore={showMore}
                 setShowMore={setShowMore}
                 isCustomizing={isCustomizing}
@@ -1071,6 +1123,7 @@ export const App: React.FC = () => {
                   <PagesPopover
                     onClose={() => setShowScenes(false)}
                     onExportAnnotatedPDF={() => handleExportPDF()}
+                    onOpenGoToPage={() => setShowPDFGoToPage(true)}
                   />
                 ) : (
                   <ScenesPopover
@@ -1081,6 +1134,26 @@ export const App: React.FC = () => {
                 )
               )}
             </div>
+          )}
+
+          {state.pdfDocument && showPDFSidebar && (
+            <PDFSidebar
+              outline={pdfOutline}
+              outlineLoading={pdfOutlineLoading}
+              onClose={() => setShowPDFSidebar(false)}
+              onOpenGoToPage={() => setShowPDFGoToPage(true)}
+            />
+          )}
+
+          {state.pdfDocument && state.pdfReturnPill && (
+            <PDFReturnPill pill={state.pdfReturnPill} />
+          )}
+
+          {state.pdfDocument && showPDFGoToPage && (
+            <PDFGoToPageModal
+              outline={pdfOutline}
+              onClose={() => setShowPDFGoToPage(false)}
+            />
           )}
 
           {showZoomPill && state.isToolbarVisible && (

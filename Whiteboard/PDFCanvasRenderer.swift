@@ -1,12 +1,21 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import PDFKit
 import SwiftUI
 #if os(macOS)
 import AppKit
 #else
 import UIKit
 #endif
+
+/// Represents a single entry in a PDF's embedded Table of Contents (Outline) tree.
+struct PDFOutlineItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let pageIndex: Int?
+    let children: [PDFOutlineItem]
+}
 
 /// Thread-safe, lazy LRU zoom-aware `CGPDFDocument` tile & thumbnail renderer.
 /// - Parses `CGPDFDocument` once from raw PDF bytes.
@@ -99,6 +108,49 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             return CGSize(width: max(1, box.height), height: max(1, box.width))
         }
         return CGSize(width: max(1, box.width), height: max(1, box.height))
+    }
+
+    // MARK: - Table of Contents (Outline) Extraction
+
+    /// Extracts the hierarchical Table of Contents (outline) from raw PDF bytes via `PDFKit`.
+    /// Runs safely off the main thread and returns an empty array if the PDF has no outline.
+    static func extractOutline(from data: Data) -> [PDFOutlineItem] {
+        guard !data.isEmpty,
+              let pdfDoc = PDFKit.PDFDocument(data: data),
+              let root = pdfDoc.outlineRoot,
+              root.numberOfChildren > 0 else {
+            return []
+        }
+
+        func walk(_ node: PDFOutline, prefix: String, depth: Int) -> [PDFOutlineItem] {
+            guard depth < 16 else { return [] }
+            var result: [PDFOutlineItem] = []
+            let count = node.numberOfChildren
+            result.reserveCapacity(count)
+            for i in 0..<count {
+                guard let child = node.child(at: i) else { continue }
+                let rawTitle = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let destPage: PDFPage? = child.destination?.page
+                    ?? (child.action as? PDFActionGoTo)?.destination.page
+                let resolvedIndex: Int? = {
+                    guard let page = destPage else { return nil }
+                    let idx = pdfDoc.index(for: page)
+                    return idx == NSNotFound ? nil : idx
+                }()
+                let itemId = prefix.isEmpty ? "\(i)" : "\(prefix).\(i)"
+                let subItems = walk(child, prefix: itemId, depth: depth + 1)
+                let title = rawTitle.isEmpty ? (resolvedIndex.map { "Page \($0 + 1)" } ?? "Untitled") : rawTitle
+                result.append(PDFOutlineItem(
+                    id: itemId,
+                    title: title,
+                    pageIndex: resolvedIndex,
+                    children: subItems
+                ))
+            }
+            return result
+        }
+
+        return walk(root, prefix: "", depth: 0)
     }
 
     // MARK: - Zoom Quantization

@@ -151,6 +151,25 @@ export interface PDFCanvasDocument {
   appearance: PDFPageAppearance;
 }
 
+export interface PDFOutlineItem {
+  id: string;
+  title: string;
+  pageIndex: number | null;
+  children: PDFOutlineItem[];
+}
+
+export interface PDFJumpLocation {
+  pageIndex: number;
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+}
+
+export interface PDFReturnPillState {
+  direction: 'back' | 'forward';
+  targetPageIndex: number;
+}
+
 export interface SaveData {
   strokes: Stroke[];
   placedImages: PlacedImage[];

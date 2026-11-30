@@ -96,7 +96,7 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.pdfDocument?.appearance
         let _ = model.pdfRenderRevision
         let _ = model.currentPDFPageIndex
-        let _ = model.pendingPDFPageNavigation
+        let _ = model.pendingPDFNavigation?.id
         let _ = model.needsPDFFit
         uiView.refresh()
     }
@@ -1035,16 +1035,32 @@ class DrawingCanvasView: UIView {
                 scale = target.scale
                 offset = target.offset
             }
-            if let targetPage = model.pendingPDFPageNavigation {
-                model.pendingPDFPageNavigation = nil
-                let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
-                let target = pdf.viewportForPage(targetPage, scale: targetScale, viewportSize: bounds.size)
-                if pdf.scrollMode == .singlePage {
-                    stopSceneAnimation()
-                    scale = target.scale
-                    offset = target.offset
+            if let nav = model.pendingPDFNavigation {
+                model.pendingPDFNavigation = nil
+                if let restore = nav.restoreViewport, restore.viewportScale > 0.05 {
+                    let clamped = pdf.clampedViewport(
+                        offset: restore.viewportOffset,
+                        scale: restore.viewportScale,
+                        viewportSize: bounds.size,
+                        currentPageIndex: nav.pageIndex
+                    )
+                    if pdf.scrollMode == .singlePage {
+                        stopSceneAnimation()
+                        scale = clamped.scale
+                        offset = clamped.offset
+                    } else {
+                        animateToViewport(offset: clamped.offset, scale: clamped.scale)
+                    }
                 } else {
-                    animateToViewport(offset: target.offset, scale: target.scale)
+                    let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
+                    let target = pdf.viewportForPage(nav.pageIndex, scale: targetScale, viewportSize: bounds.size)
+                    if pdf.scrollMode == .singlePage {
+                        stopSceneAnimation()
+                        scale = target.scale
+                        offset = target.offset
+                    } else {
+                        animateToViewport(offset: target.offset, scale: target.scale)
+                    }
                 }
             }
         }
@@ -1296,6 +1312,8 @@ class DrawingCanvasView: UIView {
         lastTouchPoint = touch.location(in: self)
         model.lastCanvasTapLocation = toCanvas(touch.location(in: self))
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        let pdfZoomLocked = model.isPDFMode && model.isPDFZoomLocked
+        if pdfZoomLocked && touch.type != .pencil { return }
         let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
         guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select || model.currentTool == .text else { return }
         #endif
@@ -1741,6 +1759,10 @@ class DrawingCanvasView: UIView {
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         guard gesture.state == .changed else { return }
+        if model?.isPDFMode == true && model?.isPDFZoomLocked == true {
+            gesture.scale = 1
+            return
+        }
         stopSceneAnimation()
         let oldScale = max(scale, 0.01)
         let loc = gesture.location(in: self)
@@ -1782,8 +1804,9 @@ class DrawingCanvasView: UIView {
             }
             let t = gesture.translation(in: self)
             if !fingerPanMovedPastDeadzone {
-                // Ignore subtle resting-palm micro-jitter (< 10 pt)
-                guard hypot(t.x, t.y) >= 10 else { return }
+                // Ignore subtle resting-palm micro-jitter (lower threshold when PDF zoom-lock scrolling)
+                let deadzone: CGFloat = (model?.isPDFMode == true && model?.isPDFZoomLocked == true) ? 4 : 10
+                guard hypot(t.x, t.y) >= deadzone else { return }
                 fingerPanMovedPastDeadzone = true
             }
             stopSceneAnimation()
@@ -1831,6 +1854,9 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
         if gestureRecognizer === fingerPanGesture {
             guard let model else { return false }
             guard !isPencilRecentlyActive else { return false }
+            if model.isPDFMode && model.isPDFZoomLocked {
+                return true
+            }
             let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
             return pencilModeActive && model.currentTool != .select
         }
@@ -2706,19 +2732,36 @@ struct CanvasView: View {
                 applyInitialMacPDFFit(size: size)
             }
         }
-        .onChange(of: model.pendingPDFPageNavigation) { _, targetPage in
-            guard let targetPage, let pdf = model.pdfDocument else { return }
-            model.pendingPDFPageNavigation = nil
+        .onChange(of: model.pendingPDFNavigation) { _, nav in
+            guard let nav, let pdf = model.pdfDocument else { return }
+            model.pendingPDFNavigation = nil
             let size = viewSize ?? CGSize(width: 1000, height: 700)
-            let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
-            let target = pdf.viewportForPage(targetPage, scale: targetScale, viewportSize: size)
-            if pdf.scrollMode == .singlePage {
-                sceneAnimTimer?.invalidate()
-                sceneAnimTimer = nil
-                scale = target.scale
-                offset = target.offset
+            if let restore = nav.restoreViewport, restore.viewportScale > 0.05 {
+                let clamped = pdf.clampedViewport(
+                    offset: restore.viewportOffset,
+                    scale: restore.viewportScale,
+                    viewportSize: size,
+                    currentPageIndex: nav.pageIndex
+                )
+                if pdf.scrollMode == .singlePage {
+                    sceneAnimTimer?.invalidate()
+                    sceneAnimTimer = nil
+                    scale = clamped.scale
+                    offset = clamped.offset
+                } else {
+                    animateMacToViewport(offset: clamped.offset, scale: clamped.scale)
+                }
             } else {
-                animateMacToViewport(offset: target.offset, scale: target.scale)
+                let targetScale: CGFloat? = pdf.scrollMode == .singlePage ? nil : scale
+                let target = pdf.viewportForPage(nav.pageIndex, scale: targetScale, viewportSize: size)
+                if pdf.scrollMode == .singlePage {
+                    sceneAnimTimer?.invalidate()
+                    sceneAnimTimer = nil
+                    scale = target.scale
+                    offset = target.offset
+                } else {
+                    animateMacToViewport(offset: target.offset, scale: target.scale)
+                }
             }
         }
         .onChange(of: model.needsRecenter) { _, needs in
@@ -3020,6 +3063,7 @@ struct CanvasView: View {
     }
 
     private func applyMacZoom(factor: CGFloat, anchorInView: CGPoint) {
+        if model.isPDFMode && model.isPDFZoomLocked { return }
         sceneAnimTimer?.invalidate()
         sceneAnimTimer = nil
         let oldScale = max(scale, 0.01)

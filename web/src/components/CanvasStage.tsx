@@ -97,6 +97,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [viewport, setViewport] = useState({ offsetX: 0, offsetY: 0, scale: 1 });
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  drawingStore.updateCurrentViewport(viewport);
 
   const [canvasSize, setCanvasSize] = useState({ width: 1024, height: 768 });
   const [hasMeasuredSize, setHasMeasuredSize] = useState(false);
@@ -105,6 +106,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const pdfDocRef = useRef(state.pdfDocument);
   pdfDocRef.current = state.pdfDocument;
+  const pdfZoomLockedRef = useRef(Boolean(state.pdfDocument && state.isPDFZoomLocked));
+  pdfZoomLockedRef.current = Boolean(state.pdfDocument && state.isPDFZoomLocked);
   const currentPDFPageRef = useRef(state.currentPDFPageIndex);
   currentPDFPageRef.current = state.currentPDFPageIndex;
 
@@ -351,7 +354,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const jump = state.pendingPDFPageJump;
       drawingStore.consumePendingPDFPageJump();
       pdfInitializedKeyRef.current = doc.pdfDataBase64;
-      if (jump.fit || doc.scrollMode === 'singlePage') {
+      if (jump.restoreViewport && jump.restoreViewport.scale > 0.05) {
+        const clamped = clampPDFViewport(
+          doc,
+          jump.restoreViewport,
+          canvasSizeRef.current,
+          jump.pageIndex
+        );
+        animateToViewport(clamped, isFirstInit || doc.scrollMode === 'singlePage');
+      } else if (jump.fit || doc.scrollMode === 'singlePage') {
         const fitted = pdfFitPageViewport(doc, jump.pageIndex, canvasSizeRef.current);
         animateToViewport(fitted, isFirstInit);
       } else {
@@ -1124,6 +1135,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
       if (e.ctrlKey || e.metaKey) {
+        if (pdfZoomLockedRef.current) return;
         const factor = Math.exp(-e.deltaY * 0.008);
         setClampedViewport((v) => {
           const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
@@ -1387,11 +1399,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const isMiddleClick = e.button === 1;
+    const isPDFSingleFingerScroll = pdfZoomLockedRef.current && e.pointerType === 'touch';
     const isFingerPan =
-      stylusModeActive &&
-      e.pointerType === 'touch' &&
-      state.currentTool !== 'select' &&
-      state.currentTool !== 'text';
+      isPDFSingleFingerScroll ||
+      (stylusModeActive &&
+        e.pointerType === 'touch' &&
+        state.currentTool !== 'select' &&
+        state.currentTool !== 'text');
 
     if (isMiddleClick || isFingerPan || spaceHeld.current) {
       isPanning.current = true;
@@ -1403,8 +1417,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         offsetX: viewportRef.current.offsetX,
         offsetY: viewportRef.current.offsetY,
       };
-      // Require small deadzone for finger pan so brief palm rests don't nudge the canvas
-      panMovedPastDeadzoneRef.current = !isFingerPan;
+      // Require small deadzone for stylus-mode finger pan; single-finger PDF scroll starts immediately
+      panMovedPastDeadzoneRef.current = !isFingerPan || isPDFSingleFingerScroll;
       if (e.pointerType === 'touch') {
         activeTouchStartTimeRef.current = nowMs;
       }
@@ -1699,6 +1713,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           const mx = center.x - rect.left;
           const my = center.y - rect.top;
           setClampedViewport((v) => {
+            if (pdfZoomLockedRef.current) {
+              return {
+                offsetX: v.offsetX + dx,
+                offsetY: v.offsetY + dy,
+                scale: v.scale,
+              };
+            }
             const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
             const nextScale = Math.min(Math.max(v.scale * factor, 0.15), maxScale);
             const ratio = nextScale / v.scale;

@@ -16,7 +16,9 @@ import type {
   FillSettings,
   FillShape,
   PDFCanvasDocument,
+  PDFJumpLocation,
   PDFPageAppearance,
+  PDFReturnPillState,
   PDFScrollMode,
   PenSettings,
   PlacedImage,
@@ -129,7 +131,16 @@ export interface DrawingState {
   pdfDocument: PDFCanvasDocument | null;
   currentPDFPageIndex: number;
   activeDrawingPDFPageIndex: number | null;
-  pendingPDFPageJump: { pageIndex: number; fit: boolean; nonce: number } | null;
+  pendingPDFPageJump: {
+    pageIndex: number;
+    fit: boolean;
+    nonce: number;
+    restoreViewport?: { offsetX: number; offsetY: number; scale: number };
+  } | null;
+  pdfBackStack: PDFJumpLocation[];
+  pdfForwardStack: PDFJumpLocation[];
+  pdfReturnPill: PDFReturnPillState | null;
+  isPDFZoomLocked: boolean;
 
   currentStroke: Stroke | null;
   currentShape: CanvasShape | null;
@@ -251,6 +262,10 @@ export class DrawingStore {
       currentPDFPageIndex: 0,
       activeDrawingPDFPageIndex: null,
       pendingPDFPageJump: null,
+      pdfBackStack: [],
+      pdfForwardStack: [],
+      pdfReturnPill: null,
+      isPDFZoomLocked: false,
       currentStroke: null,
       currentShape: null,
       activeSnapTarget: null,
@@ -415,6 +430,10 @@ export class DrawingStore {
         pendingPDFPageJump: pdfDoc
           ? { pageIndex: 0, fit: true, nonce: Date.now() }
           : null,
+        pdfBackStack: [],
+        pdfForwardStack: [],
+        pdfReturnPill: null,
+        isPDFZoomLocked: false,
         currentStroke: null,
         currentShape: null,
         isEditingText: false,
@@ -439,6 +458,11 @@ export class DrawingStore {
   // MARK: - PDF Document Canvas Controls
 
   private pdfJumpCounter = 1;
+  private lastViewport = { offsetX: 0, offsetY: 0, scale: 1 };
+
+  updateCurrentViewport(vp: { offsetX: number; offsetY: number; scale: number }): void {
+    this.lastViewport = vp;
+  }
 
   loadPDFDocument(doc: PDFCanvasDocument | null): void {
     this.emit(
@@ -449,6 +473,10 @@ export class DrawingStore {
         pendingPDFPageJump: doc
           ? { pageIndex: 0, fit: true, nonce: ++this.pdfJumpCounter }
           : null,
+        pdfBackStack: [],
+        pdfForwardStack: [],
+        pdfReturnPill: null,
+        isPDFZoomLocked: false,
       },
       true
     );
@@ -486,22 +514,134 @@ export class DrawingStore {
     this.emit({ currentPDFPageIndex: clamped });
   }
 
-  goToPDFPage(idx: number, fit?: boolean): void {
+  goToPDFPage(idx: number, fit?: boolean, recordHistory = true): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
     const clamped = clampPDFPageIndex(doc, idx);
     const shouldFit = fit ?? doc.scrollMode === 'singlePage';
+    const originPage = this.state.currentPDFPageIndex;
+
+    let nextBack = this.state.pdfBackStack;
+    let nextForward = this.state.pdfForwardStack;
+    let nextPill = this.state.pdfReturnPill;
+
+    if (recordHistory && clamped !== originPage) {
+      const origin: PDFJumpLocation = {
+        pageIndex: originPage,
+        offsetX: this.lastViewport.offsetX,
+        offsetY: this.lastViewport.offsetY,
+        scale: this.lastViewport.scale,
+      };
+      const prev = nextBack[nextBack.length - 1];
+      const isDuplicate =
+        prev &&
+        prev.pageIndex === origin.pageIndex &&
+        Math.abs(prev.offsetX - origin.offsetX) < 1 &&
+        Math.abs(prev.offsetY - origin.offsetY) < 1 &&
+        Math.abs(prev.scale - origin.scale) < 0.001;
+      if (!isDuplicate) {
+        nextBack = [...nextBack.slice(-49), origin];
+      }
+      nextForward = [];
+      nextPill = { direction: 'back', targetPageIndex: originPage };
+    }
+
     this.emit({
       currentPDFPageIndex: clamped,
       pendingPDFPageJump: { pageIndex: clamped, fit: shouldFit, nonce: ++this.pdfJumpCounter },
+      pdfBackStack: nextBack,
+      pdfForwardStack: nextForward,
+      pdfReturnPill: nextPill,
     });
+  }
+
+  goBackPDFHistory(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0 || this.state.pdfBackStack.length === 0) return;
+    const target = this.state.pdfBackStack[this.state.pdfBackStack.length - 1];
+    const nextBack = this.state.pdfBackStack.slice(0, -1);
+    const originPage = this.state.currentPDFPageIndex;
+    const origin: PDFJumpLocation = {
+      pageIndex: originPage,
+      offsetX: this.lastViewport.offsetX,
+      offsetY: this.lastViewport.offsetY,
+      scale: this.lastViewport.scale,
+    };
+    const nextForward = [...this.state.pdfForwardStack.slice(-49), origin];
+    const clampedTarget = clampPDFPageIndex(doc, target.pageIndex);
+
+    this.emit({
+      currentPDFPageIndex: clampedTarget,
+      pendingPDFPageJump: {
+        pageIndex: clampedTarget,
+        fit: false,
+        nonce: ++this.pdfJumpCounter,
+        restoreViewport: {
+          offsetX: target.offsetX,
+          offsetY: target.offsetY,
+          scale: target.scale,
+        },
+      },
+      pdfBackStack: nextBack,
+      pdfForwardStack: nextForward,
+      pdfReturnPill: { direction: 'forward', targetPageIndex: originPage },
+    });
+  }
+
+  goForwardPDFHistory(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0 || this.state.pdfForwardStack.length === 0) return;
+    const target = this.state.pdfForwardStack[this.state.pdfForwardStack.length - 1];
+    const nextForward = this.state.pdfForwardStack.slice(0, -1);
+    const originPage = this.state.currentPDFPageIndex;
+    const origin: PDFJumpLocation = {
+      pageIndex: originPage,
+      offsetX: this.lastViewport.offsetX,
+      offsetY: this.lastViewport.offsetY,
+      scale: this.lastViewport.scale,
+    };
+    const nextBack = [...this.state.pdfBackStack.slice(-49), origin];
+    const clampedTarget = clampPDFPageIndex(doc, target.pageIndex);
+
+    this.emit({
+      currentPDFPageIndex: clampedTarget,
+      pendingPDFPageJump: {
+        pageIndex: clampedTarget,
+        fit: false,
+        nonce: ++this.pdfJumpCounter,
+        restoreViewport: {
+          offsetX: target.offsetX,
+          offsetY: target.offsetY,
+          scale: target.scale,
+        },
+      },
+      pdfBackStack: nextBack,
+      pdfForwardStack: nextForward,
+      pdfReturnPill: { direction: 'back', targetPageIndex: originPage },
+    });
+  }
+
+  dismissPDFReturnPill(): void {
+    if (this.state.pdfReturnPill) {
+      this.emit({ pdfReturnPill: null });
+    }
+  }
+
+  togglePDFZoomLock(): void {
+    if (!this.state.pdfDocument) return;
+    this.emit({ isPDFZoomLocked: !this.state.isPDFZoomLocked });
+  }
+
+  setPDFZoomLocked(locked: boolean): void {
+    if (!this.state.pdfDocument || this.state.isPDFZoomLocked === locked) return;
+    this.emit({ isPDFZoomLocked: locked });
   }
 
   nextPDFPage(): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
     if (this.state.currentPDFPageIndex < doc.pageSizes.length - 1) {
-      this.goToPDFPage(this.state.currentPDFPageIndex + 1);
+      this.goToPDFPage(this.state.currentPDFPageIndex + 1, undefined, false);
     }
   }
 
@@ -509,7 +649,7 @@ export class DrawingStore {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
     if (this.state.currentPDFPageIndex > 0) {
-      this.goToPDFPage(this.state.currentPDFPageIndex - 1);
+      this.goToPDFPage(this.state.currentPDFPageIndex - 1, undefined, false);
     }
   }
 

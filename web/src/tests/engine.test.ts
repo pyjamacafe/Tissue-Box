@@ -2030,4 +2030,51 @@ describe('Bounded PDF Document Canvas Mode', () => {
     expect(store.getSnapshot().pdfDocument).not.toBeNull();
     expect(store.getSnapshot().pdfDocument?.pageSizes.length).toBe(3);
   });
+
+  it('tracks PDF jump history, restores exact viewport on back/forward, and ignores adjacent next/prev', () => {
+    const store = new DrawingStore();
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: '',
+      pageSizes: Array.from({ length: 15 }, () => ({ width: 612, height: 792 })),
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+    store.loadPDFDocument(doc);
+    store.updateCurrentViewport({ offsetX: 120, offsetY: -900, scale: 1.75 });
+
+    // Adjacent nextPDFPage should not push to jump history
+    store.nextPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(1);
+    expect(store.getSnapshot().pdfBackStack.length).toBe(0);
+    expect(store.getSnapshot().pdfReturnPill).toBeNull();
+
+    // Jump to page 11 records origin & shows return pill
+    store.goToPDFPage(11, undefined, true);
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(11);
+    expect(store.getSnapshot().pdfBackStack.length).toBe(1);
+    expect(store.getSnapshot().pdfReturnPill).toEqual({ direction: 'back', targetPageIndex: 1 });
+
+    // Back restores page 1 + exact viewport and flips pill to forward
+    store.goBackPDFHistory();
+    const afterBack = store.getSnapshot();
+    expect(afterBack.currentPDFPageIndex).toBe(1);
+    expect(afterBack.pendingPDFPageJump?.restoreViewport).toEqual({
+      offsetX: 120,
+      offsetY: -900,
+      scale: 1.75,
+    });
+    expect(afterBack.pdfForwardStack.length).toBe(1);
+    expect(afterBack.pdfReturnPill).toEqual({ direction: 'forward', targetPageIndex: 11 });
+
+    // Forward returns to page 11
+    store.goForwardPDFHistory();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(11);
+    expect(store.getSnapshot().pdfReturnPill).toEqual({ direction: 'back', targetPageIndex: 1 });
+
+    // Dismissing return pill clears it without touching history
+    store.dismissPDFReturnPill();
+    expect(store.getSnapshot().pdfReturnPill).toBeNull();
+    expect(store.getSnapshot().pdfBackStack.length).toBe(1);
+  });
 });

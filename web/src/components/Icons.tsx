@@ -109,7 +109,12 @@ export type IconName =
   | 'settings'
   | 'upload'
   | 'download'
-  | 'themeSystem';
+  | 'themeSystem'
+  | 'sidebarLeft'
+  | 'chevronDown'
+  | 'returnBack'
+  | 'returnForward'
+  | 'lockOpen';
 
 interface IconProps {
   name: IconName;
@@ -654,6 +659,41 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
       return (
         <svg {...common}>
           <path d="M9 6L15 12L9 18" />
+        </svg>
+      );
+    case 'chevronDown':
+      return (
+        <svg {...common}>
+          <path d="M6 9L12 15L18 9" />
+        </svg>
+      );
+    case 'sidebarLeft':
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+          <path d="M9.5 4.5V19.5" />
+          <path d="M6 9H7.5M6 12H7.5M6 15H7.5" />
+        </svg>
+      );
+    case 'returnBack':
+      return (
+        <svg {...common}>
+          <path d="M9 14L4 9L9 4" />
+          <path d="M4 9H14.5C17.5 9 20 11.5 20 14.5C20 17.5 17.5 20 14.5 20H11" />
+        </svg>
+      );
+    case 'returnForward':
+      return (
+        <svg {...common}>
+          <path d="M15 14L20 9L15 4" />
+          <path d="M20 9H9.5C6.5 9 4 11.5 4 14.5C4 17.5 6.5 20 9.5 20H13" />
+        </svg>
+      );
+    case 'lockOpen':
+      return (
+        <svg {...common}>
+          <rect x="5" y="11" width="14" height="9.5" rx="2" />
+          <path d="M8.5 11V7.5C8.5 5.6 10.1 4 12 4C13.6 4 14.9 5 15.3 6.5" />
         </svg>
       );
     case 'plus':

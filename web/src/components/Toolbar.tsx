@@ -13,6 +13,8 @@ interface ToolbarProps {
   setSettingsTool: (t: Tool | null) => void;
   showScenes: boolean;
   setShowScenes: (v: boolean | ((prev: boolean) => boolean)) => void;
+  showPDFSidebar: boolean;
+  onTogglePDFSidebar: () => void;
   showMore: boolean;
   setShowMore: (v: boolean | ((prev: boolean) => boolean)) => void;
   isCustomizing: boolean;
@@ -386,6 +388,34 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                 <React.Fragment key={item}>
                   {scenesDivider}
                   <div className={`scenes-group pages-toolbar-group ${isVertical ? 'vertical' : ''}`}>
+                    <button
+                      type="button"
+                      className={`toolbar-btn compact ${props.showPDFSidebar ? 'subtle-active' : ''}`}
+                      data-tooltip="Toggle Contents Sidebar"
+                      data-shortcut="⌘\"
+                      aria-label="Toggle PDF Contents Sidebar"
+                      aria-pressed={props.showPDFSidebar}
+                      onClick={() => {
+                        props.setShowMore(false);
+                        props.onTogglePDFSidebar();
+                      }}
+                    >
+                      <Icon name="sidebarLeft" size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`toolbar-btn compact ${state.isPDFZoomLocked ? 'subtle-active' : ''}`}
+                      data-tooltip={state.isPDFZoomLocked ? 'Unlock PDF Zoom' : 'Lock Zoom & 1-Finger Scroll'}
+                      data-shortcut="⌘L"
+                      aria-label={state.isPDFZoomLocked ? 'Unlock PDF Zoom' : 'Lock PDF Zoom and Enable Single-Finger Scroll'}
+                      aria-pressed={state.isPDFZoomLocked}
+                      onClick={() => {
+                        props.setShowMore(false);
+                        drawingStore.togglePDFZoomLock();
+                      }}
+                    >
+                      <Icon name={state.isPDFZoomLocked ? 'lock' : 'lockOpen'} size={14} />
+                    </button>
                     <button
                       type="button"
                       className="toolbar-btn compact"

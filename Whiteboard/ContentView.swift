@@ -141,6 +141,41 @@ struct ContentView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
 
+                    // Collapsible PDF Sidebar (Table of Contents & Pages)
+                    if model.isPDFMode && model.showPDFSidebar {
+                        HStack(spacing: 0) {
+                            PDFSidebarView(model: model)
+                                .padding(.leading, model.appSettings.toolbarDockEdge == .left ? 76 : 14)
+                                .padding(.top, model.appSettings.toolbarDockEdge == .top ? 76 : 16)
+                                .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 76 : 16)
+                            Spacer()
+                        }
+                        .zIndex(29)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
+
+                    // Floating PDF Return Pill ("↩ Back to p. X" / "↪ Forward to p. Y")
+                    if model.isPDFMode, let returnPill = model.pdfReturnPill {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                PDFReturnPillView(model: model, pill: returnPill)
+                                    .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
+                                Spacer()
+                            }
+                        }
+                        .zIndex(30)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    // Quick "Go to Page / Section" Palette (⌘G)
+                    if model.isPDFMode && model.showPDFGoToPage {
+                        PDFGoToPageOverlay(model: model)
+                            .zIndex(45)
+                            .transition(.opacity)
+                    }
+
                     // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
                     if showZoomPill && model.isToolbarVisible {
                         VStack {
@@ -541,6 +576,38 @@ struct ContentView: View {
                 }
             }
                 .keyboardShortcut(".", modifiers: [])
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        model.showPDFSidebar.toggle()
+                    }
+                }
+            }
+                .keyboardShortcut("\\", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.showPDFGoToPage.toggle()
+                }
+            }
+                .keyboardShortcut("g", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.goBackPDFHistory()
+                }
+            }
+                .keyboardShortcut("[", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.goForwardPDFHistory()
+                }
+            }
+                .keyboardShortcut("]", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.togglePDFZoomLock()
+                }
+            }
+                .keyboardShortcut("l", modifiers: .command)
             Button("") {
                 let prior = model.currentTool
                 model.selectTool(.eraser)
@@ -1163,6 +1230,48 @@ struct ContentView: View {
         return HStack(spacing: 2) {
             Button(action: {
                 showSettings = false
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    model.showPDFSidebar.toggle()
+                }
+            }) {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfSidebar" || model.showPDFSidebar ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(hoveredTool == "pdfSidebar" ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfSidebar")
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Toggle Contents Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
+            .pointingHand()
+
+            Button(action: {
+                showSettings = false
+                model.togglePDFZoomLock()
+            }) {
+                Image(systemName: model.isPDFZoomLocked ? "lock.fill" : "lock.open")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfZoomLock" || model.isPDFZoomLocked ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(model.isPDFZoomLocked ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(hoveredTool == "pdfZoomLock" ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfZoomLock")
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip(model.isPDFZoomLocked ? "Unlock PDF Zoom" : "Lock Zoom & 1-Finger Scroll", shortcut: "⌘L", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfZoomLock" : nil }
+            .pointingHand()
+
+            Button(action: {
+                showSettings = false
                 model.previousPDFPage()
             }) {
                 Image(systemName: "chevron.left")
@@ -1277,6 +1386,21 @@ struct ContentView: View {
                 Spacer()
                 Button(action: {
                     showScenes = false
+                    model.showPDFGoToPage = true
+                }) {
+                    Label("Go to…", systemImage: "magnifyingglass")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08))
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Go to Page or Section (⌘G)")
+                .pointingHand()
+                Button(action: {
+                    showScenes = false
                     exportFormat = .pdf
                     exportAction()
                 }) {
@@ -1355,6 +1479,30 @@ struct ContentView: View {
                             .pointingHand()
                         }
                     }
+                }
+
+                HStack(spacing: 6) {
+                    Text("Zoom")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    Button(action: { model.togglePDFZoomLock() }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: model.isPDFZoomLocked ? "lock.fill" : "lock.open")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(model.isPDFZoomLocked ? "Locked · 1-Finger Scroll" : "Unlocked")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                        .background(model.isPDFZoomLocked ? Color.accentColor : Color.primary.opacity(0.06))
+                        .foregroundColor(model.isPDFZoomLocked ? .white : .primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHand()
                 }
 
                 // Prev / Next quick stepper

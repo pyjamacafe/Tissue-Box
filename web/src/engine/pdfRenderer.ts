@@ -1,5 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
-import type { PDFPageSize } from '../types/model';
+import type { PDFOutlineItem, PDFPageSize } from '../types/model';
 import { base64ToBytes } from './wbCodec';
 
 const ZOOM_BUCKETS = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0] as const;
@@ -87,6 +87,8 @@ export class PDFPageTileCache {
 
   private readonly thumbnails = new Map<number, string>();
   private readonly inFlightThumbs = new Map<number, Set<(dataUrl: string) => void>>();
+  private outlineCache: PDFOutlineItem[] | null = null;
+  private outlinePromise: Promise<PDFOutlineItem[]> | null = null;
 
   constructor(pdfDataBase64: string) {
     this.pdfBytes = base64ToBytes(pdfDataBase64);
@@ -319,6 +321,96 @@ export class PDFPageTileCache {
       return null;
     }
     return canvas;
+  }
+
+  /**
+   * Lazily extracts and caches the hierarchical Table of Contents (outline) from the PDF via `pdfjs-dist`.
+   */
+  async getOutline(): Promise<PDFOutlineItem[]> {
+    if (this.disposed) return [];
+    if (this.outlineCache !== null) return this.outlineCache;
+    if (this.outlinePromise) return this.outlinePromise;
+
+    this.outlinePromise = (async () => {
+      try {
+        const doc = await this.ensureDocument();
+        if (!doc || this.disposed) return [];
+        const raw = await doc.getOutline();
+        if (!raw || raw.length === 0 || this.disposed) {
+          this.outlineCache = [];
+          return [];
+        }
+
+        const resolveDestPage = async (dest: string | unknown[] | null | undefined): Promise<number | null> => {
+          if (!dest) return null;
+          let resolved: unknown[] | null = null;
+          if (typeof dest === 'string') {
+            try {
+              resolved = (await doc.getDestination(dest)) as unknown[] | null;
+            } catch {
+              resolved = null;
+            }
+          } else if (Array.isArray(dest)) {
+            resolved = dest;
+          }
+          if (!resolved || resolved.length === 0) return null;
+          const ref = resolved[0];
+          if (typeof ref === 'number' && Number.isInteger(ref)) {
+            return ref >= 0 && ref < doc.numPages ? ref : null;
+          }
+          if (ref && typeof ref === 'object') {
+            try {
+              const idx = await doc.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0]);
+              return Number.isInteger(idx) && idx >= 0 && idx < doc.numPages ? idx : null;
+            } catch {
+              return null;
+            }
+          }
+          return null;
+        };
+
+        type RawOutlineNode = {
+          title?: string;
+          dest?: string | unknown[] | null;
+          items?: RawOutlineNode[];
+        };
+
+        const walk = async (
+          nodes: RawOutlineNode[],
+          prefix: string,
+          depth: number
+        ): Promise<PDFOutlineItem[]> => {
+          if (depth >= 16 || this.disposed) return [];
+          const out: PDFOutlineItem[] = [];
+          for (let i = 0; i < nodes.length; i++) {
+            const node = nodes[i];
+            if (!node) continue;
+            const id = prefix ? `${prefix}.${i}` : `${i}`;
+            const pageIndex = await resolveDestPage(node.dest);
+            const children =
+              Array.isArray(node.items) && node.items.length > 0
+                ? await walk(node.items, id, depth + 1)
+                : [];
+            const rawTitle = (node.title ?? '').trim();
+            const title =
+              rawTitle || (pageIndex !== null ? `Page ${pageIndex + 1}` : 'Untitled');
+            out.push({ id, title, pageIndex, children });
+          }
+          return out;
+        };
+
+        const parsed = await walk(raw as unknown as RawOutlineNode[], '', 0);
+        this.outlineCache = parsed;
+        return parsed;
+      } catch {
+        this.outlineCache = [];
+        return [];
+      } finally {
+        this.outlinePromise = null;
+      }
+    })();
+
+    return this.outlinePromise;
   }
 
   dispose(): void {

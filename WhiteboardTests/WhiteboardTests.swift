@@ -2733,4 +2733,45 @@ final class WhiteboardTests: XCTestCase {
             XCTAssertGreaterThan(c.b, 235, "Corner/pixel (\(px),\(py)) should be blue, not white margin")
         }
     }
+
+    @MainActor
+    func testPDFJumpHistoryReturnPillAndPageQueryParsing() {
+        let model = DrawingModel()
+        let sizes = (0..<20).map { _ in CodablePoint(CGPoint(x: 612, y: 792)) }
+        model.pdfDocument = PDFCanvasDocument(pdfData: Data(), pageSizes: sizes)
+        model.currentPDFPageIndex = 2
+        model.currentViewportOffset = CGSize(width: 40, height: -1800)
+        model.currentViewportScale = 1.5
+
+        // Stepping via nextPDFPage does NOT pollute jump history
+        model.nextPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 3)
+        XCTAssertFalse(model.canGoBackPDFHistory)
+        XCTAssertNil(model.pdfReturnPill)
+
+        // Direct jump records origin + shows "Back to p. 4" pill
+        model.goToPDFPage(14, recordHistory: true)
+        XCTAssertEqual(model.currentPDFPageIndex, 14)
+        XCTAssertTrue(model.canGoBackPDFHistory)
+        XCTAssertEqual(model.pdfReturnPill, .init(direction: .back, targetPageIndex: 3))
+
+        // Going back restores page 3 + exact viewport, and flips pill to Forward to p. 15
+        model.goBackPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 3)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportScale, 1.5)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 40, height: -1800))
+        XCTAssertTrue(model.canGoForwardPDFHistory)
+        XCTAssertEqual(model.pdfReturnPill, .init(direction: .forward, targetPageIndex: 14))
+
+        // Going forward returns to page 14
+        model.goForwardPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 14)
+        XCTAssertEqual(model.pdfReturnPill, .init(direction: .back, targetPageIndex: 3))
+
+        // Page query parsing (absolute & relative)
+        XCTAssertEqual(PDFSidebarView.parsePageQuery("10", currentPageIndex: 3, pageCount: 20), 9)
+        XCTAssertEqual(PDFSidebarView.parsePageQuery("+5", currentPageIndex: 3, pageCount: 20), 8)
+        XCTAssertEqual(PDFSidebarView.parsePageQuery("-10", currentPageIndex: 3, pageCount: 20), 0)
+        XCTAssertNil(PDFSidebarView.parsePageQuery("chapter 2", currentPageIndex: 3, pageCount: 20))
+    }
 }

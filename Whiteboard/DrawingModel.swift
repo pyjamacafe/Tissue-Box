@@ -1863,17 +1863,48 @@ final class DrawingModel {
     var pendingSceneNavigation: CanvasScene?
 
     // Bounded PDF Document Canvas Mode
+    struct PDFJumpLocation: Equatable {
+        let pageIndex: Int
+        let viewportOffset: CGSize
+        let viewportScale: CGFloat
+    }
+
+    struct PDFPendingNavigation: Equatable {
+        let id: UUID = UUID()
+        let pageIndex: Int
+        let restoreViewport: PDFJumpLocation?
+    }
+
+    struct PDFReturnPillState: Equatable {
+        enum Direction: Equatable {
+            case back
+            case forward
+        }
+        let direction: Direction
+        let targetPageIndex: Int
+    }
+
     var pdfDocument: PDFCanvasDocument? = nil {
         didSet { committedRevision &+= 1 }
     }
     var currentPDFPageIndex: Int = 0
     var activeDrawingPDFPageIndex: Int? = nil
-    var pendingPDFPageNavigation: Int? = nil
+    var pendingPDFNavigation: PDFPendingNavigation? = nil
     var needsPDFFit: Bool = false
     private(set) var pdfRenderRevision: Int = 0
+    var pdfOutlineItems: [PDFOutlineItem] = []
+    var pdfBackStack: [PDFJumpLocation] = []
+    var pdfForwardStack: [PDFJumpLocation] = []
+    var pdfReturnPill: PDFReturnPillState? = nil
+    var showPDFSidebar: Bool = false
+    var showPDFGoToPage: Bool = false
+    var isPDFZoomLocked: Bool = false
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
+    @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }
+    var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
+    var canGoForwardPDFHistory: Bool { !pdfForwardStack.isEmpty }
 
     var selectionLasso: [CGPoint] = []
     var selectionBoundary: [CGPoint] = []
@@ -3532,8 +3563,16 @@ final class DrawingModel {
         pdfCache = nil
         currentPDFPageIndex = 0
         activeDrawingPDFPageIndex = nil
-        pendingPDFPageNavigation = nil
+        pendingPDFNavigation = nil
         needsPDFFit = false
+        pdfOutlineItems = []
+        pdfBackStack.removeAll()
+        pdfForwardStack.removeAll()
+        pdfReturnPill = nil
+        showPDFSidebar = false
+        showPDFGoToPage = false
+        isPDFZoomLocked = false
+        pdfOutlineLoadToken = UUID()
         currentViewportCenter = .zero
         currentViewportScale = 1.0
         needsDefaultSceneCapture = false
@@ -6433,8 +6472,22 @@ final class DrawingModel {
 
     func rebuildPDFCache() {
         pdfCache?.clearCaches()
+        pdfOutlineItems = []
+        pdfBackStack.removeAll()
+        pdfForwardStack.removeAll()
+        pdfReturnPill = nil
+        let token = UUID()
+        pdfOutlineLoadToken = token
         if let pdf = pdfDocument {
             pdfCache = PDFCanvasCache(pdfData: pdf.pdfData, pageSizes: pdf.pageSizes)
+            let data = pdf.pdfData
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let outline = PDFCanvasCache.extractOutline(from: data)
+                Task { @MainActor [weak self] in
+                    guard let self, self.pdfOutlineLoadToken == token else { return }
+                    self.pdfOutlineItems = outline
+                }
+            }
         } else {
             pdfCache = nil
         }
@@ -6457,25 +6510,99 @@ final class DrawingModel {
         pdfDocument?.pageIndex(at: point, activeSinglePage: currentPDFPageIndex)
     }
 
-    func goToPDFPage(_ index: Int) {
+    func goToPDFPage(_ index: Int, recordHistory: Bool = true) {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
         let clamped = pdf.clampedPageIndex(index)
+        let originPage = currentPDFPageIndex
+        if recordHistory && clamped != originPage {
+            let origin = PDFJumpLocation(
+                pageIndex: originPage,
+                viewportOffset: currentViewportOffset,
+                viewportScale: currentViewportScale
+            )
+            if pdfBackStack.last != origin {
+                pdfBackStack.append(origin)
+                if pdfBackStack.count > 50 {
+                    pdfBackStack.removeFirst(pdfBackStack.count - 50)
+                }
+            }
+            pdfForwardStack.removeAll()
+            pdfReturnPill = PDFReturnPillState(direction: .back, targetPageIndex: originPage)
+        }
         currentPDFPageIndex = clamped
-        pendingPDFPageNavigation = clamped
+        pendingPDFNavigation = PDFPendingNavigation(pageIndex: clamped, restoreViewport: nil)
+    }
+
+    func goBackPDFHistory() {
+        guard let pdf = pdfDocument, pdf.pageCount > 0, let target = pdfBackStack.popLast() else { return }
+        let originPage = currentPDFPageIndex
+        let origin = PDFJumpLocation(
+            pageIndex: originPage,
+            viewportOffset: currentViewportOffset,
+            viewportScale: currentViewportScale
+        )
+        pdfForwardStack.append(origin)
+        if pdfForwardStack.count > 50 {
+            pdfForwardStack.removeFirst(pdfForwardStack.count - 50)
+        }
+        let clampedTarget = pdf.clampedPageIndex(target.pageIndex)
+        currentPDFPageIndex = clampedTarget
+        pendingPDFNavigation = PDFPendingNavigation(
+            pageIndex: clampedTarget,
+            restoreViewport: PDFJumpLocation(
+                pageIndex: clampedTarget,
+                viewportOffset: target.viewportOffset,
+                viewportScale: target.viewportScale
+            )
+        )
+        pdfReturnPill = PDFReturnPillState(direction: .forward, targetPageIndex: originPage)
+    }
+
+    func goForwardPDFHistory() {
+        guard let pdf = pdfDocument, pdf.pageCount > 0, let target = pdfForwardStack.popLast() else { return }
+        let originPage = currentPDFPageIndex
+        let origin = PDFJumpLocation(
+            pageIndex: originPage,
+            viewportOffset: currentViewportOffset,
+            viewportScale: currentViewportScale
+        )
+        pdfBackStack.append(origin)
+        if pdfBackStack.count > 50 {
+            pdfBackStack.removeFirst(pdfBackStack.count - 50)
+        }
+        let clampedTarget = pdf.clampedPageIndex(target.pageIndex)
+        currentPDFPageIndex = clampedTarget
+        pendingPDFNavigation = PDFPendingNavigation(
+            pageIndex: clampedTarget,
+            restoreViewport: PDFJumpLocation(
+                pageIndex: clampedTarget,
+                viewportOffset: target.viewportOffset,
+                viewportScale: target.viewportScale
+            )
+        )
+        pdfReturnPill = PDFReturnPillState(direction: .back, targetPageIndex: originPage)
+    }
+
+    func dismissPDFReturnPill() {
+        pdfReturnPill = nil
+    }
+
+    func togglePDFZoomLock() {
+        isPDFZoomLocked.toggle()
     }
 
     func nextPDFPage() {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
         let next = min(currentPDFPageIndex + 1, pdf.pageCount - 1)
         guard next != currentPDFPageIndex else { return }
-        goToPDFPage(next)
+        goToPDFPage(next, recordHistory: false)
     }
 
     func previousPDFPage() {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
         let prev = max(currentPDFPageIndex - 1, 0)
         guard prev != currentPDFPageIndex else { return }
-        goToPDFPage(prev)
+        goToPDFPage(prev, recordHistory: false)
     }
 
     func setPDFScrollMode(_ mode: PDFScrollMode) {
