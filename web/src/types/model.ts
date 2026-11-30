@@ -303,6 +303,7 @@ export interface AppSettings {
   isDarkMode: boolean;
   themeMode: ThemeMode;
   exportThemeMode: ExportThemeMode;
+  showPDFPageShadow?: boolean;
 }
 
 export interface PenSettings {

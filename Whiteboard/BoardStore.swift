@@ -292,17 +292,17 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         let s = min(max(scale, minScale), maxScale)
 
         let bounds = activeBounds(currentPageIndex: safeIdx)
-        let marginX = min(CGFloat(24), viewportSize.width * 0.08)
         let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
         let bottomMargin = min(CGFloat(48), viewportSize.height * 0.10)
 
         let scaledW = bounds.width * s
         let clampedX: CGFloat
-        if scaledW + marginX * 2 <= viewportSize.width {
+        // Lock horizontally centered whenever the page fits within the viewport width (zero side wobble)
+        if scaledW <= viewportSize.width + 1.0 {
             clampedX = viewportSize.width / 2 - bounds.midX * s
         } else {
-            let minOffX = (viewportSize.width - marginX) - bounds.maxX * s
-            let maxOffX = marginX - bounds.minX * s
+            let minOffX = viewportSize.width - bounds.maxX * s
+            let maxOffX = -bounds.minX * s
             clampedX = min(max(offset.width, minOffX), maxOffX)
         }
 

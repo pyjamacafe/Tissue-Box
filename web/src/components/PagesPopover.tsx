@@ -297,6 +297,34 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           </div>
         </div>
         <div className="pages-control-row">
+          <span className="pages-control-label">Edge</span>
+          <div className="pages-segmented" role="group" aria-label="PDF Page Edge Style">
+            <button
+              type="button"
+              className="pages-seg-btn"
+              aria-pressed={state.appSettings.showPDFPageShadow !== false}
+              onClick={() => {
+                drawingStore.setAppSettings({ showPDFPageShadow: true });
+                setStatusMessage('Page shadow enabled');
+              }}
+            >
+              <span>Shadow</span>
+            </button>
+            <button
+              type="button"
+              className="pages-seg-btn"
+              aria-pressed={state.appSettings.showPDFPageShadow === false}
+              onClick={() => {
+                drawingStore.setAppSettings({ showPDFPageShadow: false });
+                setStatusMessage('Page border-only mode');
+              }}
+            >
+              <span>Border</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="pages-control-row">
           <span className="pages-control-label">Zoom</span>
           <div className="pages-segmented" role="group" aria-label="PDF Zoom Lock">
             <button

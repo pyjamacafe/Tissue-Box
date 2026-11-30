@@ -176,7 +176,6 @@ export function clampPDFViewport(
   const minScale = Math.min(PDF_MAX_SCALE, Math.max(PDF_MIN_SCALE_FLOOR, fitPageScale * 0.85));
   const scale = Math.min(Math.max(viewport.scale, minScale), PDF_MAX_SCALE);
 
-  const marginX = Math.min(48, canvasSize.width * 0.12);
   const marginTop = Math.min(84, canvasSize.height * 0.14);
   const marginBottom = Math.min(56, canvasSize.height * 0.12);
 
@@ -184,11 +183,12 @@ export function clampPDFViewport(
   const scaledH = bounds.height * scale;
 
   let offsetX: number;
-  if (scaledW + marginX * 2 <= canvasSize.width) {
+  // Strictly center horizontally whenever the page fits within the viewport width (zero side wobble)
+  if (scaledW <= canvasSize.width + 1) {
     offsetX = canvasSize.width / 2 - (bounds.x + bounds.width / 2) * scale;
   } else {
-    const minOffsetX = canvasSize.width - marginX - (bounds.x + bounds.width) * scale;
-    const maxOffsetX = marginX - bounds.x * scale;
+    const minOffsetX = canvasSize.width - (bounds.x + bounds.width) * scale;
+    const maxOffsetX = -bounds.x * scale;
     offsetX = Math.min(Math.max(viewport.offsetX, minOffsetX), maxOffsetX);
   }
 

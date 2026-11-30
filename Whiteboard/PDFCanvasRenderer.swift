@@ -586,12 +586,14 @@ enum PDFCanvasRenderer {
             let pageRect = pdf.pageRect(at: pageIdx)
             guard !pageRect.isEmpty else { continue }
 
-            // 1. Subtle drop shadow + page paper backing
+            // 1. Optional drop shadow + page paper backing
             ctx.saveGState()
-            let shadowColor = isDark
-                ? CGColor(red: 0, green: 0, blue: 0, alpha: 0.55)
-                : CGColor(red: 0, green: 0, blue: 0, alpha: 0.16)
-            ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 12, color: shadowColor)
+            if model.appSettings.showPDFPageShadow {
+                let shadowColor = isDark
+                    ? CGColor(red: 0, green: 0, blue: 0, alpha: 0.55)
+                    : CGColor(red: 0, green: 0, blue: 0, alpha: 0.16)
+                ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 12, color: shadowColor)
+            }
             ctx.setFillColor(pagePaperCGColor(for: appearance))
             ctx.fill(pageRect)
             ctx.restoreGState()

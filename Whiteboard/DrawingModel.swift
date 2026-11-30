@@ -1574,6 +1574,11 @@ struct AppSettings {
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
     var exportThemeMode: ExportThemeMode = .matchTheme
+    var showPDFPageShadow: Bool = UserDefaults.standard.object(forKey: "pdfShowPageShadow") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showPDFPageShadow, forKey: "pdfShowPageShadow")
+        }
+    }
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
         didSet {
@@ -6603,6 +6608,13 @@ final class DrawingModel {
 
     func togglePDFZoomLock() {
         isPDFZoomLocked.toggle()
+    }
+
+    func setPDFPageShadow(_ enabled: Bool) {
+        guard appSettings.showPDFPageShadow != enabled else { return }
+        appSettings.showPDFPageShadow = enabled
+        committedRevision &+= 1
+        pdfRenderRevision &+= 1
     }
 
     func nextPDFPage() {

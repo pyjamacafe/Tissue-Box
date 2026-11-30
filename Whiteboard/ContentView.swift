@@ -1524,6 +1524,50 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 6) {
+                    Text("Edge")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    HStack(spacing: 4) {
+                        Button(action: { model.setPDFPageShadow(true) }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.on.square")
+                                    .font(.system(size: 10.5))
+                                Text("Shadow")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 6)
+                            .background(model.appSettings.showPDFPageShadow ? Color.accentColor : Color.primary.opacity(0.06))
+                            .foregroundColor(model.appSettings.showPDFPageShadow ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+
+                        Button(action: { model.setPDFPageShadow(false) }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square")
+                                    .font(.system(size: 10.5))
+                                Text("Border")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 6)
+                            .background(!model.appSettings.showPDFPageShadow ? Color.accentColor : Color.primary.opacity(0.06))
+                            .foregroundColor(!model.appSettings.showPDFPageShadow ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+                    }
+                }
+
+                HStack(spacing: 6) {
                     Text("Zoom")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)

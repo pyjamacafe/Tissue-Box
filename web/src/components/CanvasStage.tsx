@@ -538,13 +538,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const pr = pdfPageRect(pdfDoc, pageIdx);
         if (pr.width <= 0 || pr.height <= 0) continue;
 
-        // 1. Drop shadow + paper sheet
+        // 1. Optional drop shadow + paper sheet
         ctx.save();
-        ctx.shadowColor = state.appSettings.isDarkMode
-          ? 'rgba(0, 0, 0, 0.55)'
-          : 'rgba(0, 0, 0, 0.16)';
-        ctx.shadowBlur = 18 / safeScale;
-        ctx.shadowOffsetY = 5 / safeScale;
+        if (state.appSettings.showPDFPageShadow !== false) {
+          ctx.shadowColor = state.appSettings.isDarkMode
+            ? 'rgba(0, 0, 0, 0.55)'
+            : 'rgba(0, 0, 0, 0.16)';
+          ctx.shadowBlur = 18 / safeScale;
+          ctx.shadowOffsetY = 5 / safeScale;
+        }
         ctx.fillStyle = pageBgCss;
         ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
         ctx.restore();
@@ -716,6 +718,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     pdfTileRevision,
     state.pdfDocument,
     state.currentPDFPageIndex,
+    state.appSettings.showPDFPageShadow,
     state.committedRevision,
     state.strokes,
     state.fills,
