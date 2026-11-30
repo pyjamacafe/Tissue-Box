@@ -4146,3 +4146,106 @@ kbd {
 .toolbar-import-pill:hover {
   background: rgba(0, 122, 255, 0.24);
 }
+
+/* Option A: Clean Pages Popover Header + Contextual Unimported Banner */
+
+.pages-export-icon-btn {
+  background: rgba(0, 122, 255, 0.14);
+  color: var(--accent);
+}
+
+.pages-export-icon-btn:hover {
+  background: rgba(0, 122, 255, 0.22);
+}
+
+.pages-unimported-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(249, 115, 22, 0.08);
+}
+
+.pages-unimported-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f97316;
+}
+
+.pages-unimported-import-pill {
+  border: none;
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: rgba(249, 115, 22, 0.18);
+  color: #f97316;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pages-unimported-import-pill:hover {
+  background: rgba(249, 115, 22, 0.28);
+}
+
+/* Dedicated PDF Reader Toolbar Annotate Pill & Floating Annotation Sub-Bar */
+
+.toolbar-annotate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.toolbar-annotate-pill:hover {
+  background: rgba(0, 122, 255, 0.14);
+  color: var(--accent);
+}
+
+.toolbar-annotate-pill.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.pdf-annotation-subbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  margin-top: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  animation: pdfSubbarIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pdf-annotation-subbar.vertical {
+  flex-direction: column;
+  margin-top: 0;
+  margin-left: 6px;
+  padding: 10px 5px;
+}
+
+@keyframes pdfSubbarIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

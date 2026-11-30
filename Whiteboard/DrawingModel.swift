@@ -1904,6 +1904,7 @@ final class DrawingModel {
     var showPDFSidebar: Bool = false
     var showPDFGoToPage: Bool = false
     var isPDFZoomLocked: Bool = false
+    var isPDFAnnotationMode: Bool = false
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
@@ -3591,6 +3592,7 @@ final class DrawingModel {
         showPDFSidebar = false
         showPDFGoToPage = false
         isPDFZoomLocked = false
+        isPDFAnnotationMode = false
         pdfOutlineLoadToken = UUID()
         currentViewportCenter = .zero
         currentViewportScale = 1.0
@@ -6260,6 +6262,9 @@ final class DrawingModel {
             previousTool = currentTool
         }
         currentTool = tool
+        if isPDFMode && !isPDFAnnotationMode {
+            isPDFAnnotationMode = true
+        }
         if tool != .select {
             clearSelection()
         }
@@ -6608,6 +6613,31 @@ final class DrawingModel {
 
     func togglePDFZoomLock() {
         isPDFZoomLocked.toggle()
+    }
+
+    func togglePDFAnnotationMode() {
+        isPDFAnnotationMode.toggle()
+        if !isPDFAnnotationMode {
+            cancelTextEditing()
+            clearLassoSelection()
+        }
+    }
+
+    func setPDFAnnotationMode(_ active: Bool) {
+        guard isPDFAnnotationMode != active else { return }
+        isPDFAnnotationMode = active
+        if !active {
+            cancelTextEditing()
+            clearLassoSelection()
+        }
+    }
+
+    func cyclePDFAppearance() {
+        guard let pdf = pdfDocument else { return }
+        let all = PDFPageAppearance.allCases
+        if let idx = all.firstIndex(of: pdf.appearance) {
+            setPDFAppearance(all[(idx + 1) % all.count])
+        }
     }
 
     func setPDFPageShadow(_ enabled: Bool) {

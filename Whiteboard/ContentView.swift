@@ -779,14 +779,18 @@ struct ContentView: View {
     @ViewBuilder
     private var dockedToolbarOverlay: some View {
         let edge = model.appSettings.toolbarDockEdge
-        let secondaryPanel: some View = Group {
+        let secondaryPanel: some View = VStack(spacing: 6) {
+            if model.isToolbarVisible && model.isPDFMode && model.isPDFAnnotationMode && !isCustomizingToolbar {
+                pdfAnnotationSubBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible && model.currentTool == .select && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible, let tool = settingsTool, tool != .select, tool != .text {
+            } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, tool != .select, tool != .text {
                 ToolSettingsView(model: model, tool: tool)
                     .onTapGesture { }
             }
@@ -1131,44 +1135,48 @@ struct ContentView: View {
             return true
         }
         return layout {
-            ForEach(Array(displayedPinned.enumerated()), id: \.element.id) { idx, item in
-                if item == .scenes && idx > 0 {
+            if model.isPDFMode && !isCustomizingToolbar {
+                pdfReaderToolbarContent(isVertical: isVertical)
+            } else {
+                ForEach(Array(displayedPinned.enumerated()), id: \.element.id) { idx, item in
+                    if item == .scenes && idx > 0 {
+                        Divider()
+                            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+                    }
+                    if isCustomizingToolbar {
+                        customizingToolbarChip(for: item)
+                    } else {
+                        toolbarItemView(for: item)
+                    }
+                }
+
+                if !displayedPinned.isEmpty {
                     Divider()
                         .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
                 }
+
                 if isCustomizingToolbar {
-                    customizingToolbarChip(for: item)
-                } else {
-                    toolbarItemView(for: item)
-                }
-            }
-
-            if !displayedPinned.isEmpty {
-                Divider()
-                    .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
-            }
-
-            if isCustomizingToolbar {
-                Button("Done") {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        isCustomizingToolbar = false
+                    Button("Done") {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            isCustomizingToolbar = false
+                        }
                     }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: toolbarBtnMinH)
+                    .background(Color.accentColor)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .buttonStyle(.plain)
+                    .pointingHand()
+                    .pencilHoverEffect()
+                } else {
+                    actionToolbarButton(for: .home)
+                        .walkthroughAnchor(.canvasHomeMore)
+                    settingsMenu
+                        .walkthroughAnchor(.canvasHomeMore)
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .frame(height: toolbarBtnMinH)
-                .background(Color.accentColor)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .buttonStyle(.plain)
-                .pointingHand()
-                .pencilHoverEffect()
-            } else {
-                actionToolbarButton(for: .home)
-                    .walkthroughAnchor(.canvasHomeMore)
-                settingsMenu
-                    .walkthroughAnchor(.canvasHomeMore)
             }
         }
         .buttonStyle(.plain)
@@ -1219,6 +1227,144 @@ struct ContentView: View {
         } else {
             actionToolbarButton(for: item)
         }
+    }
+
+    // MARK: - Dedicated PDF Reader Toolbar & Floating Annotation Sub-Bar
+
+    @ViewBuilder
+    private func pdfReaderToolbarContent(isVertical: Bool) -> some View {
+        let appearance = model.pdfDocument?.appearance ?? .original
+
+        pdfPagesToolbarGroup
+
+        Button(action: {
+            showSettings = false
+            model.showPDFGoToPage = true
+        }) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfGoTo" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(.primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Go to Page or Section", shortcut: "⌘G", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfGoTo" : nil }
+        .pointingHand()
+
+        Divider()
+            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+
+        Button(action: {
+            showSettings = false
+            model.needsFitToContent = true
+        }) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 13, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(.primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Fit Page", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+        .pointingHand()
+
+        Button(action: {
+            showSettings = false
+            model.cyclePDFAppearance()
+        }) {
+            Image(systemName: appearance.systemImage)
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfAppearance" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(appearance == .original ? .primary : .accentColor)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Paper: \(appearance.title)", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfAppearance" : nil }
+        .pointingHand()
+
+        Divider()
+            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+
+        Button(action: {
+            showSettings = false
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                model.togglePDFAnnotationMode()
+                if !model.isPDFAnnotationMode {
+                    settingsTool = nil
+                }
+            }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "pencil.tip.crop.circle")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
+                if !isVertical {
+                    Text("Annotate")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, isVertical ? 8 : 11)
+            .padding(.vertical, 6)
+            .frame(minHeight: toolbarBtnMinH)
+            .background(model.isPDFAnnotationMode ? Color.accentColor : (hoveredTool == "pdfAnnotate" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.07)))
+            .foregroundColor(model.isPDFAnnotationMode ? .white : .primary)
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(model.isPDFAnnotationMode ? "Hide Annotation Tools" : "Annotate PDF", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfAnnotate" : nil }
+        .pointingHand()
+
+        Divider()
+            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+
+        actionToolbarButton(for: .home)
+            .walkthroughAnchor(.canvasHomeMore)
+        settingsMenu
+            .walkthroughAnchor(.canvasHomeMore)
+    }
+
+    private var pdfAnnotationSubBar: some View {
+        let isVertical = model.appSettings.toolbarDockEdge.isVertical
+        let layout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+
+        return layout {
+            toolButton(systemName: "pencil.tip", tool: .pen)
+            toolButton(systemName: "highlighter", tool: .sharpie)
+            toolButton(systemName: "drop.fill", tool: .fill)
+            toolButton(systemName: "square.on.circle", tool: .shape)
+            toolButton(systemName: "textformat", tool: .text)
+            toolButton(systemName: "eraser", tool: .eraser)
+            toolButton(systemName: "lasso", tool: .select)
+
+            Divider()
+                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
+
+            actionToolbarButton(for: .undo)
+            actionToolbarButton(for: .redo)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, isVertical ? 6 : 10)
+        .padding(.vertical, isVertical ? 10 : 5)
+        .liquidGlassCapsule()
+        .defaultPointerOnContainer()
+        .onTapGesture { }
     }
 
     private var pdfPagesToolbarGroup: some View {
@@ -1398,45 +1544,28 @@ struct ContentView: View {
         ]
 
         return VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 6) {
+            // Minimal Header: Pages + current/total pill + compact icon actions
+            HStack(spacing: 8) {
                 Label("Pages", systemImage: "doc.text")
                     .font(.system(size: 13, weight: .semibold))
-                Text("\(pageCount)")
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                Text("\(min(currentIdx + 1, max(pageCount, 1))) / \(max(pageCount, 1))")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.secondary)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.08))
                     .clipShape(Capsule())
                 Spacer()
-                if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
-                    Button(action: {
-                        model.importUnimportedBoard(id: bid)
-                    }) {
-                        Label("Import", systemImage: "square.and.arrow.down")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.16))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Import PDF into All Tissues")
-                    .pointingHand()
-                }
                 Button(action: {
                     showScenes = false
                     model.showPDFGoToPage = true
                 }) {
-                    Label("Go to…", systemImage: "magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
                         .background(Color.primary.opacity(0.08))
                         .foregroundColor(.primary)
-                        .clipShape(Capsule())
+                        .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Go to Page or Section (⌘G)")
@@ -1446,13 +1575,12 @@ struct ContentView: View {
                     exportFormat = .pdf
                     exportAction()
                 }) {
-                    Label("Export PDF", systemImage: "square.and.arrow.up")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
                         .background(Color.accentColor.opacity(0.15))
                         .foregroundColor(.accentColor)
-                        .clipShape(Capsule())
+                        .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Export Annotated PDF (Lossless Vector)")
@@ -1460,6 +1588,34 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+
+            // Contextual Unimported Banner (only shown when viewing an unimported PDF)
+            if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
+                Divider().opacity(0.45)
+                HStack(spacing: 8) {
+                    Label("Unimported PDF", systemImage: "link")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.orange)
+                    Spacer()
+                    Button(action: {
+                        model.importUnimportedBoard(id: bid)
+                    }) {
+                        Text("Import")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.18))
+                            .foregroundColor(.orange)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Import PDF into All Tissues")
+                    .pointingHand()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.08))
+            }
 
             Divider().opacity(0.45)
 
@@ -1588,44 +1744,6 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
-                    .pointingHand()
-                }
-
-                // Prev / Next quick stepper
-                HStack(spacing: 6) {
-                    Button(action: { model.previousPDFPage() }) {
-                        Label("Prev", systemImage: "chevron.left")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(currentIdx <= 0)
-                    .opacity(currentIdx <= 0 ? 0.45 : 1.0)
-                    .pointingHand()
-
-                    Spacer()
-                    Text("Page \(min(currentIdx + 1, max(pageCount, 1))) of \(max(pageCount, 1))")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(.secondary)
-                    Spacer()
-
-                    Button(action: { model.nextPDFPage() }) {
-                        HStack(spacing: 4) {
-                            Text("Next")
-                            Image(systemName: "chevron.right")
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(currentIdx + 1 >= pageCount)
-                    .opacity(currentIdx + 1 >= pageCount ? 0.45 : 1.0)
                     .pointingHand()
                 }
             }

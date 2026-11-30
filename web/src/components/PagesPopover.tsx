@@ -111,24 +111,9 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
 
   if (!pdfDoc) return null;
 
-  const atFirst = activePage <= 0;
-  const atLast = activePage >= pageCount - 1;
-
   const handleSelectPage = (idx: number) => {
     drawingStore.goToPDFPage(idx);
     setStatusMessage(`Page ${idx + 1} of ${pageCount}`);
-  };
-
-  const handlePrev = () => {
-    if (atFirst) return;
-    drawingStore.previousPDFPage();
-    setStatusMessage(`Page ${activePage} of ${pageCount}`);
-  };
-
-  const handleNext = () => {
-    if (atLast) return;
-    drawingStore.nextPDFPage();
-    setStatusMessage(`Page ${activePage + 2} of ${pageCount}`);
   };
 
   const handleScrollMode = (mode: PDFScrollMode) => {
@@ -173,43 +158,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           </span>
         </div>
         <div className="popover-header-actions">
-          <button
-            type="button"
-            className="mini-icon-btn"
-            aria-label="Previous Page"
-            aria-disabled={atFirst || undefined}
-            data-tooltip="Previous Page"
-            data-shortcut=","
-            onClick={handlePrev}
-          >
-            <Icon name="chevronLeft" size={14} />
-          </button>
-          <button
-            type="button"
-            className="mini-icon-btn"
-            aria-label="Next Page"
-            aria-disabled={atLast || undefined}
-            data-tooltip="Next Page"
-            data-shortcut="."
-            onClick={handleNext}
-          >
-            <Icon name="chevronRight" size={14} />
-          </button>
-          {onImportCurrentPDF && (
-            <button
-              type="button"
-              className="unimported-import-btn"
-              aria-label="Import PDF into All Tissues"
-              data-tooltip="Import PDF into All Tissues"
-              onClick={() => {
-                onImportCurrentPDF();
-                setStatusMessage('PDF imported into All Tissues');
-              }}
-            >
-              <Icon name="download" size={12} />
-              <span>Import</span>
-            </button>
-          )}
           {onOpenGoToPage && (
             <button
               type="button"
@@ -228,7 +176,7 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           {onExportAnnotatedPDF && (
             <button
               type="button"
-              className="mini-icon-btn"
+              className="mini-icon-btn pages-export-icon-btn"
               aria-label="Export Annotated PDF"
               data-tooltip="Export Annotated PDF"
               onClick={() => {
@@ -241,6 +189,26 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           )}
         </div>
       </div>
+
+      {onImportCurrentPDF && (
+        <div className="pages-unimported-banner">
+          <span className="pages-unimported-label">
+            <Icon name="externalLink" size={13} />
+            <span>Unimported PDF</span>
+          </span>
+          <button
+            type="button"
+            className="pages-unimported-import-pill"
+            aria-label="Import PDF into All Tissues"
+            onClick={() => {
+              onImportCurrentPDF();
+              setStatusMessage('PDF imported into All Tissues');
+            }}
+          >
+            Import
+          </button>
+        </div>
+      )}
 
       <div className="pages-controls">
         <div className="pages-control-row">

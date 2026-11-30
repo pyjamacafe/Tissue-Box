@@ -1312,6 +1312,14 @@ class DrawingCanvasView: UIView {
         lastTouchPoint = touch.location(in: self)
         model.lastCanvasTapLocation = toCanvas(touch.location(in: self))
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        let pdfReadingMode = model.isPDFMode && !model.isPDFAnnotationMode
+        if pdfReadingMode {
+            if touch.type == .pencil {
+                model.setPDFAnnotationMode(true)
+            } else {
+                return
+            }
+        }
         let pdfZoomLocked = model.isPDFMode && model.isPDFZoomLocked
         if pdfZoomLocked && touch.type != .pencil { return }
         let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
@@ -1804,8 +1812,9 @@ class DrawingCanvasView: UIView {
             }
             let t = gesture.translation(in: self)
             if !fingerPanMovedPastDeadzone {
-                // Ignore subtle resting-palm micro-jitter (lower threshold when PDF zoom-lock scrolling)
-                let deadzone: CGFloat = (model?.isPDFMode == true && model?.isPDFZoomLocked == true) ? 4 : 10
+                // Ignore subtle resting-palm micro-jitter (lower threshold when PDF reading/zoom-lock scrolling)
+                let fastScroll = model?.isPDFMode == true && (model?.isPDFZoomLocked == true || model?.isPDFAnnotationMode == false)
+                let deadzone: CGFloat = fastScroll ? 4 : 10
                 guard hypot(t.x, t.y) >= deadzone else { return }
                 fingerPanMovedPastDeadzone = true
             }
@@ -1854,7 +1863,7 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
         if gestureRecognizer === fingerPanGesture {
             guard let model else { return false }
             guard !isPencilRecentlyActive else { return false }
-            if model.isPDFMode && model.isPDFZoomLocked {
+            if model.isPDFMode && (model.isPDFZoomLocked || !model.isPDFAnnotationMode) {
                 return true
             }
             let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
@@ -3545,12 +3554,22 @@ struct DrawingInputOverlay: NSViewRepresentable {
         }
 
         private func shouldPanWithNonPencil(_ event: NSEvent, handler: CanvasPointerHandler) -> Bool {
+            if handler.model.isPDFMode && !handler.model.isPDFAnnotationMode {
+                return !isPencil(event)
+            }
             guard handler.model.currentTool != .select else { return false }
             guard handler.model.appSettings.pencilOnly else { return false }
             return !isPencil(event)
         }
 
         private func shouldAcceptInput(_ event: NSEvent, handler: CanvasPointerHandler) -> Bool {
+            if handler.model.isPDFMode && !handler.model.isPDFAnnotationMode {
+                if isPencil(event) {
+                    handler.model.setPDFAnnotationMode(true)
+                    return true
+                }
+                return false
+            }
             if handler.model.currentTool == .select { return true }
             if !handler.model.appSettings.pencilOnly { return true }
             return isPencil(event)

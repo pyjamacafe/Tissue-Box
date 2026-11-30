@@ -141,6 +141,7 @@ export interface DrawingState {
   pdfForwardStack: PDFJumpLocation[];
   pdfReturnPill: PDFReturnPillState | null;
   isPDFZoomLocked: boolean;
+  isPDFAnnotationMode: boolean;
 
   currentStroke: Stroke | null;
   currentShape: CanvasShape | null;
@@ -266,6 +267,7 @@ export class DrawingStore {
       pdfForwardStack: [],
       pdfReturnPill: null,
       isPDFZoomLocked: false,
+      isPDFAnnotationMode: false,
       currentStroke: null,
       currentShape: null,
       activeSnapTarget: null,
@@ -434,6 +436,7 @@ export class DrawingStore {
         pdfForwardStack: [],
         pdfReturnPill: null,
         isPDFZoomLocked: false,
+        isPDFAnnotationMode: false,
         currentStroke: null,
         currentShape: null,
         isEditingText: false,
@@ -477,6 +480,7 @@ export class DrawingStore {
         pdfForwardStack: [],
         pdfReturnPill: null,
         isPDFZoomLocked: false,
+        isPDFAnnotationMode: false,
       },
       true
     );
@@ -635,6 +639,28 @@ export class DrawingStore {
   setPDFZoomLocked(locked: boolean): void {
     if (!this.state.pdfDocument || this.state.isPDFZoomLocked === locked) return;
     this.emit({ isPDFZoomLocked: locked });
+  }
+
+  togglePDFAnnotationMode(): void {
+    if (!this.state.pdfDocument) return;
+    this.setPDFAnnotationMode(!this.state.isPDFAnnotationMode);
+  }
+
+  setPDFAnnotationMode(active: boolean): void {
+    if (!this.state.pdfDocument || this.state.isPDFAnnotationMode === active) return;
+    if (!active) {
+      if (this.state.isEditingText) this.commitTextEditing();
+      this.clearLassoSelection();
+    }
+    this.emit({ isPDFAnnotationMode: active });
+  }
+
+  cyclePDFAppearance(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    const order: PDFPageAppearance[] = ['original', 'dim', 'smartInvert'];
+    const next = order[(order.indexOf(doc.appearance) + 1) % order.length];
+    this.setPDFAppearance(next);
   }
 
   markCurrentPDFImported(): void {
@@ -984,12 +1010,14 @@ export class DrawingStore {
   selectTool(tool: Tool): void {
     if (this.state.isEditingText) this.commitTextEditing();
     const prev = this.state.currentTool !== tool ? this.state.currentTool : this.state.previousTool;
+    const autoAnnotate = this.state.pdfDocument ? true : this.state.isPDFAnnotationMode;
     if (tool !== 'select') {
       this.resetSelectionRotationTracking();
       this.pendingDeselectPoint = null;
       this.emit({
         currentTool: tool,
         previousTool: prev,
+        isPDFAnnotationMode: autoAnnotate,
         editingShapeLabelId: null,
         selectedStrokeIds: [],
         selectedImageIds: [],

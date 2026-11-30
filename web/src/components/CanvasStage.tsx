@@ -108,6 +108,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   pdfDocRef.current = state.pdfDocument;
   const pdfZoomLockedRef = useRef(Boolean(state.pdfDocument && state.isPDFZoomLocked));
   pdfZoomLockedRef.current = Boolean(state.pdfDocument && state.isPDFZoomLocked);
+  const pdfReadingModeRef = useRef(Boolean(state.pdfDocument && !state.isPDFAnnotationMode));
+  pdfReadingModeRef.current = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
   const currentPDFPageRef = useRef(state.currentPDFPageIndex);
   currentPDFPageRef.current = state.currentPDFPageIndex;
 
@@ -1406,7 +1408,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const isMiddleClick = e.button === 1;
-    const isPDFSingleFingerScroll = pdfZoomLockedRef.current && e.pointerType === 'touch';
+    if (pdfReadingModeRef.current && e.pointerType === 'pen') {
+      drawingStore.setPDFAnnotationMode(true);
+    }
+    const isPDFReadingPan =
+      pdfReadingModeRef.current &&
+      (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0));
+    const isPDFSingleFingerScroll =
+      (pdfZoomLockedRef.current && e.pointerType === 'touch') || isPDFReadingPan;
     const isFingerPan =
       isPDFSingleFingerScroll ||
       (stylusModeActive &&

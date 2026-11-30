@@ -1232,6 +1232,7 @@ export const App: React.FC = () => {
                 setShowScenes={setShowScenes}
                 showPDFSidebar={showPDFSidebar}
                 onTogglePDFSidebar={() => setShowPDFSidebar((v) => !v)}
+                onOpenPDFGoToPage={() => setShowPDFGoToPage(true)}
                 showMore={showMore}
                 setShowMore={setShowMore}
                 isCustomizing={isCustomizing}
@@ -1259,9 +1260,12 @@ export const App: React.FC = () => {
               {!isCustomizing && (
                 <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
               )}
-              {!isCustomizing && settingsTool && settingsTool !== 'text' && (
-                <ToolSettingsPill tool={settingsTool} />
-              )}
+              {!isCustomizing &&
+                settingsTool &&
+                settingsTool !== 'text' &&
+                (!state.pdfDocument || state.isPDFAnnotationMode) && (
+                  <ToolSettingsPill tool={settingsTool} />
+                )}
               {showScenes && !isCustomizing && (
                 state.pdfDocument ? (
                   <PagesPopover
