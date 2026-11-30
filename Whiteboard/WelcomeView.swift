@@ -14,6 +14,7 @@ struct WelcomeView: View {
 
     enum SidebarSelection: Hashable {
         case all
+        case unimported
         case recents
         case trash
         case folder(String)
@@ -90,6 +91,7 @@ struct WelcomeView: View {
     private var sectionTitle: String {
         switch selection {
         case .all: return "All Tissues"
+        case .unimported: return "Unimported"
         case .recents: return "Recents"
         case .trash: return "Recently Deleted"
         case .folder(let id):
@@ -173,6 +175,8 @@ struct WelcomeView: View {
                 model.welcomeFolderName = model.folders.first(where: { $0.id == id })?.name
             case .recents:
                 model.welcomeFolderName = "Recents"
+            case .unimported:
+                model.welcomeFolderName = "Unimported"
             case .trash:
                 model.welcomeFolderName = "Recently Deleted"
             case .all:
@@ -286,6 +290,15 @@ struct WelcomeView: View {
                         onDropBoardIds: { ids in
                             for id in ids { model.moveBoard(boardId: id, toFolder: nil) }
                         }
+                    )
+
+                    let unimportedCount = model.boards.filter(\.isUnimported).count
+                    sidebarRow(
+                        target: .unimported,
+                        icon: "link",
+                        title: "Unimported",
+                        count: unimportedCount,
+                        tint: unimportedCount > 0 ? .orange : nil
                     )
 
                     sidebarRow(
@@ -743,40 +756,102 @@ struct WelcomeView: View {
     // MARK: - Boards Grid / List
 
     private var boardsContent: some View {
-        ScrollView {
+        let importedBoards = selection == .all ? displayedBoards.filter { !$0.isUnimported } : displayedBoards
+        let unimportedBoards = selection == .all ? displayedBoards.filter { $0.isUnimported } : []
+
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if displayedBoards.isEmpty {
                     emptyState
                 } else if viewMode == .thumbnails {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 18)],
-                        spacing: 18
-                    ) {
-                        ForEach(displayedBoards) { board in
-                            thumbnailCell(board)
+                    if !importedBoards.isEmpty {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 18)],
+                            spacing: 18
+                        ) {
+                            ForEach(importedBoards) { board in
+                                thumbnailCell(board)
+                            }
                         }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
+
+                    if !unimportedBoards.isEmpty {
+                        if !importedBoards.isEmpty {
+                            Divider()
+                                .padding(.horizontal, 24)
+                                .padding(.bottom, 14)
+                        }
+                        HStack(spacing: 6) {
+                            Image(systemName: "link")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.orange)
+                            Text("Unimported PDFs")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Text("\(unimportedBoards.count)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundColor(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.top, importedBoards.isEmpty ? 18 : 2)
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 18)],
+                            spacing: 18
+                        ) {
+                            ForEach(unimportedBoards) { board in
+                                thumbnailCell(board)
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.top, 12)
+                        .padding(.bottom, 20)
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
-                        if sortMode == .name {
-                            VStack(spacing: 4) {
-                                ForEach(displayedBoards) { board in
-                                    boardRow(board)
-                                }
-                            }
-                        } else {
-                            ForEach(groupedBoards) { group in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(group.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.bottom, 2)
-                                    ForEach(group.boards) { board in
+                        if !importedBoards.isEmpty {
+                            if sortMode == .name || selection == .all {
+                                VStack(spacing: 4) {
+                                    ForEach(importedBoards) { board in
                                         boardRow(board)
                                     }
+                                }
+                            } else {
+                                ForEach(groupedBoards) { group in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(group.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.bottom, 2)
+                                        ForEach(group.boards) { board in
+                                            boardRow(board)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !unimportedBoards.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(.orange)
+                                    Text("Unimported PDFs")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
+                                ForEach(unimportedBoards) { board in
+                                    boardRow(board)
                                 }
                             }
                         }
@@ -836,9 +911,19 @@ struct WelcomeView: View {
                 }
 
                 if let pages = board.pdfPageCount {
-                    pdfBadgePill(pageCount: pages)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    HStack(spacing: 5) {
+                        pdfBadgePill(pageCount: pages)
+                        if board.isUnimported {
+                            Text("Unimported")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(Color.orange.opacity(0.88), in: Capsule())
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
 
                 // Clean overflow menu (revealed on hover on macOS, always subtly visible on iOS)
@@ -896,20 +981,43 @@ struct WelcomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if renamingId != board.id {
-                    Button {
-                        trashBoards([board])
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
-                            .frame(width: 26, height: 26)
-                            .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        if board.isUnimported {
+                            Button {
+                                model.importUnimportedBoard(id: board.id)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "square.and.arrow.down")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Import")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundColor(.accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.14))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Import PDF into All Tissues")
+                            .pointingHand()
+                        }
+
+                        Button {
+                            trashBoards([board])
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
+                                .frame(width: 26, height: 26)
+                                .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Move to Trash")
+                        .pointingHand()
                     }
-                    .buttonStyle(.plain)
-                    .help("Move to Trash")
-                    .pointingHand()
                 }
             }
             .padding(.horizontal, 11)
@@ -1007,6 +1115,27 @@ struct WelcomeView: View {
                         .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                if board.isUnimported {
+                    Button {
+                        model.importUnimportedBoard(id: board.id)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Import")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Import PDF into All Tissues")
+                    .pointingHand()
+                }
 
                 if let pages = board.pdfPageCount {
                     pdfBadgePill(pageCount: pages)
@@ -1287,6 +1416,7 @@ struct WelcomeView: View {
         if !searchText.isEmpty { return "magnifyingglass" }
         switch selection {
         case .folder: return "folder"
+        case .unimported: return "link"
         case .recents: return "clock"
         case .all, .trash: return "square.and.pencil"
         }
@@ -1296,6 +1426,7 @@ struct WelcomeView: View {
         if !searchText.isEmpty { return "No results for \"\(searchText)\"" }
         switch selection {
         case .folder: return "\(sectionTitle) is empty"
+        case .unimported: return "No unimported PDFs"
         case .recents: return "No recent tissues"
         case .all, .trash: return "Pull out your first tissue"
         }
@@ -1310,6 +1441,8 @@ struct WelcomeView: View {
         switch selection {
         case .folder:
             return "Create a new tissue here, or drag existing tissues from All Tissues onto \"\(sectionTitle)\" in the sidebar."
+        case .unimported:
+            return "PDFs you open appear here without duplicating the file until you choose to import them."
         case .recents:
             return "Tissues you open or sketch on will show up here for quick access."
         case .all, .trash:
@@ -1515,6 +1648,8 @@ struct WelcomeView: View {
         switch selection {
         case .all:
             base = model.boards
+        case .unimported:
+            base = model.boards.filter(\.isUnimported)
         case .recents:
             base = recentBoards
         case .folder(let folderId):

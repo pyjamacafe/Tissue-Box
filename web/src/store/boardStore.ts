@@ -1,4 +1,5 @@
 import type { BoardFolder, BoardMeta, SaveData, TrashEntry } from '../types/model';
+import { bytesToBase64 } from '../engine/wbCodec';
 
 export interface BoardIndex {
   boards: BoardMeta[];
@@ -6,11 +7,12 @@ export interface BoardIndex {
 }
 
 const DB_NAME = 'tissuebox-db-v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_META = 'meta';
 const STORE_BOARDS = 'boards';
 const STORE_THUMBS = 'thumbs';
 const STORE_PDF_BLOBS = 'pdfBlobs';
+const STORE_PDF_HANDLES = 'pdfHandles';
 const RETENTION_MS = 30 * 24 * 3600 * 1000;
 
 interface StoredBoardRecord extends SaveData {
@@ -47,6 +49,8 @@ export class BoardStore {
   private memoryBoards = new Map<string, StoredBoardRecord>();
   private memoryThumbs = new Map<string, string>();
   private memoryPDFBlobs = new Map<string, string>();
+  /** Session-only PDF bytes for unimported PDFs (never duplicated into IndexedDB pdfBlobs). */
+  private sessionPDFBlobs = new Map<string, string>();
   private persistedPDFKeys = new Set<string>();
   private readonly useMemory: boolean;
 
@@ -64,6 +68,7 @@ export class BoardStore {
         if (!db.objectStoreNames.contains(STORE_BOARDS)) db.createObjectStore(STORE_BOARDS);
         if (!db.objectStoreNames.contains(STORE_THUMBS)) db.createObjectStore(STORE_THUMBS);
         if (!db.objectStoreNames.contains(STORE_PDF_BLOBS)) db.createObjectStore(STORE_PDF_BLOBS);
+        if (!db.objectStoreNames.contains(STORE_PDF_HANDLES)) db.createObjectStore(STORE_PDF_HANDLES);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -122,7 +127,53 @@ export class BoardStore {
     await this.idbPut(STORE_META, 'index', index);
   }
 
-  // MARK: - Board Content (with split content-addressed PDF blob storage)
+  // MARK: - Board Content (with split PDF blob storage + unimported file-handle references)
+
+  async savePDFHandle(boardId: string, handle: unknown): Promise<void> {
+    if (this.useMemory || !handle) return;
+    try {
+      await this.idbPut(STORE_PDF_HANDLES, boardId, handle);
+    } catch {
+      // ignore if browser refuses cloning handle
+    }
+  }
+
+  async deletePDFHandle(boardId: string): Promise<void> {
+    this.sessionPDFBlobs.delete(boardId);
+    if (this.useMemory) return;
+    try {
+      await this.idbDelete(STORE_PDF_HANDLES, boardId);
+    } catch {
+      // ignore
+    }
+  }
+
+  private async readPDFBase64FromHandle(boardId: string): Promise<string | null> {
+    if (this.useMemory) return null;
+    try {
+      const handle = await this.idbGet<{
+        queryPermission?: (opts: { mode: string }) => Promise<string>;
+        requestPermission?: (opts: { mode: string }) => Promise<string>;
+        getFile: () => Promise<File>;
+      }>(STORE_PDF_HANDLES, boardId);
+      if (!handle || typeof handle.getFile !== 'function') return null;
+      if (typeof handle.queryPermission === 'function') {
+        let perm = await handle.queryPermission({ mode: 'read' });
+        if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+          perm = await handle.requestPermission({ mode: 'read' });
+        }
+        if (perm !== 'granted') return null;
+      }
+      const file = await handle.getFile();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length === 0) return null;
+      const b64 = bytesToBase64(bytes);
+      this.sessionPDFBlobs.set(boardId, b64);
+      return b64;
+    } catch {
+      return null;
+    }
+  }
 
   async loadBoard(id: string): Promise<SaveData | null> {
     const raw = this.useMemory
@@ -131,13 +182,25 @@ export class BoardStore {
     if (!raw) return null;
 
     const copy: StoredBoardRecord = this.useMemory ? structuredClone(raw) : { ...raw };
-    if (copy.pdfDocument && !copy.pdfDocument.pdfDataBase64 && copy.pdfBlobKey) {
-      const blob = this.useMemory
-        ? this.memoryPDFBlobs.get(copy.pdfBlobKey)
-        : await this.idbGet<string>(STORE_PDF_BLOBS, copy.pdfBlobKey);
-      if (blob) {
-        copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: blob };
-        this.persistedPDFKeys.add(copy.pdfBlobKey);
+    if (copy.pdfDocument && !copy.pdfDocument.pdfDataBase64) {
+      if (copy.pdfDocument.isUnimported) {
+        const sessionHit = this.sessionPDFBlobs.get(id);
+        if (sessionHit) {
+          copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: sessionHit };
+        } else {
+          const fromHandle = await this.readPDFBase64FromHandle(id);
+          if (fromHandle) {
+            copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: fromHandle };
+          }
+        }
+      } else if (copy.pdfBlobKey) {
+        const blob = this.useMemory
+          ? this.memoryPDFBlobs.get(copy.pdfBlobKey)
+          : await this.idbGet<string>(STORE_PDF_BLOBS, copy.pdfBlobKey);
+        if (blob) {
+          copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: blob };
+          this.persistedPDFKeys.add(copy.pdfBlobKey);
+        }
       }
     }
     delete copy.pdfBlobKey;
@@ -146,27 +209,41 @@ export class BoardStore {
 
   async saveBoard(id: string, data: SaveData): Promise<void> {
     let record: StoredBoardRecord = data;
-    if (data.pdfDocument && data.pdfDocument.pdfDataBase64) {
-      const blobKey = computePDFBlobKey(data.pdfDocument.pdfDataBase64);
-      if (!this.persistedPDFKeys.has(blobKey)) {
-        if (this.useMemory) {
-          this.memoryPDFBlobs.set(blobKey, data.pdfDocument.pdfDataBase64);
-        } else {
-          const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
-          if (!existing) {
-            await this.idbPut(STORE_PDF_BLOBS, blobKey, data.pdfDocument.pdfDataBase64);
-          }
+    if (data.pdfDocument) {
+      if (data.pdfDocument.isUnimported) {
+        // Keep PDF bytes in session memory only; never clone into IndexedDB pdfBlobs until imported
+        if (data.pdfDocument.pdfDataBase64) {
+          this.sessionPDFBlobs.set(id, data.pdfDocument.pdfDataBase64);
         }
-        this.persistedPDFKeys.add(blobKey);
+        record = {
+          ...data,
+          pdfDocument: {
+            ...data.pdfDocument,
+            pdfDataBase64: '',
+          },
+        };
+      } else if (data.pdfDocument.pdfDataBase64) {
+        const blobKey = computePDFBlobKey(data.pdfDocument.pdfDataBase64);
+        if (!this.persistedPDFKeys.has(blobKey)) {
+          if (this.useMemory) {
+            this.memoryPDFBlobs.set(blobKey, data.pdfDocument.pdfDataBase64);
+          } else {
+            const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
+            if (!existing) {
+              await this.idbPut(STORE_PDF_BLOBS, blobKey, data.pdfDocument.pdfDataBase64);
+            }
+          }
+          this.persistedPDFKeys.add(blobKey);
+        }
+        record = {
+          ...data,
+          pdfDocument: {
+            ...data.pdfDocument,
+            pdfDataBase64: '',
+          },
+          pdfBlobKey: blobKey,
+        };
       }
-      record = {
-        ...data,
-        pdfDocument: {
-          ...data.pdfDocument,
-          pdfDataBase64: '',
-        },
-        pdfBlobKey: blobKey,
-      };
     }
 
     if (this.useMemory) {
@@ -177,11 +254,13 @@ export class BoardStore {
   }
 
   async deleteBoardData(id: string): Promise<void> {
+    this.sessionPDFBlobs.delete(id);
     if (this.useMemory) {
       this.memoryBoards.delete(id);
       return;
     }
     await this.idbDelete(STORE_BOARDS, id);
+    await this.deletePDFHandle(id);
   }
 
   // MARK: - Thumbnails

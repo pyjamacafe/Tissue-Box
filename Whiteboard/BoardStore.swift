@@ -52,9 +52,15 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
     var pageGap: Double
     var scrollMode: PDFScrollMode
     var appearance: PDFPageAppearance
+    var linkedFilePath: String?
+    var linkedBookmarkData: Data?
+
+    var isUnimported: Bool {
+        linkedFilePath != nil || linkedBookmarkData != nil
+    }
 
     enum CodingKeys: String, CodingKey {
-        case pdfData, pageSizes, pageGap, scrollMode, appearance
+        case pdfData, pageSizes, pageGap, scrollMode, appearance, linkedFilePath, linkedBookmarkData
     }
 
     init(
@@ -62,13 +68,17 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         pageSizes: [CodablePoint],
         pageGap: Double = 24.0,
         scrollMode: PDFScrollMode = .continuous,
-        appearance: PDFPageAppearance = .original
+        appearance: PDFPageAppearance = .original,
+        linkedFilePath: String? = nil,
+        linkedBookmarkData: Data? = nil
     ) {
         self.pdfData = pdfData
         self.pageSizes = pageSizes
         self.pageGap = pageGap
         self.scrollMode = scrollMode
         self.appearance = appearance
+        self.linkedFilePath = linkedFilePath
+        self.linkedBookmarkData = linkedBookmarkData
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +100,8 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         pageGap = try c.decodeIfPresent(Double.self, forKey: .pageGap) ?? 24.0
         scrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .scrollMode) ?? .continuous
         appearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .appearance) ?? .original
+        linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
+        linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
     }
 
     var pageCount: Int { pageSizes.count }
@@ -481,6 +493,37 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
     let pageGap: Double
     let scrollMode: PDFScrollMode
     let appearance: PDFPageAppearance
+    let linkedFilePath: String?
+    let linkedBookmarkData: Data?
+
+    init(
+        assetName: String,
+        pageSizes: [CodablePoint],
+        pageGap: Double,
+        scrollMode: PDFScrollMode,
+        appearance: PDFPageAppearance,
+        linkedFilePath: String? = nil,
+        linkedBookmarkData: Data? = nil
+    ) {
+        self.assetName = assetName
+        self.pageSizes = pageSizes
+        self.pageGap = pageGap
+        self.scrollMode = scrollMode
+        self.appearance = appearance
+        self.linkedFilePath = linkedFilePath
+        self.linkedBookmarkData = linkedBookmarkData
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        assetName = try c.decodeIfPresent(String.self, forKey: .assetName) ?? ""
+        pageSizes = try c.decodeIfPresent([CodablePoint].self, forKey: .pageSizes) ?? []
+        pageGap = try c.decodeIfPresent(Double.self, forKey: .pageGap) ?? 24.0
+        scrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .scrollMode) ?? .continuous
+        appearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .appearance) ?? .original
+        linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
+        linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
+    }
 }
 
 private nonisolated struct BinaryBoardData: Codable, Sendable {
@@ -537,18 +580,31 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
     var modified: Date
     var isPinned: Bool
     var pdfPageCount: Int?
+    var isUnimported: Bool
+    var linkedPDFPath: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, created, modified, isPinned, pdfPageCount
+        case id, name, created, modified, isPinned, pdfPageCount, isUnimported, linkedPDFPath
     }
 
-    init(id: String, name: String, created: Date, modified: Date, isPinned: Bool = false, pdfPageCount: Int? = nil) {
+    init(
+        id: String,
+        name: String,
+        created: Date,
+        modified: Date,
+        isPinned: Bool = false,
+        pdfPageCount: Int? = nil,
+        isUnimported: Bool = false,
+        linkedPDFPath: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.created = created
         self.modified = modified
         self.isPinned = isPinned
         self.pdfPageCount = pdfPageCount
+        self.isUnimported = isUnimported
+        self.linkedPDFPath = linkedPDFPath
     }
 
     init(from decoder: Decoder) throws {
@@ -559,6 +615,8 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         modified = try c.decode(Date.self, forKey: .modified)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         pdfPageCount = try c.decodeIfPresent(Int.self, forKey: .pdfPageCount)
+        isUnimported = try c.decodeIfPresent(Bool.self, forKey: .isUnimported) ?? false
+        linkedPDFPath = try c.decodeIfPresent(String.self, forKey: .linkedPDFPath)
     }
 }
 
@@ -882,15 +940,31 @@ nonisolated final class BoardStore: @unchecked Sendable {
             }
             var pdfDocument: PDFCanvasDocument? = nil
             if let pdfRef = binary.pdfRef {
-                let pdfURL = pdfAssetURL(named: pdfRef.assetName)
-                if let rawPDF = try? Data(contentsOf: pdfURL) {
+                if pdfRef.linkedBookmarkData != nil || pdfRef.linkedFilePath != nil {
+                    let rawPDF = Self.readLinkedPDFData(
+                        bookmarkData: pdfRef.linkedBookmarkData,
+                        filePath: pdfRef.linkedFilePath
+                    )
                     pdfDocument = PDFCanvasDocument(
-                        pdfData: rawPDF,
+                        pdfData: rawPDF ?? Data(),
                         pageSizes: pdfRef.pageSizes,
                         pageGap: pdfRef.pageGap,
                         scrollMode: pdfRef.scrollMode,
-                        appearance: pdfRef.appearance
+                        appearance: pdfRef.appearance,
+                        linkedFilePath: pdfRef.linkedFilePath,
+                        linkedBookmarkData: pdfRef.linkedBookmarkData
                     )
+                } else if !pdfRef.assetName.isEmpty {
+                    let pdfURL = pdfAssetURL(named: pdfRef.assetName)
+                    if let rawPDF = try? Data(contentsOf: pdfURL) {
+                        pdfDocument = PDFCanvasDocument(
+                            pdfData: rawPDF,
+                            pageSizes: pdfRef.pageSizes,
+                            pageGap: pdfRef.pageGap,
+                            scrollMode: pdfRef.scrollMode,
+                            appearance: pdfRef.appearance
+                        )
+                    }
                 }
             }
             return SaveData(
@@ -906,8 +980,45 @@ nonisolated final class BoardStore: @unchecked Sendable {
         return try JSONDecoder().decode(SaveData.self, from: data)
     }
 
+    /// Resolves a security-scoped bookmark (or fallback path) and reads the linked external PDF bytes.
+    static func readLinkedPDFData(bookmarkData: Data?, filePath: String?) -> Data? {
+        if let bookmarkData {
+            var isStale = false
+            #if os(macOS)
+            let resolved = try? URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [.withSecurityScope],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+            #else
+            let resolved = try? URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+            #endif
+            if let resolved {
+                let didStart = resolved.startAccessingSecurityScopedResource()
+                defer { if didStart { resolved.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: resolved), !data.isEmpty {
+                    return data
+                }
+            }
+        }
+        if let filePath, !filePath.isEmpty {
+            let url = URL(fileURLWithPath: filePath)
+            if let data = try? Data(contentsOf: url), !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
     private func encodeBoardData(_ saveData: SaveData) throws -> Data {
-        if !saveData.placedImages.isEmpty || saveData.pdfDocument != nil {
+        let needsAssets = !saveData.placedImages.isEmpty || (saveData.pdfDocument != nil && saveData.pdfDocument?.isUnimported == false)
+        if needsAssets {
             ensureDirectoryExists(assetsDirectory)
         }
         for img in saveData.placedImages {
@@ -918,18 +1029,31 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         var pdfRef: StoredPDFRef? = nil
         if let pdf = saveData.pdfDocument {
-            let assetName = cachedPDFAssetName(for: pdf.pdfData)
-            let pdfURL = pdfAssetURL(named: assetName)
-            if !fileManager.fileExists(atPath: pdfURL.path) {
-                try pdf.pdfData.write(to: pdfURL, options: .atomic)
+            if pdf.isUnimported {
+                // Keep only path/bookmark + page geometry; never duplicate the external PDF into assets/
+                pdfRef = StoredPDFRef(
+                    assetName: "",
+                    pageSizes: pdf.pageSizes,
+                    pageGap: pdf.pageGap,
+                    scrollMode: pdf.scrollMode,
+                    appearance: pdf.appearance,
+                    linkedFilePath: pdf.linkedFilePath,
+                    linkedBookmarkData: pdf.linkedBookmarkData
+                )
+            } else {
+                let assetName = cachedPDFAssetName(for: pdf.pdfData)
+                let pdfURL = pdfAssetURL(named: assetName)
+                if !fileManager.fileExists(atPath: pdfURL.path) {
+                    try pdf.pdfData.write(to: pdfURL, options: .atomic)
+                }
+                pdfRef = StoredPDFRef(
+                    assetName: assetName,
+                    pageSizes: pdf.pageSizes,
+                    pageGap: pdf.pageGap,
+                    scrollMode: pdf.scrollMode,
+                    appearance: pdf.appearance
+                )
             }
-            pdfRef = StoredPDFRef(
-                assetName: assetName,
-                pageSizes: pdf.pageSizes,
-                pageGap: pdf.pageGap,
-                scrollMode: pdf.scrollMode,
-                appearance: pdf.appearance
-            )
         }
         let refs = saveData.placedImages.map {
             StoredImageRef(

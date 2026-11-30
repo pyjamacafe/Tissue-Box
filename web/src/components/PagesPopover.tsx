@@ -12,12 +12,14 @@ interface PagesPopoverProps {
   onClose: () => void;
   onExportAnnotatedPDF?: () => void;
   onOpenGoToPage?: () => void;
+  onImportCurrentPDF?: () => void;
 }
 
 export const PagesPopover: React.FC<PagesPopoverProps> = ({
   onClose,
   onExportAnnotatedPDF,
   onOpenGoToPage,
+  onImportCurrentPDF,
 }) => {
   const state = useDrawingState();
   const pdfDoc = state.pdfDocument;
@@ -193,6 +195,21 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           >
             <Icon name="chevronRight" size={14} />
           </button>
+          {onImportCurrentPDF && (
+            <button
+              type="button"
+              className="unimported-import-btn"
+              aria-label="Import PDF into All Tissues"
+              data-tooltip="Import PDF into All Tissues"
+              onClick={() => {
+                onImportCurrentPDF();
+                setStatusMessage('PDF imported into All Tissues');
+              }}
+            >
+              <Icon name="download" size={12} />
+              <span>Import</span>
+            </button>
+          )}
           {onOpenGoToPage && (
             <button
               type="button"

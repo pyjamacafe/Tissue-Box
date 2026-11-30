@@ -264,14 +264,20 @@ export const App: React.FC = () => {
       customName?.trim() ||
       `Tissue ${boardsRef.current.length + 1}`;
     const pdfDoc = initialData?.pdfDocument ?? null;
-    const meta: BoardMeta = {
-      id,
-      name: defaultName,
-      created: now,
-      modified: now,
-      isPinned: false,
-      ...(pdfDoc ? { isPDF: true, pdfPageCount: pdfDoc.pageSizes.length } : {}),
-    };
+      const meta: BoardMeta = {
+        id,
+        name: defaultName,
+        created: now,
+        modified: now,
+        isPinned: false,
+        ...(pdfDoc
+          ? {
+              isPDF: true,
+              pdfPageCount: pdfDoc.pageSizes.length,
+              ...(pdfDoc.isUnimported ? { isUnimported: true, linkedPDFName: pdfDoc.linkedFileName } : {}),
+            }
+          : {}),
+      };
     const defaultScene = {
       id: generateId(),
       name: 'Scene 1',
@@ -309,6 +315,7 @@ export const App: React.FC = () => {
     setIsCustomizing(false);
     syncBrowserBoardUrl(id, 'push');
     drawingStore.notifyEnteredCanvasForWalkthrough();
+    return id;
   };
 
   const openBoard = useCallback(async (id: string, syncUrl = true) => {
@@ -318,6 +325,13 @@ export const App: React.FC = () => {
       fills: [],
       scenes: [],
     };
+    if (data.pdfDocument?.isUnimported && !data.pdfDocument.pdfDataBase64) {
+      const label = data.pdfDocument.linkedFileName || 'this PDF';
+      drawingStore.setError(
+        `Original PDF "${label}" needs to be re-opened to re-link it. Your annotations are still preserved.`
+      );
+      return;
+    }
     setCurrentBoardId(id);
     drawingStore.loadSaveData(data);
     setShowWelcome(false);
@@ -482,7 +496,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleImportPDFFile = async (file: File) => {
+  const handleImportPDFFile = async (file: File, fileHandle?: unknown) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const pageSizes = await extractPDFPageSizes(bytes);
@@ -490,15 +504,59 @@ export const App: React.FC = () => {
         drawingStore.setError('This PDF contains no pages.');
         return;
       }
+      const pdfDataBase64 = bytesToBase64(bytes);
+
+      // Re-opening the same unimported PDF resumes its existing entry with annotations intact
+      const existing = boardsRef.current.find(
+        (b) =>
+          b.isUnimported &&
+          b.linkedPDFName === file.name &&
+          b.pdfPageCount === pageSizes.length
+      );
+      if (existing) {
+        if (fileHandle) {
+          await boardStore.savePDFHandle(existing.id, fileHandle);
+        }
+        const loaded = (await boardStore.loadBoard(existing.id)) ?? {
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          shapes: [],
+          textLabels: [],
+          scenes: [],
+        };
+        const rehydrated: SaveData = {
+          ...loaded,
+          pdfDocument: {
+            pdfDataBase64,
+            pageSizes,
+            pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
+            scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
+            appearance: loaded.pdfDocument?.appearance ?? 'original',
+            isUnimported: true,
+            linkedFileName: file.name,
+          },
+        };
+        await boardStore.saveBoard(existing.id, rehydrated);
+        setCurrentBoardId(existing.id);
+        drawingStore.loadSaveData(rehydrated);
+        setShowWelcome(false);
+        drawingStore.requestFitPDFPage();
+        syncBrowserBoardUrl(existing.id, 'push');
+        return;
+      }
+
       const pdfDocument: PDFCanvasDocument = {
-        pdfDataBase64: bytesToBase64(bytes),
+        pdfDataBase64,
         pageSizes,
         pageGap: PDF_DEFAULT_PAGE_GAP,
         scrollMode: 'continuous',
         appearance: 'original',
+        isUnimported: true,
+        linkedFileName: file.name,
       };
       const baseName = file.name.replace(/\.pdf$/i, '') || 'PDF Tissue';
-      await createBoard(
+      const newId = await createBoard(
         undefined,
         {
           strokes: [],
@@ -511,9 +569,89 @@ export const App: React.FC = () => {
         },
         baseName
       );
+      if (newId && fileHandle) {
+        await boardStore.savePDFHandle(newId, fileHandle);
+      }
     } catch {
       drawingStore.setError('Could not read PDF file. Ensure it is a valid, unencrypted PDF.');
     }
+  };
+
+  const handleOpenFilePicker = async () => {
+    const win = window as unknown as {
+      showOpenFilePicker?: (opts: unknown) => Promise<Array<{ getFile: () => Promise<File> }>>;
+    };
+    if (typeof win.showOpenFilePicker === 'function') {
+      try {
+        const [handle] = await win.showOpenFilePicker({
+          multiple: false,
+          types: [
+            {
+              description: 'Tissue Box or PDF',
+              accept: {
+                'application/pdf': ['.pdf'],
+                'application/octet-stream': ['.wb'],
+              },
+            },
+          ],
+        });
+        if (!handle) return;
+        const file = await handle.getFile();
+        if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+          await handleImportPDFFile(file, handle);
+        } else {
+          await handleImportWBFile(file);
+        }
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        // Fall through to standard <input type="file">
+      }
+    }
+    wbInputRef.current?.click();
+  };
+
+  const handleImportUnimportedBoard = async (boardId: string) => {
+    const now = Date.now();
+    if (boardId === currentBoardIdRef.current && state.pdfDocument?.isUnimported) {
+      drawingStore.markCurrentPDFImported();
+      const fullData = drawingStore.exportSaveData();
+      await boardStore.saveBoard(boardId, fullData);
+      await boardStore.deletePDFHandle(boardId);
+      const updated = boardsRef.current.map((b) => {
+        if (b.id !== boardId) return b;
+        const copy: BoardMeta = { ...b, modified: now };
+        delete copy.isUnimported;
+        delete copy.linkedPDFName;
+        return copy;
+      });
+      await persistIndex(updated, foldersRef.current);
+      return;
+    }
+
+    const loaded = await boardStore.loadBoard(boardId);
+    if (!loaded?.pdfDocument?.pdfDataBase64) {
+      const meta = boardsRef.current.find((b) => b.id === boardId);
+      const label = meta?.linkedPDFName || meta?.name || 'this PDF';
+      drawingStore.setError(
+        `Could not import "${label}" because the original file needs to be re-opened first.`
+      );
+      return;
+    }
+    const nextPdf: PDFCanvasDocument = { ...loaded.pdfDocument };
+    delete nextPdf.isUnimported;
+    delete nextPdf.linkedFileName;
+    await boardStore.saveBoard(boardId, { ...loaded, pdfDocument: nextPdf });
+    await boardStore.deletePDFHandle(boardId);
+    await boardStore.invalidateThumbnails(boardId);
+    const updated = boardsRef.current.map((b) => {
+      if (b.id !== boardId) return b;
+      const copy: BoardMeta = { ...b, modified: now };
+      delete copy.isUnimported;
+      delete copy.linkedPDFName;
+      return copy;
+    });
+    await persistIndex(updated, foldersRef.current);
   };
 
   const handleExportWB = async (overrideBoardId?: string) => {
@@ -1034,7 +1172,8 @@ export const App: React.FC = () => {
           onCycleThemeMode={() => drawingStore.cycleThemeMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
           onOpenBoard={(id) => openBoard(id)}
-          onOpenWBFile={() => wbInputRef.current?.click()}
+          onImportUnimportedBoard={(id) => handleImportUnimportedBoard(id)}
+          onOpenWBFile={() => void handleOpenFilePicker()}
           onDropWBFile={handleImportWBFile}
           onDropPDFFile={handleImportPDFFile}
           onRenameBoard={renameBoard}
@@ -1100,7 +1239,12 @@ export const App: React.FC = () => {
                 hasActiveBoard={currentBoardId !== null}
                 onHome={closeBoard}
                 onImportImage={() => imageInputRef.current?.click()}
-                onOpenWB={() => wbInputRef.current?.click()}
+                onOpenWB={() => void handleOpenFilePicker()}
+                onImportCurrentPDF={
+                  state.pdfDocument?.isUnimported && currentBoardId
+                    ? () => void handleImportUnimportedBoard(currentBoardId)
+                    : undefined
+                }
                 onExportWB={() => handleExportWB()}
                 onExportPNG={() => handleExportPNG()}
                 onExportJPEG={() => handleExportJPEG()}
@@ -1124,6 +1268,11 @@ export const App: React.FC = () => {
                     onClose={() => setShowScenes(false)}
                     onExportAnnotatedPDF={() => handleExportPDF()}
                     onOpenGoToPage={() => setShowPDFGoToPage(true)}
+                    onImportCurrentPDF={
+                      state.pdfDocument?.isUnimported && currentBoardId
+                        ? () => void handleImportUnimportedBoard(currentBoardId)
+                        : undefined
+                    }
                   />
                 ) : (
                   <ScenesPopover

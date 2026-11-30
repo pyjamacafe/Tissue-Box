@@ -637,6 +637,16 @@ export class DrawingStore {
     this.emit({ isPDFZoomLocked: locked });
   }
 
+  markCurrentPDFImported(): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || !doc.isUnimported) return;
+    const nextDoc: PDFCanvasDocument = { ...doc };
+    delete nextDoc.isUnimported;
+    delete nextDoc.linkedFileName;
+    this.emit({ pdfDocument: nextDoc }, true);
+    this.scheduleAutoSave();
+  }
+
   nextPDFPage(): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;

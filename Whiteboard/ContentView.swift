@@ -1313,6 +1313,32 @@ struct ContentView: View {
             .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "nextPage" : nil }
             .pointingHand()
+
+            if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
+                Button(action: {
+                    showSettings = false
+                    model.importUnimportedBoard(id: bid)
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Import")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: toolbarBtnMinH - 4)
+                    .background(Color.accentColor.opacity(0.16))
+                    .foregroundColor(.accentColor)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Import PDF into All Tissues", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .padding(.leading, 4)
+            }
         }
     }
 
@@ -1384,6 +1410,22 @@ struct ContentView: View {
                     .background(Color.primary.opacity(0.08))
                     .clipShape(Capsule())
                 Spacer()
+                if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
+                    Button(action: {
+                        model.importUnimportedBoard(id: bid)
+                    }) {
+                        Label("Import", systemImage: "square.and.arrow.down")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.16))
+                            .foregroundColor(.orange)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Import PDF into All Tissues")
+                    .pointingHand()
+                }
                 Button(action: {
                     showScenes = false
                     model.showPDFGoToPage = true

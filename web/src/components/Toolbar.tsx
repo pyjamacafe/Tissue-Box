@@ -23,6 +23,7 @@ interface ToolbarProps {
   onHome: () => void;
   onImportImage: () => void;
   onOpenWB: () => void;
+  onImportCurrentPDF?: () => void;
   onExportWB: () => void;
   onExportPNG: () => void;
   onExportJPEG: () => void;
@@ -463,6 +464,21 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     >
                       <Icon name="chevronRight" size={14} />
                     </button>
+                    {props.onImportCurrentPDF && (
+                      <button
+                        type="button"
+                        className="toolbar-import-pill"
+                        data-tooltip="Import PDF into All Tissues"
+                        aria-label="Import PDF into All Tissues"
+                        onClick={() => {
+                          props.setShowMore(false);
+                          props.onImportCurrentPDF?.();
+                        }}
+                      >
+                        <Icon name="download" size={13} />
+                        <span>Import</span>
+                      </button>
+                    )}
                   </div>
                 </React.Fragment>
               );

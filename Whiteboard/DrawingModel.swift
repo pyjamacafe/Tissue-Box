@@ -1903,6 +1903,7 @@ final class DrawingModel {
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }
+    var isCurrentBoardUnimported: Bool { pdfDocument?.isUnimported == true }
     var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
     var canGoForwardPDFHistory: Bool { !pdfForwardStack.isEmpty }
 
@@ -2984,12 +2985,25 @@ final class DrawingModel {
             pdfDocument = save.pdfDocument
             rebuildPDFCache()
             if let pdf = save.pdfDocument {
+                if pdf.isUnimported && pdf.pdfData.isEmpty {
+                    let pathHint = pdf.linkedFilePath ?? "its original location"
+                    reportError("Original PDF could not be found at \(pathHint). Your annotations are still preserved.")
+                    return
+                }
                 currentPDFPageIndex = 0
                 needsPDFFit = true
-                if let idx = boards.firstIndex(where: { $0.id == id }),
-                   boards[idx].pdfPageCount != pdf.pageCount {
-                    boards[idx].pdfPageCount = pdf.pageCount
-                    saveBoards()
+                if let idx = boards.firstIndex(where: { $0.id == id }) {
+                    var changed = false
+                    if boards[idx].pdfPageCount != pdf.pageCount {
+                        boards[idx].pdfPageCount = pdf.pageCount
+                        changed = true
+                    }
+                    if boards[idx].isUnimported != pdf.isUnimported {
+                        boards[idx].isUnimported = pdf.isUnimported
+                        boards[idx].linkedPDFPath = pdf.linkedFilePath
+                        changed = true
+                    }
+                    if changed { saveBoards() }
                 }
             }
             currentBoardId = id
@@ -6633,9 +6647,17 @@ final class DrawingModel {
         }
     }
 
-    /// Imports a PDF file (fast metadata-only page size extraction) into a new bounded PDF Tissue and opens it.
+    /// Opens a PDF file (fast metadata-only page size extraction) into a bounded PDF Tissue.
+    /// When `linkedFilePath` / `linkedBookmarkData` are provided, the PDF is opened as **Unimported**
+    /// (zero PDF bytes copied to the library; only annotations and the file reference are stored).
     @discardableResult
-    func importPDFFile(data: Data, suggestedName: String? = nil, folderId: String? = nil) -> Bool {
+    func importPDFFile(
+        data: Data,
+        suggestedName: String? = nil,
+        folderId: String? = nil,
+        linkedFilePath: String? = nil,
+        linkedBookmarkData: Data? = nil
+    ) -> Bool {
         if isEditingText { commitTextEditing() }
         guard let pageSizes = PDFCanvasCache.extractPageSizes(from: data), !pageSizes.isEmpty else {
             reportError("Could not read PDF document. The file may be encrypted, empty, or corrupted.")
@@ -6644,6 +6666,7 @@ final class DrawingModel {
 
         flushAutoSave()
 
+        let isUnimported = linkedFilePath != nil || linkedBookmarkData != nil
         let rawBase = (suggestedName ?? "Imported PDF")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = rawBase.isEmpty ? "Imported PDF" : rawBase
@@ -6660,7 +6683,9 @@ final class DrawingModel {
             pageSizes: pageSizes,
             pageGap: 24.0,
             scrollMode: .continuous,
-            appearance: .original
+            appearance: .original,
+            linkedFilePath: linkedFilePath,
+            linkedBookmarkData: linkedBookmarkData
         )
 
         let id = String(UUID().uuidString.prefix(8).lowercased())
@@ -6669,10 +6694,12 @@ final class DrawingModel {
             name: candidate,
             created: Date(),
             modified: Date(),
-            pdfPageCount: pdfDoc.pageCount
+            pdfPageCount: pdfDoc.pageCount,
+            isUnimported: isUnimported,
+            linkedPDFPath: linkedFilePath
         )
         boards.insert(meta, at: 0)
-        if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+        if !isUnimported, let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
             folders[idx].boardIds.insert(id, at: 0)
         }
         saveBoards()
@@ -6706,14 +6733,109 @@ final class DrawingModel {
         return true
     }
 
+    /// Opens an external PDF temporarily as an **Unimported** linked entry (without cloning the PDF bytes).
+    /// If an unimported entry for the exact same file path already exists, resumes it with all annotations intact.
     @discardableResult
     func importPDFFile(url: URL, folderId: String? = nil) -> Bool {
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+
+        let standardizedPath = url.standardizedFileURL.path
+        if let existing = boards.first(where: { $0.isUnimported && $0.linkedPDFPath == standardizedPath }) {
+            loadBoard(id: existing.id)
+            return true
+        }
+
         do {
             let data = try Data(contentsOf: url)
             let name = url.deletingPathExtension().lastPathComponent
-            return importPDFFile(data: data, suggestedName: name, folderId: folderId)
+            #if os(macOS)
+            let bookmark = try? url.bookmarkData(
+                options: [.withSecurityScope],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            #else
+            let bookmark = try? url.bookmarkData(
+                options: [.minimalBookmark],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            #endif
+            return importPDFFile(
+                data: data,
+                suggestedName: name,
+                folderId: folderId,
+                linkedFilePath: standardizedPath,
+                linkedBookmarkData: bookmark
+            )
+        } catch {
+            reportError("Could not open PDF: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Promotes an **Unimported** linked PDF board into a regular imported Tissue in All Tissues,
+    /// copying the PDF bytes into the library blob store and preserving all annotations.
+    @discardableResult
+    func importUnimportedBoard(id: String) -> Bool {
+        guard let idx = boards.firstIndex(where: { $0.id == id }) else { return false }
+
+        if id == currentBoardId, var pdf = pdfDocument {
+            if pdf.pdfData.isEmpty {
+                if let loaded = BoardStore.readLinkedPDFData(
+                    bookmarkData: pdf.linkedBookmarkData,
+                    filePath: pdf.linkedFilePath
+                ) {
+                    pdf.pdfData = loaded
+                } else {
+                    reportError("Original PDF could not be found on disk to import.")
+                    return false
+                }
+            }
+            pdf.linkedFilePath = nil
+            pdf.linkedBookmarkData = nil
+            pdfDocument = pdf
+            boards[idx].isUnimported = false
+            boards[idx].linkedPDFPath = nil
+            boards[idx].modified = Date()
+            saveBoards()
+            flushAutoSave()
+            let persisted = SaveData(
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                scenes: scenes,
+                shapes: shapes,
+                textLabels: textLabels,
+                pdfDocument: pdf
+            )
+            do {
+                try store.saveBoardSync(id: id, saveData: persisted)
+            } catch {
+                reportError(error.localizedDescription)
+                return false
+            }
+            return true
+        }
+
+        do {
+            var save = try store.loadBoard(id: id)
+            guard var pdf = save.pdfDocument, !pdf.pdfData.isEmpty else {
+                let pathHint = boards[idx].linkedPDFPath ?? "its original location"
+                reportError("Could not import PDF because the original file was not found at \(pathHint).")
+                return false
+            }
+            pdf.linkedFilePath = nil
+            pdf.linkedBookmarkData = nil
+            save.pdfDocument = pdf
+            try store.saveBoardSync(id: id, saveData: save)
+            boards[idx].isUnimported = false
+            boards[idx].linkedPDFPath = nil
+            boards[idx].modified = Date()
+            saveBoards()
+            invalidateThumbnail(for: id)
+            return true
         } catch {
             reportError("Could not import PDF: \(error.localizedDescription)")
             return false

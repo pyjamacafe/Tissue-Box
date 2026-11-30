@@ -149,6 +149,8 @@ export interface PDFCanvasDocument {
   pageGap: number;
   scrollMode: PDFScrollMode;
   appearance: PDFPageAppearance;
+  isUnimported?: boolean;
+  linkedFileName?: string;
 }
 
 export interface PDFOutlineItem {
@@ -188,6 +190,8 @@ export interface BoardMeta {
   isPinned: boolean;
   isPDF?: boolean;
   pdfPageCount?: number;
+  isUnimported?: boolean;
+  linkedPDFName?: string;
 }
 
 export interface BoardFolder {
