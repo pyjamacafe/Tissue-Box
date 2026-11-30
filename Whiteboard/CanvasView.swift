@@ -856,6 +856,10 @@ class DrawingCanvasView: UIView {
     private var fingerPanStartTime: CFTimeInterval = 0
     private var fingerPanStartOffset: CGSize = .zero
     private var fingerPanMovedPastDeadzone: Bool = false
+    private var inertiaLink: CADisplayLink?
+    private var inertiaVelocity: CGPoint = .zero
+    private var inertiaLastTime: CFTimeInterval = 0
+    private var lastPDFPageSyncTime: CFTimeInterval = 0
     private var shapeHoldWorkItem: DispatchWorkItem?
     private var shapeHoldAnchor: CGPoint = .zero
 
@@ -1259,6 +1263,167 @@ class DrawingCanvasView: UIView {
     private func stopSceneAnimation() {
         sceneAnimLink?.invalidate()
         sceneAnimLink = nil
+        stopScrollInertia()
+    }
+
+    private func stopScrollInertia() {
+        inertiaLink?.invalidate()
+        inertiaLink = nil
+        inertiaVelocity = .zero
+        if model?.isPDFScrollingFast == true {
+            model?.isPDFScrollingFast = false
+        }
+    }
+
+    /// Applies an interactive pan delta with strict horizontal clamping (zero side wobble)
+    /// and gentle rubber-band resistance at the top/bottom PDF document edges.
+    private func applyInteractivePDFPan(dx: CGFloat, dy: CGFloat) {
+        guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else {
+            offset.width += dx
+            offset.height += dy
+            return
+        }
+        let proposed = CGSize(width: offset.width + dx, height: offset.height + dy)
+        let clamped = pdf.clampedViewport(
+            offset: proposed,
+            scale: scale,
+            viewportSize: bounds.size,
+            currentPageIndex: model.currentPDFPageIndex
+        )
+        // Always clamp X strictly (zero side wobble)
+        offset.width = clamped.offset.width
+        // Allow gentle elastic rubber-band overscroll on Y (continuous mode)
+        if pdf.scrollMode == .continuous && abs(proposed.height - clamped.offset.height) > 0.5 {
+            let overscroll = offset.height - clamped.offset.height
+            let resistance: CGFloat = 0.32
+            let nextY = offset.height + dy * resistance
+            let maxOverscroll: CGFloat = 120
+            let minBound = clamped.offset.height - maxOverscroll
+            let maxBound = clamped.offset.height + maxOverscroll
+            offset.height = min(max(nextY, minBound), maxBound)
+            if abs(overscroll) > maxOverscroll && (overscroll * dy > 0) {
+                offset.height = overscroll > 0 ? maxBound : minBound
+            }
+        } else {
+            offset.height = clamped.offset.height
+        }
+        // Throttle currentPDFPageIndex updates to ~12 Hz during active scroll so toolbar stays silky smooth
+        let now = CACurrentMediaTime()
+        if pdf.scrollMode == .continuous && (now - lastPDFPageSyncTime) >= 0.08 {
+            lastPDFPageSyncTime = now
+            let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
+            let closest = pdf.closestPageIndex(toCanvasY: centerY)
+            if model.currentPDFPageIndex != closest {
+                model.currentPDFPageIndex = closest
+            }
+        }
+    }
+
+    private func startScrollInertia(velocity: CGPoint) {
+        stopScrollInertia()
+        let speed = hypot(velocity.x, velocity.y)
+        let needsSpringBack: Bool = {
+            guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else { return false }
+            let clamped = pdf.clampedViewport(
+                offset: offset,
+                scale: scale,
+                viewportSize: bounds.size,
+                currentPageIndex: model.currentPDFPageIndex
+            )
+            return abs(offset.height - clamped.offset.height) > 0.5 || abs(offset.width - clamped.offset.width) > 0.5
+        }()
+        guard speed > 55 || needsSpringBack else {
+            applyPDFClampIfNeeded()
+            return
+        }
+        inertiaVelocity = velocity
+        inertiaLastTime = CACurrentMediaTime()
+        model?.isPDFScrollingFast = speed > 900
+        let link = CADisplayLink(target: self, selector: #selector(stepScrollInertia(_:)))
+        link.add(to: .main, forMode: .common)
+        inertiaLink = link
+    }
+
+    @objc private func stepScrollInertia(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let dt = min(max(now - inertiaLastTime, 0.001), 0.05)
+        inertiaLastTime = now
+
+        if let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
+            let next = CGSize(
+                width: offset.width + inertiaVelocity.x * dt,
+                height: offset.height + inertiaVelocity.y * dt
+            )
+            let clamped = pdf.clampedViewport(
+                offset: next,
+                scale: scale,
+                viewportSize: bounds.size,
+                currentPageIndex: model.currentPDFPageIndex
+            )
+            // Keep X strictly clamped
+            offset.width = clamped.offset.width
+            if abs(next.width - clamped.offset.width) > 0.5 {
+                inertiaVelocity.x = 0
+            }
+
+            let overY = next.height - clamped.offset.height
+            if abs(overY) > 0.5 && pdf.scrollMode == .continuous {
+                // Damped spring-back toward clamped edge
+                let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
+                offset.height = next.height - overY * springFactor
+                inertiaVelocity.y *= CGFloat(pow(0.82, dt * 60.0))
+                if abs(offset.height - clamped.offset.height) < 0.8 && abs(inertiaVelocity.y) < 35 {
+                    offset.height = clamped.offset.height
+                    inertiaVelocity = .zero
+                }
+            } else {
+                offset.height = clamped.offset.height
+                // Classic UIScrollView normal deceleration rate (~0.998 per ms)
+                let decay = CGFloat(pow(0.998, dt * 1000.0))
+                inertiaVelocity.x *= decay
+                inertiaVelocity.y *= decay
+            }
+
+            let speed = hypot(inertiaVelocity.x, inertiaVelocity.y)
+            let wasFast = model.isPDFScrollingFast
+            model.isPDFScrollingFast = speed > 900
+
+            if pdf.scrollMode == .continuous && (now - lastPDFPageSyncTime) >= 0.08 {
+                lastPDFPageSyncTime = now
+                let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
+                let closest = pdf.closestPageIndex(toCanvasY: centerY)
+                if model.currentPDFPageIndex != closest {
+                    model.currentPDFPageIndex = closest
+                }
+            }
+
+            gridView.setNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+
+            let settled = speed < 22 && abs(offset.height - clamped.offset.height) < 0.8
+            if settled {
+                stopScrollInertia()
+                applyPDFClampIfNeeded()
+                gridView.setNeedsDisplay()
+                committedLayer.setNeedsDisplay()
+                liveOverlay.setNeedsDisplay()
+            } else if wasFast && !model.isPDFScrollingFast {
+                committedLayer.setNeedsDisplay()
+            }
+        } else {
+            offset.width += inertiaVelocity.x * dt
+            offset.height += inertiaVelocity.y * dt
+            let decay = CGFloat(pow(0.998, dt * 1000.0))
+            inertiaVelocity.x *= decay
+            inertiaVelocity.y *= decay
+            gridView.setNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+            if hypot(inertiaVelocity.x, inertiaVelocity.y) < 22 {
+                stopScrollInertia()
+            }
+        }
     }
 
     @objc private func stepSceneAnimation(_ link: CADisplayLink) {
@@ -1799,9 +1964,16 @@ class DrawingCanvasView: UIView {
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         if gesture === fingerPanGesture {
             if gesture.state == .began {
+                stopSceneAnimation()
                 fingerPanStartTime = CACurrentMediaTime()
                 fingerPanStartOffset = offset
                 fingerPanMovedPastDeadzone = false
+                return
+            }
+            if gesture.state == .ended || gesture.state == .cancelled {
+                if fingerPanMovedPastDeadzone {
+                    startScrollInertia(velocity: gesture.velocity(in: self))
+                }
                 return
             }
             guard gesture.state == .changed else { return }
@@ -1819,9 +1991,9 @@ class DrawingCanvasView: UIView {
                 fingerPanMovedPastDeadzone = true
             }
             stopSceneAnimation()
-            offset.width += t.x
-            offset.height += t.y
-            applyPDFClampIfNeeded()
+            let vel = gesture.velocity(in: self)
+            model?.isPDFScrollingFast = hypot(vel.x, vel.y) > 900
+            applyInteractivePDFPan(dx: t.x, dy: t.y)
             gesture.setTranslation(.zero, in: self)
             gridView.setNeedsDisplay()
             committedLayer.setNeedsDisplay()
@@ -1829,12 +2001,20 @@ class DrawingCanvasView: UIView {
             return
         }
 
+        if gesture.state == .began {
+            stopSceneAnimation()
+            return
+        }
+        if gesture.state == .ended || gesture.state == .cancelled {
+            startScrollInertia(velocity: gesture.velocity(in: self))
+            return
+        }
         guard gesture.state == .changed else { return }
         stopSceneAnimation()
         let t = gesture.translation(in: self)
-        offset.width += t.x
-        offset.height += t.y
-        applyPDFClampIfNeeded()
+        let vel = gesture.velocity(in: self)
+        model?.isPDFScrollingFast = hypot(vel.x, vel.y) > 900
+        applyInteractivePDFPan(dx: t.x, dy: t.y)
         gesture.setTranslation(.zero, in: self)
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
@@ -2585,6 +2765,7 @@ struct CanvasView: View {
     @State private var magnifyMonitor: Any?
     @State private var changeModeMonitor: Any?
     @State private var sceneAnimTimer: Timer?
+    @State private var scrollSettleWork: DispatchWorkItem?
     @State private var shapeHoldWorkItem: DispatchWorkItem?
     @State private var shapeHoldAnchor: CGPoint = .zero
     @State private var viewSize: CGSize?
@@ -3021,9 +3202,24 @@ struct CanvasView: View {
             }
             sceneAnimTimer?.invalidate()
             sceneAnimTimer = nil
-            offset.width += event.scrollingDeltaX
-            offset.height += event.scrollingDeltaY
-            clampMacPDFViewportIfNeeded()
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+            let isFast = hypot(dx, dy) > 28
+            if model.isPDFMode {
+                model.isPDFScrollingFast = isFast
+                scrollSettleWork?.cancel()
+                let settle = DispatchWorkItem {
+                    if model.isPDFScrollingFast {
+                        model.isPDFScrollingFast = false
+                        model.notifyPDFTileRendered()
+                    }
+                }
+                scrollSettleWork = settle
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: settle)
+            }
+            offset.width += dx
+            offset.height += dy
+            clampMacPDFViewportIfNeeded(updateCurrentPage: !isFast)
             return event
         }
 

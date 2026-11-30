@@ -1906,6 +1906,7 @@ final class DrawingModel {
     var isPDFZoomLocked: Bool = false
     var isPDFAnnotationMode: Bool = false
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
+    @ObservationIgnored var isPDFScrollingFast: Bool = false
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }

@@ -118,6 +118,130 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const pdfRenderDebounceRef = useRef<number | null>(null);
   const pdfInitializedKeyRef = useRef<string | null>(null);
   const isAnimatingJumpRef = useRef(false);
+  const inertiaRafRef = useRef<number | null>(null);
+  const panVelocityRef = useRef({ vx: 0, vy: 0, lastTs: 0 });
+  const pendingWheelDeltaRef = useRef({ dx: 0, dy: 0 });
+  const wheelRafRef = useRef<number | null>(null);
+  const isPDFScrollingFastRef = useRef(false);
+  const scrollSettleTimerRef = useRef<number | null>(null);
+
+  const stopScrollInertia = () => {
+    if (inertiaRafRef.current !== null) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+    if (isPDFScrollingFastRef.current) {
+      isPDFScrollingFastRef.current = false;
+    }
+  };
+
+  const applyInteractivePDFPan = (dx: number, dy: number) => {
+    const doc = pdfDocRef.current;
+    if (!doc || doc.scrollMode !== 'continuous') {
+      setClampedViewport((v) => ({ ...v, offsetX: v.offsetX + dx, offsetY: v.offsetY + dy }));
+      return;
+    }
+    setViewport((v) => {
+      const proposed = { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale };
+      const clamped = clampPDFViewport(doc, proposed, canvasSizeRef.current, currentPDFPageRef.current);
+      let nextY = clamped.offsetY;
+      // Gentle elastic rubber-band overscroll on Y while keeping X strictly clamped
+      if (Math.abs(proposed.offsetY - clamped.offsetY) > 0.5) {
+        const maxOverscroll = 120;
+        const candidateY = v.offsetY + dy * 0.32;
+        nextY = Math.min(Math.max(candidateY, clamped.offsetY - maxOverscroll), clamped.offsetY + maxOverscroll);
+      }
+      return { offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale };
+    });
+  };
+
+  const startScrollInertia = () => {
+    stopScrollInertia();
+    let { vx, vy } = panVelocityRef.current;
+    const staleMs = performance.now() - panVelocityRef.current.lastTs;
+    if (staleMs > 90) {
+      vx = 0;
+      vy = 0;
+    }
+    const speed = Math.hypot(vx, vy);
+    const doc = pdfDocRef.current;
+    const needsSpringBack = (() => {
+      if (!doc) return false;
+      const v = viewportRef.current;
+      const clamped = clampPDFViewport(doc, v, canvasSizeRef.current, currentPDFPageRef.current);
+      return Math.abs(v.offsetY - clamped.offsetY) > 0.5 || Math.abs(v.offsetX - clamped.offsetX) > 0.5;
+    })();
+    if (speed < 55 && !needsSpringBack) {
+      if (doc) setClampedViewport((v) => v);
+      return;
+    }
+
+    isPDFScrollingFastRef.current = speed > 900;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
+      lastTime = now;
+
+      const activeDoc = pdfDocRef.current;
+      const cur = viewportRef.current;
+      if (activeDoc) {
+        const next = {
+          offsetX: cur.offsetX + vx * dt,
+          offsetY: cur.offsetY + vy * dt,
+          scale: cur.scale,
+        };
+        const clamped = clampPDFViewport(activeDoc, next, canvasSizeRef.current, currentPDFPageRef.current);
+        if (Math.abs(next.offsetX - clamped.offsetX) > 0.5) vx = 0;
+
+        let nextY = clamped.offsetY;
+        const overY = next.offsetY - clamped.offsetY;
+        if (Math.abs(overY) > 0.5 && activeDoc.scrollMode === 'continuous') {
+          const springFactor = 1 - Math.exp(-16 * dt);
+          nextY = next.offsetY - overY * springFactor;
+          vy *= Math.pow(0.82, dt * 60);
+          if (Math.abs(nextY - clamped.offsetY) < 0.8 && Math.abs(vy) < 35) {
+            nextY = clamped.offsetY;
+            vx = 0;
+            vy = 0;
+          }
+        } else {
+          const decay = Math.pow(0.998, dt * 1000);
+          vx *= decay;
+          vy *= decay;
+        }
+
+        const nextSpeed = Math.hypot(vx, vy);
+        const wasFast = isPDFScrollingFastRef.current;
+        isPDFScrollingFastRef.current = nextSpeed > 900;
+
+        setViewport({ offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale });
+
+        if (nextSpeed < 22 && Math.abs(nextY - clamped.offsetY) < 0.8) {
+          inertiaRafRef.current = null;
+          isPDFScrollingFastRef.current = false;
+          setClampedViewport((v) => v);
+          setPdfTileRevision((r) => r + 1);
+          return;
+        }
+        if (wasFast && !isPDFScrollingFastRef.current) {
+          setPdfTileRevision((r) => r + 1);
+        }
+      } else {
+        const decay = Math.pow(0.998, dt * 1000);
+        vx *= decay;
+        vy *= decay;
+        setViewport((v) => ({ ...v, offsetX: v.offsetX + vx * dt, offsetY: v.offsetY + vy * dt }));
+        if (Math.hypot(vx, vy) < 22) {
+          inertiaRafRef.current = null;
+          return;
+        }
+      }
+      inertiaRafRef.current = requestAnimationFrame(step);
+    };
+
+    inertiaRafRef.current = requestAnimationFrame(step);
+  };
 
   const clampViewportForMode = (
     next: { offsetX: number; offsetY: number; scale: number },
@@ -650,7 +774,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         window.clearTimeout(pdfRenderDebounceRef.current);
         pdfRenderDebounceRef.current = null;
       }
-      if (cache && pagesNeedingUpgrade.length > 0) {
+      if (cache && pagesNeedingUpgrade.length > 0 && !isPDFScrollingFastRef.current) {
         const upgradeScale = safeScale;
         const targetPages = [...pagesNeedingUpgrade];
         pdfRenderDebounceRef.current = window.setTimeout(() => {
@@ -663,7 +787,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }, 50);
       }
 
-      if (cache && visiblePages.length > 0) {
+      if (cache && visiblePages.length > 0 && !isPDFScrollingFastRef.current) {
         cache.prefetchAdjacentPages(visiblePages, safeScale, pdfDoc.pageSizes.length);
       }
 
@@ -1144,6 +1268,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
       if (e.ctrlKey || e.metaKey) {
+        stopScrollInertia();
         if (pdfZoomLockedRef.current) return;
         const factor = Math.exp(-e.deltaY * 0.008);
         setClampedViewport((v) => {
@@ -1157,11 +1282,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           };
         });
       } else {
-        setClampedViewport((v) => ({
-          ...v,
-          offsetX: v.offsetX - e.deltaX,
-          offsetY: v.offsetY - e.deltaY,
-        }));
+        stopScrollInertia();
+        // Vsync-batched wheel scrolling: coalesce high-frequency trackpad events into 1 update per frame
+        pendingWheelDeltaRef.current.dx += e.deltaX;
+        pendingWheelDeltaRef.current.dy += e.deltaY;
+        if (pdfDocRef.current) {
+          const fast = Math.hypot(e.deltaX, e.deltaY) > 32;
+          isPDFScrollingFastRef.current = fast;
+          if (scrollSettleTimerRef.current !== null) {
+            window.clearTimeout(scrollSettleTimerRef.current);
+          }
+          scrollSettleTimerRef.current = window.setTimeout(() => {
+            scrollSettleTimerRef.current = null;
+            if (isPDFScrollingFastRef.current) {
+              isPDFScrollingFastRef.current = false;
+              setPdfTileRevision((r) => r + 1);
+            }
+          }, 70);
+        }
+        if (wheelRafRef.current === null) {
+          wheelRafRef.current = requestAnimationFrame(() => {
+            wheelRafRef.current = null;
+            const { dx, dy } = pendingWheelDeltaRef.current;
+            pendingWheelDeltaRef.current.dx = 0;
+            pendingWheelDeltaRef.current.dy = 0;
+            if (dx === 0 && dy === 0) return;
+            setClampedViewport((v) => ({
+              ...v,
+              offsetX: v.offsetX - dx,
+              offsetY: v.offsetY - dy,
+            }));
+          });
+        }
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -1424,10 +1576,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         state.currentTool !== 'text');
 
     if (isMiddleClick || isFingerPan || spaceHeld.current) {
+      stopScrollInertia();
       isPanning.current = true;
       activePointerId.current = e.pointerId;
       activePointerTypeRef.current = e.pointerType;
       lastPanPos.current = { x: e.clientX, y: e.clientY };
+      panVelocityRef.current = { vx: 0, vy: 0, lastTs: nowMs };
       panStartClientPosRef.current = { x: e.clientX, y: e.clientY };
       panStartViewportRef.current = {
         offsetX: viewportRef.current.offsetX,
@@ -1770,7 +1924,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const dx = e.clientX - lastPanPos.current.x;
       const dy = e.clientY - lastPanPos.current.y;
       lastPanPos.current = { x: e.clientX, y: e.clientY };
-      setClampedViewport((v) => ({ ...v, offsetX: v.offsetX + dx, offsetY: v.offsetY + dy }));
+      const now = performance.now();
+      const dt = Math.max((now - panVelocityRef.current.lastTs) / 1000, 0.004);
+      const instVx = dx / dt;
+      const instVy = dy / dt;
+      // Exponential smoothing for stable flick velocity
+      panVelocityRef.current = {
+        vx: panVelocityRef.current.vx * 0.45 + instVx * 0.55,
+        vy: panVelocityRef.current.vy * 0.45 + instVy * 0.55,
+        lastTs: now,
+      };
+      isPDFScrollingFastRef.current = Math.hypot(panVelocityRef.current.vx, panVelocityRef.current.vy) > 900;
+      applyInteractivePDFPan(dx, dy);
       return;
     }
 
@@ -1881,6 +2046,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       panStartViewportRef.current = null;
       panMovedPastDeadzoneRef.current = true;
       updateDynamicCursor(e.clientX, e.clientY);
+      startScrollInertia();
       return;
     }
 

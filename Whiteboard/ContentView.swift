@@ -1306,23 +1306,14 @@ struct ContentView: View {
                 }
             }
         }) {
-            HStack(spacing: 5) {
-                Image(systemName: "pencil.tip.crop.circle")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
-                if !isVertical {
-                    Text("Annotate")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, isVertical ? 8 : 11)
-            .padding(.vertical, 6)
-            .frame(minHeight: toolbarBtnMinH)
-            .background(model.isPDFAnnotationMode ? Color.accentColor : (hoveredTool == "pdfAnnotate" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.07)))
-            .foregroundColor(model.isPDFAnnotationMode ? .white : .primary)
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-            .pencilHoverEffect()
+            Image(systemName: "scribble")
+                .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 8, height: toolbarBtnMinH)
+                .background(model.isPDFAnnotationMode ? Color.accentColor : (hoveredTool == "pdfAnnotate" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.07)))
+                .foregroundColor(model.isPDFAnnotationMode ? .white : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
         }
         .buttonStyle(.plain)
         .fastTooltip(model.isPDFAnnotationMode ? "Hide Annotation Tools" : "Annotate PDF", edge: toolbarTooltipEdge)

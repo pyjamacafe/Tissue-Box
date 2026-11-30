@@ -487,7 +487,12 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
                   <button
                     type="button"
-                    className={`toolbar-annotate-pill ${state.isPDFAnnotationMode ? 'active' : ''}`}
+                    className={`toolbar-btn compact ${state.isPDFAnnotationMode ? 'active' : ''}`}
+                    style={
+                      state.isPDFAnnotationMode
+                        ? { background: 'var(--accent)', color: '#ffffff' }
+                        : undefined
+                    }
                     data-tooltip={state.isPDFAnnotationMode ? 'Hide Annotation Tools' : 'Annotate PDF'}
                     aria-label="Toggle PDF Annotation Tools"
                     aria-pressed={state.isPDFAnnotationMode}
@@ -499,8 +504,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       drawingStore.togglePDFAnnotationMode();
                     }}
                   >
-                    <Icon name="pen" size={14} />
-                    {!isVertical && <span>Annotate</span>}
+                    <Icon name="scribble" size={16} />
                   </button>
 
                   {props.onImportCurrentPDF && (

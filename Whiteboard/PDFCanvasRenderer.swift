@@ -610,7 +610,7 @@ enum PDFCanvasRenderer {
                     ctx.draw(tile.image, in: CGRect(origin: .zero, size: pageRect.size))
                     ctx.restoreGState()
                 }
-                if tileHit == nil || tileHit?.isExact == false {
+                if tileHit == nil || (tileHit?.isExact == false && !model.isPDFScrollingFast) {
                     cache.scheduleRenderIfNeeded(
                         pageIndex: pageIdx,
                         targetScale: scale,
@@ -701,7 +701,7 @@ enum PDFCanvasRenderer {
             ctx.restoreGState()
         }
 
-        if let cache = model.pdfCache {
+        if let cache = model.pdfCache, !model.isPDFScrollingFast {
             cache.prefetchAdjacentPages(
                 around: visiblePages,
                 targetScale: scale,

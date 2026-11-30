@@ -114,7 +114,8 @@ export type IconName =
   | 'chevronDown'
   | 'returnBack'
   | 'returnForward'
-  | 'lockOpen';
+  | 'lockOpen'
+  | 'scribble';
 
 interface IconProps {
   name: IconName;
@@ -694,6 +695,12 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <rect x="5" y="11" width="14" height="9.5" rx="2" />
           <path d="M8.5 11V7.5C8.5 5.6 10.1 4 12 4C13.6 4 14.9 5 15.3 6.5" />
+        </svg>
+      );
+    case 'scribble':
+      return (
+        <svg {...common}>
+          <path d="M4 17.5C6.5 17.5 11.5 12 14 7.5C15.2 5.4 13.5 4.2 11.8 5.6C9.5 7.5 7 12.2 8.2 14.4C9.4 16.5 13.5 12.8 16.2 10.8C17.4 9.9 18 11.4 16.6 13.2C15.2 15 15.4 17.5 20 17.5" />
         </svg>
       );
     case 'plus':
