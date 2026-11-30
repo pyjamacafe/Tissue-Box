@@ -3,7 +3,7 @@ import type { PDFOutlineItem, PDFPageSize } from '../types/model';
 import { base64ToBytes } from './wbCodec';
 
 const ZOOM_BUCKETS = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0] as const;
-const MAX_TILE_LRU_ENTRIES = 8;
+const MAX_TILE_LRU_ENTRIES = 14;
 const MAX_TILE_DIMENSION_PX = 4096;
 const THUMBNAIL_TARGET_WIDTH = 120;
 
@@ -258,6 +258,23 @@ export class PDFPageTileCache {
 
   getCachedThumbnail(pageIndex: number): string | null {
     return this.thumbnails.get(pageIndex) ?? null;
+  }
+
+  /**
+   * Background-prefetches neighboring pages (`max+1`, `min-1`, `max+2`) at `targetScale`
+   * so scrolling lands on already-rendered crisp tiles.
+   */
+  prefetchAdjacentPages(visiblePages: number[], targetScale: number, pageCount: number): void {
+    if (this.disposed || visiblePages.length === 0 || pageCount <= 1) return;
+    const first = visiblePages[0];
+    const last = visiblePages[visiblePages.length - 1];
+    const candidates = [last + 1, first - 1, last + 2].filter(
+      (idx) => idx >= 0 && idx < pageCount
+    );
+    const noop = () => {};
+    for (const idx of candidates) {
+      this.requestRender(idx, targetScale, noop);
+    }
   }
 
   /**

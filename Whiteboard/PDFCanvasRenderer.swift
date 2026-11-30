@@ -26,7 +26,7 @@ struct PDFOutlineItem: Identifiable, Hashable, Sendable {
 nonisolated final class PDFCanvasCache: @unchecked Sendable {
     static let zoomBuckets: [CGFloat] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
     static let maxTilePixelDimension: CGFloat = 4096
-    static let maxCachedTiles: Int = 8
+    static let maxCachedTiles: Int = 14
     static let thumbnailTargetWidthPt: CGFloat = 120
 
     private static let sharedCIContext = CIContext(options: nil)
@@ -319,7 +319,28 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         debouncedWorkItems[pageIndex] = item
         lock.unlock()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+    }
+
+    /// Background-prefetches neighboring pages (`max+1`, `min-1`, `max+2`) at the current zoom bucket
+    /// so scrolling forward or backward lands on already-crisp tiles.
+    func prefetchAdjacentPages(
+        around visiblePages: [Int],
+        targetScale: CGFloat,
+        displayScale: CGFloat,
+        appearance: PDFPageAppearance
+    ) {
+        guard let first = visiblePages.first, let last = visiblePages.last, pageCount > 1 else { return }
+        let candidates = [last + 1, first - 1, last + 2].filter { $0 >= 0 && $0 < pageCount }
+        for idx in candidates {
+            requestRender(
+                pageIndex: idx,
+                targetScale: targetScale,
+                displayScale: displayScale,
+                appearance: appearance,
+                completion: {}
+            )
+        }
     }
 
     // MARK: - Thumbnail Cache (Pages Navigator)
@@ -676,6 +697,15 @@ enum PDFCanvasRenderer {
             }
 
             ctx.restoreGState()
+        }
+
+        if let cache = model.pdfCache {
+            cache.prefetchAdjacentPages(
+                around: visiblePages,
+                targetScale: scale,
+                displayScale: displayScale,
+                appearance: appearance
+            )
         }
 
         pathCache.prune(activeIds: Set(model.strokes.map(\.id)))

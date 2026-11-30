@@ -56,6 +56,7 @@ import {
   shapeCenter,
   shapeRect,
   shapeRotatedBoundingBox,
+  simplifyRDP,
   smoothCatmullRom,
   strokeBounds,
   textLabelCenter,
@@ -1231,7 +1232,7 @@ export async function exportCanvasPDFBytes(params: {
     scale: 1,
   });
 
-  return doc.save();
+  return doc.save({ useObjectStreams: true });
 }
 
 export async function exportScenesPDFBytes(params: {
@@ -1267,7 +1268,7 @@ export async function exportScenesPDFBytes(params: {
     });
   }
 
-  return doc.save();
+  return doc.save({ useObjectStreams: true });
 }
 
 /**
@@ -1306,11 +1307,15 @@ export async function exportAnnotatedPDFBytes(params: {
     const pr = pdfPageRect(pdfDocument, i);
     if (pr.width <= 0 || pr.height <= 0) continue;
 
-    const pageStrokes = params.strokes.filter((s) => {
-      if (s.isEraser) return false;
-      const b = strokeBounds(s);
-      return b ? rectsIntersect(b, pr) : false;
-    });
+    const pageStrokes = params.strokes
+      .filter((s) => {
+        if (s.isEraser) return false;
+        const b = strokeBounds(s);
+        return b ? rectsIntersect(b, pr) : false;
+      })
+      .map((s) =>
+        s.points.length > 4 ? { ...s, points: simplifyRDP(s.points, 0.4) } : s
+      );
     const pageImages = params.placedImages.filter((img) =>
       rectsIntersect(imageRotatedBoundingBox(img), pr)
     );
@@ -1402,7 +1407,7 @@ export async function exportAnnotatedPDFBytes(params: {
     page.pushOperators(popGraphicsState());
   }
 
-  return doc.save();
+  return doc.save({ useObjectStreams: true });
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

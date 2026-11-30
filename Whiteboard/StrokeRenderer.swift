@@ -1,5 +1,6 @@
 import CoreGraphics
 import ImageIO
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -808,9 +809,11 @@ enum StrokeRenderer {
 
     // MARK: - Lossless Annotated PDF Export
 
-    /// Losslessly re-exports a PDF Tissue: embeds every original `CGPDFPage` natively as vectors
-    /// (preserving selectable/searchable text & vector graphics) and overlays all user annotations
-    /// clipped to each page as true vectors (Sharpie rendered with `.multiply`).
+    /// Losslessly re-exports a PDF Tissue while keeping file size minimal:
+    /// - Untouched pages are preserved verbatim in the original `PDFKit.PDFDocument` (no re-encoding,
+    ///   retaining original compressed streams, shared fonts, hyperlinks, and Table of Contents).
+    /// - Only pages that actually have user annotations are stamped with clipped vector annotations
+    ///   (with light 0.4pt RDP stroke simplification so 120–240Hz ink stays compact).
     static func annotatedPDFData(
         pdfDocument: PDFCanvasDocument,
         strokes: [Stroke],
@@ -830,6 +833,126 @@ enum StrokeRenderer {
             return nil
         }
 
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let whiteBg = CGColor(gray: 1.0, alpha: 1.0)
+
+        func simplifyForExport(_ stroke: Stroke) -> Stroke {
+            guard stroke.points.count > 4 else { return stroke }
+            var copy = stroke
+            copy.points = GeometryEngine.simplifyRDP(stroke.points, tolerance: 0.4)
+            return copy
+        }
+
+        func renderSingleAnnotatedPage(
+            pdfPage: CGPDFPage,
+            pageRect: CGRect,
+            pageImages: [PlacedImage],
+            pageFills: [FillShape],
+            pageShapes: [CanvasShape],
+            pageStrokes: [Stroke],
+            pageTexts: [TextLabel]
+        ) -> Data? {
+            let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
+            var mediaBox = CGRect(origin: .zero, size: outSize)
+            guard let cfData = CFDataCreateMutable(nil, 0),
+                  let consumer = CGDataConsumer(data: cfData),
+                  let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+                return nil
+            }
+            let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
+            let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
+            ctx.beginPDFPage(pageInfo)
+
+            PDFCanvasCache.drawPDFPage(pdfPage, into: mediaBox, in: ctx)
+
+            if pageRect.width > 0, pageRect.height > 0 {
+                ctx.saveGState()
+                ctx.clip(to: mediaBox)
+                let sx = outSize.width / pageRect.width
+                let sy = outSize.height / pageRect.height
+                ctx.translateBy(x: 0, y: outSize.height)
+                ctx.scaleBy(x: sx, y: -sy)
+                ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
+
+                for img in pageImages {
+                    drawPlacedImage(img, in: ctx, isDarkMode: false)
+                }
+                for f in pageFills {
+                    drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
+                }
+                for sh in pageShapes {
+                    drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
+                }
+                for s in pageStrokes {
+                    drawStroke(
+                        simplifyForExport(s),
+                        in: ctx,
+                        penPresets: penPresets,
+                        sharpiePresets: sharpiePresets,
+                        isDarkMode: false,
+                        pdfPageAppearance: .original
+                    )
+                }
+                for lbl in pageTexts {
+                    drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
+                }
+                ctx.restoreGState()
+            }
+
+            ctx.endPDFPage()
+            ctx.closePDF()
+            return cfData as Data
+        }
+
+        if let outDoc = PDFKit.PDFDocument(data: pdfDocument.pdfData),
+           outDoc.pageCount == sourceDoc.numberOfPages {
+            var anyModified = false
+            for pageIndex in 0..<sourceDoc.numberOfPages {
+                guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
+                let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
+                let pageRect = pageIndex < pdfDocument.pageCount
+                    ? pdfDocument.pageRect(at: pageIndex)
+                    : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
+
+                let pageImages = placedImages.filter { $0.rotatedBoundingBox().intersects(pageRect) }
+                let pageFills = fills.filter {
+                    let b = $0.boundingBox()
+                    return !b.isNull && b.intersects(pageRect)
+                }
+                let pageShapes = shapes.filter { $0.rotatedBoundingBox().intersects(pageRect) }
+                let pageStrokes = strokes.filter { !$0.isEraser && GeometryEngine.strokeBounds($0).intersects(pageRect) }
+                let pageTexts = textLabels.filter { !$0.text.isEmpty && $0.rotatedBoundingBox().intersects(pageRect) }
+
+                if pageImages.isEmpty && pageFills.isEmpty && pageShapes.isEmpty && pageStrokes.isEmpty && pageTexts.isEmpty {
+                    continue
+                }
+
+                if let singleData = renderSingleAnnotatedPage(
+                    pdfPage: pdfPage,
+                    pageRect: pageRect,
+                    pageImages: pageImages,
+                    pageFills: pageFills,
+                    pageShapes: pageShapes,
+                    pageStrokes: pageStrokes,
+                    pageTexts: pageTexts
+                ),
+                   let stampedPage = PDFKit.PDFDocument(data: singleData)?.page(at: 0) {
+                    outDoc.removePage(at: pageIndex)
+                    outDoc.insert(stampedPage, at: pageIndex)
+                    anyModified = true
+                }
+            }
+            if !anyModified {
+                return pdfDocument.pdfData
+            }
+            if let result = outDoc.dataRepresentation() {
+                return result
+            }
+        }
+
+        // Fallback: full CoreGraphics vector re-export
         let firstPageSize: CGSize = {
             if let p1 = sourceDoc.page(at: 1) {
                 return PDFCanvasCache.effectivePageSize(for: p1)
@@ -846,11 +969,6 @@ enum StrokeRenderer {
             return nil
         }
 
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        let whiteBg = CGColor(gray: 1.0, alpha: 1.0)
-
         for pageIndex in 0..<sourceDoc.numberOfPages {
             guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
             let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
@@ -859,11 +977,8 @@ enum StrokeRenderer {
             let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
 
             pdf.beginPDFPage(pageInfo)
-
-            // 1. Draw original PDF page natively as lossless vectors
             PDFCanvasCache.drawPDFPage(pdfPage, into: mediaBox, in: pdf)
 
-            // 2. Overlay all user annotations intersecting this page as true vectors, clipped to page bounds
             let pageRect = pageIndex < pdfDocument.pageCount
                 ? pdfDocument.pageRect(at: pageIndex)
                 : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
@@ -891,7 +1006,7 @@ enum StrokeRenderer {
                 }
                 for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
                     drawStroke(
-                        s,
+                        simplifyForExport(s),
                         in: pdf,
                         penPresets: penPresets,
                         sharpiePresets: sharpiePresets,

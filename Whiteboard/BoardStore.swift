@@ -633,6 +633,41 @@ nonisolated final class BoardStore: @unchecked Sendable {
     let baseDirectory: URL
     private let fileManager: FileManager
     private let ioQueue = DispatchQueue(label: "com.whiteboard.boardstore.io", qos: .utility)
+    private let hashCacheLock = NSLock()
+    /// Caches `(byteCount, head64, tail64)` -> `"pdf_<sha256>.pdf"` so auto-saves skip re-hashing large PDFs.
+    private var pdfHashCache: [PDFHashKey: String] = [:]
+
+    private struct PDFHashKey: Hashable {
+        let count: Int
+        let head: Data
+        let tail: Data
+    }
+
+    private func cachedPDFAssetName(for data: Data) -> String {
+        let headLen = min(data.count, 64)
+        let tailLen = min(data.count, 64)
+        let key = PDFHashKey(
+            count: data.count,
+            head: data.prefix(headLen),
+            tail: data.suffix(tailLen)
+        )
+        hashCacheLock.lock()
+        if let hit = pdfHashCache[key] {
+            hashCacheLock.unlock()
+            return hit
+        }
+        hashCacheLock.unlock()
+
+        let digest = SHA256.hash(data: data)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let name = "pdf_\(hex).pdf"
+
+        hashCacheLock.lock()
+        if pdfHashCache.count > 32 { pdfHashCache.removeAll() }
+        pdfHashCache[key] = name
+        hashCacheLock.unlock()
+        return name
+    }
 
     init(baseDirectory: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -883,9 +918,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         var pdfRef: StoredPDFRef? = nil
         if let pdf = saveData.pdfDocument {
-            let digest = SHA256.hash(data: pdf.pdfData)
-            let hex = digest.map { String(format: "%02x", $0) }.joined()
-            let assetName = "pdf_\(hex).pdf"
+            let assetName = cachedPDFAssetName(for: pdf.pdfData)
             let pdfURL = pdfAssetURL(named: assetName)
             if !fileManager.fileExists(atPath: pdfURL.path) {
                 try pdf.pdfData.write(to: pdfURL, options: .atomic)

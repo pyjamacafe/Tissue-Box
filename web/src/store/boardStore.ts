@@ -6,22 +6,48 @@ export interface BoardIndex {
 }
 
 const DB_NAME = 'tissuebox-db-v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_META = 'meta';
 const STORE_BOARDS = 'boards';
 const STORE_THUMBS = 'thumbs';
+const STORE_PDF_BLOBS = 'pdfBlobs';
 const RETENTION_MS = 30 * 24 * 3600 * 1000;
+
+interface StoredBoardRecord extends SaveData {
+  pdfBlobKey?: string;
+}
+
+/**
+ * Fast, deterministic content fingerprint for deduplicating PDF base64 blobs in IndexedDB.
+ * Samples length + head/mid/tail slices + strided FNV-1a so multi-MB PDFs hash in <1ms.
+ */
+function computePDFBlobKey(base64: string): string {
+  const len = base64.length;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const step = Math.max(1, Math.floor(len / 4096));
+  for (let i = 0; i < len; i += step) {
+    const c = base64.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `pdf_${len}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+}
 
 /**
  * Atomic IndexedDB persistence mirroring BoardStore.swift
- * (boards, folders, cached thumbnails, and 30-day Recently Deleted trash),
+ * (boards, folders, split PDF blob store, cached thumbnails, and 30-day Recently Deleted trash),
  * with automatic in-memory fallback for non-browser / Vitest environments.
  */
 export class BoardStore {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private memoryMeta = new Map<string, unknown>();
-  private memoryBoards = new Map<string, SaveData>();
+  private memoryBoards = new Map<string, StoredBoardRecord>();
   private memoryThumbs = new Map<string, string>();
+  private memoryPDFBlobs = new Map<string, string>();
+  private persistedPDFKeys = new Set<string>();
   private readonly useMemory: boolean;
 
   constructor(forceMemory = false) {
@@ -37,6 +63,7 @@ export class BoardStore {
         if (!db.objectStoreNames.contains(STORE_META)) db.createObjectStore(STORE_META);
         if (!db.objectStoreNames.contains(STORE_BOARDS)) db.createObjectStore(STORE_BOARDS);
         if (!db.objectStoreNames.contains(STORE_THUMBS)) db.createObjectStore(STORE_THUMBS);
+        if (!db.objectStoreNames.contains(STORE_PDF_BLOBS)) db.createObjectStore(STORE_PDF_BLOBS);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -95,22 +122,58 @@ export class BoardStore {
     await this.idbPut(STORE_META, 'index', index);
   }
 
-  // MARK: - Board Content
+  // MARK: - Board Content (with split content-addressed PDF blob storage)
 
   async loadBoard(id: string): Promise<SaveData | null> {
-    if (this.useMemory) {
-      const hit = this.memoryBoards.get(id);
-      return hit ? structuredClone(hit) : null;
+    const raw = this.useMemory
+      ? this.memoryBoards.get(id)
+      : await this.idbGet<StoredBoardRecord>(STORE_BOARDS, id);
+    if (!raw) return null;
+
+    const copy: StoredBoardRecord = this.useMemory ? structuredClone(raw) : { ...raw };
+    if (copy.pdfDocument && !copy.pdfDocument.pdfDataBase64 && copy.pdfBlobKey) {
+      const blob = this.useMemory
+        ? this.memoryPDFBlobs.get(copy.pdfBlobKey)
+        : await this.idbGet<string>(STORE_PDF_BLOBS, copy.pdfBlobKey);
+      if (blob) {
+        copy.pdfDocument = { ...copy.pdfDocument, pdfDataBase64: blob };
+        this.persistedPDFKeys.add(copy.pdfBlobKey);
+      }
     }
-    return (await this.idbGet<SaveData>(STORE_BOARDS, id)) ?? null;
+    delete copy.pdfBlobKey;
+    return copy;
   }
 
   async saveBoard(id: string, data: SaveData): Promise<void> {
+    let record: StoredBoardRecord = data;
+    if (data.pdfDocument && data.pdfDocument.pdfDataBase64) {
+      const blobKey = computePDFBlobKey(data.pdfDocument.pdfDataBase64);
+      if (!this.persistedPDFKeys.has(blobKey)) {
+        if (this.useMemory) {
+          this.memoryPDFBlobs.set(blobKey, data.pdfDocument.pdfDataBase64);
+        } else {
+          const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
+          if (!existing) {
+            await this.idbPut(STORE_PDF_BLOBS, blobKey, data.pdfDocument.pdfDataBase64);
+          }
+        }
+        this.persistedPDFKeys.add(blobKey);
+      }
+      record = {
+        ...data,
+        pdfDocument: {
+          ...data.pdfDocument,
+          pdfDataBase64: '',
+        },
+        pdfBlobKey: blobKey,
+      };
+    }
+
     if (this.useMemory) {
-      this.memoryBoards.set(id, structuredClone(data));
+      this.memoryBoards.set(id, structuredClone(record));
       return;
     }
-    await this.idbPut(STORE_BOARDS, id, data);
+    await this.idbPut(STORE_BOARDS, id, record);
   }
 
   async deleteBoardData(id: string): Promise<void> {

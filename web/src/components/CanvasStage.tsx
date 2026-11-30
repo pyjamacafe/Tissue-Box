@@ -656,7 +656,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               setPdfTileRevision((r) => r + 1);
             });
           }
-        }, 120);
+        }, 50);
+      }
+
+      if (cache && visiblePages.length > 0) {
+        cache.prefetchAdjacentPages(visiblePages, safeScale, pdfDoc.pageSizes.length);
       }
 
       ctx.restore();
