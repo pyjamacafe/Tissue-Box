@@ -3458,5 +3458,37 @@ final class WhiteboardTests: XCTestCase {
         )
         XCTAssertEqual(storage.string, "Hello World")
         XCTAssertEqual(MarkdownTextEngine.markdown(from: storage, baseBold: false), "Hello **World**")
+
+        // 5. PDF Zoom Mode 3-way cycle (Fit Width -> Fit Height -> Free Zoom) & Fit Width/Height viewport math
+        let wideViewport = CGSize(width: 1200, height: 800)
+        let pdfDoc = try XCTUnwrap(model.pdfDocument)
+        let fitW = pdfDoc.fitWidthScale(for: wideViewport, pageIndex: 0)
+        let fitH = pdfDoc.fitHeightScale(for: wideViewport, pageIndex: 0)
+        XCTAssertGreaterThan(fitW, fitH, "Portrait PDF page on landscape window must zoom larger in Fit Width than Fit Height")
+        model.setPDFZoomMode(.fitWidth)
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth)
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .fitHeight)
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .free)
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth)
+        model.zoomInPDF()
+        XCTAssertEqual(model.pdfZoomMode, .free, "Manual zoom step must transition to Free Zoom")
+
+        // 6. Selectable text line hit-testing & line selection for I-beam cursor / drag selection
+        let lineRects = PDFTextEngine.selectableTextLineRects(for: 0, in: pdfBytes)
+        XCTAssertFalse(lineRects.isEmpty, "Generated text PDF must expose selectable line rects")
+        if let firstLine = lineRects.first {
+            let midPt = CGPoint(x: firstLine.x + firstLine.width * 0.5, y: firstLine.y + firstLine.height * 0.5)
+            XCTAssertTrue(PDFTextEngine.hasSelectableText(at: midPt, pageIndex: 0, in: pdfBytes))
+            let lineSel = PDFTextEngine.selectLine(at: midPt, pageIndex: 0, in: pdfBytes)
+            XCTAssertNotNil(lineSel)
+            XCTAssertTrue(lineSel?.text.contains("Sample") == true)
+        }
+        XCTAssertFalse(PDFTextEngine.hasSelectableText(at: CGPoint(x: 0.98, y: 0.98), pageIndex: 0, in: pdfBytes))
+
+        // 7. Close icon replaces Home icon on toolbar
+        XCTAssertEqual(ToolbarItemID.home.systemImage, "xmark")
     }
 }

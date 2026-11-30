@@ -38,6 +38,7 @@ import {
   pdfPageIndexAtPoint,
   pdfPageRect,
   pdfSpreadRect,
+  pdfViewportForZoomMode,
   pdfVisiblePageIndices,
 } from '../engine/pdfLayout';
 import {
@@ -798,6 +799,50 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     );
     animateToViewport(target, false);
   }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomStep]);
+
+  // Handle Fit Width / Fit Height / Free Zoom mode toggles
+  useEffect(() => {
+    const doc = state.pdfDocument;
+    const req = state.pendingPDFZoomModeApply;
+    if (!hasMeasuredSize || !doc || !req) return;
+    drawingStore.consumePendingPDFZoomModeApply();
+    stopScrollInertia();
+    const target = pdfViewportForZoomMode(
+      doc,
+      req.mode,
+      currentPDFPageRef.current,
+      canvasSizeRef.current,
+      viewportRef.current
+    );
+    animateToViewport(target, false);
+  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomModeApply]);
+
+  // Re-apply Fit Width / Fit Height smoothly on viewport resize
+  useEffect(() => {
+    const doc = state.pdfDocument;
+    if (!hasMeasuredSize || !doc || state.pdfZoomMode === 'free') return;
+    const target = pdfViewportForZoomMode(
+      doc,
+      state.pdfZoomMode,
+      currentPDFPageRef.current,
+      canvasSize,
+      viewportRef.current
+    );
+    setViewport(target);
+  }, [canvasSize.width, canvasSize.height]);
+
+  // Handle arrow-key viewport pan deltas (continuous PDF scroll & Tissue canvas pan)
+  useEffect(() => {
+    const pan = state.pendingViewportPan;
+    if (!pan) return;
+    drawingStore.consumePendingViewportPan();
+    stopScrollInertia();
+    setClampedViewport((v) => ({
+      ...v,
+      offsetX: v.offsetX + pan.dx,
+      offsetY: v.offsetY + pan.dy,
+    }));
+  }, [state.pendingViewportPan]);
 
   // Handle PDF initial fit, page jumps, and scroll-mode toggles
   useEffect(() => {
@@ -1755,6 +1800,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (e.ctrlKey || e.metaKey) {
         stopScrollInertia();
         if (pdfZoomLockedRef.current) return;
+        if (pdfDocRef.current) {
+          drawingStore.markPDFZoomFree();
+        }
         const factor = Math.exp(-e.deltaY * 0.008);
         setClampedViewport((v) => {
           const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;

@@ -1591,6 +1591,64 @@ export const App: React.FC = () => {
           else drawingStore.goToNextScene();
           return;
         }
+        if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          if (state.pdfDocument) {
+            drawingStore.previousPDFPage();
+          } else if (state.scenes.length > 1) {
+            drawingStore.goToPreviousScene();
+          } else {
+            drawingStore.panViewportBy(120, 0);
+          }
+          return;
+        }
+        if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+          e.preventDefault();
+          if (state.pdfDocument) {
+            drawingStore.nextPDFPage();
+          } else if (state.scenes.length > 1) {
+            drawingStore.goToNextScene();
+          } else {
+            drawingStore.panViewportBy(-120, 0);
+          }
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (state.pdfDocument) {
+            if (state.pdfDocument.scrollMode === 'singlePage' || state.pdfDocument.scrollMode === 'twoPage') {
+              drawingStore.previousPDFPage();
+            } else {
+              drawingStore.panViewportBy(0, 200);
+            }
+          } else {
+            drawingStore.panViewportBy(0, 120);
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (state.pdfDocument) {
+            if (state.pdfDocument.scrollMode === 'singlePage' || state.pdfDocument.scrollMode === 'twoPage') {
+              drawingStore.nextPDFPage();
+            } else {
+              drawingStore.panViewportBy(0, -200);
+            }
+          } else {
+            drawingStore.panViewportBy(0, -120);
+          }
+          return;
+        }
+        if (e.key === 'Home' && state.pdfDocument) {
+          e.preventDefault();
+          drawingStore.goToPDFPage(0, undefined, true);
+          return;
+        }
+        if (e.key === 'End' && state.pdfDocument && state.pdfDocument.pageSizes.length > 0) {
+          e.preventDefault();
+          drawingStore.goToPDFPage(state.pdfDocument.pageSizes.length - 1, undefined, true);
+          return;
+        }
         if (key === '0' && state.currentTool === 'eraser') {
           drawingStore.setEraserSettings({ eraseTarget: 'all' });
           return;
@@ -1728,7 +1786,7 @@ export const App: React.FC = () => {
           <CanvasStage
             key={currentBoardId ?? 'canvas'}
             onBeginDraw={() => {
-              if (state.pinnedToolbarItems.includes(state.currentTool)) {
+              if (state.pdfDocument || state.pinnedToolbarItems.includes(state.currentTool)) {
                 setSettingsTool(null);
               }
               setShowScenes(false);
@@ -1805,10 +1863,23 @@ export const App: React.FC = () => {
                 onShowSettings={() => setShowSettings(true)}
               />
 
-              {!isCustomizing && (
+              {!isCustomizing && !(state.pdfDocument && showScenes) && (
                 <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
               )}
               {!isCustomizing &&
+                !(state.pdfDocument && showScenes) &&
+                !(
+                  isSelectionTool(state.currentTool) &&
+                  drawingStore.hasSelection &&
+                  !state.isEditingText &&
+                  !(
+                    state.selectedImageIds.length > 0 &&
+                    state.selectedStrokeIds.length === 0 &&
+                    state.selectedFillIds.length === 0 &&
+                    state.selectedShapeIds.length === 0 &&
+                    state.selectedTextIds.length === 0
+                  )
+                ) &&
                 settingsTool &&
                 settingsTool !== 'text' &&
                 (!state.pdfDocument || state.isPDFAnnotationMode) && (

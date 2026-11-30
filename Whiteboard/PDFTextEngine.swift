@@ -79,6 +79,7 @@ nonisolated enum PDFTextEngine {
         let fingerprint: DataFingerprint
         let document: PDFKit.PDFDocument
         var linksByPage: [Int: [PDFLinkHit]] = [:]
+        var textLineRectsByPage: [Int: [PDFNormalizedRect]] = [:]
 
         init(fingerprint: DataFingerprint, document: PDFKit.PDFDocument) {
             self.fingerprint = fingerprint
@@ -342,6 +343,56 @@ nonisolated enum PDFTextEngine {
 
     // MARK: - Native Text Selection
 
+    /// Returns cached normalized `[0...1]` bounding rects for all selectable text lines on `pageIndex`.
+    static func selectableTextLineRects(for pageIndex: Int, in pdfData: Data) -> [PDFNormalizedRect] {
+        guard pageIndex >= 0, !pdfData.isEmpty else { return [] }
+        return interactiveCache.withDocument(for: pdfData) { doc, entry in
+            if let cached = entry.textLineRectsByPage[pageIndex] {
+                return cached
+            }
+            guard pageIndex < doc.pageCount, let page = doc.page(at: pageIndex) else {
+                entry.textLineRectsByPage[pageIndex] = []
+                return []
+            }
+            let boxType = effectiveDisplayBox(for: page)
+            let box = page.bounds(for: boxType)
+            let extracted: [PDFNormalizedRect]
+            if let fullSel = page.selection(for: box) {
+                extracted = normalizedLineRects(for: fullSel, on: page)
+            } else {
+                extracted = []
+            }
+            entry.textLineRectsByPage[pageIndex] = extracted
+            return extracted
+        } ?? []
+    }
+
+    /// Fast cached hit-test indicating whether `normalizedPoint` lies on or immediately adjacent to
+    /// a selectable text line on `pageIndex` (used for live I-beam cursor and drag-to-select routing).
+    static func hasSelectableText(
+        at normalizedPoint: CGPoint,
+        pageIndex: Int,
+        in pdfData: Data
+    ) -> Bool {
+        guard normalizedPoint.x >= 0, normalizedPoint.x <= 1,
+              normalizedPoint.y >= 0, normalizedPoint.y <= 1 else {
+            return false
+        }
+        let lineRects = selectableTextLineRects(for: pageIndex, in: pdfData)
+        guard !lineRects.isEmpty else { return false }
+        let px = Double(normalizedPoint.x)
+        let py = Double(normalizedPoint.y)
+        let padX = 0.008
+        let padY = 0.005
+        for r in lineRects {
+            if px >= (r.x - padX) && px <= (r.x + r.width + padX) &&
+               py >= (r.y - padY) && py <= (r.y + r.height + padY) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Selects text between two normalized `[0...1]` top-left points on `pageIndex`.
     static func selectText(
         from startNorm: CGPoint,
@@ -356,10 +407,24 @@ nonisolated enum PDFTextEngine {
             }
             let p0 = pagePoint(from: startNorm, on: page)
             let p1 = pagePoint(from: endNorm, on: page)
-            guard let selection = page.selection(from: p0, to: p1) else {
-                return nil
+            if let selection = page.selection(from: p0, to: p1),
+               let res = buildSelectionResult(selection, page: page, pageIndex: pageIndex) {
+                return res
             }
-            return buildSelectionResult(selection, page: page, pageIndex: pageIndex)
+            // Fallback when dragging slightly into margins: box-select across the dragged region.
+            let minX = min(p0.x, p1.x)
+            let minY = min(p0.y, p1.y)
+            let rect = CGRect(
+                x: minX,
+                y: minY,
+                width: max(abs(p1.x - p0.x), 2),
+                height: max(abs(p1.y - p0.y), 2)
+            )
+            if let boxSelection = page.selection(for: rect),
+               let res = buildSelectionResult(boxSelection, page: page, pageIndex: pageIndex) {
+                return res
+            }
+            return nil
         } ?? nil
     }
 
@@ -376,6 +441,25 @@ nonisolated enum PDFTextEngine {
             }
             let pt = pagePoint(from: normalizedPoint, on: page)
             guard let selection = page.selectionForWord(at: pt) else {
+                return nil
+            }
+            return buildSelectionResult(selection, page: page, pageIndex: pageIndex)
+        } ?? nil
+    }
+
+    /// Selects the full line at a normalized `[0...1]` top-left point on `pageIndex` (for triple-click/tap).
+    static func selectLine(
+        at normalizedPoint: CGPoint,
+        pageIndex: Int,
+        in pdfData: Data
+    ) -> PDFTextSelectionResult? {
+        guard pageIndex >= 0, !pdfData.isEmpty else { return nil }
+        return interactiveCache.withDocument(for: pdfData) { doc, _ in
+            guard pageIndex < doc.pageCount, let page = doc.page(at: pageIndex) else {
+                return nil
+            }
+            let pt = pagePoint(from: normalizedPoint, on: page)
+            guard let selection = page.selectionForLine(at: pt) else {
                 return nil
             }
             return buildSelectionResult(selection, page: page, pageIndex: pageIndex)

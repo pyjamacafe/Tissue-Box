@@ -98,6 +98,7 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.currentPDFPageIndex
         let _ = model.pendingPDFNavigation?.id
         let _ = model.pendingPDFZoomStep?.id
+        let _ = model.pdfZoomModeRevision
         let _ = model.needsPDFFit
         uiView.refresh()
     }
@@ -745,6 +746,7 @@ class DrawingCanvasView: UIView {
         case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
     }
     private var draggingPDFOverlay: DraggingPDFOverlay? = nil
+    private var pdfTextSelectionDrag: (pageIndex: Int, startNorm: CGPoint)? = nil
 
     private var offset: CGSize = .zero {
         didSet {
@@ -785,7 +787,7 @@ class DrawingCanvasView: UIView {
         )
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
-        if model.isImageOnlySelection {
+        if model.isImageOnlySelection || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
         if model.needsDefaultSceneCapture, window != nil, !pendingDefaultSceneCaptureScheduled {
@@ -1111,6 +1113,18 @@ class DrawingCanvasView: UIView {
                 let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
                 scale = target.scale
                 offset = target.offset
+            }
+            if let mode = model.pendingPDFZoomModeApply {
+                model.pendingPDFZoomModeApply = nil
+                stopSceneAnimation()
+                let target = pdf.viewport(
+                    for: mode,
+                    pageIndex: model.currentPDFPageIndex,
+                    viewportSize: bounds.size,
+                    currentOffset: offset,
+                    currentScale: scale
+                )
+                animateToViewport(offset: target.offset, scale: target.scale)
             }
             if let zoomStep = model.pendingPDFZoomStep {
                 model.pendingPDFZoomStep = nil
@@ -1678,12 +1692,24 @@ class DrawingCanvasView: UIView {
                 return
             }
             if !model.isPDFAnnotationMode && touch.type != .pencil {
-                if touch.tapCount >= 2 {
+                if touch.tapCount >= 3 {
+                    if let lineSel = PDFTextEngine.selectLine(
+                        at: CGPoint(x: nx, y: ny),
+                        pageIndex: pageIdx,
+                        in: pdf.pdfData
+                    ) {
+                        model.isDraggingPDFTextSelection = false
+                        model.activePDFTextSelection = lineSel
+                        committedLayer.setNeedsDisplay()
+                        return
+                    }
+                } else if touch.tapCount == 2 {
                     if let wordSel = PDFTextEngine.selectWord(
                         at: CGPoint(x: nx, y: ny),
                         pageIndex: pageIdx,
                         in: pdf.pdfData
                     ) {
+                        model.isDraggingPDFTextSelection = false
                         model.activePDFTextSelection = wordSel
                         committedLayer.setNeedsDisplay()
                         return
@@ -1700,7 +1726,19 @@ class DrawingCanvasView: UIView {
                         UIApplication.shared.open(url)
                         return
                     }
+                } else if touch.type == .indirectPointer,
+                          PDFTextEngine.hasSelectableText(
+                              at: CGPoint(x: nx, y: ny),
+                              pageIndex: pageIdx,
+                              in: pdf.pdfData
+                          ) {
+                    pdfTextSelectionDrag = (pageIndex: pageIdx, startNorm: CGPoint(x: nx, y: ny))
+                    model.isDraggingPDFTextSelection = true
+                    model.activePDFTextSelection = nil
+                    committedLayer.setNeedsDisplay()
+                    return
                 } else if model.activePDFTextSelection != nil {
+                    model.isDraggingPDFTextSelection = false
                     model.activePDFTextSelection = nil
                     committedLayer.setNeedsDisplay()
                 }
@@ -1979,6 +2017,20 @@ class DrawingCanvasView: UIView {
             touch = first
         }
         lastTouchPoint = touch.location(in: self)
+        if let textDrag = pdfTextSelectionDrag, let pdf = model.pdfDocument {
+            let cp = toCanvas(lastTouchPoint)
+            let pr = pdf.pageRect(at: textDrag.pageIndex)
+            let nx = min(max((cp.x - pr.minX) / max(pr.width, 1), 0), 1)
+            let ny = min(max((cp.y - pr.minY) / max(pr.height, 1), 0), 1)
+            model.activePDFTextSelection = PDFTextEngine.selectText(
+                from: textDrag.startNorm,
+                to: CGPoint(x: nx, y: ny),
+                pageIndex: textDrag.pageIndex,
+                in: pdf.pdfData
+            )
+            committedLayer.setNeedsDisplay()
+            return
+        }
         if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
             let cp = toCanvas(lastTouchPoint)
             let pr = pdf.pageRect(at: drag.pageIndex)
@@ -2125,6 +2177,12 @@ class DrawingCanvasView: UIView {
             lastPencilEndTime = CACurrentMediaTime()
         }
         isTouchActive = false
+        if pdfTextSelectionDrag != nil {
+            pdfTextSelectionDrag = nil
+            model?.isDraggingPDFTextSelection = false
+            committedLayer.setNeedsDisplay()
+            return
+        }
         if model?.activePDFRedactionDrag != nil {
             model?.commitPDFRedactionDrag()
             committedLayer.setNeedsDisplay()
@@ -2257,6 +2315,7 @@ class DrawingCanvasView: UIView {
         let oldScale = max(scale, 0.01)
         let loc = gesture.location(in: self)
         if let pdf = model?.pdfDocument {
+            model?.pdfZoomMode = .free
             let proposedScale = oldScale * gesture.scale
             let canvasX = (loc.x - offset.width) / oldScale
             let canvasY = (loc.y - offset.height) / oldScale
@@ -3327,6 +3386,16 @@ struct CanvasView: View {
         .onChange(of: viewSize) { _, newSize in
             if let size = newSize, model.needsPDFFit {
                 applyInitialMacPDFFit(size: size)
+            } else if let size = newSize, let pdf = model.pdfDocument, model.pdfZoomMode != .free {
+                let target = pdf.viewport(
+                    for: model.pdfZoomMode,
+                    pageIndex: model.currentPDFPageIndex,
+                    viewportSize: size,
+                    currentOffset: offset,
+                    currentScale: scale
+                )
+                scale = target.scale
+                offset = target.offset
             } else {
                 clampMacPDFViewportIfNeeded(size: newSize, updateCurrentPage: false)
             }
@@ -3336,6 +3405,19 @@ struct CanvasView: View {
             if needs, let size = viewSize {
                 applyInitialMacPDFFit(size: size)
             }
+        }
+        .onChange(of: model.pdfZoomModeRevision) { _, _ in
+            guard let mode = model.pendingPDFZoomModeApply, let pdf = model.pdfDocument else { return }
+            model.pendingPDFZoomModeApply = nil
+            let size = viewSize ?? CGSize(width: 1000, height: 700)
+            let target = pdf.viewport(
+                for: mode,
+                pageIndex: model.currentPDFPageIndex,
+                viewportSize: size,
+                currentOffset: offset,
+                currentScale: scale
+            )
+            animateMacToViewport(offset: target.offset, scale: target.scale)
         }
         .onChange(of: model.pendingPDFZoomStep) { _, zoomStep in
             guard let zoomStep, let pdf = model.pdfDocument else { return }
@@ -3574,6 +3656,84 @@ struct CanvasView: View {
                     return nil
                 }
 
+                // Arrow keys & PageUp/PageDown/Home/End navigation (PDF pages/scroll & Tissue scenes/pan)
+                if !model.showWelcome && !model.showAbout && !model.isEditingText {
+                    switch event.keyCode {
+                    case 123: // Left Arrow
+                        if model.showPDFSlideshow || model.isPDFMode {
+                            model.previousPDFPage()
+                        } else if model.scenes.count > 1 {
+                            model.goToPreviousScene()
+                        } else {
+                            offset.width += 120
+                            reportMacViewport()
+                        }
+                        return nil
+                    case 124: // Right Arrow
+                        if model.showPDFSlideshow || model.isPDFMode {
+                            model.nextPDFPage()
+                        } else if model.scenes.count > 1 {
+                            model.goToNextScene()
+                        } else {
+                            offset.width -= 120
+                            reportMacViewport()
+                        }
+                        return nil
+                    case 126: // Up Arrow
+                        if model.showPDFSlideshow {
+                            model.previousPDFPage()
+                        } else if let pdf = model.pdfDocument {
+                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage {
+                                model.previousPDFPage()
+                            } else {
+                                let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
+                                offset.height += step
+                                clampMacPDFViewportIfNeeded()
+                                reportMacViewport()
+                            }
+                        } else {
+                            offset.height += 120
+                            reportMacViewport()
+                        }
+                        return nil
+                    case 125: // Down Arrow
+                        if model.showPDFSlideshow {
+                            model.nextPDFPage()
+                        } else if let pdf = model.pdfDocument {
+                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage {
+                                model.nextPDFPage()
+                            } else {
+                                let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
+                                offset.height -= step
+                                clampMacPDFViewportIfNeeded()
+                                reportMacViewport()
+                            }
+                        } else {
+                            offset.height -= 120
+                            reportMacViewport()
+                        }
+                        return nil
+                    case 116: // Page Up
+                        if model.isPDFMode { model.previousPDFPage() } else { model.goToPreviousScene() }
+                        return nil
+                    case 121: // Page Down
+                        if model.isPDFMode { model.nextPDFPage() } else { model.goToNextScene() }
+                        return nil
+                    case 115: // Home
+                        if model.isPDFMode {
+                            model.goToPDFPage(0, recordHistory: true)
+                            return nil
+                        }
+                    case 119: // End
+                        if let pdf = model.pdfDocument, pdf.pageCount > 0 {
+                            model.goToPDFPage(pdf.pageCount - 1, recordHistory: true)
+                            return nil
+                        }
+                    default:
+                        break
+                    }
+                }
+
                 switch char {
                 case "h" where !hasShift:
                     if !model.showWelcome && !model.showAbout && !model.isEditingText {
@@ -3772,6 +3932,7 @@ struct CanvasView: View {
         let canvasX = (anchorInView.x - offset.width) / oldScale
         let canvasY = (anchorInView.y - offset.height) / oldScale
         if let pdf = model.pdfDocument, let size = viewSize, size.width > 0, size.height > 0 {
+            model.pdfZoomMode = .free
             let proposedScale = oldScale * factor
             let proposedOffset = CGSize(
                 width: anchorInView.x - canvasX * proposedScale,
@@ -3890,7 +4051,7 @@ struct CanvasView: View {
         )
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
-        if model.isImageOnlySelection {
+        if model.isImageOnlySelection || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
         model.captureDefaultSceneIfNeeded()
@@ -3989,6 +4150,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
         }
         private var draggingPDFOverlay: DraggingPDFOverlay? = nil
+        private var pdfTextSelectionDrag: (pageIndex: Int, startNorm: CGPoint)? = nil
 
         // Hardware NSCursor caches (zero WindowServer frame lag)
         private static let moveHandleCursor: NSCursor = {
@@ -4134,6 +4296,25 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if model.isEditingText { return NSCursor.arrow }
             if model.activePDFOverlayTool != .none { return NSCursor.crosshair }
             if model.isPDFMode && !model.isPDFAnnotationMode {
+                if pdfTextSelectionDrag != nil {
+                    return NSCursor.iBeam
+                }
+                if let pdf = model.pdfDocument {
+                    let cp = canvasPoint(forViewPoint: point)
+                    if let pageIdx = pdf.pageIndex(at: cp, activeSinglePage: model.currentPDFPageIndex) {
+                        let pr = pdf.pageRect(at: pageIdx)
+                        let normPt = CGPoint(
+                            x: (cp.x - pr.minX) / max(pr.width, 1),
+                            y: (cp.y - pr.minY) / max(pr.height, 1)
+                        )
+                        if PDFTextEngine.hitTestLink(at: normPt, pageIndex: pageIdx, in: pdf.pdfData) != nil {
+                            return NSCursor.pointingHand
+                        }
+                        if PDFTextEngine.hasSelectableText(at: normPt, pageIndex: pageIdx, in: pdf.pdfData) {
+                            return NSCursor.iBeam
+                        }
+                    }
+                }
                 return NSCursor.openHand
             }
 
@@ -4369,19 +4550,32 @@ struct DrawingInputOverlay: NSViewRepresentable {
                     return
                 }
 
-                // Reading Mode: double-click selects PDF word; single click on hyperlink follows link
+                // Reading Mode: triple-click selects line, double-click selects word,
+                // single-click on link follows link, click-and-drag over selectable text selects lines.
                 if !h.model.isPDFAnnotationMode && !isPencil(event) {
-                    if event.clickCount >= 2 {
-                        if let wordSel = PDFTextEngine.selectWord(
-                            at: CGPoint(x: nx, y: ny),
+                    let normPt = CGPoint(x: nx, y: ny)
+                    if event.clickCount >= 3 {
+                        if let lineSel = PDFTextEngine.selectLine(
+                            at: normPt,
                             pageIndex: pageIdx,
                             in: pdf.pdfData
                         ) {
+                            h.model.isDraggingPDFTextSelection = false
+                            h.model.activePDFTextSelection = lineSel
+                            return
+                        }
+                    } else if event.clickCount == 2 {
+                        if let wordSel = PDFTextEngine.selectWord(
+                            at: normPt,
+                            pageIndex: pageIdx,
+                            in: pdf.pdfData
+                        ) {
+                            h.model.isDraggingPDFTextSelection = false
                             h.model.activePDFTextSelection = wordSel
                             return
                         }
                     } else if let linkHit = PDFTextEngine.hitTestLink(
-                        at: CGPoint(x: nx, y: ny),
+                        at: normPt,
                         pageIndex: pageIdx,
                         in: pdf.pdfData
                     ) {
@@ -4392,7 +4586,18 @@ struct DrawingInputOverlay: NSViewRepresentable {
                             NSWorkspace.shared.open(url)
                             return
                         }
+                    } else if PDFTextEngine.hasSelectableText(
+                        at: normPt,
+                        pageIndex: pageIdx,
+                        in: pdf.pdfData
+                    ) {
+                        pdfTextSelectionDrag = (pageIndex: pageIdx, startNorm: normPt)
+                        h.model.isDraggingPDFTextSelection = true
+                        h.model.activePDFTextSelection = nil
+                        NSCursor.iBeam.set()
+                        return
                     } else if h.model.activePDFTextSelection != nil {
+                        h.model.isDraggingPDFTextSelection = false
                         h.model.activePDFTextSelection = nil
                     }
                 }
@@ -4418,6 +4623,20 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             guard let h = handler else { return }
             let loc = convert(event.locationInWindow, from: nil)
+            if let textDrag = pdfTextSelectionDrag, let pdf = h.model.pdfDocument {
+                let cp = canvasPoint(for: event)
+                let pr = pdf.pageRect(at: textDrag.pageIndex)
+                let nx = min(max((cp.x - pr.minX) / max(pr.width, 1), 0), 1)
+                let ny = min(max((cp.y - pr.minY) / max(pr.height, 1), 0), 1)
+                h.model.activePDFTextSelection = PDFTextEngine.selectText(
+                    from: textDrag.startNorm,
+                    to: CGPoint(x: nx, y: ny),
+                    pageIndex: textDrag.pageIndex,
+                    in: pdf.pdfData
+                )
+                NSCursor.iBeam.set()
+                return
+            }
             if let drag = h.model.activePDFRedactionDrag, let pdf = h.model.pdfDocument {
                 let cp = canvasPoint(for: event)
                 let pr = pdf.pageRect(at: drag.pageIndex)
@@ -4479,6 +4698,12 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 lastTabletEventTime = CACurrentMediaTime()
             }
             let loc = convert(event.locationInWindow, from: nil)
+            if pdfTextSelectionDrag != nil {
+                pdfTextSelectionDrag = nil
+                handler?.model.isDraggingPDFTextSelection = false
+                updateHoverDot(at: loc)
+                return
+            }
             if let h = handler, h.model.activePDFRedactionDrag != nil {
                 h.model.commitPDFRedactionDrag()
                 updateHoverDot(at: loc)

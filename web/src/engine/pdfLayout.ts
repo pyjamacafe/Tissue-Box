@@ -1,4 +1,4 @@
-import type { PDFCanvasDocument, Point, Rect } from '../types/model';
+import type { PDFCanvasDocument, PDFZoomMode, Point, Rect } from '../types/model';
 import { rectContainsPoint, rectsIntersect } from './geometry';
 
 export const PDF_MIN_SCALE_FLOOR = 0.15;
@@ -219,6 +219,92 @@ export function pdfFitPageViewport(
   const scale = Math.min(Math.max(fitScale, PDF_MIN_SCALE_FLOOR), PDF_MAX_SCALE);
   const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
   const offsetY = canvasSize.height / 2 - (pr.y + pr.height / 2) * scale;
+  return clampPDFViewport(doc, { offsetX, offsetY, scale }, canvasSize, idx);
+}
+
+/**
+ * Computes the fit-to-width viewport for the active PDF page or spread.
+ */
+export function pdfFitWidthViewport(
+  doc: PDFCanvasDocument,
+  pageIndex: number,
+  canvasSize: { width: number; height: number },
+  currentViewport?: { offsetX: number; offsetY: number; scale: number }
+): { offsetX: number; offsetY: number; scale: number } {
+  if (doc.pageSizes.length === 0 || canvasSize.width <= 0 || canvasSize.height <= 0) {
+    return { offsetX: 0, offsetY: 0, scale: 1 };
+  }
+  const idx = clampPDFPageIndex(doc, pageIndex);
+  const pr = pdfSpreadRect(doc, idx);
+  const padX = Math.min(36, canvasSize.width * 0.08);
+  const availW = Math.max(40, canvasSize.width - padX);
+  const scale = Math.min(Math.max(availW / Math.max(pr.width, 1), PDF_MIN_SCALE_FLOOR), PDF_MAX_SCALE);
+  const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
+  let offsetY: number;
+  if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
+    const centerCanvasY = (canvasSize.height / 2 - currentViewport.offsetY) / currentViewport.scale;
+    offsetY = canvasSize.height / 2 - centerCanvasY * scale;
+  } else {
+    const topMargin = Math.min(72, canvasSize.height * 0.16);
+    offsetY = topMargin - pr.y * scale;
+  }
+  return clampPDFViewport(doc, { offsetX, offsetY, scale }, canvasSize, idx);
+}
+
+/**
+ * Computes the fit-to-height viewport for the active PDF page or spread.
+ */
+export function pdfFitHeightViewport(
+  doc: PDFCanvasDocument,
+  pageIndex: number,
+  canvasSize: { width: number; height: number }
+): { offsetX: number; offsetY: number; scale: number } {
+  if (doc.pageSizes.length === 0 || canvasSize.width <= 0 || canvasSize.height <= 0) {
+    return { offsetX: 0, offsetY: 0, scale: 1 };
+  }
+  const idx = clampPDFPageIndex(doc, pageIndex);
+  const pr = pdfSpreadRect(doc, idx);
+  const padY = Math.min(104, canvasSize.height * 0.22);
+  const availH = Math.max(40, canvasSize.height - padY);
+  const scale = Math.min(Math.max(availH / Math.max(pr.height, 1), PDF_MIN_SCALE_FLOOR), PDF_MAX_SCALE);
+  const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
+  const topMargin = Math.min(72, canvasSize.height * 0.16);
+  const offsetY =
+    doc.scrollMode === 'singlePage'
+      ? canvasSize.height / 2 - (pr.y + pr.height / 2) * scale
+      : topMargin - pr.y * scale;
+  return clampPDFViewport(doc, { offsetX, offsetY, scale }, canvasSize, idx);
+}
+
+/**
+ * Computes the viewport for a given `PDFZoomMode` (`'fitWidth' | 'fitHeight' | 'free'`).
+ */
+export function pdfViewportForZoomMode(
+  doc: PDFCanvasDocument,
+  zoomMode: PDFZoomMode,
+  pageIndex: number,
+  canvasSize: { width: number; height: number },
+  currentViewport?: { offsetX: number; offsetY: number; scale: number }
+): { offsetX: number; offsetY: number; scale: number } {
+  if (zoomMode === 'fitWidth') {
+    return pdfFitWidthViewport(doc, pageIndex, canvasSize, currentViewport);
+  }
+  if (zoomMode === 'fitHeight') {
+    return pdfFitHeightViewport(doc, pageIndex, canvasSize);
+  }
+  // Free zoom (actual size 100%, preserving current reading position)
+  const idx = clampPDFPageIndex(doc, pageIndex);
+  const pr = pdfSpreadRect(doc, idx);
+  const scale = 1.0;
+  const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
+  let offsetY: number;
+  if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
+    const centerCanvasY = (canvasSize.height / 2 - currentViewport.offsetY) / currentViewport.scale;
+    offsetY = canvasSize.height / 2 - centerCanvasY * scale;
+  } else {
+    const topMargin = Math.min(72, canvasSize.height * 0.16);
+    offsetY = topMargin - pr.y * scale;
+  }
   return clampPDFViewport(doc, { offsetX, offsetY, scale }, canvasSize, idx);
 }
 

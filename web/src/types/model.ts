@@ -136,6 +136,8 @@ export interface TextLabel {
 
 export type PDFScrollMode = 'continuous' | 'singlePage' | 'twoPage';
 
+export type PDFZoomMode = 'fitWidth' | 'fitHeight' | 'free';
+
 export type PDFPageAppearance = 'original' | 'dim' | 'smartInvert';
 
 export interface PDFPageSize {

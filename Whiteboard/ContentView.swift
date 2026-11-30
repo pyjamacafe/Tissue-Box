@@ -84,6 +84,9 @@ struct ContentView: View {
                     CanvasView(model: model, onBeginDraw: {
                         showSettings = false
                         showScenes = false
+                        if model.isPDFMode {
+                            settingsTool = nil
+                        }
                         isCustomizingToolbar = false
                         model.dismissPencilSqueezePalette()
                     })
@@ -550,6 +553,26 @@ struct ContentView: View {
                 .keyboardShortcut("r", modifiers: [])
             Button("") { model.selectTool(.text) }
                 .keyboardShortcut("t", modifiers: [])
+            Button("") {
+                guard !model.isEditingText && !model.showWelcome else { return }
+                if model.isPDFMode { model.previousPDFPage() } else { model.goToPreviousScene() }
+            }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("") {
+                guard !model.isEditingText && !model.showWelcome else { return }
+                if model.isPDFMode { model.nextPDFPage() } else { model.goToNextScene() }
+            }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            Button("") {
+                guard !model.isEditingText && !model.showWelcome else { return }
+                if model.isPDFMode { model.previousPDFPage() } else { model.goToPreviousScene() }
+            }
+                .keyboardShortcut(.upArrow, modifiers: [])
+            Button("") {
+                guard !model.isEditingText && !model.showWelcome else { return }
+                if model.isPDFMode { model.nextPDFPage() } else { model.goToNextScene() }
+            }
+                .keyboardShortcut(.downArrow, modifiers: [])
             Button("") { model.copySelected() }
                 .keyboardShortcut("c", modifiers: .command)
             Button("") { model.paste() }
@@ -748,8 +771,8 @@ struct ContentView: View {
     private func toolButton(systemName: String, tool: Tool) -> some View {
         let isSelected = model.currentTool == tool && model.activePDFOverlayTool == .none
         let isHovered = hoveredTool == systemName
-        let bg: Color = isSelected ? toolColor(tool) : isHovered ? Color.primary.opacity(0.12) : .clear
-        let fg: Color = isSelected ? contrastingColor(for: bg) : isHovered ? .primary : .secondary
+        let bg: Color = isSelected ? toolColor(tool) : isHovered ? Color.primary.opacity(0.14) : .clear
+        let fg: Color = isSelected ? contrastingColor(for: bg) : .primary
         let tip = toolTooltipInfo(for: tool)
         return Button(action: {}) {
             Image(systemName: systemName)
@@ -820,16 +843,11 @@ struct ContentView: View {
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             : AnyLayout(VStackLayout(spacing: 6))
         let secondaryPanel: some View = secondaryLayout {
-            if model.isToolbarVisible && model.isPDFMode && showScenes && !isCustomizingToolbar {
-                pdfViewOptionsSubBar
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
-            if model.isToolbarVisible && model.isPDFMode && model.isPDFAnnotationMode && !isCustomizingToolbar {
-                pdfAnnotationSubBar
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if model.isToolbarVisible && model.isPDFMode && showScenes {
+                pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
@@ -837,6 +855,9 @@ struct ContentView: View {
             } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, !tool.isSelectionTool, tool != .text {
                 ToolSettingsView(model: model, tool: tool)
                     .onTapGesture { }
+            } else if model.isToolbarVisible && model.isPDFMode && model.isPDFAnnotationMode {
+                pdfAnnotationSubBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
 
@@ -1216,9 +1237,9 @@ struct ContentView: View {
                     .pointingHand()
                     .pencilHoverEffect()
                 } else {
-                    actionToolbarButton(for: .home)
-                        .walkthroughAnchor(.canvasHomeMore)
                     settingsMenu
+                        .walkthroughAnchor(.canvasHomeMore)
+                    actionToolbarButton(for: .home)
                         .walkthroughAnchor(.canvasHomeMore)
                 }
             }
@@ -1341,27 +1362,38 @@ struct ContentView: View {
             .onHover { hovering in hoveredTool = hovering ? "pdfZoomOut" : nil }
             .pointingHand()
 
-            if !isVertical {
-                Button(action: {
-                    showSettings = false
-                    model.needsFitToContent = true
-                }) {
-                    Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .frame(minWidth: 44, minHeight: toolbarBtnMinH)
-                        .background(hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
-                        .foregroundColor(.primary)
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                        .pencilHoverEffect()
+            Button(action: {
+                showSettings = false
+                model.cyclePDFZoomMode()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: model.pdfZoomMode.systemImage)
+                        .font(.system(size: 11, weight: .semibold))
+                    if !isVertical {
+                        Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                    }
                 }
-                .buttonStyle(.plain)
-                .fastTooltip("Fit Page", edge: toolbarTooltipEdge)
-                .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
-                .pointingHand()
+                .padding(.horizontal, isVertical ? 6 : 8)
+                .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 58, minHeight: toolbarBtnMinH)
+                .background(
+                    model.pdfZoomMode != .free
+                        ? Color.accentColor.opacity(0.16)
+                        : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
             }
+            .buttonStyle(.plain)
+            .fastTooltip(
+                "Zoom: \(model.pdfZoomMode.title) (Click for \(model.pdfZoomMode.nextMode.title))",
+                edge: toolbarTooltipEdge
+            )
+            .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+            .pointingHand()
 
             Button(action: {
                 showSettings = false
@@ -1415,9 +1447,9 @@ struct ContentView: View {
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        actionToolbarButton(for: .home)
-            .walkthroughAnchor(.canvasHomeMore)
         settingsMenu
+            .walkthroughAnchor(.canvasHomeMore)
+        actionToolbarButton(for: .home)
             .walkthroughAnchor(.canvasHomeMore)
     }
 
@@ -1609,10 +1641,10 @@ struct ContentView: View {
                 .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
                 .background(
                     isActive
-                        ? Color.accentColor.opacity(0.18)
-                        : (isHovered ? Color.primary.opacity(0.12) : Color.clear)
+                        ? Color.accentColor.opacity(0.20)
+                        : (isHovered ? Color.primary.opacity(0.14) : Color.clear)
                 )
-                .foregroundColor(isActive ? .accentColor : (isHovered ? .primary : .secondary))
+                .foregroundColor(isActive ? .accentColor : .primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
                 .pencilHoverEffect()
@@ -1654,12 +1686,13 @@ struct ContentView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .stickyNote ? Color.accentColor : Color.clear)
-                    .foregroundColor(model.activePDFOverlayTool == .stickyNote ? .white : .secondary)
+                    .background(model.activePDFOverlayTool == .stickyNote ? Color.accentColor : (hoveredTool == "pdfSticky" ? Color.primary.opacity(0.14) : Color.clear))
+                    .foregroundColor(model.activePDFOverlayTool == .stickyNote ? .white : .primary)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .fastTooltip("Add Sticky Note (Click Page)", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfSticky" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1671,11 +1704,13 @@ struct ContentView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .foregroundColor(.secondary)
+                    .background(hoveredTool == "pdfSign" ? Color.primary.opacity(0.14) : Color.clear)
+                    .foregroundColor(.primary)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .fastTooltip("Insert Signature", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfSign" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1687,12 +1722,13 @@ struct ContentView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .redaction ? Color.red.opacity(0.85) : Color.clear)
-                    .foregroundColor(model.activePDFOverlayTool == .redaction ? .white : .secondary)
+                    .background(model.activePDFOverlayTool == .redaction ? Color.red.opacity(0.85) : (hoveredTool == "pdfRedact" ? Color.primary.opacity(0.14) : Color.clear))
+                    .foregroundColor(model.activePDFOverlayTool == .redaction ? .white : .primary)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .fastTooltip("Redact Area (Drag Rectangle)", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfRedact" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1704,12 +1740,13 @@ struct ContentView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .loupe ? Color.accentColor : Color.clear)
-                    .foregroundColor(model.activePDFOverlayTool == .loupe ? .white : .secondary)
+                    .background(model.activePDFOverlayTool == .loupe ? Color.accentColor : (hoveredTool == "pdfLoupe" ? Color.primary.opacity(0.14) : Color.clear))
+                    .foregroundColor(model.activePDFOverlayTool == .loupe ? .white : .primary)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .fastTooltip("Add Magnifier Loupe (Click Page)", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfLoupe" : nil }
             .pointingHand()
 
             Divider()
@@ -1855,7 +1892,16 @@ struct ContentView: View {
         return Button(action: {
             showSettings = false
             withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                showScenes.toggle()
+                let willOpen = !showScenes
+                showScenes = willOpen
+                if willOpen {
+                    settingsTool = nil
+                    if model.isPDFAnnotationMode {
+                        model.setPDFAnnotationMode(false)
+                        model.activePDFOverlayTool = .none
+                        model.activePDFRedactionDrag = nil
+                    }
+                }
             }
         }) {
             HStack(spacing: 5) {
@@ -2477,6 +2523,8 @@ struct ContentView: View {
 
     private func dynamicIcon(for item: ToolbarItemID) -> String {
         switch item {
+        case .home:
+            return "xmark"
         case .scenes:
             return model.isPDFMode ? "doc.text" : item.systemImage
         case .darkMode:
@@ -2539,6 +2587,7 @@ struct ContentView: View {
     private func dynamicTooltip(for item: ToolbarItemID) -> String {
         let hasSelection = model.hasSelectedItems
         switch item {
+        case .home: return model.isPDFMode ? "Close PDF" : "Close Tissue"
         case .clear: return hasSelection ? "Delete Selected" : "Clear Tissue"
         case .darkMode: return model.appSettings.themeMode.toggleTooltip
         case .warmPaper: return model.appSettings.isWarmPaper ? "Switch to Crisp White Paper" : "Switch to Warm Café Napkin Paper"
@@ -3606,8 +3655,10 @@ struct ContentView: View {
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
 
-        // Phase 1: Floating PDF Text Selection Action Bar anchored directly near selected text
+        // Phase 1: Floating PDF Text Selection Action Bar anchored directly on top of selected text
+        let _ = model.imageOverlayRevision
         if model.isPDFMode,
+           !model.isDraggingPDFTextSelection,
            let pdf = model.pdfDocument,
            let textSel = model.activePDFTextSelection,
            !textSel.text.isEmpty {
@@ -3641,14 +3692,14 @@ struct ContentView: View {
                 max(selScreenRect.midX, popoverHalfW + 14),
                 max(popoverHalfW + 14, windowWidth - popoverHalfW - 14)
             )
-            let topClearance: CGFloat = model.appSettings.toolbarDockEdge == .top ? 88 : 24
-            let showBelow = selScreenRect.minY < (topClearance + popoverHalfH * 2 + 12)
+            // Always prefer appearing directly on top of (above) the selected text; flip below only if clipped at window top.
+            let showBelow = selScreenRect.minY < (popoverHalfH * 2 + 16)
             let rawY = showBelow
-                ? selScreenRect.maxY + popoverHalfH + 12
-                : selScreenRect.minY - popoverHalfH - 12
+                ? selScreenRect.maxY + popoverHalfH + 10
+                : selScreenRect.minY - popoverHalfH - 10
             let clampedY = min(
-                max(rawY, popoverHalfH + 12),
-                max(popoverHalfH + 12, windowHeight - popoverHalfH - 14)
+                max(rawY, popoverHalfH + 10),
+                max(popoverHalfH + 10, windowHeight - popoverHalfH - 12)
             )
             PDFTextSelectionPopoverView(
                 selectedText: textSel.text,
@@ -3664,7 +3715,7 @@ struct ContentView: View {
                 onDismiss: { model.activePDFTextSelection = nil }
             )
             .position(x: clampedX, y: clampedY)
-            .zIndex(35)
+            .zIndex(40)
             .transition(.opacity.combined(with: .scale(scale: 0.94)))
         }
 

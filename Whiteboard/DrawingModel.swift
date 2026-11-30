@@ -1392,6 +1392,36 @@ struct PDFRedactionDraft: Equatable {
     }
 }
 
+enum PDFZoomMode: String, Codable, Equatable, CaseIterable {
+    case fitWidth
+    case fitHeight
+    case free
+
+    var title: String {
+        switch self {
+        case .fitWidth: return "Fit Width"
+        case .fitHeight: return "Fit Height"
+        case .free: return "Free Zoom"
+        }
+    }
+
+    var nextMode: PDFZoomMode {
+        switch self {
+        case .fitWidth: return .fitHeight
+        case .fitHeight: return .free
+        case .free: return .fitWidth
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .fitWidth: return "arrow.left.and.right"
+        case .fitHeight: return "arrow.up.and.down"
+        case .free: return "viewfinder"
+        }
+    }
+}
+
 enum TextRichFormatCommand: Equatable {
     case toggleBold
     case toggleItalic
@@ -1482,7 +1512,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .pointer: return "Pointer"
         case .select: return "Lasso"
         case .scenes: return "Scenes"
-        case .home: return "Home"
+        case .home: return "Close"
         case .undo: return "Undo"
         case .redo: return "Redo"
         case .clear: return "Clear / Delete"
@@ -1518,7 +1548,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .pointer: return "cursorarrow"
         case .select: return "lasso"
         case .scenes: return "rectangle.stack"
-        case .home: return "house"
+        case .home: return "xmark"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
         case .clear: return "trash"
@@ -1951,6 +1981,9 @@ final class DrawingModel {
     var activeDrawingPDFPageIndex: Int? = nil
     var pendingPDFNavigation: PDFPendingNavigation? = nil
     var pendingPDFZoomStep: PDFPendingZoomStep? = nil
+    var pdfZoomMode: PDFZoomMode = .fitHeight
+    var pendingPDFZoomModeApply: PDFZoomMode? = nil
+    var pdfZoomModeRevision: Int = 0
     var needsPDFFit: Bool = false
     private(set) var pdfRenderRevision: Int = 0
     var pdfOutlineItems: [PDFOutlineItem] = []
@@ -1976,6 +2009,7 @@ final class DrawingModel {
     var activePDFTextSelection: PDFTextSelectionResult? = nil {
         didSet { committedRevision &+= 1 }
     }
+    var isDraggingPDFTextSelection: Bool = false
     var activePDFOverlayTool: PDFOverlayTool = .none
     var activePDFStickyNoteId: String? = nil
     var activePDFRedactionDrag: PDFRedactionDraft? = nil
@@ -6944,12 +6978,26 @@ final class DrawingModel {
 
     func zoomInPDF() {
         guard isPDFMode else { return }
+        pdfZoomMode = .free
         pendingPDFZoomStep = PDFPendingZoomStep(factor: 1.25)
     }
 
     func zoomOutPDF() {
         guard isPDFMode else { return }
+        pdfZoomMode = .free
         pendingPDFZoomStep = PDFPendingZoomStep(factor: 0.8)
+    }
+
+    func setPDFZoomMode(_ mode: PDFZoomMode) {
+        guard isPDFMode else { return }
+        pdfZoomMode = mode
+        pendingPDFZoomModeApply = mode
+        pdfZoomModeRevision &+= 1
+    }
+
+    func cyclePDFZoomMode() {
+        guard isPDFMode else { return }
+        setPDFZoomMode(pdfZoomMode.nextMode)
     }
 
     func nextPDFPage() {

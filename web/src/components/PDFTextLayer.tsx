@@ -410,8 +410,10 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
 
     const rootWidth = rootRef.current?.clientWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1200);
     const centerX = Math.max(150, Math.min(rootWidth - 150, (minX + maxX) * 0.5));
-    const placeBelow = minY < 96;
-    const top = placeBelow ? maxY + 10 : minY - 48;
+    // Always prefer placing the options bar directly on top of (above) the selected text;
+    // flip below only when the selection is right at the top edge of the viewport.
+    const placeBelow = minY < 54;
+    const top = placeBelow ? maxY + 10 : Math.max(8, minY - 46);
 
     return { left: centerX, top };
   }, [activeSelection, enableTextSelection, pdfDocument, viewport]);
@@ -504,6 +506,8 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
                       WebkitUserSelect: 'text',
                       pointerEvents: 'auto',
                       cursor: 'text',
+                      padding: '2px 3px',
+                      margin: '-2px -3px',
                       zIndex: 1,
                       transformOrigin: '0% 0%',
                     }}
@@ -547,7 +551,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
             gap: 6,
             padding: '5px 10px',
             pointerEvents: 'auto',
-            zIndex: 25,
+            zIndex: 40,
             userSelect: 'none',
             WebkitUserSelect: 'none',
             color: 'var(--text)',

@@ -848,6 +848,65 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         return (CGSize(width: clampedX, height: clampedY), s)
     }
 
+    /// Scale that fits the current page (or two-page spread) cleanly to the viewport width.
+    func fitWidthScale(for viewportSize: CGSize, pageIndex: Int) -> CGFloat {
+        let safeIdx = clampedPageIndex(pageIndex)
+        let pr = spreadRect(for: safeIdx)
+        guard pr.width > 0, viewportSize.width > 0 else { return 1.0 }
+        let padX = min(CGFloat(36), viewportSize.width * 0.08)
+        let availW = max(viewportSize.width - padX, 40)
+        return min(max(availW / pr.width, 0.15), 6.0)
+    }
+
+    /// Scale that fits the full height of the current page (or spread) cleanly within the viewport height.
+    func fitHeightScale(for viewportSize: CGSize, pageIndex: Int) -> CGFloat {
+        let safeIdx = clampedPageIndex(pageIndex)
+        let pr = spreadRect(for: safeIdx)
+        guard pr.height > 0, viewportSize.height > 0 else { return 1.0 }
+        let padY = min(CGFloat(104), viewportSize.height * 0.22)
+        let availH = max(viewportSize.height - padY, 40)
+        return min(max(availH / pr.height, 0.15), 6.0)
+    }
+
+    /// Computes a clamped viewport for the given `PDFZoomMode` (`fitWidth`, `fitHeight`, or `free`).
+    func viewport(
+        for zoomMode: PDFZoomMode,
+        pageIndex: Int,
+        viewportSize: CGSize,
+        currentOffset: CGSize? = nil,
+        currentScale: CGFloat? = nil
+    ) -> (offset: CGSize, scale: CGFloat) {
+        let safeIdx = clampedPageIndex(pageIndex)
+        let pr = spreadRect(for: safeIdx)
+        switch zoomMode {
+        case .fitHeight:
+            let targetScale = fitHeightScale(for: viewportSize, pageIndex: safeIdx)
+            return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
+        case .fitWidth:
+            let targetScale = fitWidthScale(for: viewportSize, pageIndex: safeIdx)
+            if let curOff = currentOffset, let curScale = currentScale, curScale > 0.01, scrollMode != .singlePage {
+                let centerCanvasY = (viewportSize.height / 2 - curOff.height) / curScale
+                let rawOffset = CGSize(
+                    width: viewportSize.width / 2 - pr.midX * targetScale,
+                    height: viewportSize.height / 2 - centerCanvasY * targetScale
+                )
+                return clampedViewport(offset: rawOffset, scale: targetScale, viewportSize: viewportSize, currentPageIndex: safeIdx)
+            }
+            return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
+        case .free:
+            let targetScale: CGFloat = 1.0
+            if let curOff = currentOffset, let curScale = currentScale, curScale > 0.01, scrollMode != .singlePage {
+                let centerCanvasY = (viewportSize.height / 2 - curOff.height) / curScale
+                let rawOffset = CGSize(
+                    width: viewportSize.width / 2 - pr.midX * targetScale,
+                    height: viewportSize.height / 2 - centerCanvasY * targetScale
+                )
+                return clampedViewport(offset: rawOffset, scale: targetScale, viewportSize: viewportSize, currentPageIndex: safeIdx)
+            }
+            return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
+        }
+    }
+
     /// Computes a clamped viewport framing page `index` (top-aligned in continuous mode, centered in single-page mode).
     func viewportForPage(
         _ index: Int,

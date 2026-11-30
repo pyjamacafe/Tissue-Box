@@ -4291,6 +4291,22 @@ kbd {
   animation: pdfSubbarIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.pdf-annotation-subbar .toolbar-btn {
+  color: #111114;
+}
+
+.pdf-annotation-subbar .toolbar-btn svg {
+  stroke-width: 2;
+}
+
+.theme-dark .pdf-annotation-subbar .toolbar-btn {
+  color: #f5f5f7;
+}
+
+.pdf-annotation-subbar .toolbar-btn.active {
+  color: #ffffff;
+}
+
 .pdf-annotation-subbar.vertical {
   flex-direction: column;
   margin-top: 0;
@@ -4328,6 +4344,10 @@ kbd {
 }
 
 .toolbar-zoom-pct-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   border: none;
   background: transparent;
   color: var(--text);
@@ -4335,10 +4355,15 @@ kbd {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   height: 30px;
-  min-width: 44px;
-  padding: 0 6px;
+  min-width: 56px;
+  padding: 0 8px;
   border-radius: 999px;
   cursor: pointer;
+}
+
+.toolbar-zoom-pct-btn.subtle-active {
+  background: rgba(0, 122, 255, 0.14);
+  color: var(--accent);
 }
 
 .toolbar-zoom-pct-btn:hover {

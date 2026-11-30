@@ -33,6 +33,7 @@ import type {
   PDFStoredFormField,
   PDFTextMarkup,
   PDFTextMarkupKind,
+  PDFZoomMode,
   PenSettings,
   PlacedImage,
   Point,
@@ -165,6 +166,9 @@ export interface DrawingState {
     restoreViewport?: { offsetX: number; offsetY: number; scale: number };
   } | null;
   pendingPDFZoomStep: { factor: number; nonce: number } | null;
+  pdfZoomMode: PDFZoomMode;
+  pendingPDFZoomModeApply: { mode: PDFZoomMode; nonce: number } | null;
+  pendingViewportPan: { dx: number; dy: number; nonce: number } | null;
   pdfBackStack: PDFJumpLocation[];
   pdfForwardStack: PDFJumpLocation[];
   pdfReturnPill: PDFReturnPillState | null;
@@ -302,6 +306,9 @@ export class DrawingStore {
       activeDrawingPDFPageIndex: null,
       pendingPDFPageJump: null,
       pendingPDFZoomStep: null,
+      pdfZoomMode: 'fitHeight',
+      pendingPDFZoomModeApply: null,
+      pendingViewportPan: null,
       pdfBackStack: [],
       pdfForwardStack: [],
       pdfReturnPill: null,
@@ -893,12 +900,59 @@ export class DrawingStore {
 
   zoomInPDF(): void {
     if (!this.state.pdfDocument) return;
-    this.emit({ pendingPDFZoomStep: { factor: 1.25, nonce: ++this.pdfJumpCounter } });
+    this.emit({
+      pdfZoomMode: 'free',
+      pendingPDFZoomStep: { factor: 1.25, nonce: ++this.pdfJumpCounter },
+    });
   }
 
   zoomOutPDF(): void {
     if (!this.state.pdfDocument) return;
-    this.emit({ pendingPDFZoomStep: { factor: 0.8, nonce: ++this.pdfJumpCounter } });
+    this.emit({
+      pdfZoomMode: 'free',
+      pendingPDFZoomStep: { factor: 0.8, nonce: ++this.pdfJumpCounter },
+    });
+  }
+
+  markPDFZoomFree(): void {
+    if (this.state.pdfDocument && this.state.pdfZoomMode !== 'free') {
+      this.emit({ pdfZoomMode: 'free' });
+    }
+  }
+
+  setPDFZoomMode(mode: PDFZoomMode): void {
+    if (!this.state.pdfDocument) return;
+    this.emit({
+      pdfZoomMode: mode,
+      pendingPDFZoomModeApply: { mode, nonce: ++this.pdfJumpCounter },
+    });
+  }
+
+  cyclePDFZoomMode(): void {
+    if (!this.state.pdfDocument) return;
+    const next: PDFZoomMode =
+      this.state.pdfZoomMode === 'fitWidth'
+        ? 'fitHeight'
+        : this.state.pdfZoomMode === 'fitHeight'
+          ? 'free'
+          : 'fitWidth';
+    this.setPDFZoomMode(next);
+  }
+
+  consumePendingPDFZoomModeApply(): void {
+    if (this.state.pendingPDFZoomModeApply) {
+      this.emit({ pendingPDFZoomModeApply: null });
+    }
+  }
+
+  panViewportBy(dx: number, dy: number): void {
+    this.emit({ pendingViewportPan: { dx, dy, nonce: ++this.pdfJumpCounter } });
+  }
+
+  consumePendingViewportPan(): void {
+    if (this.state.pendingViewportPan) {
+      this.emit({ pendingViewportPan: null });
+    }
   }
 
   consumePendingPDFZoomStep(): void {

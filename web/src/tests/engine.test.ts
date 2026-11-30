@@ -52,9 +52,12 @@ import {
 } from '../engine/pdfExport';
 import {
   clampPDFViewport,
+  pdfFitHeightViewport,
+  pdfFitWidthViewport,
   pdfPageIndexAtPoint,
   pdfPageRect,
   pdfTotalBounds,
+  pdfViewportForZoomMode,
   pdfVisiblePageIndices,
 } from '../engine/pdfLayout';
 import { extractPDFPageSizes } from '../engine/pdfRenderer';
@@ -2651,5 +2654,30 @@ describe('Bounded PDF Document Canvas Mode', () => {
       makeEl('DIV', [makeText('Line 2')]),
     ]);
     expect(editableDomToMarkdown(root, false)).toBe(`${sampleMd}\nLine 2`);
+
+    // 5. PDF Zoom Mode 3-way toggle (Fit Width -> Fit Height -> Free Zoom) & Fit Width vs Fit Height scale
+    const pdfDoc = store.getSnapshot().pdfDocument!;
+    const fitW = pdfFitWidthViewport(pdfDoc, 0, { width: 1200, height: 800 });
+    const fitH = pdfFitHeightViewport(pdfDoc, 0, { width: 1200, height: 800 });
+    expect(fitW.scale).toBeGreaterThan(fitH.scale);
+    const freeVp = pdfViewportForZoomMode(pdfDoc, 'free', 0, { width: 1200, height: 800 });
+    expect(freeVp.scale).toBeCloseTo(1.0, 2);
+
+    store.setPDFZoomMode('fitWidth');
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitHeight');
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('free');
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    store.zoomInPDF();
+    expect(store.getSnapshot().pdfZoomMode).toBe('free');
+
+    // 6. Arrow-key viewport pan helper queues delta cleanly
+    store.panViewportBy(0, -200);
+    expect(store.getSnapshot().pendingViewportPan?.dy).toBe(-200);
+    store.consumePendingViewportPan();
+    expect(store.getSnapshot().pendingViewportPan).toBeNull();
   });
 });

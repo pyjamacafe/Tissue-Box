@@ -89,6 +89,7 @@ export type IconName =
   | 'wand'
   | 'sparkles'
   | 'arrowsH'
+  | 'arrowsV'
   | 'replace'
   | 'blend'
   | 'circleFull'
@@ -834,6 +835,14 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M4 12H20" />
           <path d="M8 8L4 12L8 16" />
           <path d="M16 8L20 12L16 16" />
+        </svg>
+      );
+    case 'arrowsV':
+      return (
+        <svg {...common}>
+          <path d="M12 4V20" />
+          <path d="M8 8L12 4L16 8" />
+          <path d="M8 16L12 20L16 16" />
         </svg>
       );
     case 'replace':

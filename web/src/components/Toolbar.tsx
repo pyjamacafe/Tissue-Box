@@ -410,9 +410,14 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       aria-label={`Pages (${state.currentPDFPageIndex + 1} of ${pdfPageCount})`}
                       aria-expanded={props.showScenes}
                       onClick={() => {
+                        const willOpen = !props.showScenes;
                         props.setSettingsTool(null);
                         props.setShowMore(false);
-                        props.setShowScenes((v) => !v);
+                        if (willOpen && state.isPDFAnnotationMode) {
+                          drawingStore.setPDFAnnotationMode(false);
+                          drawingStore.setActivePDFOverlayTool('none');
+                        }
+                        props.setShowScenes(willOpen);
                       }}
                     >
                       <Icon name="pages" size={17} />
@@ -495,20 +500,32 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     >
                       <Icon name="zoomOut" size={15} />
                     </button>
-                    {!isVertical && (
-                      <button
-                        type="button"
-                        className="toolbar-zoom-pct-btn"
-                        data-tooltip="Fit Page"
-                        aria-label={`Fit Page (${Math.round(state.zoomDisplayScale * 100)}%)`}
-                        onClick={() => {
-                          props.setShowMore(false);
-                          drawingStore.requestFitToContent();
-                        }}
-                      >
-                        {Math.round(state.zoomDisplayScale * 100)}%
-                      </button>
-                    )}
+                    {(() => {
+                      const zm = state.pdfZoomMode;
+                      const zoomIcon: IconName =
+                        zm === 'fitWidth' ? 'arrowsH' : zm === 'fitHeight' ? 'arrowsV' : 'center';
+                      const zoomTooltip =
+                        zm === 'fitWidth'
+                          ? 'Zoom: Fit Width (Click for Fit Height)'
+                          : zm === 'fitHeight'
+                            ? 'Zoom: Fit Height (Click for Free Zoom)'
+                            : 'Zoom: Free (Click for Fit Width)';
+                      return (
+                        <button
+                          type="button"
+                          className={`toolbar-zoom-pct-btn ${zm !== 'free' ? 'subtle-active' : ''}`}
+                          data-tooltip={zoomTooltip}
+                          aria-label={zoomTooltip}
+                          onClick={() => {
+                            props.setShowMore(false);
+                            drawingStore.cyclePDFZoomMode();
+                          }}
+                        >
+                          <Icon name={zoomIcon} size={13} />
+                          {!isVertical && <span>{Math.round(state.zoomDisplayScale * 100)}%</span>}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       className="toolbar-btn compact"
@@ -538,8 +555,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     aria-pressed={state.isPDFAnnotationMode}
                     onClick={() => {
                       props.setShowMore(false);
+                      props.setSettingsTool(null);
                       if (state.isPDFAnnotationMode) {
-                        props.setSettingsTool(null);
                         drawingStore.setActivePDFOverlayTool('none');
                       } else {
                         props.setShowScenes(false);
@@ -816,22 +833,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             <button
               type="button"
               data-tour-id="canvas-home-more"
-              className="toolbar-btn"
-              data-tooltip="Home"
-              data-shortcut="H"
-              aria-label="Home (H)"
-              onClick={() => {
-                props.setSettingsTool(null);
-                props.setShowScenes(false);
-                props.setShowMore(false);
-                props.onHome();
-              }}
-            >
-              <Icon name="home" size={18} />
-            </button>
-            <button
-              type="button"
-              data-tour-id="canvas-home-more"
               className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
               data-tooltip="More Tools & Settings"
               aria-label="More Tools & Settings"
@@ -842,6 +843,22 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               }}
             >
               <Icon name="more" size={18} />
+            </button>
+            <button
+              type="button"
+              data-tour-id="canvas-home-more"
+              className="toolbar-btn"
+              data-tooltip={isPDFMode ? 'Close PDF' : 'Close Tissue'}
+              data-shortcut="H"
+              aria-label={isPDFMode ? 'Close PDF (H)' : 'Close Tissue (H)'}
+              onClick={() => {
+                props.setSettingsTool(null);
+                props.setShowScenes(false);
+                props.setShowMore(false);
+                props.onHome();
+              }}
+            >
+              <Icon name="close" size={17} />
             </button>
           </>
         )}
@@ -1047,7 +1064,34 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         );
       })()}
 
-      {isPDFMode && state.isPDFAnnotationMode && !props.isCustomizing && (
+      {(() => {
+        const isImageOnlySelection =
+          state.selectedImageIds.length > 0 &&
+          state.selectedStrokeIds.length === 0 &&
+          state.selectedFillIds.length === 0 &&
+          state.selectedShapeIds.length === 0 &&
+          state.selectedTextIds.length === 0;
+        const hasInlineSelectionPill =
+          isSelectionTool(state.currentTool) &&
+          drawingStore.hasSelection &&
+          !state.isEditingText &&
+          !isImageOnlySelection;
+        const hasToolSettingsPill = Boolean(
+          props.settingsTool &&
+            props.settingsTool !== 'text' &&
+            !isSelectionTool(props.settingsTool)
+        );
+        if (
+          !isPDFMode ||
+          !state.isPDFAnnotationMode ||
+          props.isCustomizing ||
+          props.showScenes ||
+          hasInlineSelectionPill ||
+          hasToolSettingsPill
+        ) {
+          return null;
+        }
+        return (
         <div
           className={`glass-surface pdf-annotation-subbar ${isVertical ? 'vertical' : ''}`}
           onPointerDown={(e) => e.stopPropagation()}
@@ -1204,7 +1248,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             );
           })}
         </div>
-      )}
+        );
+      })()}
 
       {/* More Popover */}
       {props.showMore && !props.isCustomizing && (() => {
