@@ -2641,6 +2641,8 @@ final class WhiteboardTests: XCTestCase {
         model.previousPDFPage()
         XCTAssertEqual(model.currentPDFPageIndex, 0)
         model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .twoPage)
+        model.togglePDFScrollMode()
         XCTAssertEqual(model.pdfDocument?.scrollMode, .singlePage)
         model.setPDFAppearance(.dim)
         XCTAssertEqual(model.pdfDocument?.appearance, .dim)
@@ -2773,5 +2775,137 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(PDFSidebarView.parsePageQuery("+5", currentPageIndex: 3, pageCount: 20), 8)
         XCTAssertEqual(PDFSidebarView.parsePageQuery("-10", currentPageIndex: 3, pageCount: 20), 0)
         XCTAssertNil(PDFSidebarView.parsePageQuery("chapter 2", currentPageIndex: 3, pageCount: 20))
+    }
+
+    @MainActor
+    func testPDFTwoPageAnnotationTranslationUndoAndSpreadNavigation() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+        ])
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "SpreadTest"))
+        let contDoc = try XCTUnwrap(model.pdfDocument)
+        XCTAssertEqual(contDoc.scrollMode, .continuous)
+
+        let contR0 = contDoc.pageRect(at: 0)
+        let contR1 = contDoc.pageRect(at: 1)
+
+        // Draw stroke on Page 0 at relative offset (+100, +120)
+        model.selectTool(.pen)
+        let p0Start = CGPoint(x: contR0.minX + 100, y: contR0.minY + 120)
+        let p0End = CGPoint(x: contR0.minX + 200, y: contR0.minY + 160)
+        model.beginStroke(at: p0Start, isEraser: false)
+        model.addPoint(p0End)
+        model.endStroke()
+
+        // Draw shape on Page 1 at relative offset (+80, +90)
+        model.selectTool(.shape)
+        model.shapeSettings.kind = .rectangle
+        model.beginShape(at: CGPoint(x: contR1.minX + 80, y: contR1.minY + 90))
+        model.updateShape(to: CGPoint(x: contR1.minX + 180, y: contR1.minY + 190))
+        model.endShape()
+
+        // Draw text on Page 1 at relative offset (+50, +300)
+        model.selectTool(.text)
+        model.beginTextEditing(at: CGPoint(x: contR1.minX + 50, y: contR1.minY + 300))
+        model.editingTextDraft = "Page 2 Note"
+        model.commitTextEditing()
+
+        // Switch to Two-Page View: every annotation must translate to stay at exact same relative page offsets
+        model.setPDFScrollMode(.twoPage)
+        let twoDoc = try XCTUnwrap(model.pdfDocument)
+        XCTAssertEqual(twoDoc.scrollMode, .twoPage)
+        let twoR0 = twoDoc.pageRect(at: 0)
+        let twoR1 = twoDoc.pageRect(at: 1)
+
+        let movedStroke = try XCTUnwrap(model.strokes.first)
+        XCTAssertEqual(movedStroke.points[0].x - twoR0.minX, 100, accuracy: 0.5)
+        XCTAssertEqual(movedStroke.points[0].y - twoR0.minY, 120, accuracy: 0.5)
+
+        let movedShape = try XCTUnwrap(model.shapes.first)
+        XCTAssertEqual(movedShape.cgStart.x - twoR1.minX, 80, accuracy: 0.5)
+        XCTAssertEqual(movedShape.cgStart.y - twoR1.minY, 90, accuracy: 0.5)
+
+        let movedText = try XCTUnwrap(model.textLabels.first)
+        XCTAssertEqual(movedText.cgPosition.x - twoR1.minX, 50, accuracy: 0.5)
+        XCTAssertEqual(movedText.cgPosition.y - twoR1.minY, 300, accuracy: 0.5)
+
+        // Undo in Two-Page mode must keep earlier annotations aligned in Two-Page coordinates (not revert to Continuous!)
+        model.undo()
+        XCTAssertTrue(model.textLabels.isEmpty)
+        let shapeAfterUndo = try XCTUnwrap(model.shapes.first)
+        XCTAssertEqual(shapeAfterUndo.cgStart.x - twoR1.minX, 80, accuracy: 0.5)
+        XCTAssertEqual(shapeAfterUndo.cgStart.y - twoR1.minY, 90, accuracy: 0.5)
+
+        // Switching back to Continuous + Redo restores exact original Continuous coordinates
+        model.setPDFScrollMode(.continuous)
+        model.redo()
+        let restoredText = try XCTUnwrap(model.textLabels.first)
+        XCTAssertEqual(restoredText.cgPosition.x - contR1.minX, 50, accuracy: 0.5)
+        XCTAssertEqual(restoredText.cgPosition.y - contR1.minY, 300, accuracy: 0.5)
+
+        // Spread-aligned next/prev navigation in Two-Page mode never stalls on same spread
+        model.setPDFScrollMode(.twoPage)
+        model.currentPDFPageIndex = 0
+        model.nextPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 2)
+        model.nextPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 2, "Already on last spread (2,3); must not stall onto 3")
+        model.currentPDFPageIndex = 3
+        model.previousPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 0, "From right page of spread (2,3) must jump directly to spread (0,1)")
+        model.currentPDFPageIndex = 1
+        model.previousPDFPage()
+        XCTAssertEqual(model.currentPDFPageIndex, 1, "Already on first spread (0,1); must not stall onto 0")
+
+        // togglePDFScrollMode cycles continuous -> twoPage -> singlePage -> continuous
+        model.setPDFScrollMode(.continuous)
+        model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .twoPage)
+        model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .singlePage)
+        model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .continuous)
+    }
+
+    @MainActor
+    func testUnimportedPDFSaveDeduplicationTrashRestoreAndResetState() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [CGSize(width: 600, height: 800)])
+        let externalURL = tempDir.appendingPathComponent("linked_test.pdf")
+        try pdfBytes.write(to: externalURL)
+
+        XCTAssertTrue(model.importPDFFile(
+            data: pdfBytes,
+            suggestedName: "LinkedDoc",
+            linkedFilePath: externalURL.path,
+            linkedBookmarkData: nil
+        ))
+        let boardId = try XCTUnwrap(model.currentBoardId)
+        XCTAssertTrue(model.isCurrentBoardUnimported)
+
+        // Pressing Cmd+S (`save()`) must persist via BoardStore without duplicating raw PDF bytes into Boards/<id>.wb
+        model.save()
+        let savedOnDisk = try Data(contentsOf: store.boardURL(for: boardId))
+        XCTAssertFalse(WBBinaryCodec.isBinaryWB(savedOnDisk), "Managed board Cmd+S should use BoardStore binary plist, not raw embedded TBWB")
+
+        // Resetting canvas state via createBoard clears fast-scroll and pending zoom step
+        model.isPDFScrollingFast = true
+        model.zoomInPDF()
+        XCTAssertNotNil(model.pendingPDFZoomStep)
+        model.createBoard(name: "Blank")
+        XCTAssertFalse(model.isPDFScrollingFast)
+        XCTAssertNil(model.pendingPDFZoomStep)
+
+        // Trashing and restoring an Unimported PDF preserves isUnimported & linkedPDFPath metadata
+        model.trashBoard(id: boardId, name: "LinkedDoc")
+        let trashId = try XCTUnwrap(model.trashedBoards.first?.id)
+        XCTAssertTrue(model.restoreBoard(id: trashId))
+        let restoredMeta = try XCTUnwrap(model.boards.first)
+        XCTAssertTrue(restoredMeta.isUnimported)
+        XCTAssertEqual(restoredMeta.linkedPDFPath, externalURL.path)
     }
 }

@@ -27,7 +27,12 @@ import {
 import { isLineLikeShape } from './engine/geometry';
 import { PDF_DEFAULT_PAGE_GAP } from './engine/pdfLayout';
 import { extractPDFPageSizes } from './engine/pdfRenderer';
-import { renderBoardThumbnailDataUrl, renderJPEGBlob, renderPNGBlob } from './engine/renderer';
+import {
+  renderBoardThumbnailDataUrl,
+  renderJPEGBlob,
+  renderPDFPageImageBlob,
+  renderPNGBlob,
+} from './engine/renderer';
 import { createStarterTissueSaveData } from './engine/starterTissue';
 import { bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore } from './store/boardStore';
@@ -453,7 +458,14 @@ export const App: React.FC = () => {
       created: now,
       modified: now,
       isPinned: false,
-      ...(pdfDoc ? { isPDF: true, pdfPageCount: pdfDoc.pageSizes.length } : {}),
+      ...(pdfDoc
+        ? {
+            isPDF: true,
+            pdfPageCount: pdfDoc.pageSizes.length,
+            ...(pdfDoc.isUnimported ? { isUnimported: true } : {}),
+            ...(pdfDoc.linkedFileName ? { linkedPDFName: pdfDoc.linkedFileName } : {}),
+          }
+        : {}),
     };
     await persistIndex([meta, ...boardsRef.current], foldersRef.current);
   };
@@ -663,6 +675,10 @@ export const App: React.FC = () => {
           scenes: [],
         }
       : drawingStore.exportSaveData();
+    if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
+      drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+      return;
+    }
     const name = overrideBoardId
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
@@ -678,6 +694,34 @@ export const App: React.FC = () => {
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
     if (!data) return;
+    if (data.pdfDocument) {
+      if (!data.pdfDocument.pdfDataBase64) {
+        drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+        return;
+      }
+      const blob = await renderPDFPageImageBlob({
+        pdfDocument: data.pdfDocument,
+        pageIndex: overrideBoardId ? 0 : state.currentPDFPageIndex,
+        strokes: data.strokes,
+        placedImages: data.placedImages,
+        fills: data.fills,
+        shapes: data.shapes ?? [],
+        textLabels: data.textLabels ?? [],
+        penPresets: state.penSettings.lightPresets,
+        sharpiePresets: state.sharpieSettings.lightPresets,
+        fillPresets: state.fillSettings.lightPresets,
+        shapePresets: state.shapeSettings.lightPresets,
+        textPresets: state.textSettings.lightPresets,
+        format: 'image/png',
+        scale: 2.5,
+      });
+      if (!blob) {
+        drawingStore.setError('Could not render PDF page to PNG.');
+        return;
+      }
+      downloadBlob(blob, `${name}.png`);
+      return;
+    }
     const expPresets = drawingStore.exportPresets;
     const blob = await renderPNGBlob({
       strokes: data.strokes,
@@ -704,6 +748,34 @@ export const App: React.FC = () => {
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
     if (!data) return;
+    if (data.pdfDocument) {
+      if (!data.pdfDocument.pdfDataBase64) {
+        drawingStore.setError('Re-open or import this unimported PDF first to export it.');
+        return;
+      }
+      const blob = await renderPDFPageImageBlob({
+        pdfDocument: data.pdfDocument,
+        pageIndex: overrideBoardId ? 0 : state.currentPDFPageIndex,
+        strokes: data.strokes,
+        placedImages: data.placedImages,
+        fills: data.fills,
+        shapes: data.shapes ?? [],
+        textLabels: data.textLabels ?? [],
+        penPresets: state.penSettings.lightPresets,
+        sharpiePresets: state.sharpieSettings.lightPresets,
+        fillPresets: state.fillSettings.lightPresets,
+        shapePresets: state.shapeSettings.lightPresets,
+        textPresets: state.textSettings.lightPresets,
+        format: 'image/jpeg',
+        scale: 2.5,
+      });
+      if (!blob) {
+        drawingStore.setError('Could not render PDF page to JPEG.');
+        return;
+      }
+      downloadBlob(blob, `${name}.jpg`);
+      return;
+    }
     const expPresets = drawingStore.exportPresets;
     const blob = await renderJPEGBlob({
       strokes: data.strokes,
@@ -731,6 +803,10 @@ export const App: React.FC = () => {
       : currentBoardName;
     if (!data) {
       drawingStore.setError('Nothing on this tissue to export.');
+      return;
+    }
+    if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
+      drawingStore.setError('Re-open or import this unimported PDF first to export it.');
       return;
     }
     const expPresets = drawingStore.exportPresets;

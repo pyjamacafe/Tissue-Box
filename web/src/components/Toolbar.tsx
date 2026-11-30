@@ -350,8 +350,15 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         {isPDFMode && !props.isCustomizing ? (
           <>
             {(() => {
-              const atFirst = state.currentPDFPageIndex <= 0;
-              const atLast = state.currentPDFPageIndex >= pdfPageCount - 1;
+              const isTwoPage = state.pdfDocument?.scrollMode === 'twoPage';
+              const clampedIdx = Math.min(Math.max(state.currentPDFPageIndex, 0), Math.max(pdfPageCount - 1, 0));
+              const spreadLeft = Math.floor(clampedIdx / 2) * 2;
+              const atFirst = isTwoPage ? spreadLeft <= 0 : state.currentPDFPageIndex <= 0;
+              const atLast = isTwoPage ? spreadLeft + 2 >= pdfPageCount : state.currentPDFPageIndex >= pdfPageCount - 1;
+              const pageBadgeLabel =
+                isTwoPage && pdfPageCount > 1 && spreadLeft + 1 < pdfPageCount
+                  ? `${spreadLeft + 1}–${spreadLeft + 2} / ${pdfPageCount}`
+                  : `${clampedIdx + 1} / ${pdfPageCount}`;
               const appearance = state.pdfDocument?.appearance ?? 'original';
               const appearanceIcon: IconName =
                 appearance === 'original' ? 'sun' : appearance === 'smartInvert' ? 'moon' : 'circleFull';
@@ -407,7 +414,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       <Icon name="pages" size={17} />
                       {pdfPageCount > 0 && (
                         <span className="pages-badge">
-                          {state.currentPDFPageIndex + 1} / {pdfPageCount}
+                          {pageBadgeLabel}
                         </span>
                       )}
                     </button>
@@ -458,18 +465,46 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   >
                     <Icon name={state.isPDFZoomLocked ? 'lock' : 'lockOpen'} size={15} />
                   </button>
-                  <button
-                    type="button"
-                    className="toolbar-btn compact"
-                    data-tooltip="Fit Page"
-                    aria-label="Fit Page"
-                    onClick={() => {
-                      props.setShowMore(false);
-                      drawingStore.requestFitToContent();
-                    }}
-                  >
-                    <Icon name="fit" size={16} />
-                  </button>
+                  <div className={`pdf-zoom-control-group ${isVertical ? 'vertical' : ''}`}>
+                    <button
+                      type="button"
+                      className="toolbar-btn compact"
+                      data-tooltip="Zoom Out"
+                      aria-label="Zoom Out"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        drawingStore.zoomOutPDF();
+                      }}
+                    >
+                      <Icon name="zoomOut" size={15} />
+                    </button>
+                    {!isVertical && (
+                      <button
+                        type="button"
+                        className="toolbar-zoom-pct-btn"
+                        data-tooltip="Fit Page"
+                        aria-label={`Fit Page (${Math.round(state.zoomDisplayScale * 100)}%)`}
+                        onClick={() => {
+                          props.setShowMore(false);
+                          drawingStore.requestFitToContent();
+                        }}
+                      >
+                        {Math.round(state.zoomDisplayScale * 100)}%
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="toolbar-btn compact"
+                      data-tooltip="Zoom In"
+                      aria-label="Zoom In"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        drawingStore.zoomInPDF();
+                      }}
+                    >
+                      <Icon name="zoomIn" size={15} />
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className={`toolbar-btn compact ${appearance !== 'original' ? 'subtle-active' : ''}`}
@@ -567,8 +602,15 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
           if (item === 'scenes') {
             if (isPDFMode) {
-              const atFirst = state.currentPDFPageIndex <= 0;
-              const atLast = state.currentPDFPageIndex >= pdfPageCount - 1;
+              const isTwoPage = state.pdfDocument?.scrollMode === 'twoPage';
+              const clampedIdx = Math.min(Math.max(state.currentPDFPageIndex, 0), Math.max(pdfPageCount - 1, 0));
+              const spreadLeft = Math.floor(clampedIdx / 2) * 2;
+              const atFirst = isTwoPage ? spreadLeft <= 0 : state.currentPDFPageIndex <= 0;
+              const atLast = isTwoPage ? spreadLeft + 2 >= pdfPageCount : state.currentPDFPageIndex >= pdfPageCount - 1;
+              const pageBadgeLabel =
+                isTwoPage && pdfPageCount > 1 && spreadLeft + 1 < pdfPageCount
+                  ? `${spreadLeft + 1}–${spreadLeft + 2} / ${pdfPageCount}`
+                  : `${clampedIdx + 1} / ${pdfPageCount}`;
               return (
                 <React.Fragment key={item}>
                   {scenesDivider}
@@ -630,7 +672,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       <Icon name="pages" size={17} />
                       {pdfPageCount > 0 && (
                         <span className="pages-badge">
-                          {state.currentPDFPageIndex + 1} / {pdfPageCount}
+                          {pageBadgeLabel}
                         </span>
                       )}
                     </button>

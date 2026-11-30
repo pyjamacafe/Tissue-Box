@@ -97,6 +97,7 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.pdfRenderRevision
         let _ = model.currentPDFPageIndex
         let _ = model.pendingPDFNavigation?.id
+        let _ = model.pendingPDFZoomStep?.id
         let _ = model.needsPDFFit
         uiView.refresh()
     }
@@ -778,7 +779,7 @@ class DrawingCanvasView: UIView {
         if abs(clamped.offset.width - offset.width) > 0.01 || abs(clamped.offset.height - offset.height) > 0.01 {
             offset = clamped.offset
         }
-        if updateCurrentPage && pdf.scrollMode == .continuous && sceneAnimLink == nil {
+        if updateCurrentPage && pdf.scrollMode != .singlePage && sceneAnimLink == nil {
             let safeScale = max(scale, 0.01)
             let centerY = (bounds.height / 2 - offset.height) / safeScale
             let nearest = pdf.closestPageIndex(toCenterY: centerY)
@@ -1039,6 +1040,22 @@ class DrawingCanvasView: UIView {
                 scale = target.scale
                 offset = target.offset
             }
+            if let zoomStep = model.pendingPDFZoomStep {
+                model.pendingPDFZoomStep = nil
+                stopSceneAnimation()
+                let oldScale = max(scale, 0.01)
+                let proposedScale = oldScale * zoomStep.factor
+                let anchor = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+                let canvasX = (anchor.x - offset.width) / oldScale
+                let canvasY = (anchor.y - offset.height) / oldScale
+                let clamped = pdf.clampedViewport(
+                    offset: CGSize(width: anchor.x - canvasX * proposedScale, height: anchor.y - canvasY * proposedScale),
+                    scale: proposedScale,
+                    viewportSize: bounds.size,
+                    currentPageIndex: model.currentPDFPageIndex
+                )
+                animateToViewport(offset: clamped.offset, scale: clamped.scale)
+            }
             if let nav = model.pendingPDFNavigation {
                 model.pendingPDFNavigation = nil
                 if let restore = nav.restoreViewport, restore.viewportScale > 0.05 {
@@ -1293,7 +1310,7 @@ class DrawingCanvasView: UIView {
         // Always clamp X strictly (zero side wobble)
         offset.width = clamped.offset.width
         // Allow gentle elastic rubber-band overscroll on Y (continuous mode)
-        if pdf.scrollMode == .continuous && abs(proposed.height - clamped.offset.height) > 0.5 {
+        if pdf.scrollMode != .singlePage && abs(proposed.height - clamped.offset.height) > 0.5 {
             let overscroll = offset.height - clamped.offset.height
             let resistance: CGFloat = 0.32
             let nextY = offset.height + dy * resistance
@@ -1309,10 +1326,10 @@ class DrawingCanvasView: UIView {
         }
         // Throttle currentPDFPageIndex updates to ~12 Hz during active scroll so toolbar stays silky smooth
         let now = CACurrentMediaTime()
-        if pdf.scrollMode == .continuous && (now - lastPDFPageSyncTime) >= 0.08 {
+        if pdf.scrollMode != .singlePage && (now - lastPDFPageSyncTime) >= 0.08 {
             lastPDFPageSyncTime = now
             let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
-            let closest = pdf.closestPageIndex(toCanvasY: centerY)
+            let closest = pdf.closestPageIndex(toCenterY: centerY)
             if model.currentPDFPageIndex != closest {
                 model.currentPDFPageIndex = closest
             }
@@ -1367,7 +1384,7 @@ class DrawingCanvasView: UIView {
             }
 
             let overY = next.height - clamped.offset.height
-            if abs(overY) > 0.5 && pdf.scrollMode == .continuous {
+            if abs(overY) > 0.5 && pdf.scrollMode != .singlePage {
                 // Damped spring-back toward clamped edge
                 let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
                 offset.height = next.height - overY * springFactor
@@ -1388,10 +1405,10 @@ class DrawingCanvasView: UIView {
             let wasFast = model.isPDFScrollingFast
             model.isPDFScrollingFast = speed > 900
 
-            if pdf.scrollMode == .continuous && (now - lastPDFPageSyncTime) >= 0.08 {
+            if pdf.scrollMode != .singlePage && (now - lastPDFPageSyncTime) >= 0.08 {
                 lastPDFPageSyncTime = now
                 let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
-                let closest = pdf.closestPageIndex(toCanvasY: centerY)
+                let closest = pdf.closestPageIndex(toCenterY: centerY)
                 if model.currentPDFPageIndex != closest {
                     model.currentPDFPageIndex = closest
                 }
@@ -1471,6 +1488,7 @@ class DrawingCanvasView: UIView {
         }
 
         guard let touch = pencilTouch ?? touches.first else { return }
+        stopSceneAnimation()
         isTouchActive = true
         hideHoverIndicator()
         model.showDeleteMenu = false
@@ -1485,9 +1503,11 @@ class DrawingCanvasView: UIView {
                 return
             }
         }
-        let pdfZoomLocked = model.isPDFMode && model.isPDFZoomLocked
-        if pdfZoomLocked && touch.type != .pencil { return }
-        let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
+        // In PDF Annotation Mode, Zoom Lock only locks pinch-zoom (it must not hijack finger annotation).
+        // Also allow finger drawing when the user explicitly tapped Annotate without having used Apple Pencil yet.
+        let pencilModeActive = model.isPDFMode
+            ? hasUsedPencil
+            : (model.appSettings.pencilOnly || hasUsedPencil)
         guard !pencilModeActive || touch.type == .pencil || model.currentTool == .select || model.currentTool == .text else { return }
         #endif
 
@@ -2043,11 +2063,13 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
         if gestureRecognizer === fingerPanGesture {
             guard let model else { return false }
             guard !isPencilRecentlyActive else { return false }
-            if model.isPDFMode && (model.isPDFZoomLocked || !model.isPDFAnnotationMode) {
+            if model.isPDFMode && !model.isPDFAnnotationMode {
                 return true
             }
-            let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
-            return pencilModeActive && model.currentTool != .select
+            let pencilModeActive = model.isPDFMode
+                ? hasUsedPencil
+                : (model.appSettings.pencilOnly || hasUsedPencil)
+            return pencilModeActive && model.currentTool != .select && model.currentTool != .text
         }
         return true
     }
@@ -2801,12 +2823,13 @@ struct CanvasView: View {
     private var macCursorSignature: String {
         let tool = model.currentTool.rawValue
         let dark = model.appSettings.isDarkMode ? "d" : "l"
+        let pdfMode = model.isPDFMode ? (model.isPDFAnnotationMode ? "pa" : "pr") : "c"
         switch model.currentTool {
-        case .pen: return "\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
-        case .sharpie: return "\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
-        case .eraser: return "\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
-        case .fill: return "\(tool)-\(model.fillPresetIndex)-\(dark)"
-        default: return "\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
+        case .pen: return "\(pdfMode)-\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
+        case .sharpie: return "\(pdfMode)-\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
+        case .eraser: return "\(pdfMode)-\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
+        case .fill: return "\(pdfMode)-\(tool)-\(model.fillPresetIndex)-\(dark)"
+        default: return "\(pdfMode)-\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
         }
     }
 
@@ -2921,6 +2944,23 @@ struct CanvasView: View {
             if needs, let size = viewSize {
                 applyInitialMacPDFFit(size: size)
             }
+        }
+        .onChange(of: model.pendingPDFZoomStep) { _, zoomStep in
+            guard let zoomStep, let pdf = model.pdfDocument else { return }
+            model.pendingPDFZoomStep = nil
+            let size = viewSize ?? CGSize(width: 1000, height: 700)
+            let oldScale = max(scale, 0.01)
+            let proposedScale = oldScale * zoomStep.factor
+            let anchor = CGPoint(x: size.width / 2, y: size.height / 2)
+            let canvasX = (anchor.x - offset.width) / oldScale
+            let canvasY = (anchor.y - offset.height) / oldScale
+            let clamped = pdf.clampedViewport(
+                offset: CGSize(width: anchor.x - canvasX * proposedScale, height: anchor.y - canvasY * proposedScale),
+                scale: proposedScale,
+                viewportSize: size,
+                currentPageIndex: model.currentPDFPageIndex
+            )
+            animateMacToViewport(offset: clamped.offset, scale: clamped.scale)
         }
         .onChange(of: model.pendingPDFNavigation) { _, nav in
             guard let nav, let pdf = model.pdfDocument else { return }
@@ -3325,7 +3365,7 @@ struct CanvasView: View {
         if abs(clamped.offset.width - offset.width) > 0.01 || abs(clamped.offset.height - offset.height) > 0.01 {
             offset = clamped.offset
         }
-        if updateCurrentPage && pdf.scrollMode == .continuous && sceneAnimTimer == nil {
+        if updateCurrentPage && pdf.scrollMode != .singlePage && sceneAnimTimer == nil {
             let safeScale = max(scale, 0.01)
             let centerY = (sz.height / 2 - offset.height) / safeScale
             let nearest = pdf.closestPageIndex(toCenterY: centerY)
@@ -3627,6 +3667,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
             guard let h = handler else { return NSCursor.arrow }
             let model = h.model
             if model.isEditingText { return NSCursor.arrow }
+            if model.isPDFMode && !model.isPDFAnnotationMode {
+                return NSCursor.openHand
+            }
 
             let cp = canvasPoint(forViewPoint: point)
             let safeScale = max(h.scale, 0.01)
@@ -3821,6 +3864,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 if explicitTablet {
                     // Sidecar delivered the tablet subtype one tick after mouseDown — recover into drawing immediately.
                     isFingerPanning = false
+                    if h.model.isPDFMode && !h.model.isPDFAnnotationMode {
+                        h.model.setPDFAnnotationMode(true)
+                    }
                     h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
                     updateHoverDot(at: loc)
                     return

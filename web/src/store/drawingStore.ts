@@ -64,6 +64,7 @@ import {
   fillContainsPoint,
   imageCenter,
   imageContainsPoint,
+  imageRotatedBoundingBox,
   imageRotatedCorners,
   isLineLikeShape,
   normalizeAngle,
@@ -84,13 +85,21 @@ import {
   shapeRotatedCorners,
   snapRotationAngle,
   SpatialHashGrid,
+  strokeBounds,
   textLabelCenter,
   textLabelContainsPoint,
+  textLabelRotatedBoundingBox,
   textLabelRotatedCorners,
   textLabelSize,
 } from '../engine/geometry';
 import { computeFillContours } from '../engine/floodFill';
-import { clampPDFPageIndex, pdfPageIndexAtPoint, pdfPageRect } from '../engine/pdfLayout';
+import {
+  clampPDFPageIndex,
+  pdfOwningPageIndex,
+  pdfPageIndexAtPoint,
+  pdfPageRect,
+  pdfPageTranslationDeltas,
+} from '../engine/pdfLayout';
 import { applyColorTag, toggleMarkdownWrap } from '../engine/markdown';
 import { CanvasHistory, type CanvasSnapshot } from '../engine/history';
 import { stripDataUrlPrefix } from '../engine/wbCodec';
@@ -137,6 +146,7 @@ export interface DrawingState {
     nonce: number;
     restoreViewport?: { offsetX: number; offsetY: number; scale: number };
   } | null;
+  pendingPDFZoomStep: { factor: number; nonce: number } | null;
   pdfBackStack: PDFJumpLocation[];
   pdfForwardStack: PDFJumpLocation[];
   pdfReturnPill: PDFReturnPillState | null;
@@ -263,6 +273,7 @@ export class DrawingStore {
       currentPDFPageIndex: 0,
       activeDrawingPDFPageIndex: null,
       pendingPDFPageJump: null,
+      pendingPDFZoomStep: null,
       pdfBackStack: [],
       pdfForwardStack: [],
       pdfReturnPill: null,
@@ -490,8 +501,133 @@ export class DrawingStore {
   setPDFScrollMode(scrollMode: PDFScrollMode): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.scrollMode === scrollMode) return;
+    if (this.state.isEditingText) this.commitTextEditing();
     const nextDoc: PDFCanvasDocument = { ...doc, scrollMode };
     const idx = clampPDFPageIndex(nextDoc, this.state.currentPDFPageIndex);
+    const deltas = pdfPageTranslationDeltas(doc, nextDoc);
+    const hasShift = deltas.some((d) => Math.abs(d.dx) > 0.001 || Math.abs(d.dy) > 0.001);
+
+    if (hasShift) {
+      const deltaFor = (bounds: Rect | null): { dx: number; dy: number } => {
+        if (!bounds) return { dx: 0, dy: 0 };
+        const pageIdx = pdfOwningPageIndex(doc, bounds);
+        if (pageIdx === null || pageIdx < 0 || pageIdx >= deltas.length) {
+          return { dx: 0, dy: 0 };
+        }
+        return deltas[pageIdx];
+      };
+      const translateStrokes = (list: Stroke[]): Stroke[] =>
+        list.map((s) => {
+          const { dx, dy } = deltaFor(strokeBounds(s));
+          if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return s;
+          return { ...s, points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+        });
+      const translateImages = (list: PlacedImage[]): PlacedImage[] =>
+        list.map((img) => {
+          const { dx, dy } = deltaFor(imageRotatedBoundingBox(img));
+          if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return img;
+          return { ...img, position: { x: img.position.x + dx, y: img.position.y + dy } };
+        });
+      const translateFills = (list: FillShape[]): FillShape[] =>
+        list.map((f) => {
+          const { dx, dy } = deltaFor(fillBoundingBox(f));
+          if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return f;
+          return {
+            ...f,
+            contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
+          };
+        });
+      const translateShapes = (list: CanvasShape[]): CanvasShape[] =>
+        list.map((sh) => {
+          const { dx, dy } = deltaFor(shapeRotatedBoundingBox(sh));
+          if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return sh;
+          return {
+            ...sh,
+            start: { x: sh.start.x + dx, y: sh.start.y + dy },
+            end: { x: sh.end.x + dx, y: sh.end.y + dy },
+          };
+        });
+      const translateTexts = (list: TextLabel[]): TextLabel[] =>
+        list.map((lbl) => {
+          const { dx, dy } = deltaFor(textLabelRotatedBoundingBox(lbl));
+          if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return lbl;
+          return { ...lbl, position: { x: lbl.position.x + dx, y: lbl.position.y + dy } };
+        });
+      const translateBoundary = (pts: Point[]): Point[] => {
+        if (pts.length === 0) return pts;
+        let minX = pts[0].x;
+        let maxX = pts[0].x;
+        let minY = pts[0].y;
+        let maxY = pts[0].y;
+        for (let i = 1; i < pts.length; i++) {
+          if (pts[i].x < minX) minX = pts[i].x;
+          if (pts[i].x > maxX) maxX = pts[i].x;
+          if (pts[i].y < minY) minY = pts[i].y;
+          if (pts[i].y > maxY) maxY = pts[i].y;
+        }
+        const { dx, dy } = deltaFor({
+          x: minX,
+          y: minY,
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+        });
+        if (Math.abs(dx) <= 0.001 && Math.abs(dy) <= 0.001) return pts;
+        return pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+      };
+
+      const nextStrokes = translateStrokes(this.state.strokes);
+      const nextImages = translateImages(this.state.placedImages);
+      const nextFills = translateFills(this.state.fills);
+      const nextShapes = translateShapes(this.state.shapes);
+      const nextTexts = translateTexts(this.state.textLabels);
+      const nextBoundary = translateBoundary(this.state.selectionBoundary);
+
+      this.history.mapSnapshots((snap) => ({
+        ...snap,
+        strokes: translateStrokes(snap.strokes),
+        placedImages: translateImages(snap.placedImages),
+        fills: translateFills(snap.fills),
+        shapes: translateShapes(snap.shapes ?? []),
+        textLabels: translateTexts(snap.textLabels ?? []),
+        selectionBoundary: translateBoundary(snap.selectionBoundary),
+      }));
+
+      this.spatialGrid.rebuild(nextStrokes);
+      this.resetSelectionRotationTracking();
+
+      const nextBack = this.state.pdfBackStack.map((loc) => ({
+        ...loc,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 0,
+      }));
+      const nextForward = this.state.pdfForwardStack.map((loc) => ({
+        ...loc,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 0,
+      }));
+
+      this.emit(
+        {
+          pdfDocument: nextDoc,
+          strokes: nextStrokes,
+          placedImages: nextImages,
+          fills: nextFills,
+          shapes: nextShapes,
+          textLabels: nextTexts,
+          selectionBoundary: nextBoundary,
+          pdfBackStack: nextBack,
+          pdfForwardStack: nextForward,
+          currentPDFPageIndex: idx,
+          pendingPDFPageJump: { pageIndex: idx, fit: true, nonce: ++this.pdfJumpCounter },
+        },
+        true
+      );
+      this.scheduleAutoSave();
+      return;
+    }
+
     this.emit(
       {
         pdfDocument: nextDoc,
@@ -676,16 +812,48 @@ export class DrawingStore {
   nextPDFPage(): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
-    if (this.state.currentPDFPageIndex < doc.pageSizes.length - 1) {
-      this.goToPDFPage(this.state.currentPDFPageIndex + 1, undefined, false);
+    if (doc.scrollMode === 'twoPage') {
+      const spreadLeft = Math.floor(clampPDFPageIndex(doc, this.state.currentPDFPageIndex) / 2) * 2;
+      if (spreadLeft + 2 < doc.pageSizes.length) {
+        this.goToPDFPage(spreadLeft + 2, undefined, false);
+      }
+      return;
+    }
+    const target = Math.min(this.state.currentPDFPageIndex + 1, doc.pageSizes.length - 1);
+    if (target !== this.state.currentPDFPageIndex) {
+      this.goToPDFPage(target, undefined, false);
     }
   }
 
   previousPDFPage(): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.pageSizes.length === 0) return;
-    if (this.state.currentPDFPageIndex > 0) {
-      this.goToPDFPage(this.state.currentPDFPageIndex - 1, undefined, false);
+    if (doc.scrollMode === 'twoPage') {
+      const spreadLeft = Math.floor(clampPDFPageIndex(doc, this.state.currentPDFPageIndex) / 2) * 2;
+      if (spreadLeft - 2 >= 0) {
+        this.goToPDFPage(spreadLeft - 2, undefined, false);
+      }
+      return;
+    }
+    const target = Math.max(this.state.currentPDFPageIndex - 1, 0);
+    if (target !== this.state.currentPDFPageIndex) {
+      this.goToPDFPage(target, undefined, false);
+    }
+  }
+
+  zoomInPDF(): void {
+    if (!this.state.pdfDocument) return;
+    this.emit({ pendingPDFZoomStep: { factor: 1.25, nonce: ++this.pdfJumpCounter } });
+  }
+
+  zoomOutPDF(): void {
+    if (!this.state.pdfDocument) return;
+    this.emit({ pendingPDFZoomStep: { factor: 0.8, nonce: ++this.pdfJumpCounter } });
+  }
+
+  consumePendingPDFZoomStep(): void {
+    if (this.state.pendingPDFZoomStep) {
+      this.emit({ pendingPDFZoomStep: null });
     }
   }
 
@@ -1029,7 +1197,13 @@ export class DrawingStore {
         showQuickMenu: false,
       });
     } else {
-      this.emit({ currentTool: tool, previousTool: prev, editingShapeLabelId: null, showQuickMenu: false });
+      this.emit({
+        currentTool: tool,
+        previousTool: prev,
+        isPDFAnnotationMode: autoAnnotate,
+        editingShapeLabelId: null,
+        showQuickMenu: false,
+      });
     }
     this.persistSettings();
   }
@@ -4873,6 +5047,22 @@ export class DrawingStore {
       dx = tap.x - box.x;
       dy = tap.y - box.y;
     }
+    if (this.state.pdfDocument && this.state.pdfDocument.pageSizes.length > 0 && box) {
+      const targetOrigin = { x: box.x + dx, y: box.y + dy };
+      const hitPage = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        targetOrigin,
+        this.state.currentPDFPageIndex
+      );
+      if (hitPage === null) {
+        const pr = pdfPageRect(
+          this.state.pdfDocument,
+          clampPDFPageIndex(this.state.pdfDocument, this.state.currentPDFPageIndex)
+        );
+        dx = pr.x + Math.min(40, pr.width * 0.15) - box.x;
+        dy = pr.y + Math.min(40, pr.height * 0.15) - box.y;
+      }
+    }
 
     this.recordUndo();
     const newStrokes = clip.strokes.map((s) => ({
@@ -4962,21 +5152,34 @@ export class DrawingStore {
     const height = Math.max(20, Math.round(naturalHeight * scaleDown));
     const stagger = staggerIndex * 24;
     let anchor = centerOverride ?? this.state.currentViewportCenter;
-    if (this.state.pdfDocument) {
+    let targetPageRect: Rect | null = null;
+    if (this.state.pdfDocument && this.state.pdfDocument.pageSizes.length > 0) {
       const hitPage = pdfPageIndexAtPoint(
         this.state.pdfDocument,
         anchor,
         this.state.currentPDFPageIndex
       );
-      if (hitPage === null) {
-        const pr = pdfPageRect(this.state.pdfDocument, this.state.currentPDFPageIndex);
+      if (hitPage !== null) {
+        targetPageRect = pdfPageRect(this.state.pdfDocument, hitPage);
+      } else {
+        const pr = pdfPageRect(
+          this.state.pdfDocument,
+          clampPDFPageIndex(this.state.pdfDocument, this.state.currentPDFPageIndex)
+        );
         anchor = { x: pr.x + pr.width / 2, y: pr.y + pr.height / 2 };
+        targetPageRect = pr;
       }
     }
     const pos = {
       x: anchor.x - width / 2 + stagger,
       y: anchor.y - height / 2 + stagger,
     };
+    if (targetPageRect) {
+      const maxX = Math.max(targetPageRect.x, targetPageRect.x + targetPageRect.width - width);
+      const maxY = Math.max(targetPageRect.y, targetPageRect.y + targetPageRect.height - height);
+      pos.x = Math.min(Math.max(pos.x, targetPageRect.x), maxX);
+      pos.y = Math.min(Math.max(pos.y, targetPageRect.y), maxY);
+    }
 
     this.recordUndo();
     const img: PlacedImage = {

@@ -1889,12 +1889,18 @@ final class DrawingModel {
         let targetPageIndex: Int
     }
 
+    struct PDFPendingZoomStep: Equatable {
+        let id: UUID = UUID()
+        let factor: CGFloat
+    }
+
     var pdfDocument: PDFCanvasDocument? = nil {
         didSet { committedRevision &+= 1 }
     }
     var currentPDFPageIndex: Int = 0
     var activeDrawingPDFPageIndex: Int? = nil
     var pendingPDFNavigation: PDFPendingNavigation? = nil
+    var pendingPDFZoomStep: PDFPendingZoomStep? = nil
     var needsPDFFit: Bool = false
     private(set) var pdfRenderRevision: Int = 0
     var pdfOutlineItems: [PDFOutlineItem] = []
@@ -2951,12 +2957,15 @@ final class DrawingModel {
         do {
             let restored = try store.restoreBoard(id: id, newBoardId: newId)
             let now = Date()
+            let pdf = restored.saveData.pdfDocument
             let meta = BoardMeta(
                 id: newId,
                 name: restored.name,
                 created: now,
                 modified: now,
-                pdfPageCount: restored.saveData.pdfDocument?.pageCount
+                pdfPageCount: pdf?.pageCount,
+                isUnimported: pdf?.isUnimported ?? false,
+                linkedPDFPath: pdf?.linkedFilePath
             )
             boards.insert(meta, at: 0)
             saveBoards()
@@ -3585,7 +3594,9 @@ final class DrawingModel {
         currentPDFPageIndex = 0
         activeDrawingPDFPageIndex = nil
         pendingPDFNavigation = nil
+        pendingPDFZoomStep = nil
         needsPDFFit = false
+        isPDFScrollingFast = false
         pdfOutlineItems = []
         pdfBackStack.removeAll()
         pdfForwardStack.removeAll()
@@ -5969,14 +5980,23 @@ final class DrawingModel {
 
         // If the user hasn't tapped elsewhere since copying, offset slightly (+24, +24)
         // so the pasted copy is clearly separated from the original selection.
-        let dx: CGFloat
-        let dy: CGFloat
+        // In PDF mode, ensure the paste lands inside a visible page rather than dead desk/gutter space.
+        var dx: CGFloat
+        var dy: CGFloat
         if lastCanvasTapLocation == .zero || (!selectionBoundary.isEmpty && GeometryEngine.pointInPolygon(lastCanvasTapLocation, selectionBoundary)) {
             dx = 24
             dy = 24
         } else {
             dx = minX.isFinite ? lastCanvasTapLocation.x - minX : 0
             dy = minY.isFinite ? lastCanvasTapLocation.y - minY : 0
+        }
+        if let pdf = pdfDocument, pdf.pageCount > 0, minX.isFinite, minY.isFinite {
+            let targetOrigin = CGPoint(x: minX + dx, y: minY + dy)
+            if pdf.pageIndex(at: targetOrigin, activeSinglePage: currentPDFPageIndex) == nil {
+                let pr = pdf.pageRect(at: pdf.clampedPageIndex(currentPDFPageIndex))
+                dx = pr.minX + min(40, pr.width * 0.15) - minX
+                dy = pr.minY + min(40, pr.height * 0.15) - minY
+            }
         }
 
         var pastedStrokeIds = Set<UUID>()
@@ -6216,16 +6236,26 @@ final class DrawingModel {
 
         let stagger = CGFloat(staggerIndex) * 24
         var anchor = centerPoint ?? currentViewportCenter
+        var targetPageRect: CGRect? = nil
         if let pdf = pdfDocument, pdf.pageCount > 0 {
-            if pdf.pageIndex(at: anchor, activeSinglePage: currentPDFPageIndex) == nil {
+            if let hitIdx = pdf.pageIndex(at: anchor, activeSinglePage: currentPDFPageIndex) {
+                targetPageRect = pdf.pageRect(at: hitIdx)
+            } else {
                 let pr = pdf.pageRect(at: pdf.clampedPageIndex(currentPDFPageIndex))
                 anchor = CGPoint(x: pr.midX, y: pr.midY)
+                targetPageRect = pr
             }
         }
-        let pos = CGPoint(
+        var pos = CGPoint(
             x: anchor.x - finalSize.width / 2 + stagger,
             y: anchor.y - finalSize.height / 2 + stagger
         )
+        if let pr = targetPageRect {
+            let maxX = max(pr.minX, pr.maxX - finalSize.width)
+            let maxY = max(pr.minY, pr.maxY - finalSize.height)
+            pos.x = min(max(pos.x, pr.minX), maxX)
+            pos.y = min(max(pos.y, pr.minY), maxY)
+        }
         saveState()
         let img = PlacedImage(position: pos, size: finalSize, imageData: encodedData)
         placedImages.append(img)
@@ -6648,31 +6678,170 @@ final class DrawingModel {
         pdfRenderRevision &+= 1
     }
 
+    func zoomInPDF() {
+        guard isPDFMode else { return }
+        pendingPDFZoomStep = PDFPendingZoomStep(factor: 1.25)
+    }
+
+    func zoomOutPDF() {
+        guard isPDFMode else { return }
+        pendingPDFZoomStep = PDFPendingZoomStep(factor: 0.8)
+    }
+
     func nextPDFPage() {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
-        let next = min(currentPDFPageIndex + 1, pdf.pageCount - 1)
-        guard next != currentPDFPageIndex else { return }
+        let next: Int
+        if pdf.scrollMode == .twoPage {
+            let spreadLeft = (pdf.clampedPageIndex(currentPDFPageIndex) / 2) * 2
+            guard spreadLeft + 2 < pdf.pageCount else { return }
+            next = spreadLeft + 2
+        } else {
+            next = min(currentPDFPageIndex + 1, pdf.pageCount - 1)
+            guard next != currentPDFPageIndex else { return }
+        }
         goToPDFPage(next, recordHistory: false)
     }
 
     func previousPDFPage() {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
-        let prev = max(currentPDFPageIndex - 1, 0)
-        guard prev != currentPDFPageIndex else { return }
+        let prev: Int
+        if pdf.scrollMode == .twoPage {
+            let spreadLeft = (pdf.clampedPageIndex(currentPDFPageIndex) / 2) * 2
+            guard spreadLeft - 2 >= 0 else { return }
+            prev = spreadLeft - 2
+        } else {
+            prev = max(currentPDFPageIndex - 1, 0)
+            guard prev != currentPDFPageIndex else { return }
+        }
         goToPDFPage(prev, recordHistory: false)
     }
 
     func setPDFScrollMode(_ mode: PDFScrollMode) {
-        guard var pdf = pdfDocument, pdf.scrollMode != mode else { return }
-        pdf.scrollMode = mode
-        pdfDocument = pdf
+        guard let oldPDF = pdfDocument, oldPDF.scrollMode != mode else { return }
+        if isEditingText { commitTextEditing() }
+        var nextPDF = oldPDF
+        nextPDF.scrollMode = mode
+        translatePDFAnnotations(from: oldPDF, to: nextPDF)
+        pdfDocument = nextPDF
         needsPDFFit = true
         scheduleAutoSave()
     }
 
+    /// Translates all canvas annotations, selection geometry, and undo/redo history snapshots
+    /// from `oldPDF`'s page layout coordinates to `newPDF`'s page layout coordinates (e.g.
+    /// single-column ↔ two-page spread), keeping every annotation anchored to its owning page.
+    private func translatePDFAnnotations(from oldPDF: PDFCanvasDocument, to newPDF: PDFCanvasDocument) {
+        let deltas = oldPDF.pageTranslationDeltas(to: newPDF)
+        guard deltas.contains(where: { abs($0.width) > 0.001 || abs($0.height) > 0.001 }) else { return }
+
+        func delta(for bounds: CGRect) -> CGSize {
+            guard let idx = oldPDF.owningPageIndex(for: bounds), deltas.indices.contains(idx) else { return .zero }
+            return deltas[idx]
+        }
+
+        func translateStrokes(_ list: [Stroke]) -> [Stroke] {
+            list.map { s in
+                let d = delta(for: GeometryEngine.strokeBounds(s))
+                guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return s }
+                var copy = s
+                copy.points = s.points.map { CGPoint(x: $0.x + d.width, y: $0.y + d.height) }
+                return copy
+            }
+        }
+
+        func translateImages(_ list: [PlacedImage]) -> [PlacedImage] {
+            list.map { img in
+                let d = delta(for: img.rotatedBoundingBox())
+                guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return img }
+                return img.withGeometry(position: CGPoint(x: img.cgPosition.x + d.width, y: img.cgPosition.y + d.height))
+            }
+        }
+
+        func translateFills(_ list: [FillShape]) -> [FillShape] {
+            list.map { fill in
+                let b = fill.boundingBox()
+                let d = b.isNull ? .zero : delta(for: b)
+                guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return fill }
+                var copy = fill
+                copy.contours = fill.contours.map { loop in
+                    loop.map { CGPoint(x: $0.x + d.width, y: $0.y + d.height) }
+                }
+                return copy
+            }
+        }
+
+        func translateShapes(_ list: [CanvasShape]) -> [CanvasShape] {
+            list.map { sh in
+                let d = delta(for: sh.rotatedBoundingBox())
+                guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return sh }
+                var copy = sh
+                copy.start = CodablePoint(CGPoint(x: sh.cgStart.x + d.width, y: sh.cgStart.y + d.height))
+                copy.end = CodablePoint(CGPoint(x: sh.cgEnd.x + d.width, y: sh.cgEnd.y + d.height))
+                return copy
+            }
+        }
+
+        func translateTexts(_ list: [TextLabel]) -> [TextLabel] {
+            list.map { lbl in
+                let d = delta(for: lbl.rotatedBoundingBox())
+                guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return lbl }
+                var copy = lbl
+                copy.position = CodablePoint(CGPoint(x: lbl.cgPosition.x + d.width, y: lbl.cgPosition.y + d.height))
+                return copy
+            }
+        }
+
+        func translateBoundary(_ pts: [CGPoint]) -> [CGPoint] {
+            guard let first = pts.first else { return pts }
+            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+            for p in pts.dropFirst() {
+                if p.x < minX { minX = p.x }
+                if p.x > maxX { maxX = p.x }
+                if p.y < minY { minY = p.y }
+                if p.y > maxY { maxY = p.y }
+            }
+            let d = delta(for: CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY)))
+            guard abs(d.width) > 0.001 || abs(d.height) > 0.001 else { return pts }
+            return pts.map { CGPoint(x: $0.x + d.width, y: $0.y + d.height) }
+        }
+
+        strokes = translateStrokes(strokes)
+        placedImages = translateImages(placedImages)
+        fills = translateFills(fills)
+        shapes = translateShapes(shapes)
+        textLabels = translateTexts(textLabels)
+        selectionBoundary = translateBoundary(selectionBoundary)
+        spatialGrid.rebuild(with: strokes)
+        resetSelectionRotationTracking()
+
+        history.mapSnapshots { snap in
+            CanvasSnapshot(
+                strokes: translateStrokes(snap.strokes),
+                placedImages: translateImages(snap.placedImages),
+                fills: translateFills(snap.fills),
+                shapes: translateShapes(snap.shapes),
+                textLabels: translateTexts(snap.textLabels),
+                selectedStrokeIds: snap.selectedStrokeIds,
+                selectedImageIds: snap.selectedImageIds,
+                selectedFillIds: snap.selectedFillIds,
+                selectedShapeIds: snap.selectedShapeIds,
+                selectedTextIds: snap.selectedTextIds,
+                selectionBoundary: translateBoundary(snap.selectionBoundary)
+            )
+        }
+
+        // Invalidate saved pixel offsets in jump history so Back/Forward cleanly re-frames target pages in the new layout
+        pdfBackStack = pdfBackStack.map { PDFJumpLocation(pageIndex: $0.pageIndex, viewportOffset: .zero, viewportScale: 0) }
+        pdfForwardStack = pdfForwardStack.map { PDFJumpLocation(pageIndex: $0.pageIndex, viewportOffset: .zero, viewportScale: 0) }
+    }
+
     func togglePDFScrollMode() {
         guard let pdf = pdfDocument else { return }
-        setPDFScrollMode(pdf.scrollMode == .continuous ? .singlePage : .continuous)
+        switch pdf.scrollMode {
+        case .continuous: setPDFScrollMode(.twoPage)
+        case .twoPage: setPDFScrollMode(.singlePage)
+        case .singlePage: setPDFScrollMode(.continuous)
+        }
     }
 
     func setPDFAppearance(_ appearance: PDFPageAppearance) {
@@ -7085,6 +7254,13 @@ final class DrawingModel {
     }
 
     func save() {
+        // For managed library boards, persist via BoardStore so PDF blob deduplication
+        // and Unimported zero-duplication are always preserved.
+        if let boardId = currentBoardId {
+            pendingAutoSaveBoardId = boardId
+            flushAutoSave(drainBackgroundQueue: true)
+            return
+        }
         guard let url = openFileURL else { return }
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }

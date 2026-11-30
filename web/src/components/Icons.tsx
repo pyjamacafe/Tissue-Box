@@ -115,7 +115,8 @@ export type IconName =
   | 'returnBack'
   | 'returnForward'
   | 'lockOpen'
-  | 'scribble';
+  | 'scribble'
+  | 'scrollTwoPage';
 
 interface IconProps {
   name: IconName;
@@ -617,6 +618,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <rect x="5.5" y="4" width="13" height="16" rx="2" />
           <path d="M9 9.5H15M9 13.5H13" />
+        </svg>
+      );
+    case 'scrollTwoPage':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4.5" width="8" height="15" rx="1.4" />
+          <rect x="13" y="4.5" width="8" height="15" rx="1.4" />
         </svg>
       );
     case 'openFile':

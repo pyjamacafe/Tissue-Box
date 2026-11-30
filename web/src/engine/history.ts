@@ -67,6 +67,11 @@ export class CanvasHistory {
     return cloneSnapshot(next);
   }
 
+  mapSnapshots(transform: (snapshot: CanvasSnapshot) => CanvasSnapshot): void {
+    this.undoStack = this.undoStack.map(transform);
+    this.redoStack = this.redoStack.map(transform);
+  }
+
   clear(): void {
     this.undoStack = [];
     this.redoStack = [];

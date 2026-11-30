@@ -78,6 +78,11 @@ struct CanvasHistory {
         return next
     }
 
+    mutating func mapSnapshots(_ transform: (CanvasSnapshot) -> CanvasSnapshot) {
+        undoStack = undoStack.map(transform)
+        redoStack = redoStack.map(transform)
+    }
+
     mutating func clear() {
         undoStack.removeAll()
         redoStack.removeAll()

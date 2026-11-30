@@ -2077,4 +2077,96 @@ describe('Bounded PDF Document Canvas Mode', () => {
     expect(store.getSnapshot().pdfReturnPill).toBeNull();
     expect(store.getSnapshot().pdfBackStack.length).toBe(1);
   });
+
+  it('translates PDF annotations + undo/redo across Two-Page mode, fixes spread navigation, and auto-annotates on Select', () => {
+    const store = new DrawingStore(false);
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: '',
+      pageSizes: [
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+    store.loadPDFDocument(doc);
+    expect(store.getSnapshot().isPDFAnnotationMode).toBe(false);
+
+    // Selecting 'select' tool (Shift+S) must auto-enter PDF Annotation Mode
+    store.selectTool('select');
+    expect(store.getSnapshot().currentTool).toBe('select');
+    expect(store.getSnapshot().isPDFAnnotationMode).toBe(true);
+
+    const contR0 = pdfPageRect(doc, 0);
+    const contR1 = pdfPageRect(doc, 1);
+
+    // Stroke on Page 0 at relative offset (+100, +120)
+    store.selectTool('pen');
+    store.beginStroke({ x: contR0.x + 100, y: contR0.y + 120 }, false);
+    store.addStrokePoint({ x: contR0.x + 200, y: contR0.y + 160 });
+    store.endStroke(1);
+
+    // Shape on Page 1 at relative offset (+80, +90)
+    store.selectTool('shape');
+    store.setShapeKind('rectangle');
+    store.beginShape({ x: contR1.x + 80, y: contR1.y + 90 }, 1);
+    store.updateShape({ x: contR1.x + 180, y: contR1.y + 190 }, false, 1);
+    store.endShape();
+
+    // Text on Page 1 at relative offset (+50, +300)
+    store.selectTool('text');
+    store.beginTextEditing({ x: contR1.x + 50, y: contR1.y + 300 });
+    store.setEditingTextDraft('Page 2 Note');
+    store.commitTextEditing();
+
+    // Switch to Two-Page mode: annotations translate into new pageRect origins
+    store.setPDFScrollMode('twoPage');
+    const twoDoc = store.getSnapshot().pdfDocument!;
+    expect(twoDoc.scrollMode).toBe('twoPage');
+    const twoR0 = pdfPageRect(twoDoc, 0);
+    const twoR1 = pdfPageRect(twoDoc, 1);
+
+    const sAfter = store.getSnapshot().strokes[0];
+    expect(sAfter.points[0].x - twoR0.x).toBeCloseTo(100, 1);
+    expect(sAfter.points[0].y - twoR0.y).toBeCloseTo(120, 1);
+
+    const shAfter = store.getSnapshot().shapes[0];
+    expect(shAfter.start.x - twoR1.x).toBeCloseTo(80, 1);
+    expect(shAfter.start.y - twoR1.y).toBeCloseTo(90, 1);
+
+    const txtAfter = store.getSnapshot().textLabels[0];
+    expect(txtAfter.position.x - twoR1.x).toBeCloseTo(50, 1);
+    expect(txtAfter.position.y - twoR1.y).toBeCloseTo(300, 1);
+
+    // Undo in Two-Page mode keeps prior annotations aligned in Two-Page coordinates
+    store.undo();
+    expect(store.getSnapshot().textLabels.length).toBe(0);
+    const shAfterUndo = store.getSnapshot().shapes[0];
+    expect(shAfterUndo.start.x - twoR1.x).toBeCloseTo(80, 1);
+    expect(shAfterUndo.start.y - twoR1.y).toBeCloseTo(90, 1);
+
+    // Switch back to Continuous + Redo restores exact Continuous coordinates
+    store.setPDFScrollMode('continuous');
+    store.redo();
+    const restoredTxt = store.getSnapshot().textLabels[0];
+    expect(restoredTxt.position.x - contR1.x).toBeCloseTo(50, 1);
+    expect(restoredTxt.position.y - contR1.y).toBeCloseTo(300, 1);
+
+    // Spread-aligned next/prev in Two-Page mode never stalls on the same spread
+    store.setPDFScrollMode('twoPage');
+    store.setCurrentPDFPageIndex(0);
+    store.nextPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(2);
+    store.nextPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(2);
+    store.setCurrentPDFPageIndex(3);
+    store.previousPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(0);
+    store.setCurrentPDFPageIndex(1);
+    store.previousPDFPage();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(1);
+  });
 });

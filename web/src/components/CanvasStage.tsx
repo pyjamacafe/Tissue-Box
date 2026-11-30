@@ -36,6 +36,7 @@ import {
   pdfClosestPageIndex,
   pdfFitPageViewport,
   pdfPageRect,
+  pdfSpreadRect,
   pdfVisiblePageIndices,
 } from '../engine/pdfLayout';
 import {
@@ -137,7 +138,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const applyInteractivePDFPan = (dx: number, dy: number) => {
     const doc = pdfDocRef.current;
-    if (!doc || doc.scrollMode !== 'continuous') {
+    if (!doc || doc.scrollMode === 'singlePage') {
       setClampedViewport((v) => ({ ...v, offsetX: v.offsetX + dx, offsetY: v.offsetY + dy }));
       return;
     }
@@ -196,7 +197,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
         let nextY = clamped.offsetY;
         const overY = next.offsetY - clamped.offsetY;
-        if (Math.abs(overY) > 0.5 && activeDoc.scrollMode === 'continuous') {
+        if (Math.abs(overY) > 0.5 && activeDoc.scrollMode !== 'singlePage') {
           const springFactor = 1 - Math.exp(-16 * dt);
           nextY = next.offsetY - overY * springFactor;
           vy *= Math.pow(0.82, dt * 60);
@@ -302,7 +303,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   };
 
+  const isPDFReadingMode = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
   const defaultToolCursor = useMemo(() => {
+    if (isPDFReadingMode) return 'grab';
     switch (state.currentTool) {
       case 'shape':
         return 'crosshair';
@@ -315,7 +318,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       case 'fill':
         return 'default';
     }
-  }, [state.currentTool]);
+  }, [state.currentTool, isPDFReadingMode]);
 
   const defaultToolCursorRef = useRef(defaultToolCursor);
   defaultToolCursorRef.current = defaultToolCursor;
@@ -410,7 +413,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     drawingStore.reportViewport(center, safeScale);
 
     const doc = pdfDocRef.current;
-    if (doc && doc.scrollMode === 'continuous' && !isAnimatingJumpRef.current) {
+    if (doc && doc.scrollMode !== 'singlePage' && !isAnimatingJumpRef.current) {
       const closest = pdfClosestPageIndex(doc, center.y);
       if (closest !== currentPDFPageRef.current) {
         drawingStore.setCurrentPDFPageIndex(closest);
@@ -470,6 +473,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     });
   };
 
+  // Handle explicit toolbar PDF zoom in/out steps
+  useEffect(() => {
+    const doc = state.pdfDocument;
+    const step = state.pendingPDFZoomStep;
+    if (!hasMeasuredSize || !doc || !step) return;
+    drawingStore.consumePendingPDFZoomStep();
+    stopScrollInertia();
+    const cur = viewportRef.current;
+    const sz = canvasSizeRef.current;
+    const oldScale = Math.max(cur.scale, 0.01);
+    const nextScale = Math.min(Math.max(oldScale * step.factor, 0.15), PDF_MAX_SCALE);
+    const ratio = nextScale / oldScale;
+    const mx = sz.width / 2;
+    const my = sz.height / 2;
+    const target = clampPDFViewport(
+      doc,
+      {
+        offsetX: mx - (mx - cur.offsetX) * ratio,
+        offsetY: my - (my - cur.offsetY) * ratio,
+        scale: nextScale,
+      },
+      sz,
+      currentPDFPageRef.current
+    );
+    animateToViewport(target, false);
+  }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFZoomStep]);
+
   // Handle PDF initial fit, page jumps, and scroll-mode toggles
   useEffect(() => {
     const doc = state.pdfDocument;
@@ -492,7 +522,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const fitted = pdfFitPageViewport(doc, jump.pageIndex, canvasSizeRef.current);
         animateToViewport(fitted, isFirstInit);
       } else {
-        const pr = pdfPageRect(doc, jump.pageIndex);
+        const pr = pdfSpreadRect(doc, jump.pageIndex);
         const curScale = Math.max(viewportRef.current.scale, 0.15);
         const sz = canvasSizeRef.current;
         const marginTop = Math.min(84, sz.height * 0.14);
@@ -1349,7 +1379,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       applyCursor('grabbing');
       return;
     }
-    if (spaceHeld.current) {
+    if (spaceHeld.current || pdfReadingModeRef.current) {
       applyCursor('grab');
       return;
     }
@@ -1469,14 +1499,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const abortActiveGesture = (revertPan = false) => {
     clearShapeHold();
+    const wasFast = isPDFScrollingFastRef.current;
+    stopScrollInertia();
     if (isPanning.current) {
       isPanning.current = false;
       if (revertPan && panStartViewportRef.current) {
         const saved = panStartViewportRef.current;
-        setViewport((v) => ({ ...v, offsetX: saved.offsetX, offsetY: saved.offsetY }));
+        setClampedViewport((v) => ({ ...v, offsetX: saved.offsetX, offsetY: saved.offsetY }));
+      } else if (pdfDocRef.current) {
+        // Snap back any rubber-band overscroll if a touch pan was cancelled mid-overscroll
+        setClampedViewport((v) => v);
       }
       panStartViewportRef.current = null;
       panMovedPastDeadzoneRef.current = true;
+    }
+    if (wasFast) {
+      setPdfTileRevision((r) => r + 1);
     }
     drawingStore.cancelActiveInteraction();
     activePointerId.current = null;
@@ -1566,8 +1604,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const isPDFReadingPan =
       pdfReadingModeRef.current &&
       (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0));
-    const isPDFSingleFingerScroll =
-      (pdfZoomLockedRef.current && e.pointerType === 'touch') || isPDFReadingPan;
+    // In PDF Annotation Mode, Zoom Lock only locks pinch/wheel zoom without hijacking touch drawing.
+    const isPDFSingleFingerScroll = isPDFReadingPan;
     const isFingerPan =
       isPDFSingleFingerScroll ||
       (stylusModeActive &&
@@ -1595,6 +1633,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       applyCursor('grabbing');
       return;
     }
+
+    stopScrollInertia();
 
     if (
       !state.isEditingText &&

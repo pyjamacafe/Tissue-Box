@@ -629,12 +629,14 @@ nonisolated enum WBBinaryCodec {
         switch mode {
         case .continuous: return 0
         case .singlePage: return 1
+        case .twoPage: return 2
         }
     }
 
     private static func decodePDFScrollMode(_ code: UInt8) -> PDFScrollMode {
         switch code {
         case 1: return .singlePage
+        case 2: return .twoPage
         default: return .continuous
         }
     }

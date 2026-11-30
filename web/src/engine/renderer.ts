@@ -33,7 +33,7 @@ import {
   textLabelRotatedBoundingBox,
   wrapShapeLabelLines,
 } from './geometry';
-import { pdfPageRect } from './pdfLayout';
+import { clampPDFPageIndex, pdfPageRect } from './pdfLayout';
 import { renderPDFPageSnapshot } from './pdfRenderer';
 import { traceStrokeToContext } from './floodFill';
 import {
@@ -1063,6 +1063,100 @@ export async function renderJPEGBlob(params: {
 
   const quality = Math.max(0.1, Math.min(1, params.quality ?? 0.92));
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+}
+
+/**
+ * Renders a single annotated PDF page as a crisp high-DPI PNG or JPEG Blob,
+ * mirroring Native `StrokeRenderer.renderPDFPageImageData`.
+ */
+export async function renderPDFPageImageBlob(params: {
+  pdfDocument: PDFCanvasDocument;
+  pageIndex: number;
+  strokes: Stroke[];
+  placedImages: PlacedImage[];
+  fills: FillShape[];
+  shapes?: CanvasShape[];
+  textLabels?: TextLabel[];
+  penPresets: CodableColor[];
+  sharpiePresets: CodableColor[];
+  fillPresets: CodableColor[];
+  shapePresets?: CodableColor[];
+  textPresets?: CodableColor[];
+  format: 'image/png' | 'image/jpeg';
+  scale?: number;
+  quality?: number;
+}): Promise<Blob | null> {
+  const { pdfDocument } = params;
+  if (!pdfDocument.pdfDataBase64 || pdfDocument.pageSizes.length === 0) return null;
+  const safeIdx = clampPDFPageIndex(pdfDocument, params.pageIndex);
+  const pr = pdfPageRect(pdfDocument, safeIdx);
+  if (pr.width <= 0 || pr.height <= 0) return null;
+
+  const exportScale = Math.min(params.scale ?? 2.5, 4096 / Math.max(pr.width, pr.height, 1));
+  const w = Math.max(1, Math.round(pr.width * exportScale));
+  const h = Math.max(1, Math.round(pr.height * exportScale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+
+  const pageCanvas = await renderPDFPageSnapshot(pdfDocument.pdfDataBase64, safeIdx, w);
+  if (pageCanvas) {
+    ctx.drawImage(pageCanvas, 0, 0, w, h);
+    pageCanvas.width = 0;
+    pageCanvas.height = 0;
+  }
+
+  const shapes = params.shapes ?? [];
+  const textLabels = params.textLabels ?? [];
+  const shapePresets = params.shapePresets ?? params.penPresets;
+  const textPresets = params.textPresets ?? params.penPresets;
+
+  ctx.save();
+  ctx.scale(exportScale, exportScale);
+  ctx.translate(-pr.x, -pr.y);
+  ctx.beginPath();
+  ctx.rect(pr.x, pr.y, pr.width, pr.height);
+  ctx.clip();
+
+  for (const img of params.placedImages) {
+    if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
+    try {
+      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+      drawPlacedImage(ctx, img, el, false);
+    } catch {
+      // skip undecodable image
+    }
+  }
+  for (const f of params.fills) {
+    const fb = fillBoundingBox(f);
+    if (fb && !rectsIntersect(fb, pr)) continue;
+    drawFillShape(ctx, f, params.fillPresets);
+  }
+  for (const sh of shapes) {
+    if (!rectsIntersect(shapeRotatedBoundingBox(sh), pr)) continue;
+    drawCanvasShape(ctx, sh, shapePresets, '#ffffff');
+  }
+  for (const s of params.strokes) {
+    if (s.isEraser) continue;
+    const sb = strokeBounds(s);
+    if (sb && !rectsIntersect(sb, pr)) continue;
+    drawStroke(ctx, s, params.penPresets, params.sharpiePresets, false, undefined, 'multiply');
+  }
+  for (const lbl of textLabels) {
+    if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
+    drawTextLabel(ctx, lbl, textPresets, false);
+  }
+  ctx.restore();
+
+  const quality = Math.max(0.1, Math.min(1, params.quality ?? 0.92));
+  return new Promise((resolve) =>
+    canvas.toBlob((b) => resolve(b), params.format, params.format === 'image/jpeg' ? quality : undefined)
+  );
 }
 
 /**

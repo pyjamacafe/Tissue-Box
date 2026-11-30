@@ -4249,3 +4249,33 @@ kbd {
     transform: scale(1);
   }
 }
+
+/* Compact PDF Toolbar Zoom Control */
+
+.pdf-zoom-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.pdf-zoom-control-group.vertical {
+  flex-direction: column;
+}
+
+.toolbar-zoom-pct-btn {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  height: 30px;
+  min-width: 44px;
+  padding: 0 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.toolbar-zoom-pct-btn:hover {
+  background: var(--hover);
+}

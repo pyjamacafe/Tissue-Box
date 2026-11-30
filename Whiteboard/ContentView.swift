@@ -779,7 +779,10 @@ struct ContentView: View {
     @ViewBuilder
     private var dockedToolbarOverlay: some View {
         let edge = model.appSettings.toolbarDockEdge
-        let secondaryPanel: some View = VStack(spacing: 6) {
+        let secondaryLayout = edge.isVertical
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            : AnyLayout(VStackLayout(spacing: 6))
+        let secondaryPanel: some View = secondaryLayout {
             if model.isToolbarVisible && model.isPDFMode && model.isPDFAnnotationMode && !isCustomizingToolbar {
                 pdfAnnotationSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -1258,23 +1261,69 @@ struct ContentView: View {
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        Button(action: {
-            showSettings = false
-            model.needsFitToContent = true
-        }) {
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 13, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(.primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        // Compact PDF Zoom Control (- | 100% Fit | +)
+        let zoomLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 1))
+            : AnyLayout(HStackLayout(spacing: 1))
+        zoomLayout {
+            Button(action: {
+                showSettings = false
+                model.zoomOutPDF()
+            }) {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfZoomOut" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Zoom Out", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfZoomOut" : nil }
+            .pointingHand()
+
+            if !isVertical {
+                Button(action: {
+                    showSettings = false
+                    model.needsFitToContent = true
+                }) {
+                    Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .frame(minWidth: 44, minHeight: toolbarBtnMinH)
+                        .background(hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Fit Page", edge: toolbarTooltipEdge)
+                .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+                .pointingHand()
+            }
+
+            Button(action: {
+                showSettings = false
+                model.zoomInPDF()
+            }) {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfZoomIn" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Zoom In", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfZoomIn" : nil }
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Fit Page", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
-        .pointingHand()
 
         Button(action: {
             showSettings = false
@@ -1359,10 +1408,13 @@ struct ContentView: View {
     }
 
     private var pdfPagesToolbarGroup: some View {
-        let pageCount = model.pdfDocument?.pageCount ?? 0
+        let pdf = model.pdfDocument
+        let pageCount = pdf?.pageCount ?? 0
         let currentIdx = model.currentPDFPageIndex
-        let canPrev = currentIdx > 0
-        let canNext = currentIdx + 1 < pageCount
+        let isTwoPage = pdf?.scrollMode == .twoPage
+        let spreadLeft = (currentIdx / 2) * 2
+        let canPrev = isTwoPage ? spreadLeft > 0 : currentIdx > 0
+        let canNext = isTwoPage ? (spreadLeft + 2 < pageCount) : (currentIdx + 1 < pageCount)
 
         return HStack(spacing: 2) {
             Button(action: {
@@ -1485,8 +1537,21 @@ struct ContentView: View {
         #else
         let popoverArrowEdge: Edge = .bottom
         #endif
-        let pageCount = model.pdfDocument?.pageCount ?? 0
+        let pdf = model.pdfDocument
+        let pageCount = pdf?.pageCount ?? 0
         let currentPageNum = min(max(model.currentPDFPageIndex + 1, 1), max(pageCount, 1))
+        let pageBadgeText: String = {
+            let total = max(pageCount, 1)
+            if pdf?.scrollMode == .twoPage && pageCount > 1 {
+                let left = (min(max(model.currentPDFPageIndex, 0), pageCount - 1) / 2) * 2
+                let right = left + 1
+                if right < pageCount {
+                    return "\(left + 1)–\(right + 1) / \(total)"
+                }
+                return "\(left + 1) / \(total)"
+            }
+            return "\(currentPageNum) / \(total)"
+        }()
 
         return Button(action: {
             showSettings = false
@@ -1495,7 +1560,7 @@ struct ContentView: View {
             HStack(spacing: 5) {
                 Image(systemName: "doc.text")
                     .font(.system(size: 14, weight: .medium))
-                Text("\(currentPageNum) / \(max(pageCount, 1))")
+                Text(pageBadgeText)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .lineLimit(1)
             }

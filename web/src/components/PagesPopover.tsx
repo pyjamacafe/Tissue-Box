@@ -118,7 +118,13 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
 
   const handleScrollMode = (mode: PDFScrollMode) => {
     drawingStore.setPDFScrollMode(mode);
-    setStatusMessage(mode === 'continuous' ? 'Continuous scroll mode' : 'Single page mode');
+    setStatusMessage(
+      mode === 'continuous'
+        ? 'Continuous scroll mode'
+        : mode === 'singlePage'
+          ? 'Single page mode'
+          : 'Two-page spread mode'
+    );
   };
 
   const handleAppearance = (appearance: PDFPageAppearance) => {
@@ -230,7 +236,16 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
               onClick={() => handleScrollMode('singlePage')}
             >
               <Icon name="scrollSingle" size={13} />
-              <span>Single Page</span>
+              <span>Single</span>
+            </button>
+            <button
+              type="button"
+              className="pages-seg-btn"
+              aria-pressed={pdfDoc.scrollMode === 'twoPage'}
+              onClick={() => handleScrollMode('twoPage')}
+            >
+              <Icon name="scrollTwoPage" size={13} />
+              <span>Two Page</span>
             </button>
           </div>
         </div>
