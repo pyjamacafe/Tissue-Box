@@ -578,6 +578,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           </div>
         </header>
 
+        <div className="welcome-privacy-banner" role="note" aria-label="Local storage privacy notice">
+          <Icon name="lock" size={13} className="welcome-privacy-icon" />
+          <span>
+            <strong>100% Local &amp; Private:</strong> No files are uploaded to any server — all your
+            tissues, PDFs, and data are saved locally on this device and never uploaded anywhere.
+          </span>
+        </div>
+
         <div className="welcome-content">
           {section.kind === 'trash' ? (
             props.trashedBoards.length === 0 ? (

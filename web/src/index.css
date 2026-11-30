@@ -1786,6 +1786,37 @@ kbd {
   color: var(--text-secondary);
 }
 
+.welcome-privacy-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 22px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  background: rgba(52, 199, 89, 0.08);
+  border-bottom: 1px solid rgba(52, 199, 89, 0.22);
+}
+
+.theme-dark .welcome-privacy-banner {
+  background: rgba(48, 209, 88, 0.1);
+  border-bottom-color: rgba(48, 209, 88, 0.24);
+}
+
+.welcome-privacy-banner strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.welcome-privacy-icon {
+  flex-shrink: 0;
+  color: #248a3d;
+}
+
+.theme-dark .welcome-privacy-icon {
+  color: #30d158;
+}
+
 .titlebar-actions {
   display: flex;
   align-items: center;
