@@ -996,7 +996,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   props.onOpenSlideshow?.();
                 }}
               >
-                <Icon name="scenes" size={16} />
+                <Icon name="playRect" size={16} />
               </button>
             )}
 

@@ -509,6 +509,14 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSlideshowPageChange = useCallback((idx: number) => {
+    drawingStore.goToPDFPage(idx, undefined, false);
+  }, []);
+
+  const handleCloseSlideshow = useCallback(() => {
+    setShowSlideshow(false);
+  }, []);
+
   const closeBoard = useCallback((syncUrl = true) => {
     drawingStore.flushAutoSave();
     setShowWelcome(true);
@@ -1973,8 +1981,8 @@ export const App: React.FC = () => {
               fillPresets={drawingStore.exportPresets.fillPresets}
               shapePresets={drawingStore.exportPresets.shapePresets}
               textPresets={drawingStore.exportPresets.textPresets}
-              onPageChange={(idx) => drawingStore.goToPDFPage(idx, undefined, false)}
-              onClose={() => setShowSlideshow(false)}
+              onPageChange={handleSlideshowPageChange}
+              onClose={handleCloseSlideshow}
             />
           )}
 

@@ -86,8 +86,10 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
   const [currentPage, setCurrentPage] = useState<number>(() =>
     clampPDFPageIndex(pdfDocument, initialPageIndex)
   );
+  const [tileCache, setTileCache] = useState<PDFPageTileCache | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   const [hudVisible, setHudVisible] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -95,28 +97,83 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const cacheRef = useRef<PDFPageTileCache | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const hudTimerRef = useRef<number | null>(null);
   const enteredFullscreenRef = useRef(false);
   const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const onPageChangeRef = useRef(onPageChange);
+  const lastReportedPageRef = useRef<number>(clampPDFPageIndex(pdfDocument, initialPageIndex));
+
+  onCloseRef.current = onClose;
+  onPageChangeRef.current = onPageChange;
+
+  const getFullscreenElement = () => {
+    if (typeof document === 'undefined') return null;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+  };
+
+  const exitBrowserFullscreen = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+    if (!getFullscreenElement()) return;
+    try {
+      const p = doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.();
+      if (p && typeof (p as Promise<void>).catch === 'function') {
+        void (p as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const enterBrowserFullscreen = useCallback(() => {
+    const el = containerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (!el) return;
+    try {
+      const res =
+        typeof el.requestFullscreen === 'function'
+          ? el.requestFullscreen()
+          : typeof el.webkitRequestFullscreen === 'function'
+            ? el.webkitRequestFullscreen()
+            : undefined;
+      if (res && typeof (res as Promise<void>).then === 'function') {
+        (res as Promise<void>)
+          .then(() => {
+            enteredFullscreenRef.current = true;
+            setIsFullscreen(true);
+          })
+          .catch(() => {
+            // Fullscreen blocked by browser policy; fixed full-viewport overlay still works seamlessly
+          });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (getFullscreenElement()) {
+      enteredFullscreenRef.current = false;
+      exitBrowserFullscreen();
+      setIsFullscreen(false);
+    } else {
+      enterBrowserFullscreen();
+    }
+  }, [enterBrowserFullscreen, exitBrowserFullscreen]);
 
   const safeClose = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
-    if (
-      typeof document !== 'undefined' &&
-      document.fullscreenElement &&
-      document.fullscreenElement === containerRef.current
-    ) {
-      try {
-        void document.exitFullscreen?.().catch(() => {});
-      } catch {
-        // ignore
-      }
+    enteredFullscreenRef.current = false;
+    if (getFullscreenElement() === containerRef.current) {
+      exitBrowserFullscreen();
     }
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, [exitBrowserFullscreen]);
 
   const bumpHud = useCallback(() => {
     setHudVisible(true);
@@ -128,87 +185,104 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     }, 2800);
   }, []);
 
-  // Attempt native Fullscreen cleanly, falling back smoothly to fixed overlay
+  // Attempt native Fullscreen ONCE on mount (never re-run on parent re-renders!).
   useEffect(() => {
+    let disposed = false;
+    closingRef.current = false;
     const el = containerRef.current;
-    if (el && typeof el.requestFullscreen === 'function') {
-      try {
-        const res = el.requestFullscreen();
-        if (res && typeof res.then === 'function') {
-          res
-            .then(() => {
-              enteredFullscreenRef.current = true;
-            })
-            .catch(() => {
-              // Fullscreen may be blocked by gesture policy; fixed overlay works identically
-            });
-        }
-      } catch {
-        // ignore
-      }
-    }
+    enterBrowserFullscreen();
 
-    const onFullscreenChange = () => {
-      if (enteredFullscreenRef.current && !document.fullscreenElement) {
-        enteredFullscreenRef.current = false;
-        safeClose();
+    const syncViewportSize = () => {
+      if (disposed) return;
+      if (el) {
+        setViewport({
+          width: el.clientWidth || window.innerWidth,
+          height: el.clientHeight || window.innerHeight,
+        });
+      } else if (typeof window !== 'undefined') {
+        setViewport({ width: window.innerWidth, height: window.innerHeight });
       }
     };
+
+    const onFullscreenChange = () => {
+      if (disposed) return;
+      const active = getFullscreenElement();
+      const isNowFullscreen = Boolean(active && active === el);
+      setIsFullscreen(isNowFullscreen);
+      if (isNowFullscreen) {
+        enteredFullscreenRef.current = true;
+        requestAnimationFrame(syncViewportSize);
+      } else if (enteredFullscreenRef.current && !closingRef.current) {
+        // User exited OS fullscreen (e.g. via native Esc) -> close slideshow cleanly
+        enteredFullscreenRef.current = false;
+        safeClose();
+      } else {
+        requestAnimationFrame(syncViewportSize);
+      }
+    };
+
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
     return () => {
+      disposed = true;
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
       if (hudTimerRef.current !== null) {
         window.clearTimeout(hudTimerRef.current);
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.fullscreenElement &&
-        document.fullscreenElement === el
-      ) {
-        try {
-          void document.exitFullscreen?.().catch(() => {});
-        } catch {
-          // ignore
-        }
+      if (getFullscreenElement() === el) {
+        enteredFullscreenRef.current = false;
+        exitBrowserFullscreen();
       }
     };
-  }, [safeClose]);
+  }, [enterBrowserFullscreen, exitBrowserFullscreen, safeClose]);
 
-  // Track viewport resize
+  // Track viewport & container resize (including entering/exiting fullscreen)
   useEffect(() => {
+    const el = containerRef.current;
     const updateSize = () => {
-      const el = containerRef.current;
       if (el) {
-        setViewport({ width: el.clientWidth || window.innerWidth, height: el.clientHeight || window.innerHeight });
+        setViewport({
+          width: el.clientWidth || window.innerWidth,
+          height: el.clientHeight || window.innerHeight,
+        });
       } else if (typeof window !== 'undefined') {
         setViewport({ width: window.innerWidth, height: window.innerHeight });
       }
     };
     updateSize();
     window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(updateSize) : null;
+    if (ro && el) ro.observe(el);
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      ro?.disconnect();
+    };
   }, []);
 
   // Acquire shared PDF tile cache
   useEffect(() => {
     if (!pdfKey) {
-      cacheRef.current = null;
+      setTileCache(null);
       return;
     }
     const cache = acquireSharedPDFTileCache(pdfKey);
-    cacheRef.current = cache;
+    setTileCache(cache);
     setRenderTick((t) => t + 1);
     return () => {
-      cacheRef.current = null;
+      setTileCache(null);
       releaseSharedPDFTileCache(pdfKey);
     };
   }, [pdfKey]);
 
-  // Notify parent when active slide changes
+  // Notify parent ONLY when the user actually navigates to a different slide
   useEffect(() => {
-    onPageChange?.(currentPage);
-  }, [currentPage, onPageChange]);
+    if (currentPage !== lastReportedPageRef.current) {
+      lastReportedPageRef.current = currentPage;
+      onPageChangeRef.current?.(currentPage);
+    }
+  }, [currentPage]);
 
   // Preload placed images for smooth slide rendering
   useEffect(() => {
@@ -249,14 +323,18 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
         e.preventDefault();
         e.stopPropagation();
         safeClose();
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.key === 'PageDown') {
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.key === 'Enter' || e.key === 'PageDown') {
         e.preventDefault();
         e.stopPropagation();
         goNext();
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
         goPrev();
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFullscreen();
       } else if (e.key === 'Home') {
         e.preventDefault();
         setCurrentPage(0);
@@ -269,7 +347,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [safeClose, goNext, goPrev, bumpHud, pageCount]);
+  }, [safeClose, goNext, goPrev, toggleFullscreen, bumpHud, pageCount]);
 
   // Trigger initial HUD auto-hide timer
   useEffect(() => {
@@ -278,8 +356,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
 
   // Request high-DPI tile + prefetch adjacent slides
   useEffect(() => {
-    const cache = cacheRef.current;
-    if (!cache || viewport.width <= 0 || viewport.height <= 0) return;
+    if (!tileCache || viewport.width <= 0 || viewport.height <= 0) return;
     const pr = pdfPageRect(pdfDocument, currentPage);
     if (pr.width <= 0 || pr.height <= 0) return;
 
@@ -292,15 +369,15 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     const targetScale = Math.max(fitScale, 1.0);
 
     let cancelled = false;
-    cache.requestRender(currentPage, targetScale, () => {
+    tileCache.requestRender(currentPage, targetScale, () => {
       if (!cancelled) setRenderTick((t) => t + 1);
     });
-    cache.prefetchAdjacentPages([currentPage], targetScale, pdfDocument.pageSizes.length);
+    tileCache.prefetchAdjacentPages([currentPage], targetScale, pdfDocument.pageSizes.length);
 
     return () => {
       cancelled = true;
     };
-  }, [pdfDocument, currentPage, viewport.width, viewport.height, pdfKey]);
+  }, [tileCache, pdfDocument, currentPage, viewport.width, viewport.height, pdfKey]);
 
   // Render active slide + annotations to crisp high-DPI canvas
   useEffect(() => {
@@ -353,8 +430,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     ctx.restore();
 
     // 2. Crisp PDF tile
-    const cache = cacheRef.current;
-    const tile = cache?.getBestCachedTile(currentPage, Math.max(scale, 1.0)) ?? null;
+    const tile = tileCache?.getBestCachedTile(currentPage, Math.max(scale, 1.0)) ?? null;
     if (tile) {
       ctx.save();
       ctx.beginPath();
@@ -366,6 +442,14 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(tile.canvas, drawX, drawY, drawW, drawH);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.fillStyle = isSmartInvert ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.4)';
+      ctx.font = '500 13px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`Rendering page ${currentPage + 1}…`, drawX + drawW / 2, drawY + drawH / 2);
       ctx.restore();
     }
 
@@ -474,6 +558,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
 
     ctx.restore();
   }, [
+    tileCache,
     pdfDocument,
     currentPage,
     viewport.width,
@@ -513,10 +598,12 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     >
       <canvas
         ref={canvasRef}
+        onClick={goNext}
         style={{
           width: '100%',
           height: '100%',
           display: 'block',
+          cursor: currentPage + 1 < pageCount ? 'pointer' : 'default',
         }}
       />
 
@@ -663,6 +750,27 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
           aria-hidden="true"
           style={{ width: 1, height: 18, background: 'rgba(255, 255, 255, 0.2)' }}
         />
+
+        <button
+          type="button"
+          aria-label={isFullscreen ? 'Exit full screen' : 'Enter full screen'}
+          title={isFullscreen ? 'Exit Full Screen (F)' : 'Full Screen (F)'}
+          onClick={toggleFullscreen}
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: '50%',
+            border: 'none',
+            background: isFullscreen ? 'rgba(74, 168, 255, 0.28)' : 'rgba(255, 255, 255, 0.13)',
+            color: '#ffffff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="fit" size={14} />
+        </button>
 
         <button
           type="button"

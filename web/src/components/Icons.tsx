@@ -90,6 +90,7 @@ export type IconName =
   | 'sparkles'
   | 'arrowsH'
   | 'arrowsV'
+  | 'playRect'
   | 'replace'
   | 'blend'
   | 'circleFull'
@@ -843,6 +844,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M12 4V20" />
           <path d="M8 8L12 4L16 8" />
           <path d="M8 16L12 20L16 16" />
+        </svg>
+      );
+    case 'playRect':
+      return (
+        <svg {...common}>
+          <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+          <path d="M10 9.2L15.2 12L10 14.8Z" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'replace':
