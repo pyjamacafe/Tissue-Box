@@ -5,32 +5,30 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Collapsible PDF Navigation Sidebar (ToC + Thumbnails + History)
+// MARK: - Docked macOS Preview–Style PDF Sidebar (Thumbnails + ToC + Notes + Bookmarks + Search)
 
 struct PDFSidebarView: View {
     enum Tab: String, CaseIterable {
-        case contents = "Contents"
-        case pages = "Pages"
+        case pages = "Thumbnails"
+        case contents = "Table of Contents"
+        case annotations = "Highlights & Notes"
         case bookmarks = "Bookmarks"
-        case annotations = "Notes"
-        case search = "Search"
+        case search = "Search Results"
 
         var icon: String {
             switch self {
+            case .pages: return "rectangle.grid.1x2"
             case .contents: return "list.bullet.indent"
-            case .pages: return "square.grid.2x2"
-            case .bookmarks: return "bookmark"
             case .annotations: return "highlighter"
+            case .bookmarks: return "bookmark"
             case .search: return "magnifyingglass"
             }
         }
     }
 
     var model: DrawingModel
-    @State private var selectedTab: Tab = .contents
-    @State private var hasPickedInitialTab = false
+    @State private var selectedTab: Tab = .pages
     @State private var searchText: String = ""
-    @State private var quickPageInput: String = ""
     @State private var expandedIds: Set<String> = []
     @State private var hoveredRowId: String? = nil
 
@@ -42,25 +40,20 @@ struct PDFSidebarView: View {
         Self.findActiveOutlineId(in: model.pdfOutlineItems, currentPage: model.currentPDFPageIndex)
     }
 
+    private var bookmarkedPageIndices: Set<Int> {
+        Set((model.pdfDocument?.bookmarks ?? []).map(\.pageIndex))
+    }
+
     var body: some View {
         let _ = model.pdfRenderRevision
         VStack(spacing: 0) {
             headerBar
-            Divider().opacity(0.35)
+            Divider().opacity(0.45)
             switch selectedTab {
-            case .contents:
-                contentsTabBody
             case .pages:
                 pagesTabBody
-            case .bookmarks:
-                PDFBookmarksListView(
-                    bookmarks: model.pdfDocument?.bookmarks ?? [],
-                    currentPageIndex: model.currentPDFPageIndex,
-                    onSelectPage: { idx in model.goToPDFPage(idx, recordHistory: true) },
-                    onAddBookmark: { idx in model.addPDFBookmark(pageIndex: idx) },
-                    onRenameBookmark: { id, title in model.renamePDFBookmark(id: id, title: title) },
-                    onDeleteBookmark: { id in model.deletePDFBookmark(id: id) }
-                )
+            case .contents:
+                contentsTabBody
             case .annotations:
                 PDFAnnotationsListView(
                     textMarkups: model.pdfDocument?.textMarkups ?? [],
@@ -72,6 +65,15 @@ struct PDFSidebarView: View {
                     onDeleteStickyNote: { id in model.deletePDFStickyNote(id: id) },
                     onDeleteRedaction: { id in model.deletePDFRedaction(id: id) }
                 )
+            case .bookmarks:
+                PDFBookmarksListView(
+                    bookmarks: model.pdfDocument?.bookmarks ?? [],
+                    currentPageIndex: model.currentPDFPageIndex,
+                    onSelectPage: { idx in model.goToPDFPage(idx, recordHistory: true) },
+                    onAddBookmark: { idx in model.addPDFBookmark(pageIndex: idx) },
+                    onRenameBookmark: { id, title in model.renamePDFBookmark(id: id, title: title) },
+                    onDeleteBookmark: { id in model.deletePDFBookmark(id: id) }
+                )
             case .search:
                 PDFSearchResultsListView(
                     query: model.pdfSearchQuery,
@@ -82,29 +84,39 @@ struct PDFSidebarView: View {
                 )
             }
         }
-        .frame(width: 288)
+        .frame(width: 248)
+        .frame(maxHeight: .infinity)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                #if os(macOS)
+                Color(nsColor: .windowBackgroundColor)
+                    .opacity(model.appSettings.isDarkMode ? 0.52 : 0.64)
+                #else
+                Color(uiColor: .secondarySystemBackground)
+                    .opacity(model.appSettings.isDarkMode ? 0.62 : 0.72)
+                #endif
+            }
+            .ignoresSafeArea()
+        }
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
+        .defaultPointerOnContainer()
         .onChange(of: model.pdfSearchMatches.count) { _, count in
             if count > 0 && model.showPDFSearchBar {
                 selectedTab = .search
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .liquidGlassSurface(cornerRadius: 20)
-        .shadow(color: .black.opacity(model.appSettings.isDarkMode ? 0.35 : 0.14), radius: 18, y: 8)
-        .onAppear {
-            if !hasPickedInitialTab {
-                selectedTab = model.pdfOutlineItems.isEmpty ? .pages : .contents
-                hasPickedInitialTab = true
+        .onChange(of: model.showPDFSearchBar) { _, isOpen in
+            if !isOpen && selectedTab == .search {
+                selectedTab = .pages
             }
+        }
+        .onAppear {
             expandTopLevelIfNeeded()
         }
         .onChange(of: model.pdfOutlineItems) { _, newItems in
             if !newItems.isEmpty && expandedIds.isEmpty {
                 expandTopLevelIfNeeded()
-            }
-            if !hasPickedInitialTab {
-                selectedTab = newItems.isEmpty ? .pages : .contents
-                hasPickedInitialTab = true
             }
         }
     }
@@ -115,11 +127,11 @@ struct PDFSidebarView: View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
                 // Back / Forward Jump History
-                HStack(spacing: 2) {
+                HStack(spacing: 3) {
                     Button(action: { model.goBackPDFHistory() }) {
                         Image(systemName: "chevron.backward")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 26, height: 26)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(width: 24, height: 24)
                             .background(Color.primary.opacity(model.canGoBackPDFHistory ? 0.08 : 0.03))
                             .foregroundColor(model.canGoBackPDFHistory ? .primary : .secondary.opacity(0.4))
                             .clipShape(Circle())
@@ -131,8 +143,8 @@ struct PDFSidebarView: View {
 
                     Button(action: { model.goForwardPDFHistory() }) {
                         Image(systemName: "chevron.forward")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 26, height: 26)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(width: 24, height: 24)
                             .background(Color.primary.opacity(model.canGoForwardPDFHistory ? 0.08 : 0.03))
                             .foregroundColor(model.canGoForwardPDFHistory ? .primary : .secondary.opacity(0.4))
                             .clipShape(Circle())
@@ -143,33 +155,22 @@ struct PDFSidebarView: View {
                     .pointingHand()
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                // Go to Page Palette trigger
-                Button(action: { model.showPDFGoToPage = true }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.right.doc.on.clipboard")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("\(model.currentPDFPageIndex + 1)/\(max(pageCount, 1))")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.08))
+                Text(selectedTab.rawValue)
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.primary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Go to Page or Section (⌘G)")
-                .pointingHand()
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
 
                 Button(action: {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         model.showPDFSidebar = false
                     }
                 }) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .frame(width: 24, height: 24)
                         .background(Color.primary.opacity(0.08))
                         .foregroundColor(.secondary)
@@ -180,18 +181,18 @@ struct PDFSidebarView: View {
                 .pointingHand()
             }
 
-            // Segmented tab switcher
-            HStack(spacing: 3) {
+            // Compact Preview-style view-mode icon switcher
+            HStack(spacing: 2) {
                 ForEach(Tab.allCases, id: \.self) { tab in
                     let isSelected = selectedTab == tab
                     Button(action: { selectedTab = tab }) {
                         Image(systemName: tab.icon)
                             .font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 5.5)
                             .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-                            .foregroundColor(isSelected ? .accentColor : .secondary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.72))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .help(tab.rawValue)
@@ -200,11 +201,11 @@ struct PDFSidebarView: View {
             }
             .padding(3)
             .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 9)
     }
 
     // MARK: Contents (ToC) Tab
@@ -239,7 +240,7 @@ struct PDFSidebarView: View {
                         .buttonStyle(.plain)
                         .pointingHand()
 
-                        Button(action: { model.showPDFGoToPage = true }) {
+                        Button(action: { model.focusPDFPageInput() }) {
                             Text("Go to Page…")
                                 .font(.system(size: 12, weight: .medium))
                                 .padding(.horizontal, 12)
@@ -431,68 +432,40 @@ struct PDFSidebarView: View {
         }
     }
 
-    // MARK: Pages (Thumbnails) Tab
+    // MARK: Thumbnails Tab (Single Centered Column — macOS Preview Style)
 
     private var pagesTabBody: some View {
-        VStack(spacing: 0) {
-            // Quick Jump-to-Page bar inside Pages tab
-            HStack(spacing: 6) {
-                Image(systemName: "number")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
-                TextField("Jump to page (1–\(max(pageCount, 1)))…", text: $quickPageInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12).monospacedDigit())
-                    .onSubmit {
-                        submitQuickPageJump()
+        let bookmarked = bookmarkedPageIndices
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(alignment: .center, spacing: 16) {
+                    ForEach(0..<pageCount, id: \.self) { idx in
+                        sidebarThumbnailTile(
+                            index: idx,
+                            isActive: idx == model.currentPDFPageIndex,
+                            isBookmarked: bookmarked.contains(idx)
+                        )
+                        .id(idx)
                     }
-                if !quickPageInput.isEmpty {
-                    Button(action: submitQuickPageJump) {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundColor(.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHand()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .onAppear {
+                if pageCount > 0 {
+                    proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 12) {
-                        ForEach(0..<pageCount, id: \.self) { idx in
-                            sidebarThumbnailTile(index: idx, isActive: idx == model.currentPDFPageIndex)
-                                .id(idx)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 14)
-                }
-                .onChange(of: model.currentPDFPageIndex) { _, newIdx in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(newIdx, anchor: .center)
-                    }
+            .onChange(of: model.currentPDFPageIndex) { _, newIdx in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(newIdx, anchor: .center)
                 }
             }
         }
     }
 
-    private func submitQuickPageJump() {
-        let trimmed = quickPageInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, pageCount > 0 else { return }
-        if let target = Self.parsePageQuery(trimmed, currentPageIndex: model.currentPDFPageIndex, pageCount: pageCount) {
-            model.goToPDFPage(target, recordHistory: true)
-            quickPageInput = ""
-        }
-    }
-
-    private func sidebarThumbnailTile(index: Int, isActive: Bool) -> some View {
+    private func sidebarThumbnailTile(index: Int, isActive: Bool, isBookmarked: Bool) -> some View {
         let thumb = model.pdfPageThumbnail(for: index)
         let aspect: CGFloat = {
             if let sz = model.pdfDocument?.pageSizes, sz.indices.contains(index), sz[index].y > 0 {
@@ -500,46 +473,75 @@ struct PDFSidebarView: View {
             }
             return 0.77
         }()
+        let thumbWidth: CGFloat = aspect >= 1.0 ? 184 : 150
 
         return Button(action: {
             model.goToPDFPage(index, recordHistory: true)
         }) {
-            ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(model.pdfDocument?.appearance == .smartInvert ? Color(white: 0.12) : Color.white)
-                    .aspectRatio(aspect, contentMode: .fit)
-                    .overlay {
-                        if let thumb {
-                            #if os(macOS)
-                            Image(nsImage: thumb)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                            #else
-                            Image(uiImage: thumb)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                            #endif
-                        } else {
-                            ProgressView()
-                                .controlSize(.small)
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(model.pdfDocument?.appearance == .smartInvert ? Color(white: 0.12) : Color.white)
+                        .aspectRatio(aspect, contentMode: .fit)
+                        .frame(width: thumbWidth)
+                        .overlay {
+                            if let thumb {
+                                #if os(macOS)
+                                Image(nsImage: thumb)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                #else
+                                Image(uiImage: thumb)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                #endif
+                            } else {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(
+                                    isActive ? Color.accentColor : Color.primary.opacity(0.16),
+                                    lineWidth: isActive ? 2.5 : 0.75
+                                )
+                        )
+                        .shadow(
+                            color: .black.opacity(model.appSettings.isDarkMode ? 0.32 : 0.14),
+                            radius: isActive ? 5 : 3,
+                            y: 1.5
+                        )
+
+                    if isBookmarked {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                            .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                            .padding(6)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(isActive ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: isActive ? 2.2 : 0.75)
-                    )
-                    .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isActive ? Color.accentColor.opacity(0.12) : Color.clear)
+                )
 
                 Text("\(index + 1)")
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 6)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium).monospacedDigit())
+                    .foregroundColor(isActive ? .white : .secondary)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 2)
-                    .background(isActive ? Color.accentColor : Color.black.opacity(0.62))
+                    .background(isActive ? Color.accentColor : Color.clear)
                     .clipShape(Capsule())
-                    .padding(4)
             }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .pointingHand()

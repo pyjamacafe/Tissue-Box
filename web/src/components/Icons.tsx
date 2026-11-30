@@ -119,7 +119,10 @@ export type IconName =
   | 'returnForward'
   | 'lockOpen'
   | 'scribble'
-  | 'scrollTwoPage';
+  | 'scrollTwoPage'
+  | 'printer'
+  | 'bookmark'
+  | 'bookmarkFilled';
 
 interface IconProps {
   name: IconName;
@@ -1018,6 +1021,27 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M12 3L13.9 8.6L19.5 10.5L13.9 12.4L12 18L10.1 12.4L4.5 10.5L10.1 8.6L12 3Z" />
           <path d="M19 3.5V6.5M17.5 5H20.5" />
           <path d="M5.5 16.5V19.5M4 18H7" />
+        </svg>
+      );
+    case 'printer':
+      return (
+        <svg {...common}>
+          <path d="M6.5 9V4.5H17.5V9" />
+          <path d="M6.5 16H5.5C4.4 16 3.5 15.1 3.5 14V11C3.5 9.9 4.4 9 5.5 9H18.5C19.6 9 20.5 9.9 20.5 11V14C20.5 15.1 19.6 16 18.5 16H17.5" />
+          <rect x="6.5" y="13.5" width="11" height="6" rx="1" />
+          <circle cx="17" cy="11.5" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'bookmark':
+      return (
+        <svg {...common}>
+          <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" />
+        </svg>
+      );
+    case 'bookmarkFilled':
+      return (
+        <svg {...common}>
+          <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" fill="currentColor" />
         </svg>
       );
   }

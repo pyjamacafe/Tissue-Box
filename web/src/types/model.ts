@@ -242,13 +242,6 @@ export interface PDFSearchMatch {
   rects: PDFNormalizedRect[];
 }
 
-export interface PDFOCRTextBlock {
-  id: string;
-  pageIndex: number;
-  text: string;
-  rect: PDFNormalizedRect;
-}
-
 export interface PDFExtrasPayload {
   textMarkups: PDFTextMarkup[];
   stickyNotes: PDFStickyNote[];

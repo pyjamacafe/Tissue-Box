@@ -43,7 +43,7 @@ nonisolated enum PDFPageAppearance: String, Codable, CaseIterable, Sendable {
         switch self {
         case .original: return "sun.max"
         case .dim: return "circle.lefthalf.filled"
-        case .smartInvert: return "moon.stars"
+        case .smartInvert: return "moon.fill"
         }
     }
 }
@@ -364,21 +364,6 @@ nonisolated struct PDFSearchMatch: Identifiable, Equatable, Sendable {
         self.pageIndex = pageIndex
         self.snippet = snippet
         self.rects = rects
-    }
-}
-
-/// Recognized OCR text block on a scanned PDF page (Phase 5, transient/cached).
-nonisolated struct PDFOCRTextBlock: Identifiable, Equatable, Sendable {
-    var id: String
-    var pageIndex: Int
-    var text: String
-    var rect: PDFNormalizedRect
-
-    init(id: String = UUID().uuidString, pageIndex: Int, text: String, rect: PDFNormalizedRect) {
-        self.id = id
-        self.pageIndex = pageIndex
-        self.text = text
-        self.rect = rect
     }
 }
 

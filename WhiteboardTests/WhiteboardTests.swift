@@ -3304,14 +3304,6 @@ final class WhiteboardTests: XCTestCase {
             let filteredDoc = try XCTUnwrap(PDFKit.PDFDocument(data: filtered))
             XCTAssertEqual(filteredDoc.pageCount, 2, "Filter \(filter.rawValue) must preserve 2 pages")
         }
-
-        // Phase 5: OCR reading-order text merging
-        let ordered = PDFOCREngine.copyAllRecognizedText(for: [
-            PDFOCRTextBlock(pageIndex: 0, text: "World", rect: PDFNormalizedRect(x: 0.5, y: 0.1, width: 0.2, height: 0.04)),
-            PDFOCRTextBlock(pageIndex: 0, text: "Hello", rect: PDFNormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.04)),
-            PDFOCRTextBlock(pageIndex: 0, text: "Second Line", rect: PDFNormalizedRect(x: 0.1, y: 0.3, width: 0.3, height: 0.04)),
-        ])
-        XCTAssertEqual(ordered, "Hello World\nSecond Line")
     }
 
     func testPDFUXRefinementsPointerOverlayUndoDragRedactAndWYSIWYG() throws {
@@ -3490,5 +3482,43 @@ final class WhiteboardTests: XCTestCase {
 
         // 7. Close icon replaces Home icon on toolbar
         XCTAssertEqual(ToolbarItemID.home.systemImage, "xmark")
+
+        // 8. Radial palette is strictly blocked in PDF Reading Mode and allowed only in Annotation Mode
+        model.setPDFAnnotationMode(false)
+        XCTAssertFalse(model.isPDFAnnotationMode)
+        model.togglePencilSqueezePalette(at: CGPoint(x: 320, y: 240), fallbackSize: wideViewport)
+        XCTAssertFalse(model.showPencilSqueezePalette, "Radial palette must never open in PDF Reading Mode")
+
+        model.setPDFAnnotationMode(true)
+        model.togglePencilSqueezePalette(at: CGPoint(x: 320, y: 240), fallbackSize: wideViewport)
+        XCTAssertTrue(model.showPencilSqueezePalette, "Radial palette must open in PDF Annotation Mode")
+        XCTAssertEqual(model.pencilSqueezePaletteLocation, CGPoint(x: 320, y: 240))
+
+        model.setPDFAnnotationMode(false)
+        XCTAssertFalse(model.showPencilSqueezePalette, "Exiting PDF Annotation Mode must dismiss radial palette")
+
+        // 9. Inline page input (⌘G) & Find (⌘F) reveal toolbar and bump triggers
+        model.isToolbarVisible = false
+        let beforeFocus = model.pdfPageInputFocusTrigger
+        model.focusPDFPageInput()
+        XCTAssertTrue(model.isToolbarVisible)
+        XCTAssertEqual(model.pdfPageInputFocusTrigger, beforeFocus + 1)
+
+        model.isToolbarVisible = false
+        model.openPDFSearch()
+        XCTAssertTrue(model.isToolbarVisible)
+        XCTAssertTrue(model.showPDFSearchBar)
+        model.closePDFSearch()
+        XCTAssertFalse(model.showPDFSearchBar)
+
+        // 10. 100% actual-size reset via setPDFZoomMode(.free) computes 1.0 scale & smart invert icon
+        let revBefore = model.pdfZoomModeRevision
+        model.setPDFZoomMode(.free)
+        XCTAssertEqual(model.pdfZoomMode, .free)
+        XCTAssertEqual(model.pendingPDFZoomModeApply, .free)
+        XCTAssertEqual(model.pdfZoomModeRevision, revBefore + 1)
+        let actualViewport = pdfDoc.viewport(for: .free, pageIndex: 0, viewportSize: wideViewport)
+        XCTAssertEqual(actualViewport.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(PDFPageAppearance.smartInvert.systemImage, "moon.fill")
     }
 }

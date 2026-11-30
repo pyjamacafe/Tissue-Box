@@ -2097,6 +2097,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
     } else {
+      // In PDF Reading Mode, let right-click / Ctrl+click pass through naturally for browser context menu
+      if (
+        pdfReadingModeRef.current &&
+        (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
+      ) {
+        return;
+      }
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
@@ -2205,7 +2212,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
     const isPDFReadingPan =
       pdfReadingModeRef.current &&
-      (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0));
+      (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey));
     // In PDF Annotation Mode, Zoom Lock only locks pinch/wheel zoom without hijacking touch drawing.
     const isPDFSingleFingerScroll = isPDFReadingPan;
     const isFingerPan =
@@ -2732,8 +2739,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const isPDFReading = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
     if (
       !state.isEditingText &&
+      !isPDFReading &&
       (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
     ) {
       onOpenRadialPalette?.({ x: e.clientX, y: e.clientY });
@@ -2871,7 +2880,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
       onContextMenu={(e) => {
-        if (!state.isEditingText) {
+        const isPDFReading = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
+        if (!state.isEditingText && !isPDFReading) {
           e.preventDefault();
         }
       }}

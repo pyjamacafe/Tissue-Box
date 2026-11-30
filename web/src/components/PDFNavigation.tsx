@@ -99,17 +99,25 @@ export function usePDFOutline(pdfKey: string | null): {
   return { outline, loading };
 }
 
-// MARK: - Collapsible PDF Sidebar (ToC + Thumbnails + History)
+// MARK: - macOS Preview–Style Docked PDF Sidebar (Thumbnails + ToC + Highlights + Bookmarks + Search)
 
 interface PDFSidebarProps {
   outline: PDFOutlineItem[];
   outlineLoading: boolean;
+  searchQuery?: string;
   onClose: () => void;
-  onOpenGoToPage: () => void;
   onOpenFind?: () => void;
 }
 
-type SidebarTab = 'contents' | 'pages' | 'bookmarks' | 'annotations' | 'search';
+type SidebarTab = 'pages' | 'contents' | 'annotations' | 'bookmarks' | 'search';
+
+const SIDEBAR_TAB_LABELS: Record<SidebarTab, string> = {
+  pages: 'Thumbnails',
+  contents: 'Table of Contents',
+  annotations: 'Highlights & Notes',
+  bookmarks: 'Bookmarks',
+  search: 'Search Results',
+};
 
 interface FlattenedRow {
   id: string;
@@ -122,8 +130,8 @@ interface FlattenedRow {
 export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   outline,
   outlineLoading,
+  searchQuery: externalSearchQuery = '',
   onClose,
-  onOpenGoToPage,
   onOpenFind,
 }) => {
   const state = useDrawingState();
@@ -132,10 +140,9 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   const activePage = state.currentPDFPageIndex;
   const pdfKey = pdfDoc?.pdfDataBase64 ?? null;
 
-  const [tab, setTab] = useState<SidebarTab>(() => (outline.length > 0 ? 'contents' : 'pages'));
-  const hasAutoPickedTabRef = useRef(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [quickPageInput, setQuickPageInput] = useState('');
+  // Default to Thumbnails ('pages') like macOS Preview
+  const [tab, setTab] = useState<SidebarTab>('pages');
+  const [tocFilterQuery, setTocFilterQuery] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [thumbs, setThumbs] = useState<Record<number, string>>({});
   const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
@@ -143,34 +150,46 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
 
   const thumbListRef = useRef<HTMLOListElement>(null);
   const cacheRef = useRef<PDFPageTileCache | null>(null);
+  const prevExternalSearchRef = useRef('');
+  const prevTabBeforeSearchRef = useRef<SidebarTab>('pages');
 
-  // Pick initial tab once outline finishes loading
+  // Auto-expand top-level outline nodes once loaded (never overriding the default Thumbnails tab)
   useEffect(() => {
-    if (outlineLoading) return;
-    if (!hasAutoPickedTabRef.current) {
-      hasAutoPickedTabRef.current = true;
-      setTab(outline.length > 0 ? 'contents' : 'pages');
-    }
-    if (outline.length > 0) {
-      setExpandedIds((prev) => {
-        if (prev.size > 0) return prev;
-        const next = new Set<string>();
-        for (const item of outline.slice(0, 6)) {
-          if (item.children.length > 0) next.add(item.id);
-        }
-        return next;
-      });
-    }
+    if (outlineLoading || outline.length === 0) return;
+    setExpandedIds((prev) => {
+      if (prev.size > 0) return prev;
+      const next = new Set<string>();
+      for (const item of outline.slice(0, 6)) {
+        if (item.children.length > 0) next.add(item.id);
+      }
+      return next;
+    });
   }, [outline, outlineLoading]);
 
-  // Reset tab auto-pick when PDF changes
+  // Reset sidebar view to Thumbnails when PDF changes
   useEffect(() => {
-    hasAutoPickedTabRef.current = false;
+    setTab('pages');
+    prevTabBeforeSearchRef.current = 'pages';
     setExpandedIds(new Set());
-    setSearchQuery('');
+    setTocFilterQuery('');
   }, [pdfKey]);
 
-  // Shared thumbnail cache for Pages tab
+  // Auto-switch to Search Results when searching; restore prior tab when search clears
+  const trimmedExternalSearch = externalSearchQuery.trim();
+  useEffect(() => {
+    const prev = prevExternalSearchRef.current;
+    prevExternalSearchRef.current = trimmedExternalSearch;
+    if (trimmedExternalSearch.length > 0 && trimmedExternalSearch !== prev) {
+      setTab((cur) => {
+        if (cur !== 'search') prevTabBeforeSearchRef.current = cur;
+        return 'search';
+      });
+    } else if (trimmedExternalSearch.length === 0 && prev.length > 0) {
+      setTab((cur) => (cur === 'search' ? prevTabBeforeSearchRef.current : cur));
+    }
+  }, [trimmedExternalSearch]);
+
+  // Shared thumbnail cache for Thumbnails tab
   useEffect(() => {
     if (!pdfKey) {
       cacheRef.current = null;
@@ -192,7 +211,7 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
     };
   }, [pdfKey, pageCount]);
 
-  // Lazy thumbnail rendering via IntersectionObserver when Pages tab is visible
+  // Lazy thumbnail rendering via IntersectionObserver when Thumbnails tab is visible
   useEffect(() => {
     if (tab !== 'pages') return;
     const root = thumbListRef.current;
@@ -234,7 +253,7 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
           }
         }
       },
-      { root, rootMargin: '200px 0px' }
+      { root, rootMargin: '240px 0px' }
     );
 
     const items = root.querySelectorAll<HTMLElement>('[data-page-index]');
@@ -246,13 +265,32 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
     };
   }, [tab, pdfKey, pageCount, activePage]);
 
+  // Keep active page thumbnail visible as user navigates
+  useEffect(() => {
+    if (tab !== 'pages') return;
+    const root = thumbListRef.current;
+    if (!root) return;
+    const activeEl = root.querySelector<HTMLElement>(`[data-page-index="${activePage}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [tab, activePage]);
+
+  const bookmarkedPages = useMemo(() => {
+    const set = new Set<number>();
+    for (const bm of pdfDoc?.bookmarks ?? []) {
+      set.add(bm.pageIndex);
+    }
+    return set;
+  }, [pdfDoc?.bookmarks]);
+
   const activeOutlineId = useMemo(
     () => findActiveOutlineId(outline, activePage),
     [outline, activePage]
   );
 
   const visibleRows = useMemo<FlattenedRow[]>(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = tocFilterQuery.trim().toLowerCase();
     const out: FlattenedRow[] = [];
     if (!q) {
       const appendTree = (items: PDFOutlineItem[], depth: number) => {
@@ -282,12 +320,14 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
       appendFiltered(outline, 0);
     }
     return out;
-  }, [outline, searchQuery, expandedIds]);
+  }, [outline, tocFilterQuery, expandedIds]);
 
   if (!pdfDoc) return null;
 
   const canGoBack = state.pdfBackStack.length > 0;
   const canGoForward = state.pdfForwardStack.length > 0;
+  const bookmarkCount = pdfDoc.bookmarks?.length ?? 0;
+  const searchCount = state.pdfSearchMatches.length;
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -298,15 +338,6 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
     });
   };
 
-  const handleQuickPageSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = parsePDFPageQuery(quickPageInput, activePage, pageCount);
-    if (target !== null) {
-      drawingStore.goToPDFPage(target, undefined, true);
-      setQuickPageInput('');
-    }
-  };
-
   const appearanceClass =
     pdfDoc.appearance === 'smartInvert'
       ? 'pdf-thumb-smart-invert'
@@ -314,510 +345,491 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
         ? 'pdf-thumb-dim'
         : '';
 
-  const dock = state.appSettings.toolbarDockEdge;
-
   return (
-    <aside
-      className={`glass-surface pdf-sidebar dock-${dock}`}
-      aria-label="PDF Contents and Pages Sidebar"
-      onPointerDown={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-    >
-      <div className="pdf-sidebar-header">
-        <div className="pdf-sidebar-top-row">
-          <div className="pdf-history-group">
-            <button
-              type="button"
-              className="mini-icon-btn"
-              disabled={!canGoBack}
-              aria-label="Back to previous jump"
-              data-tooltip="Back to Previous Jump"
-              data-shortcut="⌘["
-              onClick={() => drawingStore.goBackPDFHistory()}
-            >
-              <Icon name="chevronLeft" size={14} />
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              disabled={!canGoForward}
-              aria-label="Forward jump"
-              data-tooltip="Forward Jump"
-              data-shortcut="⌘]"
-              onClick={() => drawingStore.goForwardPDFHistory()}
-            >
-              <Icon name="chevronRight" size={14} />
-            </button>
-          </div>
-
-          <div className="pdf-sidebar-right-actions">
-            <button
-              type="button"
-              className="pdf-goto-trigger-pill"
-              data-tooltip="Go to Page or Section"
-              data-shortcut="⌘G"
-              onClick={onOpenGoToPage}
-            >
-              <Icon name="search" size={12} />
-              <span>
-                {activePage + 1} / {pageCount}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="mini-icon-btn"
-              aria-label="Close sidebar"
-              data-tooltip="Hide Sidebar"
-              data-shortcut="⌘\"
-              onClick={onClose}
-            >
-              <Icon name="close" size={13} />
-            </button>
-          </div>
-        </div>
-
-        <div className="pdf-sidebar-tabs pdf-sidebar-tabs-5" role="tablist" aria-label="Sidebar View">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'contents'}
-            className={`pdf-sidebar-tab ${tab === 'contents' ? 'active' : ''}`}
-            data-tooltip="Table of Contents"
-            aria-label="Table of Contents"
-            onClick={() => setTab('contents')}
-          >
-            <Icon name="list" size={14} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'pages'}
-            className={`pdf-sidebar-tab ${tab === 'pages' ? 'active' : ''}`}
-            data-tooltip="Page Thumbnails"
-            aria-label="Page Thumbnails"
-            onClick={() => setTab('pages')}
-          >
-            <Icon name="thumbnails" size={14} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'bookmarks'}
-            className={`pdf-sidebar-tab ${tab === 'bookmarks' ? 'active' : ''}`}
-            data-tooltip={`Bookmarks (${pdfDoc.bookmarks?.length ?? 0})`}
-            aria-label="Bookmarks"
-            onClick={() => setTab('bookmarks')}
-          >
-            <svg width={14} height={14} viewBox="0 0 24 24" fill={(pdfDoc.bookmarks?.length ?? 0) > 0 ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'annotations'}
-            className={`pdf-sidebar-tab ${tab === 'annotations' ? 'active' : ''}`}
-            data-tooltip="Highlights, Notes & Redactions"
-            aria-label="Annotations"
-            onClick={() => setTab('annotations')}
-          >
-            <Icon name="sharpie" size={14} />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'search'}
-            className={`pdf-sidebar-tab ${tab === 'search' ? 'active' : ''}`}
-            data-tooltip={`Search Results (${state.pdfSearchMatches.length})`}
-            aria-label="Search Results"
-            onClick={() => setTab('search')}
-          >
-            <Icon name="search" size={14} />
-          </button>
-        </div>
-      </div>
-
-      {tab === 'contents' ? (
-        <div className="pdf-sidebar-body">
-          {outlineLoading ? (
-            <div className="pdf-sidebar-empty">
-              <span>Loading table of contents…</span>
+    <>
+      <div
+        className="pdf-sidebar-mobile-backdrop"
+        aria-hidden="true"
+        onClick={onClose}
+      />
+      <aside
+        className="pdf-sidebar"
+        aria-label="PDF Sidebar"
+        onPointerDown={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+      >
+        <div className="pdf-sidebar-header">
+          <div className="pdf-sidebar-top-row">
+            <div className="pdf-history-group">
+              <button
+                type="button"
+                className="mini-icon-btn"
+                disabled={!canGoBack}
+                aria-label="Back to previous jump"
+                data-tooltip="Back to Previous Jump"
+                data-shortcut="⌘["
+                onClick={() => drawingStore.goBackPDFHistory()}
+              >
+                <Icon name="chevronLeft" size={14} />
+              </button>
+              <button
+                type="button"
+                className="mini-icon-btn"
+                disabled={!canGoForward}
+                aria-label="Forward jump"
+                data-tooltip="Forward Jump"
+                data-shortcut="⌘]"
+                onClick={() => drawingStore.goForwardPDFHistory()}
+              >
+                <Icon name="chevronRight" size={14} />
+              </button>
             </div>
-          ) : outline.length === 0 ? (
-            <div className="pdf-sidebar-empty">
-              <Icon name="list" size={26} />
-              <strong>No Table of Contents</strong>
-              <p>This PDF doesn&apos;t include embedded outline bookmarks.</p>
-              <div className="pdf-sidebar-empty-actions">
-                <button
-                  type="button"
-                  className="pdf-sidebar-pill-btn primary"
-                  onClick={() => setTab('pages')}
-                >
-                  Browse Pages
-                </button>
-                <button
-                  type="button"
-                  className="pdf-sidebar-pill-btn"
-                  onClick={onOpenGoToPage}
-                >
-                  Go to Page…
-                </button>
+
+            <span className="pdf-sidebar-title">{SIDEBAR_TAB_LABELS[tab]}</span>
+
+            <div className="pdf-sidebar-right-actions">
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label="Close sidebar"
+                data-tooltip="Hide Sidebar"
+                data-shortcut="⌘\"
+                onClick={onClose}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className="pdf-sidebar-tabs pdf-sidebar-tabs-5" role="tablist" aria-label="Sidebar View">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'pages'}
+              className={`pdf-sidebar-tab ${tab === 'pages' ? 'active' : ''}`}
+              data-tooltip="Thumbnails"
+              aria-label="Thumbnails"
+              onClick={() => setTab('pages')}
+            >
+              <Icon name="thumbnails" size={14} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'contents'}
+              className={`pdf-sidebar-tab ${tab === 'contents' ? 'active' : ''}`}
+              data-tooltip="Table of Contents"
+              aria-label="Table of Contents"
+              onClick={() => setTab('contents')}
+            >
+              <Icon name="list" size={14} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'annotations'}
+              className={`pdf-sidebar-tab ${tab === 'annotations' ? 'active' : ''}`}
+              data-tooltip="Highlights & Notes"
+              aria-label="Highlights & Notes"
+              onClick={() => setTab('annotations')}
+            >
+              <Icon name="sharpie" size={14} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'bookmarks'}
+              className={`pdf-sidebar-tab ${tab === 'bookmarks' ? 'active' : ''}`}
+              data-tooltip={`Bookmarks (${bookmarkCount})`}
+              aria-label="Bookmarks"
+              onClick={() => setTab('bookmarks')}
+            >
+              <Icon name={bookmarkCount > 0 ? 'bookmarkFilled' : 'bookmark'} size={14} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'search'}
+              className={`pdf-sidebar-tab ${tab === 'search' ? 'active' : ''}`}
+              data-tooltip={`Search Results (${searchCount})`}
+              aria-label="Search Results"
+              onClick={() => setTab('search')}
+            >
+              <Icon name="search" size={14} />
+              {searchCount > 0 && <span className="pdf-sidebar-tab-dot" aria-hidden="true" />}
+            </button>
+          </div>
+        </div>
+
+        {tab === 'pages' ? (
+          <div className="pdf-sidebar-body">
+            <ol ref={thumbListRef} className="pdf-sidebar-thumb-list" aria-label="PDF page thumbnails">
+              {pdfDoc.pageSizes.map((sz, idx) => {
+                const isActive = idx === activePage;
+                const isBookmarked = bookmarkedPages.has(idx);
+                const aspect = sz.height > 0 ? Math.max(0.5, Math.min(1.6, sz.width / sz.height)) : 0.77;
+                const thumbUrl = thumbs[idx];
+                return (
+                  <li key={idx} data-page-index={idx} className="pdf-sidebar-thumb-item">
+                    <button
+                      type="button"
+                      className={`pdf-sidebar-thumb-card ${isActive ? 'active' : ''}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => drawingStore.goToPDFPage(idx, undefined, true)}
+                    >
+                      <div
+                        className={`pdf-sidebar-thumb-frame ${appearanceClass}`}
+                        style={{ aspectRatio: `${aspect}` }}
+                      >
+                        {thumbUrl ? (
+                          <img src={thumbUrl} alt={`Page ${idx + 1}`} />
+                        ) : (
+                          <span className="page-thumb-placeholder">{idx + 1}</span>
+                        )}
+                        {isBookmarked && (
+                          <span
+                            className="pdf-sidebar-thumb-bookmark"
+                            title="Bookmarked page"
+                            aria-label="Bookmarked"
+                          >
+                            <Icon name="bookmarkFilled" size={11} />
+                          </span>
+                        )}
+                      </div>
+                      <span className="pdf-sidebar-thumb-num">{idx + 1}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : tab === 'contents' ? (
+          <div className="pdf-sidebar-body">
+            {outlineLoading ? (
+              <div className="pdf-sidebar-empty">
+                <span>Loading table of contents…</span>
               </div>
-            </div>
-          ) : (
-            <>
-              <div className="pdf-sidebar-search">
-                <Icon name="search" size={13} />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter contents…"
-                  aria-label="Filter table of contents"
-                />
-                {searchQuery && (
+            ) : outline.length === 0 ? (
+              <div className="pdf-sidebar-empty">
+                <Icon name="list" size={26} />
+                <strong>No Table of Contents</strong>
+                <p>This PDF doesn&apos;t include embedded outline bookmarks.</p>
+                <div className="pdf-sidebar-empty-actions">
                   <button
                     type="button"
-                    className="pdf-search-clear"
-                    aria-label="Clear filter"
-                    onClick={() => setSearchQuery('')}
+                    className="pdf-sidebar-pill-btn primary"
+                    onClick={() => setTab('pages')}
                   >
-                    <Icon name="close" size={12} />
+                    View Thumbnails
                   </button>
-                )}
-              </div>
-
-              {visibleRows.length === 0 ? (
-                <div className="pdf-sidebar-empty">
-                  <span>No matching sections</span>
                 </div>
-              ) : (
-                <ul className="pdf-toc-list" role="tree" aria-label="Table of Contents">
-                  {visibleRows.map((row) => {
-                    const isActive = row.id === activeOutlineId;
-                    const indentPx = Math.min(row.depth, 5) * 14;
-                    return (
-                      <li
-                        key={row.id}
-                        role="treeitem"
-                        aria-expanded={row.hasChildren ? row.isExpanded : undefined}
-                        className={`pdf-toc-row ${isActive ? 'active' : ''}`}
-                        style={{ paddingLeft: `${indentPx + 4}px` }}
-                      >
-                        {row.hasChildren ? (
+              </div>
+            ) : (
+              <>
+                <div className="pdf-sidebar-search">
+                  <Icon name="search" size={13} />
+                  <input
+                    type="text"
+                    value={tocFilterQuery}
+                    onChange={(e) => setTocFilterQuery(e.target.value)}
+                    placeholder="Filter contents…"
+                    aria-label="Filter table of contents"
+                  />
+                  {tocFilterQuery && (
+                    <button
+                      type="button"
+                      className="pdf-search-clear"
+                      aria-label="Clear filter"
+                      onClick={() => setTocFilterQuery('')}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  )}
+                </div>
+
+                {visibleRows.length === 0 ? (
+                  <div className="pdf-sidebar-empty">
+                    <span>No matching sections</span>
+                  </div>
+                ) : (
+                  <ul className="pdf-toc-list" role="tree" aria-label="Table of Contents">
+                    {visibleRows.map((row) => {
+                      const isActive = row.id === activeOutlineId;
+                      const indentPx = Math.min(row.depth, 5) * 14;
+                      return (
+                        <li
+                          key={row.id}
+                          role="treeitem"
+                          aria-expanded={row.hasChildren ? row.isExpanded : undefined}
+                          className={`pdf-toc-row ${isActive ? 'active' : ''}`}
+                          style={{ paddingLeft: `${indentPx + 4}px` }}
+                        >
+                          {row.hasChildren ? (
+                            <button
+                              type="button"
+                              className="pdf-toc-chevron"
+                              aria-label={row.isExpanded ? 'Collapse section' : 'Expand section'}
+                              onClick={() => toggleExpand(row.id)}
+                            >
+                              <Icon name={row.isExpanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                            </button>
+                          ) : (
+                            <span className="pdf-toc-chevron-spacer" />
+                          )}
                           <button
                             type="button"
-                            className="pdf-toc-chevron"
-                            aria-label={row.isExpanded ? 'Collapse section' : 'Expand section'}
-                            onClick={() => toggleExpand(row.id)}
+                            className="pdf-toc-item-btn"
+                            onClick={() => {
+                              if (row.item.pageIndex !== null) {
+                                drawingStore.goToPDFPage(row.item.pageIndex, undefined, true);
+                              } else if (row.hasChildren) {
+                                toggleExpand(row.id);
+                              }
+                            }}
                           >
-                            <Icon name={row.isExpanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                            <span className="pdf-toc-title">{row.item.title}</span>
+                            {row.item.pageIndex !== null && (
+                              <span className="pdf-toc-page">{row.item.pageIndex + 1}</span>
+                            )}
                           </button>
-                        ) : (
-                          <span className="pdf-toc-chevron-spacer" />
-                        )}
-                        <button
-                          type="button"
-                          className="pdf-toc-item-btn"
-                          onClick={() => {
-                            if (row.item.pageIndex !== null) {
-                              drawingStore.goToPDFPage(row.item.pageIndex, undefined, true);
-                            } else if (row.hasChildren) {
-                              toggleExpand(row.id);
-                            }
-                          }}
-                        >
-                          <span className="pdf-toc-title">{row.item.title}</span>
-                          {row.item.pageIndex !== null && (
-                            <span className="pdf-toc-page">{row.item.pageIndex + 1}</span>
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </>
-          )}
-        </div>
-      ) : tab === 'pages' ? (
-        <div className="pdf-sidebar-body">
-          <form className="pdf-sidebar-search" onSubmit={handleQuickPageSubmit}>
-            <Icon name="search" size={13} />
-            <input
-              type="text"
-              value={quickPageInput}
-              onChange={(e) => setQuickPageInput(e.target.value)}
-              placeholder={`Jump to page (1–${pageCount})…`}
-              aria-label="Jump to page number"
-            />
-            {quickPageInput && (
-              <button type="submit" className="pdf-search-go" aria-label="Jump">
-                Go
-              </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
             )}
-          </form>
-
-          <ol ref={thumbListRef} className="pdf-sidebar-thumb-grid" aria-label="PDF page thumbnails">
-            {pdfDoc.pageSizes.map((sz, idx) => {
-              const isActive = idx === activePage;
-              const aspect = sz.height > 0 ? Math.max(0.5, Math.min(1.6, sz.width / sz.height)) : 0.77;
-              const thumbUrl = thumbs[idx];
-              return (
-                <li key={idx} data-page-index={idx}>
-                  <button
-                    type="button"
-                    className={`pdf-sidebar-thumb-card ${isActive ? 'active' : ''}`}
-                    aria-current={isActive ? 'page' : undefined}
-                    onClick={() => drawingStore.goToPDFPage(idx, undefined, true)}
-                  >
-                    <div
-                      className={`pdf-sidebar-thumb-frame ${appearanceClass}`}
-                      style={{ aspectRatio: `${aspect}` }}
-                    >
-                      {thumbUrl ? (
-                        <img src={thumbUrl} alt={`Page ${idx + 1}`} />
-                      ) : (
-                        <span className="page-thumb-placeholder">{idx + 1}</span>
-                      )}
-                      <span className="pdf-sidebar-thumb-badge">{idx + 1}</span>
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      ) : tab === 'bookmarks' ? (
-        <div className="pdf-sidebar-body">
-          <div className="pdf-sidebar-subtoolbar">
-            <button
-              type="button"
-              className="pdf-sidebar-pill-btn primary"
-              style={{ width: '100%' }}
-              onClick={() => drawingStore.toggleBookmarkCurrentPDFPage()}
-            >
-              {(pdfDoc.bookmarks ?? []).some((b) => b.pageIndex === activePage)
-                ? `Remove Bookmark (Page ${activePage + 1})`
-                : `+ Bookmark Page ${activePage + 1}`}
-            </button>
           </div>
-          {(pdfDoc.bookmarks ?? []).length === 0 ? (
-            <div className="pdf-sidebar-empty">
-              <strong>No Bookmarks Yet</strong>
-              <p>Press ⌘D or click above to bookmark pages for quick return.</p>
-            </div>
-          ) : (
-            <ul className="pdf-sidebar-item-list" aria-label="PDF Bookmarks">
-              {[...(pdfDoc.bookmarks ?? [])]
-                .sort((a, b) => a.pageIndex - b.pageIndex)
-                .map((bm) => (
-                  <li
-                    key={bm.id}
-                    className={`pdf-sidebar-item-row ${bm.pageIndex === activePage ? 'active' : ''}`}
-                  >
-                    {editingBookmarkId === bm.id ? (
-                      <form
-                        className="pdf-bookmark-edit-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          drawingStore.renamePDFBookmark(bm.id, editingBookmarkTitle);
-                          setEditingBookmarkId(null);
-                        }}
-                      >
-                        <input
-                          type="text"
-                          value={editingBookmarkTitle}
-                          autoFocus
-                          onChange={(e) => setEditingBookmarkTitle(e.target.value)}
-                          onBlur={() => {
-                            drawingStore.renamePDFBookmark(bm.id, editingBookmarkTitle);
-                            setEditingBookmarkId(null);
-                          }}
-                        />
-                      </form>
-                    ) : (
-                      <button
-                        type="button"
-                        className="pdf-sidebar-item-main"
-                        onClick={() => drawingStore.goToPDFPage(bm.pageIndex, undefined, true)}
-                        onDoubleClick={() => {
-                          setEditingBookmarkId(bm.id);
-                          setEditingBookmarkTitle(bm.title);
-                        }}
-                      >
-                        <span className="pdf-sidebar-item-title">{bm.title}</span>
-                        <span className="pdf-sidebar-item-meta">p. {bm.pageIndex + 1}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Rename bookmark"
-                      onClick={() => {
-                        setEditingBookmarkId(bm.id);
-                        setEditingBookmarkTitle(bm.title);
-                      }}
-                    >
-                      <Icon name="rename" size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Delete bookmark"
-                      onClick={() => drawingStore.deletePDFBookmark(bm.id)}
-                    >
-                      <Icon name="trash" size={12} />
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </div>
-      ) : tab === 'annotations' ? (
-        <div className="pdf-sidebar-body">
-          {(() => {
-            const markups = pdfDoc.textMarkups ?? [];
-            const notes = pdfDoc.stickyNotes ?? [];
-            const redactions = pdfDoc.redactions ?? [];
-            const total = markups.length + notes.length + redactions.length;
-            if (total === 0) {
-              return (
-                <div className="pdf-sidebar-empty">
-                  <strong>No Markups or Notes</strong>
-                  <p>Select PDF text to highlight, underline, or strikethrough, or drop Sticky Notes and Redactions from the Annotate bar.</p>
-                </div>
-              );
-            }
-            return (
-              <ul className="pdf-sidebar-item-list" aria-label="PDF Annotations">
-                {markups.map((m) => (
-                  <li key={m.id} className="pdf-sidebar-item-row">
-                    <button
-                      type="button"
-                      className="pdf-sidebar-item-main"
-                      onClick={() => drawingStore.goToPDFPage(m.pageIndex, undefined, true)}
-                    >
-                      <span
-                        className="pdf-sidebar-color-dot"
-                        style={{
-                          backgroundColor: `rgba(${Math.round(m.color.r * 255)}, ${Math.round(m.color.g * 255)}, ${Math.round(m.color.b * 255)}, 0.9)`,
-                        }}
-                      />
-                      <span className="pdf-sidebar-item-title">
-                        {m.quotedText?.trim() || `${m.kind[0].toUpperCase()}${m.kind.slice(1)}`}
-                      </span>
-                      <span className="pdf-sidebar-item-meta">p. {m.pageIndex + 1}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Delete markup"
-                      onClick={() => drawingStore.deletePDFTextMarkup(m.id)}
-                    >
-                      <Icon name="trash" size={12} />
-                    </button>
-                  </li>
-                ))}
-                {notes.map((n) => (
-                  <li key={n.id} className="pdf-sidebar-item-row">
-                    <button
-                      type="button"
-                      className="pdf-sidebar-item-main"
-                      onClick={() => {
-                        drawingStore.goToPDFPage(n.pageIndex, undefined, true);
-                        drawingStore.setActivePDFStickyNoteId(n.id);
-                      }}
-                    >
-                      <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#f5c542' }} />
-                      <span className="pdf-sidebar-item-title">
-                        {n.text.trim() || (n.style === 'callout' ? 'Callout Note' : 'Sticky Note')}
-                      </span>
-                      <span className="pdf-sidebar-item-meta">p. {n.pageIndex + 1}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Delete sticky note"
-                      onClick={() => drawingStore.deletePDFStickyNote(n.id)}
-                    >
-                      <Icon name="trash" size={12} />
-                    </button>
-                  </li>
-                ))}
-                {redactions.map((r) => (
-                  <li key={r.id} className="pdf-sidebar-item-row">
-                    <button
-                      type="button"
-                      className="pdf-sidebar-item-main"
-                      onClick={() => drawingStore.goToPDFPage(r.pageIndex, undefined, true)}
-                    >
-                      <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#111111' }} />
-                      <span className="pdf-sidebar-item-title">{r.label || 'Redacted Area'}</span>
-                      <span className="pdf-sidebar-item-meta">p. {r.pageIndex + 1}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Remove redaction"
-                      onClick={() => drawingStore.deletePDFRedaction(r.id)}
-                    >
-                      <Icon name="trash" size={12} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            );
-          })()}
-        </div>
-      ) : (
-        <div className="pdf-sidebar-body">
-          {onOpenFind && (
+        ) : tab === 'bookmarks' ? (
+          <div className="pdf-sidebar-body">
             <div className="pdf-sidebar-subtoolbar">
               <button
                 type="button"
                 className="pdf-sidebar-pill-btn primary"
                 style={{ width: '100%' }}
-                onClick={onOpenFind}
+                onClick={() => drawingStore.toggleBookmarkCurrentPDFPage()}
               >
-                Find in Document (⌘F)
+                {(pdfDoc.bookmarks ?? []).some((b) => b.pageIndex === activePage)
+                  ? `Remove Bookmark (Page ${activePage + 1})`
+                  : `+ Bookmark Page ${activePage + 1}`}
               </button>
             </div>
-          )}
-          {state.pdfSearchMatches.length === 0 ? (
-            <div className="pdf-sidebar-empty">
-              <Icon name="search" size={24} />
-              <strong>No Search Results</strong>
-              <p>Press ⌘F to search text across every page of this PDF.</p>
-            </div>
-          ) : (
-            <ul className="pdf-sidebar-item-list" aria-label="PDF Search Results">
-              {state.pdfSearchMatches.map((match, idx) => {
-                const isActive = idx === state.pdfActiveSearchMatchIndex;
-                return (
-                  <li
-                    key={match.id}
-                    className={`pdf-sidebar-item-row ${isActive ? 'active' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      className="pdf-sidebar-item-main"
-                      onClick={() => drawingStore.jumpToPDFSearchMatch(match)}
+            {(pdfDoc.bookmarks ?? []).length === 0 ? (
+              <div className="pdf-sidebar-empty">
+                <strong>No Bookmarks Yet</strong>
+                <p>Press ⌘D or click above to bookmark pages for quick return.</p>
+              </div>
+            ) : (
+              <ul className="pdf-sidebar-item-list" aria-label="PDF Bookmarks">
+                {[...(pdfDoc.bookmarks ?? [])]
+                  .sort((a, b) => a.pageIndex - b.pageIndex)
+                  .map((bm) => (
+                    <li
+                      key={bm.id}
+                      className={`pdf-sidebar-item-row ${bm.pageIndex === activePage ? 'active' : ''}`}
                     >
-                      <span className="pdf-sidebar-item-title" title={match.snippet}>
-                        {match.snippet}
-                      </span>
-                      <span className="pdf-sidebar-item-meta">p. {match.pageIndex + 1}</span>
-                    </button>
-                  </li>
+                      {editingBookmarkId === bm.id ? (
+                        <form
+                          className="pdf-bookmark-edit-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            drawingStore.renamePDFBookmark(bm.id, editingBookmarkTitle);
+                            setEditingBookmarkId(null);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={editingBookmarkTitle}
+                            autoFocus
+                            onChange={(e) => setEditingBookmarkTitle(e.target.value)}
+                            onBlur={() => {
+                              drawingStore.renamePDFBookmark(bm.id, editingBookmarkTitle);
+                              setEditingBookmarkId(null);
+                            }}
+                          />
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          className="pdf-sidebar-item-main"
+                          onClick={() => drawingStore.goToPDFPage(bm.pageIndex, undefined, true)}
+                          onDoubleClick={() => {
+                            setEditingBookmarkId(bm.id);
+                            setEditingBookmarkTitle(bm.title);
+                          }}
+                        >
+                          <span className="pdf-sidebar-item-title">{bm.title}</span>
+                          <span className="pdf-sidebar-item-meta">p. {bm.pageIndex + 1}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Rename bookmark"
+                        onClick={() => {
+                          setEditingBookmarkId(bm.id);
+                          setEditingBookmarkTitle(bm.title);
+                        }}
+                      >
+                        <Icon name="rename" size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Delete bookmark"
+                        onClick={() => drawingStore.deletePDFBookmark(bm.id)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </div>
+        ) : tab === 'annotations' ? (
+          <div className="pdf-sidebar-body">
+            {(() => {
+              const markups = pdfDoc.textMarkups ?? [];
+              const notes = pdfDoc.stickyNotes ?? [];
+              const redactions = pdfDoc.redactions ?? [];
+              const total = markups.length + notes.length + redactions.length;
+              if (total === 0) {
+                return (
+                  <div className="pdf-sidebar-empty">
+                    <strong>No Highlights or Notes</strong>
+                    <p>Select PDF text to highlight, underline, or strikethrough, or drop Sticky Notes and Redactions from the Annotate bar.</p>
+                  </div>
                 );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
-    </aside>
+              }
+              return (
+                <ul className="pdf-sidebar-item-list" aria-label="PDF Annotations">
+                  {markups.map((m) => (
+                    <li key={m.id} className="pdf-sidebar-item-row">
+                      <button
+                        type="button"
+                        className="pdf-sidebar-item-main"
+                        onClick={() => drawingStore.goToPDFPage(m.pageIndex, undefined, true)}
+                      >
+                        <span
+                          className="pdf-sidebar-color-dot"
+                          style={{
+                            backgroundColor: `rgba(${Math.round(m.color.r * 255)}, ${Math.round(m.color.g * 255)}, ${Math.round(m.color.b * 255)}, 0.9)`,
+                          }}
+                        />
+                        <span className="pdf-sidebar-item-title">
+                          {m.quotedText?.trim() || `${m.kind[0].toUpperCase()}${m.kind.slice(1)}`}
+                        </span>
+                        <span className="pdf-sidebar-item-meta">p. {m.pageIndex + 1}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Delete markup"
+                        onClick={() => drawingStore.deletePDFTextMarkup(m.id)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </li>
+                  ))}
+                  {notes.map((n) => (
+                    <li key={n.id} className="pdf-sidebar-item-row">
+                      <button
+                        type="button"
+                        className="pdf-sidebar-item-main"
+                        onClick={() => {
+                          drawingStore.goToPDFPage(n.pageIndex, undefined, true);
+                          drawingStore.setActivePDFStickyNoteId(n.id);
+                        }}
+                      >
+                        <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#f5c542' }} />
+                        <span className="pdf-sidebar-item-title">
+                          {n.text.trim() || (n.style === 'callout' ? 'Callout Note' : 'Sticky Note')}
+                        </span>
+                        <span className="pdf-sidebar-item-meta">p. {n.pageIndex + 1}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Delete sticky note"
+                        onClick={() => drawingStore.deletePDFStickyNote(n.id)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </li>
+                  ))}
+                  {redactions.map((r) => (
+                    <li key={r.id} className="pdf-sidebar-item-row">
+                      <button
+                        type="button"
+                        className="pdf-sidebar-item-main"
+                        onClick={() => drawingStore.goToPDFPage(r.pageIndex, undefined, true)}
+                      >
+                        <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#111111' }} />
+                        <span className="pdf-sidebar-item-title">{r.label || 'Redacted Area'}</span>
+                        <span className="pdf-sidebar-item-meta">p. {r.pageIndex + 1}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Remove redaction"
+                        onClick={() => drawingStore.deletePDFRedaction(r.id)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="pdf-sidebar-body">
+            {onOpenFind && (
+              <div className="pdf-sidebar-subtoolbar">
+                <button
+                  type="button"
+                  className="pdf-sidebar-pill-btn primary"
+                  style={{ width: '100%' }}
+                  onClick={onOpenFind}
+                >
+                  Find in Document (⌘F)
+                </button>
+              </div>
+            )}
+            {state.pdfSearchMatches.length === 0 ? (
+              <div className="pdf-sidebar-empty">
+                <Icon name="search" size={24} />
+                <strong>No Search Results</strong>
+                <p>Press ⌘F to search text across every page of this PDF.</p>
+              </div>
+            ) : (
+              <ul className="pdf-sidebar-item-list" aria-label="PDF Search Results">
+                {state.pdfSearchMatches.map((match, idx) => {
+                  const isActive = idx === state.pdfActiveSearchMatchIndex;
+                  return (
+                    <li
+                      key={match.id}
+                      className={`pdf-sidebar-item-row ${isActive ? 'active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="pdf-sidebar-item-main"
+                        onClick={() => drawingStore.jumpToPDFSearchMatch(match)}
+                      >
+                        <span className="pdf-sidebar-item-title" title={match.snippet}>
+                          {match.snippet}
+                        </span>
+                        <span className="pdf-sidebar-item-meta">p. {match.pageIndex + 1}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </aside>
+    </>
   );
 };
 

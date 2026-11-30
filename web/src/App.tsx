@@ -4,7 +4,6 @@ import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
 import {
-  PDFGoToPageModal,
   PDFReturnPill,
   PDFSidebar,
   usePDFOutline,
@@ -21,7 +20,7 @@ import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
-import { Toolbar } from './components/Toolbar';
+import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -33,8 +32,6 @@ import {
 } from './engine/pdfExport';
 import {
   applyExportFiltersAndRedactions,
-  copyAllRecognizedText,
-  extractOrRecognizePageText,
   printPDFBytes,
 } from './engine/pdfExportFiltersAndOCR';
 import {
@@ -103,7 +100,8 @@ export const App: React.FC = () => {
   const [settingsTool, setSettingsTool] = useState<Tool | null>(null);
   const [showScenes, setShowScenes] = useState(false);
   const [showPDFSidebar, setShowPDFSidebar] = useState(false);
-  const [showPDFGoToPage, setShowPDFGoToPage] = useState(false);
+  const [activePDFSubBar, setActivePDFSubBar] = useState<ActivePDFSubBar>('none');
+  const [pdfPageJumpFocusTrigger, setPdfPageJumpFocusTrigger] = useState(0);
   const [showPDFSearch, setShowPDFSearch] = useState(false);
   const [pdfSearchQuery, setPdfSearchQuery] = useState('');
   const [isPDFSearching, setIsPDFSearching] = useState(false);
@@ -127,8 +125,6 @@ export const App: React.FC = () => {
   } | null>(null);
   const [pdfUnlockError, setPdfUnlockError] = useState<string | null>(null);
   const [isUnlockingPDF, setIsUnlockingPDF] = useState(false);
-  const [ocrStatusMessage, setOcrStatusMessage] = useState<string | null>(null);
-  const ocrToastTimerRef = useRef<number | null>(null);
   const [showMore, setShowMore] = useState(false);
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -167,7 +163,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!state.pdfDocument || showWelcome) {
       setShowPDFSidebar(false);
-      setShowPDFGoToPage(false);
+      setActivePDFSubBar('none');
       setShowPDFSearch(false);
       setPdfSearchQuery('');
       setShowSignatureModal(false);
@@ -181,6 +177,77 @@ export const App: React.FC = () => {
       drawingStore.setActivePDFOverlayTool('none');
     }
   }, [state.pdfDocument, showWelcome]);
+
+  // Strictly enforce Single Active Sub-Toolbar rule when Annotation Mode activates (e.g. stylus auto-entry)
+  // and dismiss Radial Palette when returning to PDF Reading Mode
+  useEffect(() => {
+    if (!state.pdfDocument) return;
+    if (state.isPDFAnnotationMode) {
+      setActivePDFSubBar('none');
+      setShowPDFSearch(false);
+      setPdfSearchQuery('');
+      drawingStore.setPDFSearchState([], 0);
+    } else {
+      setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
+    }
+  }, [state.pdfDocument, state.isPDFAnnotationMode]);
+
+  const handleTogglePDFSubBar = useCallback((bar: 'pages' | 'viewOptions') => {
+    setShowMore(false);
+    setShowScenes(false);
+    setSettingsTool(null);
+    setActivePDFSubBar((prev) => {
+      if (prev === bar) return 'none';
+      // Close Find and Annotation sub-toolbars so strictly ONE sub-toolbar is active
+      setShowPDFSearch(false);
+      setPdfSearchQuery('');
+      drawingStore.setPDFSearchState([], 0);
+      if (drawingStore.getSnapshot().isPDFAnnotationMode) {
+        drawingStore.setActivePDFOverlayTool('none');
+        drawingStore.setPDFAnnotationMode(false);
+      }
+      return bar;
+    });
+  }, []);
+
+  const handleOpenPDFFind = useCallback((toggleIfOpen = false) => {
+    setShowMore(false);
+    setShowScenes(false);
+    setSettingsTool(null);
+    setShowPDFSearch((prev) => {
+      if (toggleIfOpen && prev) {
+        setPdfSearchQuery('');
+        drawingStore.setPDFSearchState([], 0);
+        return false;
+      }
+      setActivePDFSubBar('none');
+      if (drawingStore.getSnapshot().isPDFAnnotationMode) {
+        drawingStore.setActivePDFOverlayTool('none');
+        drawingStore.setPDFAnnotationMode(false);
+      }
+      if (!drawingStore.getSnapshot().isToolbarVisible) {
+        drawingStore.toggleToolbarVisible();
+      }
+      setPdfSearchFocusTrigger((n) => n + 1);
+      return true;
+    });
+  }, []);
+
+  const handleTogglePDFAnnotate = useCallback(() => {
+    setShowMore(false);
+    setShowScenes(false);
+    setSettingsTool(null);
+    if (drawingStore.getSnapshot().isPDFAnnotationMode) {
+      drawingStore.setActivePDFOverlayTool('none');
+      drawingStore.setPDFAnnotationMode(false);
+    } else {
+      setActivePDFSubBar('none');
+      setShowPDFSearch(false);
+      setPdfSearchQuery('');
+      drawingStore.setPDFSearchState([], 0);
+      drawingStore.setPDFAnnotationMode(true);
+    }
+  }, []);
 
   // Live debounced full-text PDF search (Phase 1)
   useEffect(() => {
@@ -450,6 +517,7 @@ export const App: React.FC = () => {
     setShowWelcome(false);
     setSettingsTool(null);
     setShowScenes(false);
+    setActivePDFSubBar('none');
     setShowMore(false);
     setIsCustomizing(false);
     syncBrowserBoardUrl(id, 'push');
@@ -476,6 +544,7 @@ export const App: React.FC = () => {
     setShowWelcome(false);
     setSettingsTool(null);
     setShowScenes(false);
+    setActivePDFSubBar('none');
     setShowMore(false);
     setIsCustomizing(false);
     if (data.pdfDocument) {
@@ -522,6 +591,7 @@ export const App: React.FC = () => {
     setShowWelcome(true);
     setSettingsTool(null);
     setShowScenes(false);
+    setActivePDFSubBar('none');
     setShowMore(false);
     setIsCustomizing(false);
     setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
@@ -780,14 +850,6 @@ export const App: React.FC = () => {
 
   // MARK: - Phase 1–5 PDF Action Handlers
 
-  const showTransientOCRToast = useCallback((message: string, durationMs = 4500) => {
-    setOcrStatusMessage(message);
-    if (ocrToastTimerRef.current !== null) window.clearTimeout(ocrToastTimerRef.current);
-    ocrToastTimerRef.current = window.setTimeout(() => {
-      setOcrStatusMessage(null);
-    }, durationMs);
-  }, []);
-
   const currentPDFEditableState = (): PDFEditableState | null => {
     const snap = drawingStore.getSnapshot();
     if (!snap.pdfDocument) return null;
@@ -922,7 +984,7 @@ export const App: React.FC = () => {
         `${currentBoardName}-protected.pdf`
       );
       if (!res.encrypted && res.note) {
-        showTransientOCRToast(res.note, 6500);
+        drawingStore.setError(res.note);
       }
     } catch {
       drawingStore.setError('Could not export protected PDF.');
@@ -944,28 +1006,6 @@ export const App: React.FC = () => {
       }
     } finally {
       setIsPrintingPDF(false);
-    }
-  };
-
-  const handleRunOCRCurrentPage = async () => {
-    const snap = drawingStore.getSnapshot();
-    if (!snap.pdfDocument?.pdfDataBase64) return;
-    const pageIdx = snap.currentPDFPageIndex;
-    showTransientOCRToast(`Extracting text from page ${pageIdx + 1}…`, 10_000);
-    const blocks = await extractOrRecognizePageText(
-      snap.pdfDocument.pdfDataBase64,
-      pageIdx,
-      (status) => showTransientOCRToast(status, 6000)
-    );
-    if (blocks.length > 0) {
-      const text = copyAllRecognizedText(blocks);
-      if (text && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text).catch(() => {});
-        showTransientOCRToast(
-          `Copied ${blocks.length} text ${blocks.length === 1 ? 'line' : 'lines'} from page ${pageIdx + 1} to clipboard.`,
-          4500
-        );
-      }
     }
   };
 
@@ -1387,8 +1427,7 @@ export const App: React.FC = () => {
         }
         if (state.pdfDocument && key === 'f') {
           e.preventDefault();
-          setShowPDFSearch(true);
-          setPdfSearchFocusTrigger((n) => n + 1);
+          handleOpenPDFFind(false);
           return;
         }
         if (state.pdfDocument && key === 'd') {
@@ -1433,7 +1472,10 @@ export const App: React.FC = () => {
         }
         if (state.pdfDocument && key === 'g') {
           e.preventDefault();
-          setShowPDFGoToPage((v) => !v);
+          if (!drawingStore.getSnapshot().isToolbarVisible) {
+            drawingStore.toggleToolbarVisible();
+          }
+          setPdfPageJumpFocusTrigger((n) => n + 1);
           return;
         }
         if (state.pdfDocument && key === '[') {
@@ -1479,8 +1521,8 @@ export const App: React.FC = () => {
             setIsCustomizing(false);
             return;
           }
-          if (showPDFGoToPage) {
-            setShowPDFGoToPage(false);
+          if (activePDFSubBar !== 'none') {
+            setActivePDFSubBar('none');
             return;
           }
           if (showScenes) {
@@ -1541,8 +1583,10 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'q' && !e.shiftKey && !state.isEditingText) {
+          if (state.pdfDocument && !state.isPDFAnnotationMode) return;
           e.preventDefault();
           setShowScenes(false);
+          setActivePDFSubBar('none');
           setShowMore(false);
           setRadialPalette((prev) => {
             if (prev.open) return { ...prev, open: false };
@@ -1710,10 +1754,12 @@ export const App: React.FC = () => {
     state.selectedImageIds,
     state.showQuickMenu,
     state.pdfDocument,
+    state.isPDFAnnotationMode,
     showScenes,
-    showPDFGoToPage,
+    activePDFSubBar,
     showMore,
     isCustomizing,
+    handleOpenPDFFind,
   ]);
 
   return (
@@ -1791,23 +1837,178 @@ export const App: React.FC = () => {
         />
       ) : (
         <>
-          <CanvasStage
-            key={currentBoardId ?? 'canvas'}
-            onBeginDraw={() => {
-              if (state.pdfDocument || state.pinnedToolbarItems.includes(state.currentTool)) {
-                setSettingsTool(null);
-              }
-              setShowScenes(false);
-              setShowMore(false);
-              setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
-            }}
-            onEditImageCaption={() => setShowImageCaptionModal(true)}
-            onOpenRadialPalette={(pos) => {
-              setShowScenes(false);
-              setShowMore(false);
-              setRadialPalette({ open: true, x: pos.x, y: pos.y });
-            }}
-          />
+          <div className="canvas-workspace-shell">
+            {state.pdfDocument && showPDFSidebar && (
+              <PDFSidebar
+                outline={pdfOutline}
+                outlineLoading={pdfOutlineLoading}
+                searchQuery={pdfSearchQuery}
+                onClose={() => setShowPDFSidebar(false)}
+                onOpenFind={() => handleOpenPDFFind(false)}
+              />
+            )}
+
+            <div className="canvas-workspace-pane">
+              <CanvasStage
+                key={currentBoardId ?? 'canvas'}
+                onBeginDraw={() => {
+                  if (state.pdfDocument || state.pinnedToolbarItems.includes(state.currentTool)) {
+                    setSettingsTool(null);
+                  }
+                  setShowScenes(false);
+                  setActivePDFSubBar('none');
+                  setShowMore(false);
+                  setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
+                }}
+                onEditImageCaption={() => setShowImageCaptionModal(true)}
+                onOpenRadialPalette={(pos) => {
+                  if (state.pdfDocument && !state.isPDFAnnotationMode) return;
+                  setShowScenes(false);
+                  setActivePDFSubBar('none');
+                  setShowMore(false);
+                  setRadialPalette({ open: true, x: pos.x, y: pos.y });
+                }}
+              />
+
+              {state.isToolbarVisible && (
+                <div className={`toolbar-overlay dock-${state.appSettings.toolbarDockEdge}`}>
+                  <Toolbar
+                    settingsTool={settingsTool}
+                    setSettingsTool={setSettingsTool}
+                    showScenes={showScenes}
+                    setShowScenes={setShowScenes}
+                    showPDFSidebar={showPDFSidebar}
+                    onTogglePDFSidebar={() => setShowPDFSidebar((v) => !v)}
+                    activePDFSubBar={activePDFSubBar}
+                    onTogglePDFSubBar={handleTogglePDFSubBar}
+                    onClosePDFSubBar={() => setActivePDFSubBar('none')}
+                    onTogglePDFAnnotate={handleTogglePDFAnnotate}
+                    pageJumpFocusTrigger={pdfPageJumpFocusTrigger}
+                    showPDFSearch={showPDFSearch}
+                    onOpenPDFSearch={() => handleOpenPDFFind(true)}
+                    onOpenSignatureModal={() => setShowSignatureModal(true)}
+                    onOpenPageOrganizer={() => setShowPageOrganizer(true)}
+                    onOpenSlideshow={() => setShowSlideshow(true)}
+                    onRotateCurrentPage={() => void handleRotatePDFPages([state.currentPDFPageIndex], true)}
+                    onOpenInspector={() => setShowPDFInspector(true)}
+                    onPrintPDF={() => void handlePrintCurrentPDF()}
+                    onOpenExportOptions={() => setShowPDFExportOptions(true)}
+                    showMore={showMore}
+                    setShowMore={setShowMore}
+                    isCustomizing={isCustomizing}
+                    setIsCustomizing={setIsCustomizing}
+                    hasActiveBoard={currentBoardId !== null}
+                    onHome={closeBoard}
+                    onImportImage={() => imageInputRef.current?.click()}
+                    onOpenWB={() => void handleOpenFilePicker()}
+                    onImportCurrentPDF={
+                      state.pdfDocument?.isUnimported && currentBoardId
+                        ? () => void handleImportUnimportedBoard(currentBoardId)
+                        : undefined
+                    }
+                    onExportWB={() => handleExportWB()}
+                    onExportPNG={() => handleExportPNG()}
+                    onExportJPEG={() => handleExportJPEG()}
+                    onExportPDF={() => handleExportPDF()}
+                    onRenameTissue={() => setShowRenameTissue(true)}
+                    onClearConfirm={() => setShowClearConfirm(true)}
+                    onShowHelp={() => setShowHelp(true)}
+                    onShowAbout={() => setShowAbout(true)}
+                    onShowSettings={() => setShowSettings(true)}
+                  />
+
+                  {state.pdfDocument &&
+                    !isCustomizing &&
+                    showPDFSearch &&
+                    activePDFSubBar === 'none' &&
+                    !state.isPDFAnnotationMode && (
+                      <PDFSearchBar
+                        query={pdfSearchQuery}
+                        matchCount={state.pdfSearchMatches.length}
+                        activeMatchIndex={state.pdfActiveSearchMatchIndex}
+                        isSearching={isPDFSearching}
+                        focusTrigger={pdfSearchFocusTrigger}
+                        onQueryChange={setPdfSearchQuery}
+                        onNext={() => drawingStore.nextPDFSearchMatch()}
+                        onPrev={() => drawingStore.prevPDFSearchMatch()}
+                        onClose={() => {
+                          setShowPDFSearch(false);
+                          setPdfSearchQuery('');
+                          drawingStore.setPDFSearchState([], 0);
+                        }}
+                      />
+                    )}
+
+                  {!isCustomizing &&
+                    (!state.pdfDocument ||
+                      (state.isPDFAnnotationMode &&
+                        activePDFSubBar === 'none' &&
+                        !showPDFSearch)) && (
+                      <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
+                    )}
+                  {!isCustomizing &&
+                    (!state.pdfDocument ||
+                      (state.isPDFAnnotationMode &&
+                        activePDFSubBar === 'none' &&
+                        !showPDFSearch)) &&
+                    !(
+                      isSelectionTool(state.currentTool) &&
+                      drawingStore.hasSelection &&
+                      !state.isEditingText &&
+                      !(
+                        state.selectedImageIds.length > 0 &&
+                        state.selectedStrokeIds.length === 0 &&
+                        state.selectedFillIds.length === 0 &&
+                        state.selectedShapeIds.length === 0 &&
+                        state.selectedTextIds.length === 0
+                      )
+                    ) &&
+                    settingsTool &&
+                    settingsTool !== 'text' && (
+                      <ToolSettingsPill tool={settingsTool} />
+                    )}
+                  {showScenes && !isCustomizing && !state.pdfDocument && (
+                    <ScenesPopover
+                      onClose={() => setShowScenes(false)}
+                      onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
+                      onExportScenesPDF={() => handleExportScenesPDF()}
+                    />
+                  )}
+                </div>
+              )}
+
+              {state.pdfDocument && state.pdfReturnPill && (
+                <PDFReturnPill pill={state.pdfReturnPill} />
+              )}
+
+              {showZoomPill && state.isToolbarVisible && (
+                <div
+                  className={`glass-capsule zoom-pill ${
+                    state.appSettings.toolbarDockEdge === 'bottom' ? 'raised' : ''
+                  }`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="zoom-label-btn"
+                    title="Reset Zoom to 100%"
+                    onClick={() => drawingStore.requestResetZoom()}
+                  >
+                    {Math.round(state.zoomDisplayScale * 100)}%
+                  </button>
+                  <div className="pill-divider short" />
+                  <button
+                    type="button"
+                    className="zoom-icon-btn"
+                    title={state.pdfDocument ? 'Fit Page' : 'Fit All Content'}
+                    onClick={() => drawingStore.requestFitToContent()}
+                  >
+                    <Icon name="fit" size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
 
           <RadialPalette
             open={radialPalette.open}
@@ -1816,125 +2017,6 @@ export const App: React.FC = () => {
           />
 
           <QuickSelectionMenu />
-
-          {state.isToolbarVisible && (
-            <div className={`toolbar-overlay dock-${state.appSettings.toolbarDockEdge}`}>
-              <Toolbar
-                settingsTool={settingsTool}
-                setSettingsTool={setSettingsTool}
-                showScenes={showScenes}
-                setShowScenes={setShowScenes}
-                showPDFSidebar={showPDFSidebar}
-                onTogglePDFSidebar={() => setShowPDFSidebar((v) => !v)}
-                onOpenPDFGoToPage={() => setShowPDFGoToPage(true)}
-                showPDFSearch={showPDFSearch}
-                onOpenPDFSearch={() => {
-                  setShowPDFSearch((prev) => {
-                    if (prev) {
-                      setPdfSearchQuery('');
-                      drawingStore.setPDFSearchState([], 0);
-                      return false;
-                    }
-                    setPdfSearchFocusTrigger((n) => n + 1);
-                    return true;
-                  });
-                }}
-                onOpenSignatureModal={() => setShowSignatureModal(true)}
-                onOpenPageOrganizer={() => setShowPageOrganizer(true)}
-                onOpenSlideshow={() => setShowSlideshow(true)}
-                onRotateCurrentPage={() => void handleRotatePDFPages([state.currentPDFPageIndex], true)}
-                onOpenInspector={() => setShowPDFInspector(true)}
-                onRunOCR={() => void handleRunOCRCurrentPage()}
-                onPrintPDF={() => void handlePrintCurrentPDF()}
-                onOpenExportOptions={() => setShowPDFExportOptions(true)}
-                showMore={showMore}
-                setShowMore={setShowMore}
-                isCustomizing={isCustomizing}
-                setIsCustomizing={setIsCustomizing}
-                hasActiveBoard={currentBoardId !== null}
-                onHome={closeBoard}
-                onImportImage={() => imageInputRef.current?.click()}
-                onOpenWB={() => void handleOpenFilePicker()}
-                onImportCurrentPDF={
-                  state.pdfDocument?.isUnimported && currentBoardId
-                    ? () => void handleImportUnimportedBoard(currentBoardId)
-                    : undefined
-                }
-                onExportWB={() => handleExportWB()}
-                onExportPNG={() => handleExportPNG()}
-                onExportJPEG={() => handleExportJPEG()}
-                onExportPDF={() => handleExportPDF()}
-                onRenameTissue={() => setShowRenameTissue(true)}
-                onClearConfirm={() => setShowClearConfirm(true)}
-                onShowHelp={() => setShowHelp(true)}
-                onShowAbout={() => setShowAbout(true)}
-                onShowSettings={() => setShowSettings(true)}
-              />
-
-              {!isCustomizing && !(state.pdfDocument && showScenes) && (
-                <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
-              )}
-              {!isCustomizing &&
-                !(state.pdfDocument && showScenes) &&
-                !(
-                  isSelectionTool(state.currentTool) &&
-                  drawingStore.hasSelection &&
-                  !state.isEditingText &&
-                  !(
-                    state.selectedImageIds.length > 0 &&
-                    state.selectedStrokeIds.length === 0 &&
-                    state.selectedFillIds.length === 0 &&
-                    state.selectedShapeIds.length === 0 &&
-                    state.selectedTextIds.length === 0
-                  )
-                ) &&
-                settingsTool &&
-                settingsTool !== 'text' &&
-                (!state.pdfDocument || state.isPDFAnnotationMode) && (
-                  <ToolSettingsPill tool={settingsTool} />
-                )}
-              {showScenes && !isCustomizing && !state.pdfDocument && (
-                <ScenesPopover
-                  onClose={() => setShowScenes(false)}
-                  onExportActiveScenePDF={(sceneId) => handleExportSingleScenePDF(sceneId)}
-                  onExportScenesPDF={() => handleExportScenesPDF()}
-                />
-              )}
-            </div>
-          )}
-
-          {state.pdfDocument && showPDFSidebar && (
-            <PDFSidebar
-              outline={pdfOutline}
-              outlineLoading={pdfOutlineLoading}
-              onClose={() => setShowPDFSidebar(false)}
-              onOpenGoToPage={() => setShowPDFGoToPage(true)}
-              onOpenFind={() => {
-                setShowPDFSearch(true);
-                setPdfSearchFocusTrigger((n) => n + 1);
-              }}
-            />
-          )}
-
-          {state.pdfDocument && showPDFSearch && (
-            <div className={`pdf-search-bar-anchor dock-${state.appSettings.toolbarDockEdge}`}>
-              <PDFSearchBar
-                query={pdfSearchQuery}
-                matchCount={state.pdfSearchMatches.length}
-                activeMatchIndex={state.pdfActiveSearchMatchIndex}
-                isSearching={isPDFSearching}
-                focusTrigger={pdfSearchFocusTrigger}
-                onQueryChange={setPdfSearchQuery}
-                onNext={() => drawingStore.nextPDFSearchMatch()}
-                onPrev={() => drawingStore.prevPDFSearchMatch()}
-                onClose={() => {
-                  setShowPDFSearch(false);
-                  setPdfSearchQuery('');
-                  drawingStore.setPDFSearchState([], 0);
-                }}
-              />
-            </div>
-          )}
 
           {state.pdfDocument && showSignatureModal && (
             <SignatureModal
@@ -2055,44 +2137,6 @@ export const App: React.FC = () => {
               />
             );
           })()}
-
-          {state.pdfDocument && state.pdfReturnPill && (
-            <PDFReturnPill pill={state.pdfReturnPill} />
-          )}
-
-          {state.pdfDocument && showPDFGoToPage && (
-            <PDFGoToPageModal
-              outline={pdfOutline}
-              onClose={() => setShowPDFGoToPage(false)}
-            />
-          )}
-
-          {showZoomPill && state.isToolbarVisible && (
-            <div
-              className={`glass-capsule zoom-pill ${
-                state.appSettings.toolbarDockEdge === 'bottom' ? 'raised' : ''
-              }`}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                className="zoom-label-btn"
-                title="Reset Zoom to 100%"
-                onClick={() => drawingStore.requestResetZoom()}
-              >
-                {Math.round(state.zoomDisplayScale * 100)}%
-              </button>
-              <div className="pill-divider short" />
-              <button
-                type="button"
-                className="zoom-icon-btn"
-                title={state.pdfDocument ? 'Fit Page' : 'Fit All Content'}
-                onClick={() => drawingStore.requestFitToContent()}
-              >
-                <Icon name="fit" size={13} />
-              </button>
-            </div>
-          )}
         </>
       )}
 
@@ -2210,21 +2254,6 @@ export const App: React.FC = () => {
             setIsUnlockingPDF(false);
           }}
         />
-      )}
-
-      {ocrStatusMessage && (
-        <div className="glass-capsule pdf-ocr-toast" role="status">
-          <Icon name="sparkles" size={14} />
-          <span>{ocrStatusMessage}</span>
-          <button
-            type="button"
-            className="row-icon-btn"
-            aria-label="Dismiss status"
-            onClick={() => setOcrStatusMessage(null)}
-          >
-            <Icon name="close" size={13} />
-          </button>
-        </div>
       )}
 
       {state.lastErrorMessage && (

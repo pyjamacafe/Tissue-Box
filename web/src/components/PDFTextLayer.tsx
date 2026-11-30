@@ -210,6 +210,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
 
   const [pagesData, setPagesData] = useState<Record<number, PDFPageTextData>>({});
   const [activeSelection, setActiveSelection] = useState<ActiveSelectionState | null>(null);
+  const [isDraggingSelection, setIsDraggingSelection] = useState(false);
   const [didCopy, setDidCopy] = useState(false);
 
   // Reset cached page data when the PDF index instance changes
@@ -217,12 +218,16 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     requestedPagesRef.current = new Set();
     setPagesData({});
     setActiveSelection(null);
+    isPointerSelectingRef.current = false;
+    setIsDraggingSelection(false);
   }, [textIndex]);
 
   // Clear selection bar when text selection is toggled off
   useEffect(() => {
     if (!enableTextSelection) {
       setActiveSelection(null);
+      isPointerSelectingRef.current = false;
+      setIsDraggingSelection(false);
     }
   }, [enableTextSelection]);
 
@@ -340,13 +345,14 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     });
   }, [enableTextSelection]);
 
-  // Listen to pointerup & selectionchange to update the floating action bar
+  // Listen to pointerup, pointercancel, blur & selectionchange to update the floating action bar
   useEffect(() => {
     if (!enableTextSelection) return;
 
-    const handlePointerUp = () => {
+    const finishPointerSelect = () => {
       if (isPointerSelectingRef.current) {
         isPointerSelectingRef.current = false;
+        setIsDraggingSelection(false);
       }
       requestAnimationFrame(syncSelectionFromDOM);
     };
@@ -366,12 +372,16 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
       }
     };
 
-    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointerup', finishPointerSelect);
+    window.addEventListener('pointercancel', finishPointerSelect);
+    window.addEventListener('blur', finishPointerSelect);
     document.addEventListener('selectionchange', handleSelectionChange);
     window.addEventListener('keyup', handleKeyUp);
 
     return () => {
-      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointerup', finishPointerSelect);
+      window.removeEventListener('pointercancel', finishPointerSelect);
+      window.removeEventListener('blur', finishPointerSelect);
       document.removeEventListener('selectionchange', handleSelectionChange);
       window.removeEventListener('keyup', handleKeyUp);
     };
@@ -412,7 +422,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     const centerX = Math.max(150, Math.min(rootWidth - 150, (minX + maxX) * 0.5));
     // Always prefer placing the options bar directly on top of (above) the selected text;
     // flip below only when the selection is right at the top edge of the viewport.
-    const placeBelow = minY < 54;
+    const placeBelow = minY < 60;
     const top = placeBelow ? maxY + 10 : Math.max(8, minY - 46);
 
     return { left: centerX, top };
@@ -444,13 +454,18 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
   return (
     <div
       ref={rootRef}
-      className="pdf-text-layer-root"
+      className={`pdf-text-layer-root${enableTextSelection ? ' selectable' : ''}${
+        isDraggingSelection ? ' selecting' : ''
+      }`}
       style={{
         position: 'absolute',
         inset: 0,
         overflow: 'hidden',
-        pointerEvents: 'none',
-        zIndex: 6,
+        pointerEvents: isDraggingSelection ? 'auto' : 'none',
+        cursor: isDraggingSelection ? 'text' : undefined,
+        userSelect: enableTextSelection ? 'text' : 'none',
+        WebkitUserSelect: enableTextSelection ? 'text' : 'none',
+        zIndex: isDraggingSelection ? 12 : 6,
       }}
     >
       {visiblePages.map((pageIdx) => {
@@ -473,6 +488,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
                 pageDivRefs.current.delete(pageIdx);
               }
             }}
+            className="pdf-text-page-layer"
             data-pdf-page-index={pageIdx}
             style={{
               position: 'absolute',
@@ -480,7 +496,10 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
               top: screenTop,
               width: screenWidth,
               height: screenHeight,
-              pointerEvents: 'none',
+              pointerEvents: isDraggingSelection ? 'auto' : 'none',
+              cursor: isDraggingSelection ? 'text' : undefined,
+              userSelect: enableTextSelection ? 'text' : 'none',
+              WebkitUserSelect: enableTextSelection ? 'text' : 'none',
               overflow: 'hidden',
             }}
           >
@@ -491,12 +510,14 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
                 return (
                   <span
                     key={idx}
+                    className="pdf-text-span"
                     style={{
                       position: 'absolute',
                       left: `${span.rect.x * 100}%`,
                       top: `${span.rect.y * 100}%`,
                       width: `${span.rect.width * 100}%`,
                       height: `${span.rect.height * 100}%`,
+                      boxSizing: 'content-box',
                       fontSize: `${fontSizePx}px`,
                       lineHeight: 1,
                       color: 'transparent',
@@ -506,17 +527,24 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
                       WebkitUserSelect: 'text',
                       pointerEvents: 'auto',
                       cursor: 'text',
-                      padding: '2px 3px',
-                      margin: '-2px -3px',
+                      padding: '2px 2px',
+                      margin: '-2px -2px',
                       zIndex: 1,
                       transformOrigin: '0% 0%',
                     }}
                     onPointerDown={(e) => {
-                      // Allow primary-button drag to perform native text selection while letting
-                      // middle-click/modifier panning and wheel scrolling pass through to the canvas.
-                      if (e.button === 0 && !e.altKey && !e.metaKey && !e.ctrlKey) {
+                      // Allow primary mouse/stylus drag to perform native text selection while letting
+                      // touch scrolling, middle-click/modifier panning, and native right-click pass through.
+                      if (
+                        e.pointerType !== 'touch' &&
+                        e.button === 0 &&
+                        !e.altKey &&
+                        !e.metaKey &&
+                        !e.ctrlKey
+                      ) {
                         e.stopPropagation();
                         isPointerSelectingRef.current = true;
+                        setIsDraggingSelection(true);
                         setActiveSelection(null);
                       }
                     }}

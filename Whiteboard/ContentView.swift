@@ -21,6 +21,10 @@ struct ContentView: View {
     @State private var settingsTool: Tool?
     @State private var showSettings: Bool = false
     @State private var showScenes: Bool = false
+    @State private var activePDFSubBar: ActivePDFSubBar = .none
+    @State private var isEditingPDFPageNumber: Bool = false
+    @State private var pdfPageNumberDraft: String = ""
+    @FocusState private var isPDFPageNumberFocused: Bool
     @State private var isCustomizingToolbar: Bool = false
     @State private var toolbarDropTargeted: Bool = false
     @State private var trayDropTargeted: Bool = false
@@ -52,6 +56,7 @@ struct ContentView: View {
     @State private var exportType: UTType = .data
 
     enum ExportFormat: String { case wb, png, jpeg, pdf, scenesPDF, singleScenePDF }
+    enum ActivePDFSubBar: Equatable { case none, pages, viewOptions }
 
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
@@ -68,226 +73,248 @@ struct ContentView: View {
                 WelcomeView(model: model, onStart: { model.showWelcome = false })
             } else {
                 ZStack {
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear {
-                                windowWidth = geo.size.width
-                                windowHeight = geo.size.height
-                            }
-                            .onChange(of: geo.size) { _, newSize in
-                                windowWidth = newSize.width
-                                windowHeight = newSize.height
-                            }
-                    }
-                    .allowsHitTesting(false)
-
-                    CanvasView(model: model, onBeginDraw: {
-                        showSettings = false
-                        showScenes = false
-                        if model.isPDFMode {
-                            settingsTool = nil
-                        }
-                        isCustomizingToolbar = false
-                        model.dismissPencilSqueezePalette()
-                    })
-                    .ignoresSafeArea()
-                    .onPencilDoubleTap { value in
-                        handlePencilDoubleTap(value)
-                    }
-                    .onPencilSqueeze { phase in
-                        handlePencilSqueeze(phase)
-                    }
-
-                    dockedToolbarOverlay
-
-                    // Floating Text Editing Bar directly above the active textbox (only while editing)
-                    if model.isEditingText && model.editingTextScreenRect != .zero {
-                        let rect = model.editingTextScreenRect
-                        let barHalfW: CGFloat = 195
-                        let barHalfH: CGFloat = 46
-                        let clampedX = min(
-                            max(rect.midX, barHalfW + 12),
-                            max(barHalfW + 12, windowWidth - barHalfW - 12)
-                        )
-                        let showBelow = rect.minY < (barHalfH * 2 + 28)
-                        let rawY = showBelow
-                            ? rect.maxY + barHalfH + 18
-                            : rect.minY - barHalfH - 18
-                        let clampedY = min(
-                            max(rawY, barHalfH + 10),
-                            max(barHalfH + 10, windowHeight - barHalfH - 10)
-                        )
-                        ToolSettingsView(model: model, tool: .text)
-                            .onTapGesture { }
-                            .position(x: clampedX, y: clampedY)
-                            .zIndex(30)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    }
-
-                    // Floating Image Options Bar directly above the selected imported image(s)
-                    if let imgRect = selectedImageOverlayRect {
-                        let pillHalfW: CGFloat = 185
-                        let pillHalfH: CGFloat = 22
-                        let clampedX = min(
-                            max(imgRect.midX, pillHalfW + 12),
-                            max(pillHalfW + 12, windowWidth - pillHalfW - 12)
-                        )
-                        // Leave vertical clearance above image for the rotation handle (~30pt)
-                        let showBelow = imgRect.minY < (pillHalfH * 2 + 56)
-                        let rawY = showBelow
-                            ? imgRect.maxY + pillHalfH + 14
-                            : imgRect.minY - pillHalfH - 38
-                        let clampedY = min(
-                            max(rawY, pillHalfH + 12),
-                            max(pillHalfH + 12, windowHeight - pillHalfH - 12)
-                        )
-                        selectionActionPill
-                            .position(x: clampedX, y: clampedY)
-                            .zIndex(28)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    }
-
-                    // Collapsible PDF Sidebar (Table of Contents & Pages)
-                    if model.isPDFMode && model.showPDFSidebar {
-                        HStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        // Docked macOS Preview–style Left PDF Sidebar (pushes canvas right cleanly)
+                        if model.isPDFMode && model.showPDFSidebar {
                             PDFSidebarView(model: model)
-                                .padding(.leading, model.appSettings.toolbarDockEdge == .left ? 76 : 14)
-                                .padding(.top, model.appSettings.toolbarDockEdge == .top ? 76 : 16)
-                                .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 76 : 16)
-                            Spacer()
+                                .frame(maxHeight: .infinity)
+                                .transition(.move(edge: .leading))
+                            Divider()
                         }
-                        .zIndex(29)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                    }
 
-                    // Floating PDF Return Pill ("↩ Back to p. X" / "↪ Forward to p. Y")
-                    if model.isPDFMode, let returnPill = model.pdfReturnPill {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                PDFReturnPillView(model: model, pill: returnPill)
-                                    .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
-                                Spacer()
-                            }
-                        }
-                        .zIndex(30)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    // Quick "Go to Page / Section" Palette (⌘G)
-                    if model.isPDFMode && model.showPDFGoToPage {
-                        PDFGoToPageOverlay(model: model)
-                            .zIndex(45)
-                            .transition(.opacity)
-                    }
-
-                    // Phases 1–5 PDF overlays (Search bar, Text Selection bar, Sticky Note editor, AcroForms, OCR toast, Slideshow)
-                    pdfFeatureOverlays(windowWidth: windowWidth, windowHeight: windowHeight)
-
-                    // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
-                    if showZoomPill && model.isToolbarVisible {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                zoomIndicatorPill
-                                    .padding(.trailing, 16)
-                                    .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 76 : 16)
-                            }
-                        }
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
-
-                    #if os(iOS) && !targetEnvironment(macCatalyst)
-                    if showSettingsSidebar {
-                        HStack(spacing: 0) {
-                            Color.black.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .onTapGesture { showSettingsSidebar = false }
-                            settingsSidebarContent
-                                .frame(width: 300)
-                                .clipShape(RoundedRectangle(cornerRadius: 20))
-                                .liquidGlassSurface(cornerRadius: 20)
-                                .padding(12)
-                        }
-                        .ignoresSafeArea()
-                        .transition(.move(edge: .trailing))
-                        .animation(.easeOut(duration: 0.25), value: showSettingsSidebar)
-                    }
-                    #endif
-
-                    if model.showDeleteMenu {
-                        HStack(spacing: 4) {
-                            if !model.hasSelectedItems {
-                                // Nothing selected — offer Paste
-                                Button(action: { model.paste(); model.showDeleteMenu = false }) {
-                                    Label("Paste", systemImage: "doc.on.clipboard")
-                                        .font(.callout)
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 8)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                // Something selected — offer Copy and Delete
-                                Button(action: { model.copySelected(); model.showDeleteMenu = false }) {
-                                    Label("Copy", systemImage: "doc.on.doc")
-                                        .font(.callout)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                }
-                                .buttonStyle(.plain)
-                                if !model.selectedImageIds.isEmpty {
-                                    Button(action: { model.resizeSelectedImages(by: 0.8); model.showDeleteMenu = false }) {
-                                        Image(systemName: "minus.magnifyingglass")
-                                            .font(.callout)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 8)
+                        // Right canvas pane: GeometryReader + CanvasView + all canvas-coordinate overlays stay 100% aligned
+                        ZStack {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear {
+                                        windowWidth = geo.size.width
+                                        windowHeight = geo.size.height
                                     }
-                                    .buttonStyle(.plain)
-                                    Button(action: { model.resizeSelectedImages(by: 1.25); model.showDeleteMenu = false }) {
-                                        Image(systemName: "plus.magnifyingglass")
-                                            .font(.callout)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 8)
+                                    .onChange(of: geo.size) { _, newSize in
+                                        windowWidth = newSize.width
+                                        windowHeight = newSize.height
                                     }
-                                    .buttonStyle(.plain)
-                                }
-                                Button(role: .destructive) {
-                                    model.deleteSelected()
-                                    model.showDeleteMenu = false
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                        .font(.callout)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                }
-                                .buttonStyle(.plain)
                             }
-                        }
-                        .liquidGlassCapsule()
-                        .position(model.deleteMenuLocation)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        .onTapGesture { }  // prevent pass-through
-                    }
+                            .allowsHitTesting(false)
 
-                    // Freeform-style Floating Pencil Squeeze Ribbon Palette (iPadOS + macOS Sidecar)
-                    if model.showPencilSqueezePalette {
-                        let clampedPos = PencilSqueezePaletteView.clampedCenter(
-                            for: model.pencilSqueezePaletteLocation,
-                            in: CGSize(width: windowWidth, height: windowHeight)
-                        )
-                        PencilSqueezePaletteView(model: model) {
-                            withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                            CanvasView(model: model, onBeginDraw: {
+                                showSettings = false
+                                showScenes = false
+                                activePDFSubBar = .none
+                                cancelPDFPageNumberInput()
+                                if model.isPDFMode {
+                                    settingsTool = nil
+                                }
+                                isCustomizingToolbar = false
                                 model.dismissPencilSqueezePalette()
+                            })
+                            .ignoresSafeArea()
+                            .onPencilDoubleTap { value in
+                                handlePencilDoubleTap(value)
+                            }
+                            .onPencilSqueeze { phase in
+                                handlePencilSqueeze(phase)
+                            }
+
+                            dockedToolbarOverlay
+
+                            // Floating Text Editing Bar directly above the active textbox (only while editing)
+                            if model.isEditingText && model.editingTextScreenRect != .zero {
+                                let rect = model.editingTextScreenRect
+                                let barHalfW: CGFloat = 195
+                                let barHalfH: CGFloat = 46
+                                let clampedX = min(
+                                    max(rect.midX, barHalfW + 12),
+                                    max(barHalfW + 12, windowWidth - barHalfW - 12)
+                                )
+                                let showBelow = rect.minY < (barHalfH * 2 + 28)
+                                let rawY = showBelow
+                                    ? rect.maxY + barHalfH + 18
+                                    : rect.minY - barHalfH - 18
+                                let clampedY = min(
+                                    max(rawY, barHalfH + 10),
+                                    max(barHalfH + 10, windowHeight - barHalfH - 10)
+                                )
+                                ToolSettingsView(model: model, tool: .text)
+                                    .onTapGesture { }
+                                    .position(x: clampedX, y: clampedY)
+                                    .zIndex(30)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                            }
+
+                            // Floating Image Options Bar directly above the selected imported image(s)
+                            if let imgRect = selectedImageOverlayRect {
+                                let pillHalfW: CGFloat = 185
+                                let pillHalfH: CGFloat = 22
+                                let clampedX = min(
+                                    max(imgRect.midX, pillHalfW + 12),
+                                    max(pillHalfW + 12, windowWidth - pillHalfW - 12)
+                                )
+                                // Leave vertical clearance above image for the rotation handle (~30pt)
+                                let showBelow = imgRect.minY < (pillHalfH * 2 + 56)
+                                let rawY = showBelow
+                                    ? imgRect.maxY + pillHalfH + 14
+                                    : imgRect.minY - pillHalfH - 38
+                                let clampedY = min(
+                                    max(rawY, pillHalfH + 12),
+                                    max(pillHalfH + 12, windowHeight - pillHalfH - 12)
+                                )
+                                selectionActionPill
+                                    .position(x: clampedX, y: clampedY)
+                                    .zIndex(28)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                            }
+
+                            // Floating PDF Return Pill ("↩ Back to p. X" / "↪ Forward to p. Y")
+                            if model.isPDFMode, let returnPill = model.pdfReturnPill {
+                                VStack {
+                                    Spacer()
+                                    HStack {
+                                        Spacer()
+                                        PDFReturnPillView(model: model, pill: returnPill)
+                                            .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
+                                        Spacer()
+                                    }
+                                }
+                                .zIndex(30)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+
+                            // Canvas-aligned PDF overlays (Text Selection popover, Sticky Note editor, AcroForms)
+                            pdfFeatureOverlays(windowWidth: windowWidth, windowHeight: windowHeight)
+
+                            // Transient Zoom Indicator + Fit-to-Content pill (bottom-trailing)
+                            if showZoomPill && model.isToolbarVisible {
+                                VStack {
+                                    Spacer()
+                                    HStack {
+                                        Spacer()
+                                        zoomIndicatorPill
+                                            .padding(.trailing, 16)
+                                            .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 76 : 16)
+                                    }
+                                }
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                            }
+
+                            #if os(iOS) && !targetEnvironment(macCatalyst)
+                            if showSettingsSidebar {
+                                HStack(spacing: 0) {
+                                    Color.black.opacity(0.001)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { showSettingsSidebar = false }
+                                    settingsSidebarContent
+                                        .frame(width: 300)
+                                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                                        .liquidGlassSurface(cornerRadius: 20)
+                                        .padding(12)
+                                }
+                                .ignoresSafeArea()
+                                .transition(.move(edge: .trailing))
+                                .animation(.easeOut(duration: 0.25), value: showSettingsSidebar)
+                            }
+                            #endif
+
+                            if model.showDeleteMenu {
+                                HStack(spacing: 4) {
+                                    if !model.hasSelectedItems {
+                                        // Nothing selected — offer Paste
+                                        Button(action: { model.paste(); model.showDeleteMenu = false }) {
+                                            Label("Paste", systemImage: "doc.on.clipboard")
+                                                .font(.callout)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 8)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        // Something selected — offer Copy and Delete
+                                        Button(action: { model.copySelected(); model.showDeleteMenu = false }) {
+                                            Label("Copy", systemImage: "doc.on.doc")
+                                                .font(.callout)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                        }
+                                        .buttonStyle(.plain)
+                                        if !model.selectedImageIds.isEmpty {
+                                            Button(action: { model.resizeSelectedImages(by: 0.8); model.showDeleteMenu = false }) {
+                                                Image(systemName: "minus.magnifyingglass")
+                                                    .font(.callout)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 8)
+                                            }
+                                            .buttonStyle(.plain)
+                                            Button(action: { model.resizeSelectedImages(by: 1.25); model.showDeleteMenu = false }) {
+                                                Image(systemName: "plus.magnifyingglass")
+                                                    .font(.callout)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 8)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        Button(role: .destructive) {
+                                            model.deleteSelected()
+                                            model.showDeleteMenu = false
+                                        } label: {
+                                            Label("Delete", systemImage: "trash")
+                                                .font(.callout)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .liquidGlassCapsule()
+                                .position(model.deleteMenuLocation)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                                .onTapGesture { }  // prevent pass-through
+                            }
+
+                            // Freeform-style Floating Radial Palette (Canvas Mode & PDF Annotation Mode ONLY)
+                            if model.showPencilSqueezePalette && (!model.isPDFMode || model.isPDFAnnotationMode) {
+                                let clampedPos = PencilSqueezePaletteView.clampedCenter(
+                                    for: model.pencilSqueezePaletteLocation,
+                                    in: CGSize(width: windowWidth, height: windowHeight)
+                                )
+                                PencilSqueezePaletteView(model: model) {
+                                    withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                                        model.dismissPencilSqueezePalette()
+                                    }
+                                }
+                                .position(clampedPos)
+                                .zIndex(32)
+                                .transition(.opacity.combined(with: .scale(scale: 0.88)))
                             }
                         }
-                        .position(clampedPos)
-                        .zIndex(32)
-                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .animation(.spring(response: 0.22, dampingFraction: 0.82), value: model.showPencilSqueezePalette)
+                    }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: model.showPDFSidebar)
+
+                    // Full-Screen PDF Slideshow Presentation (spans full window including sidebar)
+                    if model.isPDFMode && model.showPDFSlideshow, let pdf = model.pdfDocument {
+                        PDFSlideshowView(
+                            pdfDocument: pdf,
+                            pdfCache: model.pdfCache,
+                            initialPageIndex: model.currentPDFPageIndex,
+                            appearance: pdf.appearance,
+                            strokes: model.strokes,
+                            fills: model.fills,
+                            shapes: model.shapes,
+                            textLabels: model.textLabels,
+                            placedImages: model.placedImages,
+                            penPresets: model.penPresets,
+                            sharpiePresets: model.sharpiePresets,
+                            fillPresets: model.fillPresets,
+                            shapePresets: model.shapePresets,
+                            textPresets: model.textPresets,
+                            onPageChange: { idx in model.currentPDFPageIndex = idx },
+                            onDismiss: { model.showPDFSlideshow = false }
+                        )
+                        .zIndex(60)
+                        .transition(.opacity)
                     }
                 }
-                .animation(.spring(response: 0.22, dampingFraction: 0.82), value: model.showPencilSqueezePalette)
                 .navigationTitle(canvasWindowTitle)
                 .onAppear {
                     model.notifyEnteredCanvasForWalkthrough()
@@ -444,6 +471,42 @@ struct ContentView: View {
                 zoomHideWorkItem = item
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
             }
+            .onChange(of: model.pdfPageInputFocusTrigger) { _, _ in
+                if model.isPDFMode && !model.showWelcome {
+                    beginEditingPDFPageNumber()
+                }
+            }
+            .onChange(of: model.showPDFSearchBar) { _, isOpen in
+                if isOpen {
+                    activePDFSubBar = .none
+                    settingsTool = nil
+                    if model.isPDFAnnotationMode {
+                        exitPDFAnnotationMode()
+                    }
+                }
+            }
+            .onChange(of: model.isPDFAnnotationMode) { _, isAnnotating in
+                if isAnnotating {
+                    activePDFSubBar = .none
+                    if model.showPDFSearchBar {
+                        model.closePDFSearch()
+                    }
+                } else {
+                    settingsTool = nil
+                    model.activePDFOverlayTool = .none
+                    model.activePDFRedactionDrag = nil
+                    model.dismissPencilSqueezePalette()
+                }
+            }
+            .onChange(of: model.currentBoardId) { _, _ in
+                activePDFSubBar = .none
+                cancelPDFPageNumberInput()
+            }
+            .onChange(of: isPDFPageNumberFocused) { wasFocused, isFocused in
+                if wasFocused && !isFocused && isEditingPDFPageNumber {
+                    cancelPDFPageNumberInput()
+                }
+            }
             .alert("Rename Tissue", isPresented: $showRenameTissue) {
                 TextField("Tissue name", text: $renameTissueText)
                 Button("Rename") {
@@ -537,7 +600,13 @@ struct ContentView: View {
             Button("") { model.deleteSelected() }
                 .keyboardShortcut(.delete, modifiers: [])
             Button("") {
-                if model.isEditingText {
+                if isEditingPDFPageNumber {
+                    cancelPDFPageNumberInput()
+                } else if model.showPDFSearchBar {
+                    model.closePDFSearch()
+                } else if activePDFSubBar != .none {
+                    activePDFSubBar = .none
+                } else if model.isEditingText {
                     model.commitTextEditing()
                 } else if model.activePDFOverlayTool != .none {
                     model.activePDFOverlayTool = .none
@@ -573,7 +642,15 @@ struct ContentView: View {
                 if model.isPDFMode { model.nextPDFPage() } else { model.goToNextScene() }
             }
                 .keyboardShortcut(.downArrow, modifiers: [])
-            Button("") { model.copySelected() }
+            Button("") {
+                #if os(iOS)
+                if let sel = model.activePDFTextSelection, !sel.text.isEmpty {
+                    UIPasteboard.general.string = sel.text
+                    return
+                }
+                #endif
+                model.copySelected()
+            }
                 .keyboardShortcut("c", modifiers: .command)
             Button("") { model.paste() }
                 .keyboardShortcut("v", modifiers: .command)
@@ -595,7 +672,13 @@ struct ContentView: View {
                 }
             }
             .keyboardShortcut("b", modifiers: [])
-            Button("") { showImageImporter = true }
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.showPDFInspector = true
+                } else {
+                    showImageImporter = true
+                }
+            }
                 .keyboardShortcut("i", modifiers: .command)
             Button("") {
                 if !model.isPDFMode {
@@ -645,7 +728,7 @@ struct ContentView: View {
                 .keyboardShortcut("p", modifiers: .command)
             Button("") {
                 if model.isPDFMode && !model.showWelcome {
-                    model.showPDFGoToPage.toggle()
+                    model.focusPDFPageInput()
                 }
             }
                 .keyboardShortcut("g", modifiers: .command)
@@ -846,10 +929,28 @@ struct ContentView: View {
             if model.isToolbarVisible && isCustomizingToolbar {
                 customizeToolbarTray
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.isPDFMode && showScenes {
+            } else if model.isToolbarVisible && model.isPDFMode && model.showPDFSearchBar {
+                PDFSearchBarView(
+                    query: model.pdfSearchQuery,
+                    matchCount: model.pdfSearchMatches.count,
+                    activeMatchIndex: model.pdfActiveSearchMatchIndex,
+                    isSearching: model.isPDFSearching,
+                    focusTrigger: model.pdfSearchFocusTrigger,
+                    onQueryChange: { q in model.runPDFSearch(q) },
+                    onNext: { model.nextPDFSearchMatch() },
+                    onPrev: { model.prevPDFSearchMatch() },
+                    onClose: { model.closePDFSearch() }
+                )
+                .defaultPointerOnContainer()
+                .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .pages {
+                pdfPagesSubBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .viewOptions {
                 pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
+            } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, !tool.isSelectionTool, tool != .text {
@@ -1294,20 +1395,186 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Dedicated PDF Reader Toolbar & Floating Annotation Sub-Bar
+    // MARK: - Dedicated PDF Reader Toolbar & Floating Sub-Bars
+
+    private func exitPDFAnnotationMode() {
+        model.setPDFAnnotationMode(false)
+        settingsTool = nil
+        model.activePDFOverlayTool = .none
+        model.activePDFRedactionDrag = nil
+        model.dismissPencilSqueezePalette()
+    }
+
+    private func togglePDFPagesSubBar() {
+        showSettings = false
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if activePDFSubBar == .pages {
+                activePDFSubBar = .none
+            } else {
+                activePDFSubBar = .pages
+                settingsTool = nil
+                if model.showPDFSearchBar {
+                    model.closePDFSearch()
+                }
+                if model.isPDFAnnotationMode {
+                    exitPDFAnnotationMode()
+                }
+            }
+        }
+    }
+
+    private func togglePDFViewOptionsSubBar() {
+        showSettings = false
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if activePDFSubBar == .viewOptions {
+                activePDFSubBar = .none
+            } else {
+                activePDFSubBar = .viewOptions
+                settingsTool = nil
+                if model.showPDFSearchBar {
+                    model.closePDFSearch()
+                }
+                if model.isPDFAnnotationMode {
+                    exitPDFAnnotationMode()
+                }
+            }
+        }
+    }
+
+    private func togglePDFFindSubBar() {
+        showSettings = false
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if model.showPDFSearchBar {
+                model.closePDFSearch()
+            } else {
+                activePDFSubBar = .none
+                settingsTool = nil
+                if model.isPDFAnnotationMode {
+                    exitPDFAnnotationMode()
+                }
+                model.openPDFSearch()
+            }
+        }
+    }
+
+    private func togglePDFAnnotateSubBar() {
+        showSettings = false
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            if model.isPDFAnnotationMode {
+                exitPDFAnnotationMode()
+            } else {
+                activePDFSubBar = .none
+                if model.showPDFSearchBar {
+                    model.closePDFSearch()
+                }
+                model.setPDFAnnotationMode(true)
+            }
+        }
+    }
+
+    private func beginEditingPDFPageNumber() {
+        let pageCount = max(model.pdfDocument?.pageCount ?? 1, 1)
+        let currentPageNum = min(max(model.currentPDFPageIndex + 1, 1), pageCount)
+        pdfPageNumberDraft = "\(currentPageNum)"
+        isEditingPDFPageNumber = true
+        DispatchQueue.main.async {
+            isPDFPageNumberFocused = true
+            #if os(macOS)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                if isPDFPageNumberFocused {
+                    NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                }
+            }
+            #endif
+        }
+    }
+
+    private func commitPDFPageNumberInput() {
+        let pageCount = model.pdfDocument?.pageCount ?? 0
+        if pageCount > 0,
+           let target = PDFSidebarView.parsePageQuery(
+               pdfPageNumberDraft,
+               currentPageIndex: model.currentPDFPageIndex,
+               pageCount: pageCount
+           ) {
+            model.goToPDFPage(target, recordHistory: true)
+        }
+        isEditingPDFPageNumber = false
+        isPDFPageNumberFocused = false
+    }
+
+    private func cancelPDFPageNumberInput() {
+        if isEditingPDFPageNumber {
+            isEditingPDFPageNumber = false
+        }
+        if isPDFPageNumberFocused {
+            isPDFPageNumberFocused = false
+        }
+    }
 
     @ViewBuilder
     private func pdfReaderToolbarContent(isVertical: Bool) -> some View {
+        // 1 & 2. Sidebar toggle + Page Navigation (< | 1 / 12 | > [+ Import])
         pdfPagesToolbarGroup
 
-        Button(action: {
-            showSettings = false
-            model.openPDFSearch()
-        }) {
+        // 3. Divider
+        Divider()
+            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+
+        // 4. Pages sub-toolbar toggle
+        Button(action: togglePDFPagesSubBar) {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(
+                    activePDFSubBar == .pages
+                        ? Color.accentColor.opacity(0.18)
+                        : (hoveredTool == "pdfPagesSubBar" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(activePDFSubBar == .pages ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Pages", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfPagesSubBar" : nil }
+        .pointingHand()
+
+        // 5. View Options sub-toolbar toggle
+        Button(action: togglePDFViewOptionsSubBar) {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(
+                    activePDFSubBar == .viewOptions
+                        ? Color.accentColor.opacity(0.18)
+                        : (hoveredTool == "pdfViewOptionsSubBar" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(activePDFSubBar == .viewOptions ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("View Options", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfViewOptionsSubBar" : nil }
+        .pointingHand()
+
+        // 6. Find in PDF toggle
+        Button(action: togglePDFFindSubBar) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(model.showPDFSearchBar || hoveredTool == "pdfSearch" ? Color.primary.opacity(0.14) : .clear)
+                .background(
+                    model.showPDFSearchBar
+                        ? Color.accentColor.opacity(0.18)
+                        : (hoveredTool == "pdfSearch" ? Color.primary.opacity(0.14) : .clear)
+                )
                 .foregroundColor(model.showPDFSearchBar ? .accentColor : .primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
@@ -1318,28 +1585,11 @@ struct ContentView: View {
         .onHover { hovering in hoveredTool = hovering ? "pdfSearch" : nil }
         .pointingHand()
 
-        Button(action: {
-            showSettings = false
-            model.toggleBookmarkCurrentPDFPage()
-        }) {
-            Image(systemName: model.isCurrentPDFPageBookmarked ? "bookmark.fill" : "bookmark")
-                .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfBookmark" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(model.isCurrentPDFPageBookmarked ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .fastTooltip(model.isCurrentPDFPageBookmarked ? "Remove Bookmark" : "Bookmark Page", shortcut: "⌘D", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfBookmark" : nil }
-        .pointingHand()
-
+        // 7. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        // Compact PDF Zoom Control (- | 100% Fit | +)
+        // 8 & 9. Zoom Level control (- | 100% | +) + Separate Page Fitment button
         let zoomLayout = isVertical
             ? AnyLayout(VStackLayout(spacing: 1))
             : AnyLayout(HStackLayout(spacing: 1))
@@ -1362,37 +1612,25 @@ struct ContentView: View {
             .onHover { hovering in hoveredTool = hovering ? "pdfZoomOut" : nil }
             .pointingHand()
 
+            // 100% Zoom Level readout button -> resets to 100% actual size / Free Zoom
             Button(action: {
                 showSettings = false
-                model.cyclePDFZoomMode()
+                model.setPDFZoomMode(.free)
             }) {
-                HStack(spacing: 4) {
-                    Image(systemName: model.pdfZoomMode.systemImage)
-                        .font(.system(size: 11, weight: .semibold))
-                    if !isVertical {
-                        Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, isVertical ? 6 : 8)
-                .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 58, minHeight: toolbarBtnMinH)
-                .background(
-                    model.pdfZoomMode != .free
-                        ? Color.accentColor.opacity(0.16)
-                        : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+                Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
+                    .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .padding(.horizontal, isVertical ? 4 : 7)
+                    .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfZoomReset" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .fastTooltip(
-                "Zoom: \(model.pdfZoomMode.title) (Click for \(model.pdfZoomMode.nextMode.title))",
-                edge: toolbarTooltipEdge
-            )
-            .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+            .fastTooltip("Actual Size (100%)", edge: toolbarTooltipEdge)
+            .onHover { hovering in hoveredTool = hovering ? "pdfZoomReset" : nil }
             .pointingHand()
 
             Button(action: {
@@ -1414,22 +1652,38 @@ struct ContentView: View {
             .pointingHand()
         }
 
+        // 9. Dedicated Page Fitment button (Fit Width <-> Fit Height <-> Free Zoom)
+        Button(action: {
+            showSettings = false
+            model.cyclePDFZoomMode()
+        }) {
+            Image(systemName: model.pdfZoomMode.systemImage)
+                .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(
+                    model.pdfZoomMode != .free
+                        ? Color.accentColor.opacity(0.16)
+                        : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(
+            "Page Fit: \(model.pdfZoomMode.title) (Click for \(model.pdfZoomMode.nextMode.title))",
+            edge: toolbarTooltipEdge
+        )
+        .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+        .pointingHand()
+
+        // 10. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        Button(action: {
-            showSettings = false
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                model.togglePDFAnnotationMode()
-                if model.isPDFAnnotationMode {
-                    showScenes = false
-                } else {
-                    settingsTool = nil
-                    model.activePDFOverlayTool = .none
-                    model.activePDFRedactionDrag = nil
-                }
-            }
-        }) {
+        // 11. Annotate toggle
+        Button(action: togglePDFAnnotateSubBar) {
             Image(systemName: "scribble")
                 .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 8, height: toolbarBtnMinH)
@@ -1444,13 +1698,112 @@ struct ContentView: View {
         .onHover { hovering in hoveredTool = hovering ? "pdfAnnotate" : nil }
         .pointingHand()
 
+        // 12. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        settingsMenu
-            .walkthroughAnchor(.canvasHomeMore)
+        // 13. Print & Export directly on the main PDF toolbar
+        Button(action: {
+            showSettings = false
+            activePDFSubBar = .none
+            model.printCurrentPDF()
+        }) {
+            Image(systemName: "printer")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfPrint" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(.primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Print PDF", shortcut: "⌘P", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfPrint" : nil }
+        .pointingHand()
+
+        Button(action: {
+            showSettings = false
+            activePDFSubBar = .none
+            model.showPDFExportOptions = true
+        }) {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(hoveredTool == "pdfExport" ? Color.primary.opacity(0.14) : .clear)
+                .foregroundColor(.primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Export PDF…", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfExport" : nil }
+        .pointingHand()
+
+        // 14. Close (X) at the extreme right (no More / Settings menu in PDF view)
         actionToolbarButton(for: .home)
             .walkthroughAnchor(.canvasHomeMore)
+    }
+
+    private var pdfPagesSubBar: some View {
+        let isVertical = model.appSettings.toolbarDockEdge.isVertical
+        let layout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+
+        return layout {
+            // 1. Organize & Edit Pages
+            pdfSubBarIconButton(
+                id: "pdfPageOrganize",
+                systemImage: "rectangle.stack",
+                isActive: false,
+                tooltip: "Organize & Edit Pages"
+            ) {
+                activePDFSubBar = .none
+                model.showPDFPageOrganizer = true
+            }
+
+            // 2. Rotate Page 90° CW (⌘R)
+            pdfSubBarIconButton(
+                id: "pdfPageRotate",
+                systemImage: "rotate.right",
+                isActive: false,
+                tooltip: "Rotate Page 90°",
+                shortcut: "⌘R"
+            ) {
+                model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true)
+            }
+
+            // 3. Bookmark Page (⌘D)
+            pdfSubBarIconButton(
+                id: "pdfPageBookmark",
+                systemImage: model.isCurrentPDFPageBookmarked ? "bookmark.fill" : "bookmark",
+                isActive: model.isCurrentPDFPageBookmarked,
+                tooltip: model.isCurrentPDFPageBookmarked ? "Remove Bookmark" : "Bookmark Page",
+                shortcut: "⌘D"
+            ) {
+                model.toggleBookmarkCurrentPDFPage()
+            }
+
+            // 4. Document Inspector (⌘I)
+            pdfSubBarIconButton(
+                id: "pdfPageInspector",
+                systemImage: "info.circle",
+                isActive: false,
+                tooltip: "Document Inspector",
+                shortcut: "⌘I"
+            ) {
+                activePDFSubBar = .none
+                model.showPDFInspector = true
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, isVertical ? 6 : 10)
+        .padding(.vertical, isVertical ? 10 : 5)
+        .liquidGlassCapsule()
+        .defaultPointerOnContainer()
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
     private var pdfViewOptionsSubBar: some View {
@@ -1478,7 +1831,7 @@ struct ContentView: View {
         }()
 
         return layout {
-            // 1. Layout cycle (Continuous -> Two Page -> Single Page)
+            // 1. Layout toggle (Continuous -> Two Page -> Single Page)
             pdfSubBarIconButton(
                 id: "pdfOptLayout",
                 systemImage: layoutIcon,
@@ -1488,7 +1841,7 @@ struct ContentView: View {
                 model.togglePDFScrollMode()
             }
 
-            // 2. Appearance cycle (Original -> Dim -> Smart Invert)
+            // 2. Appearance toggle (Original -> Dim -> Smart Invert)
             pdfSubBarIconButton(
                 id: "pdfOptAppearance",
                 systemImage: appearance.systemImage,
@@ -1505,10 +1858,10 @@ struct ContentView: View {
                 isActive: !showShadow,
                 tooltip: showShadow ? "Page Edge: Shadow (Click for Border)" : "Page Edge: Border (Click for Shadow)"
             ) {
-                model.appSettings.showPDFPageShadow.toggle()
+                model.setPDFPageShadow(!showShadow)
             }
 
-            // 4. Zoom Lock toggle (Unlocked <-> Locked)
+            // 4. Zoom Lock toggle (Unlocked <-> Locked, ⌘L)
             pdfSubBarIconButton(
                 id: "pdfOptZoomLock",
                 systemImage: model.isPDFZoomLocked ? "lock.fill" : "lock.open",
@@ -1519,101 +1872,15 @@ struct ContentView: View {
                 model.togglePDFZoomLock()
             }
 
-            Divider()
-                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
-
-            // 5. Go to Page (⌘G)
-            pdfSubBarIconButton(
-                id: "pdfOptGoTo",
-                systemImage: "number.circle",
-                isActive: false,
-                tooltip: "Go to Page or Section",
-                shortcut: "⌘G"
-            ) {
-                showScenes = false
-                model.showPDFGoToPage = true
-            }
-
-            // 6. Organize Pages (Rotate/Reorder/Delete/Insert/Merge/Crop)
-            pdfSubBarIconButton(
-                id: "pdfOptOrganize",
-                systemImage: "rectangle.stack",
-                isActive: false,
-                tooltip: "Organize & Edit Pages"
-            ) {
-                showScenes = false
-                model.showPDFPageOrganizer = true
-            }
-
-            // 7. Rotate Current Page 90° CW (⌘R)
-            pdfSubBarIconButton(
-                id: "pdfOptRotate",
-                systemImage: "rotate.right",
-                isActive: false,
-                tooltip: "Rotate Page 90°",
-                shortcut: "⌘R"
-            ) {
-                model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true)
-            }
-
-            // 8. Slideshow Presentation
+            // 5. Present Slideshow
             pdfSubBarIconButton(
                 id: "pdfOptPresent",
                 systemImage: "play.rectangle",
                 isActive: false,
                 tooltip: "Present Slideshow"
             ) {
-                showScenes = false
+                activePDFSubBar = .none
                 model.showPDFSlideshow = true
-            }
-
-            Divider()
-                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
-
-            // 9. Document Inspector (⌘I)
-            pdfSubBarIconButton(
-                id: "pdfOptInspect",
-                systemImage: "info.circle",
-                isActive: false,
-                tooltip: "Document Inspector",
-                shortcut: "⌘I"
-            ) {
-                showScenes = false
-                model.showPDFInspector = true
-            }
-
-            // 10. On-device Vision OCR
-            pdfSubBarIconButton(
-                id: "pdfOptOCR",
-                systemImage: "text.viewfinder",
-                isActive: model.isPDFOCRRunning,
-                tooltip: "Extract / Recognize Text (OCR)"
-            ) {
-                showScenes = false
-                model.runPDFOCROnCurrentPage()
-            }
-
-            // 11. Print (⌘P)
-            pdfSubBarIconButton(
-                id: "pdfOptPrint",
-                systemImage: "printer",
-                isActive: false,
-                tooltip: "Print PDF",
-                shortcut: "⌘P"
-            ) {
-                showScenes = false
-                model.printCurrentPDF()
-            }
-
-            // 12. Export Options (Filters, Redaction Baking, Password)
-            pdfSubBarIconButton(
-                id: "pdfOptExport",
-                systemImage: "square.and.arrow.up",
-                isActive: false,
-                tooltip: "Export PDF with Filters & Security…"
-            ) {
-                showScenes = false
-                model.showPDFExportOptions = true
             }
         }
         .buttonStyle(.plain)
@@ -1775,14 +2042,18 @@ struct ContentView: View {
         return HStack(spacing: 2) {
             Button(action: {
                 showSettings = false
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                     model.showPDFSidebar.toggle()
                 }
             }) {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
                     .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfSidebar" || model.showPDFSidebar ? Color.primary.opacity(0.14) : .clear)
+                    .background(
+                        model.showPDFSidebar
+                            ? Color.accentColor.opacity(0.18)
+                            : (hoveredTool == "pdfSidebar" ? Color.primary.opacity(0.14) : .clear)
+                    )
                     .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
@@ -1791,12 +2062,13 @@ struct ContentView: View {
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .fastTooltip("Toggle Contents Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
+            .fastTooltip("Toggle Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
             .pointingHand()
 
             Button(action: {
                 showSettings = false
+                cancelPDFPageNumberInput()
                 model.previousPDFPage()
             }) {
                 Image(systemName: "chevron.left")
@@ -1816,10 +2088,11 @@ struct ContentView: View {
             .onHover { hovering in hoveredTool = hovering ? "prevPage" : nil }
             .pointingHand()
 
-            pdfPagesMenu
+            pdfInlinePageNumberControl
 
             Button(action: {
                 showSettings = false
+                cancelPDFPageNumberInput()
                 model.nextPDFPage()
             }) {
                 Image(systemName: "chevron.right")
@@ -1867,429 +2140,80 @@ struct ContentView: View {
         }
     }
 
-    private var pdfPagesMenu: some View {
-        #if os(iOS)
-        let popoverArrowEdge: Edge = .top
-        #else
-        let popoverArrowEdge: Edge = .bottom
-        #endif
+    @ViewBuilder
+    private var pdfInlinePageNumberControl: some View {
         let pdf = model.pdfDocument
-        let pageCount = pdf?.pageCount ?? 0
-        let currentPageNum = min(max(model.currentPDFPageIndex + 1, 1), max(pageCount, 1))
+        let pageCount = max(pdf?.pageCount ?? 1, 1)
+        let currentPageNum = min(max(model.currentPDFPageIndex + 1, 1), pageCount)
         let pageBadgeText: String = {
-            let total = max(pageCount, 1)
             if pdf?.scrollMode == .twoPage && pageCount > 1 {
                 let left = (min(max(model.currentPDFPageIndex, 0), pageCount - 1) / 2) * 2
                 let right = left + 1
                 if right < pageCount {
-                    return "\(left + 1)–\(right + 1) / \(total)"
+                    return "\(left + 1)–\(right + 1) / \(pageCount)"
                 }
-                return "\(left + 1) / \(total)"
+                return "\(left + 1) / \(pageCount)"
             }
-            return "\(currentPageNum) / \(total)"
+            return "\(currentPageNum) / \(pageCount)"
         }()
 
-        return Button(action: {
-            showSettings = false
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                let willOpen = !showScenes
-                showScenes = willOpen
-                if willOpen {
-                    settingsTool = nil
-                    if model.isPDFAnnotationMode {
-                        model.setPDFAnnotationMode(false)
-                        model.activePDFOverlayTool = .none
-                        model.activePDFRedactionDrag = nil
+        if isEditingPDFPageNumber {
+            HStack(spacing: 4) {
+                TextField("", text: $pdfPageNumberDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .multilineTextAlignment(.center)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .focused($isPDFPageNumberFocused)
+                    .frame(width: max(30, CGFloat(String(pageCount).count) * 9 + 14))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.accentColor.opacity(0.8), lineWidth: 1.25)
+                    )
+                    .onSubmit {
+                        commitPDFPageNumberInput()
                     }
-                }
+                    .onKeyPress(.escape) {
+                        cancelPDFPageNumberInput()
+                        return .handled
+                    }
+                Text("/ \(pageCount)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
-        }) {
-            HStack(spacing: 5) {
-                Image(systemName: "doc.text")
-                    .font(.system(size: 14, weight: .medium))
+            .padding(.horizontal, 6)
+            .frame(minHeight: toolbarBtnMinH)
+        } else {
+            Button(action: {
+                showSettings = false
+                beginEditingPDFPageNumber()
+            }) {
                 Text(pageBadgeText)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(minHeight: toolbarBtnMinH)
-            .background(hoveredTool == "pdfPages" || showScenes ? Color.primary.opacity(0.14) : .clear)
-            .foregroundColor(showScenes ? .accentColor : .primary)
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-            .scaleEffect(hoveredTool == "pdfPages" ? 1.05 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfPages")
-            .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .fastTooltip("Pages & View Options", edge: toolbarTooltipEdge)
-        .onHover { hovering in
-            hoveredTool = hovering ? "pdfPages" : nil
-        }
-        .pointingHand()
-    }
-
-    private var pdfPagesPopoverContent: some View {
-        let maxPopoverHeight = max(280, windowHeight - 130)
-        let pdf = model.pdfDocument
-        let pageCount = pdf?.pageCount ?? 0
-        let currentIdx = model.currentPDFPageIndex
-        let scrollMode = pdf?.scrollMode ?? .continuous
-        let appearance = pdf?.appearance ?? .original
-        let _ = model.pdfRenderRevision
-        let cols = [
-            GridItem(.flexible(minimum: 110), spacing: 10),
-            GridItem(.flexible(minimum: 110), spacing: 10),
-        ]
-
-        return VStack(spacing: 0) {
-            // Minimal Header: Pages + current/total pill + compact icon actions
-            HStack(spacing: 8) {
-                Label("Pages", systemImage: "doc.text")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("\(min(currentIdx + 1, max(pageCount, 1))) / \(max(pageCount, 1))")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.08))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: toolbarBtnMinH)
+                    .background(hoveredTool == "pdfPageBadge" ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
                     .clipShape(Capsule())
-                Spacer()
-                Button(action: {
-                    showScenes = false
-                    model.showPDFGoToPage = true
-                }) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.08))
-                        .foregroundColor(.primary)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Go to Page or Section (⌘G)")
-                .pointingHand()
-                Button(action: {
-                    showScenes = false
-                    model.showPDFExportOptions = true
-                }) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .background(Color.accentColor.opacity(0.15))
-                        .foregroundColor(.accentColor)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Export PDF with Filters, Redaction & Security")
-                .pointingHand()
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-
-            // Quick PDF Tools Strip (Organize / Contact Sheet / Slideshow / Rotate / Inspector / OCR / Print)
-            Divider().opacity(0.45)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Button(action: { showScenes = false; model.showPDFPageOrganizer = true }) {
-                        Label("Organize", systemImage: "square.stack.3d.up")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { showScenes = false; model.showPDFContactSheet = true }) {
-                        Label("Grid", systemImage: "square.grid.3x3")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { showScenes = false; model.showPDFSlideshow = true }) {
-                        Label("Present", systemImage: "play.rectangle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { model.rotatePDFPages([model.currentPDFPageIndex], clockwise: true) }) {
-                        Label("Rotate", systemImage: "rotate.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { showScenes = false; model.showPDFInspector = true }) {
-                        Label("Inspect", systemImage: "info.circle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { showScenes = false; model.runPDFOCROnCurrentPage() }) {
-                        Label("OCR", systemImage: "text.viewfinder")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-
-                    Button(action: { showScenes = false; model.printCurrentPDF() }) {
-                        Label("Print", systemImage: "printer")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.07)).clipShape(Capsule())
-                    }.buttonStyle(.plain).pointingHand()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+            .buttonStyle(.plain)
+            .fastTooltip("Jump to Page", shortcut: "⌘G", edge: toolbarTooltipEdge)
+            .onHover { hovering in
+                hoveredTool = hovering ? "pdfPageBadge" : nil
             }
-
-            // Contextual Unimported Banner (only shown when viewing an unimported PDF)
-            if model.isCurrentBoardUnimported, let bid = model.currentBoardId {
-                Divider().opacity(0.45)
-                HStack(spacing: 8) {
-                    Label("Unimported PDF", systemImage: "link")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.orange)
-                    Spacer()
-                    Button(action: {
-                        model.importUnimportedBoard(id: bid)
-                    }) {
-                        Text("Import")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.18))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Import PDF into All Tissues")
-                    .pointingHand()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.orange.opacity(0.08))
-            }
-
-            Divider().opacity(0.45)
-
-            // Scroll Mode & Page Appearance controls
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("Layout")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: 68, alignment: .leading)
-                    HStack(spacing: 4) {
-                        ForEach(PDFScrollMode.allCases, id: \.self) { mode in
-                            let isActive = scrollMode == mode
-                            Button(action: { model.setPDFScrollMode(mode) }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: mode.systemImage)
-                                        .font(.system(size: 11))
-                                    Text(mode.title)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, 6)
-                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.06))
-                                .foregroundColor(isActive ? .white : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                            }
-                            .buttonStyle(.plain)
-                            .pointingHand()
-                        }
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Text("Appearance")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: 68, alignment: .leading)
-                    HStack(spacing: 4) {
-                        ForEach(PDFPageAppearance.allCases, id: \.self) { appMode in
-                            let isActive = appearance == appMode
-                            Button(action: { model.setPDFAppearance(appMode) }) {
-                                HStack(spacing: 3) {
-                                    Image(systemName: appMode.systemImage)
-                                        .font(.system(size: 10.5))
-                                    Text(appMode == .smartInvert ? "Invert" : appMode.title)
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, 5)
-                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.06))
-                                .foregroundColor(isActive ? .white : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                            }
-                            .buttonStyle(.plain)
-                            .pointingHand()
-                        }
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Text("Edge")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: 68, alignment: .leading)
-                    HStack(spacing: 4) {
-                        Button(action: { model.setPDFPageShadow(true) }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "square.on.square")
-                                    .font(.system(size: 10.5))
-                                Text("Shadow")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 6)
-                            .background(model.appSettings.showPDFPageShadow ? Color.accentColor : Color.primary.opacity(0.06))
-                            .foregroundColor(model.appSettings.showPDFPageShadow ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
-
-                        Button(action: { model.setPDFPageShadow(false) }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "square")
-                                    .font(.system(size: 10.5))
-                                Text("Border")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 6)
-                            .background(!model.appSettings.showPDFPageShadow ? Color.accentColor : Color.primary.opacity(0.06))
-                            .foregroundColor(!model.appSettings.showPDFPageShadow ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Text("Zoom")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: 68, alignment: .leading)
-                    Button(action: { model.togglePDFZoomLock() }) {
-                        HStack(spacing: 5) {
-                            Image(systemName: model.isPDFZoomLocked ? "lock.fill" : "lock.open")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(model.isPDFZoomLocked ? "Locked · 1-Finger Scroll" : "Unlocked")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
-                        .background(model.isPDFZoomLocked ? Color.accentColor : Color.primary.opacity(0.06))
-                        .foregroundColor(model.isPDFZoomLocked ? .white : .primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHand()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-
-            Divider().opacity(0.45)
-
-            // Lazy scrollable page thumbnail grid
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVGrid(columns: cols, spacing: 10) {
-                        ForEach(0..<pageCount, id: \.self) { idx in
-                            pdfPageThumbnailTile(index: idx, isActive: idx == currentIdx)
-                                .id(idx)
-                        }
-                    }
-                    .padding(12)
-                }
-                .frame(maxHeight: max(180, maxPopoverHeight - 185))
-                .onAppear {
-                    proxy.scrollTo(currentIdx, anchor: .center)
-                }
-            }
+            .pointingHand()
         }
-        .frame(width: 316)
-        .preferredColorScheme(model.appSettings.isDarkMode ? .dark : .light)
-        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
-    }
-
-    private func pdfPageThumbnailTile(index: Int, isActive: Bool) -> some View {
-        let thumb = model.pdfPageThumbnail(for: index)
-        let aspect: CGFloat = {
-            if let sz = model.pdfDocument?.pageSizes, sz.indices.contains(index), sz[index].y > 0 {
-                return min(max(CGFloat(sz[index].x / sz[index].y), 0.55), 1.65)
-            }
-            return 0.77
-        }()
-
-        return Button(action: {
-            model.goToPDFPage(index)
-            showScenes = false
-        }) {
-            VStack(spacing: 5) {
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(model.pdfDocument?.appearance == .smartInvert ? Color(white: 0.12) : Color.white)
-                        .aspectRatio(aspect, contentMode: .fit)
-                        .overlay {
-                            if let thumb {
-                                #if os(macOS)
-                                Image(nsImage: thumb)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                #else
-                                Image(uiImage: thumb)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                #endif
-                            } else {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isActive ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: isActive ? 2.2 : 0.75)
-                        )
-                        .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-
-                    Text("\(index + 1)")
-                        .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(isActive ? Color.accentColor : Color.black.opacity(0.62))
-                        .clipShape(Capsule())
-                        .padding(5)
-                }
-            }
-            .padding(4)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isActive ? Color.accentColor.opacity(0.10) : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .pointingHand()
     }
 
     private var scenesToolbarGroup: some View {
@@ -3539,6 +3463,11 @@ struct ContentView: View {
     private func handlePencilSqueeze(_ phase: PencilSqueezeGesturePhase) {
         guard case .ended(let value) = phase else { return }
         guard !model.showWelcome && !model.showAbout && !model.showHelp && !model.showSettingsSheet && !model.showCanvasWalkthrough else { return }
+        // Radial palette must NEVER open in PDF Reading Mode — only in Canvas Mode or PDF Annotation Mode.
+        guard !(model.isPDFMode && !model.isPDFAnnotationMode) else {
+            model.dismissPencilSqueezePalette()
+            return
+        }
         switch preferredPencilSqueezeAction {
         case .ignore:
             return
@@ -3551,6 +3480,7 @@ struct ContentView: View {
         default:
             showSettings = false
             showScenes = false
+            activePDFSubBar = .none
             isCustomizingToolbar = false
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3570,10 +3500,16 @@ struct ContentView: View {
         case .ignore:
             return
         case .switchPrevious:
+            guard !(model.isPDFMode && !model.isPDFAnnotationMode) else { return }
             model.switchToPreviousToolFromPencil()
         case .showContextualPalette, .showColorPalette, .showInkAttributes:
+            guard !(model.isPDFMode && !model.isPDFAnnotationMode) else {
+                model.dismissPencilSqueezePalette()
+                return
+            }
             showSettings = false
             showScenes = false
+            activePDFSubBar = .none
             isCustomizingToolbar = false
             withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
                 model.togglePencilSqueezePalette(
@@ -3582,6 +3518,7 @@ struct ContentView: View {
                 )
             }
         default:
+            guard !(model.isPDFMode && !model.isPDFAnnotationMode) else { return }
             model.toggleEraserFromPencil()
         }
     }
@@ -3630,31 +3567,6 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfFeatureOverlays(windowWidth: CGFloat, windowHeight: CGFloat) -> some View {
-        // Phase 1: Full-Text PDF Search Bar (⌘F)
-        if model.isPDFMode && model.showPDFSearchBar {
-            VStack {
-                HStack {
-                    Spacer()
-                    PDFSearchBarView(
-                        query: model.pdfSearchQuery,
-                        matchCount: model.pdfSearchMatches.count,
-                        activeMatchIndex: model.pdfActiveSearchMatchIndex,
-                        isSearching: model.isPDFSearching,
-                        focusTrigger: model.pdfSearchFocusTrigger,
-                        onQueryChange: { q in model.runPDFSearch(q) },
-                        onNext: { model.nextPDFSearchMatch() },
-                        onPrev: { model.prevPDFSearchMatch() },
-                        onClose: { model.closePDFSearch() }
-                    )
-                    .padding(.trailing, 18)
-                    .padding(.top, model.appSettings.toolbarDockEdge == .top ? 74 : 18)
-                }
-                Spacer()
-            }
-            .zIndex(34)
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
-
         // Phase 1: Floating PDF Text Selection Action Bar anchored directly on top of selected text
         let _ = model.imageOverlayRevision
         if model.isPDFMode,
@@ -3758,60 +3670,6 @@ struct ContentView: View {
                 onUpdateField: { field in model.updatePDFFormField(field) }
             )
             .zIndex(18)
-        }
-
-        // Phase 5: OCR Status Toast Pill
-        if model.isPDFMode, let ocrStatus = model.pdfOCRStatusMessage {
-            VStack {
-                Spacer()
-                HStack(spacing: 8) {
-                    if model.isPDFOCRRunning {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "text.viewfinder")
-                            .foregroundColor(.accentColor)
-                    }
-                    Text(ocrStatus)
-                        .font(.system(size: 12, weight: .medium))
-                    if !model.isPDFOCRRunning {
-                        Button(action: { model.pdfOCRStatusMessage = nil }) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .liquidGlassCapsule()
-                .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
-            }
-            .zIndex(37)
-            .transition(.opacity)
-        }
-
-        // Phase 2: Full-Screen PDF Slideshow Presentation
-        if model.isPDFMode && model.showPDFSlideshow, let pdf = model.pdfDocument {
-            PDFSlideshowView(
-                pdfDocument: pdf,
-                pdfCache: model.pdfCache,
-                initialPageIndex: model.currentPDFPageIndex,
-                appearance: pdf.appearance,
-                strokes: model.strokes,
-                fills: model.fills,
-                shapes: model.shapes,
-                textLabels: model.textLabels,
-                placedImages: model.placedImages,
-                penPresets: model.penPresets,
-                sharpiePresets: model.sharpiePresets,
-                fillPresets: model.fillPresets,
-                shapePresets: model.shapePresets,
-                textPresets: model.textPresets,
-                onPageChange: { idx in model.currentPDFPageIndex = idx },
-                onDismiss: { model.showPDFSlideshow = false }
-            )
-            .zIndex(60)
-            .transition(.opacity)
         }
     }
 }

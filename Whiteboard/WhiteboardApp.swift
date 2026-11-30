@@ -69,16 +69,26 @@ struct WhiteboardApp: App {
                 }
             }
             CommandMenu("PDF") {
+                Button(model.showPDFSidebar ? "Hide Sidebar" : "Show Sidebar") {
+                    model.showPDFSidebar.toggle()
+                }
+                    .keyboardShortcut("\\", modifiers: .command)
+                    .disabled(!model.isPDFMode)
                 Button("Find in PDF…") { model.openPDFSearch() }
                     .keyboardShortcut("f", modifiers: .command)
                     .disabled(!model.isPDFMode)
-                Button("Go to Page or Section…") { model.showPDFGoToPage = true }
+                Button("Go to Page…") { model.focusPDFPageInput() }
                     .keyboardShortcut("g", modifiers: .command)
                     .disabled(!model.isPDFMode)
                 Button(model.isCurrentPDFPageBookmarked ? "Remove Bookmark" : "Bookmark Page") {
                     model.toggleBookmarkCurrentPDFPage()
                 }
                     .keyboardShortcut("d", modifiers: .command)
+                    .disabled(!model.isPDFMode)
+                Button(model.isPDFZoomLocked ? "Unlock Zoom" : "Lock Zoom") {
+                    model.togglePDFZoomLock()
+                }
+                    .keyboardShortcut("l", modifiers: .command)
                     .disabled(!model.isPDFMode)
                 Divider()
                 Button("Organize Pages…") { model.showPDFPageOrganizer = true }
@@ -96,8 +106,6 @@ struct WhiteboardApp: App {
                 Divider()
                 Button("Insert Signature…") { model.showPDFSignatureDrawer = true }
                     .disabled(!model.isPDFMode)
-                Button("Recognize Text (OCR)") { model.runPDFOCROnCurrentPage() }
-                    .disabled(!model.isPDFMode || model.isPDFOCRRunning)
                 Button("Document Inspector…") { model.showPDFInspector = true }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(!model.isPDFMode)

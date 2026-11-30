@@ -18,7 +18,6 @@ interface PagesPopoverProps {
   onOpenSlideshow?: () => void;
   onRotateCurrentPage?: () => void;
   onOpenInspector?: () => void;
-  onRunOCR?: () => void;
   onPrintPDF?: () => void;
   onOpenExportOptions?: () => void;
 }
@@ -33,7 +32,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
   onOpenSlideshow,
   onRotateCurrentPage,
   onOpenInspector,
-  onRunOCR,
   onPrintPDF,
   onOpenExportOptions,
 }) => {
@@ -358,7 +356,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
           onOpenSlideshow ||
           onRotateCurrentPage ||
           onOpenInspector ||
-          onRunOCR ||
           onPrintPDF ||
           onOpenExportOptions) && (
           <div className="pages-quick-actions-strip" role="group" aria-label="PDF Tools and Actions">
@@ -425,19 +422,6 @@ export const PagesPopover: React.FC<PagesPopoverProps> = ({
               >
                 <Icon name="about" size={12} />
                 <span>Inspect</span>
-              </button>
-            )}
-            {onRunOCR && (
-              <button
-                type="button"
-                className="pages-quick-chip"
-                onClick={() => {
-                  onClose();
-                  onRunOCR();
-                }}
-              >
-                <Icon name="sparkles" size={12} />
-                <span>Extract Text</span>
               </button>
             )}
             {onPrintPDF && (

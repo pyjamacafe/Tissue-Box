@@ -77,9 +77,9 @@ import {
   inspectPDFDocument,
 } from '../engine/pdfFormsAndSecurity';
 import {
-  copyAllRecognizedText,
   estimateFilteredPDFBytes,
 } from '../engine/pdfExportFiltersAndOCR';
+import { parsePDFPageQuery } from '../components/PDFNavigation';
 import { signatureToCanvasStrokes } from '../engine/signatureStore';
 import { createStarterTissueSaveData } from '../engine/starterTissue';
 import { BoardStore } from '../store/boardStore';
@@ -2407,7 +2407,7 @@ describe('Bounded PDF Document Canvas Mode', () => {
     expect(cropped!.pdfDocument.pageSizes[0].height).toBeCloseTo(orig0.height * 0.5, 0);
   });
 
-  it('supports Phase 1–5 DrawingStore actions, signatures, metadata export, encryption fallback, and OCR text ordering', async () => {
+  it('supports Phase 1–5 DrawingStore actions, signatures, metadata export, encryption fallback, and filtered PDF estimation', async () => {
     const pdfLibDoc = await PDFDocument.create();
     pdfLibDoc.addPage([612, 792]);
     const pdfBytes = await pdfLibDoc.save();
@@ -2480,14 +2480,21 @@ describe('Bounded PDF Document Canvas Mode', () => {
     expect(encRes.encrypted).toBe(false);
     expect(encRes.note).toBeTruthy();
 
-    // Phase 5: Filter size estimation + OCR reading-order text merging
+    // Phase 5: Filter size estimation & inline page jump / bookmark toggle behavior
     expect(estimateFilteredPDFBytes(1_000_000, 4, 'reduceSize', 0, false)).toBeLessThan(1_000_000);
-    const mergedOCR = copyAllRecognizedText([
-      { id: 'b2', pageIndex: 0, text: 'World', rect: { x: 0.5, y: 0.1, width: 0.2, height: 0.04 } },
-      { id: 'b1', pageIndex: 0, text: 'Hello', rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.04 } },
-      { id: 'b3', pageIndex: 0, text: 'Line 2', rect: { x: 0.1, y: 0.3, width: 0.25, height: 0.04 } },
-    ]);
-    expect(mergedOCR).toBe('Hello World\nLine 2');
+    expect(parsePDFPageQuery('1', 0, 12)).toBe(0);
+    expect(parsePDFPageQuery('12', 0, 12)).toBe(11);
+    expect(parsePDFPageQuery('99', 0, 12)).toBe(11);
+    expect(parsePDFPageQuery('+3', 2, 12)).toBe(5);
+    expect(parsePDFPageQuery('-5', 2, 12)).toBe(0);
+    expect(parsePDFPageQuery('abc', 2, 12)).toBeNull();
+    expect(parsePDFPageQuery('', 2, 12)).toBeNull();
+
+    // Toggling bookmark again removes it, then re-adding restores it
+    store.toggleBookmarkCurrentPDFPage();
+    expect(store.getSnapshot().pdfDocument?.bookmarks?.length ?? 0).toBe(0);
+    store.toggleBookmarkCurrentPDFPage();
+    expect(store.getSnapshot().pdfDocument?.bookmarks?.length).toBe(1);
 
     // Export annotated PDF with Phase 1–5 overlays succeeds and stays valid
     const exported = await exportAnnotatedPDFBytes({

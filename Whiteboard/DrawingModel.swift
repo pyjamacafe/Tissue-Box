@@ -1992,6 +1992,7 @@ final class DrawingModel {
     var pdfReturnPill: PDFReturnPillState? = nil
     var showPDFSidebar: Bool = false
     var showPDFGoToPage: Bool = false
+    var pdfPageInputFocusTrigger: Int = 0
     var isPDFZoomLocked: Bool = false
     var isPDFAnnotationMode: Bool = false
 
@@ -2036,9 +2037,6 @@ final class DrawingModel {
     var pendingLockedPDFBookmark: Data? = nil
     var pdfUnlockError: String? = nil
     var pdfFormWidgets: [PDFFormWidget] = []
-    var pdfOCRBlocksByPage: [Int: [PDFOCRTextBlock]] = [:]
-    var isPDFOCRRunning: Bool = false
-    var pdfOCRStatusMessage: String? = nil
     @ObservationIgnored private var pdfSearchToken: UUID = UUID()
 
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
@@ -3769,9 +3767,6 @@ final class DrawingModel {
         showPDFInspector = false
         showPDFExportOptions = false
         pdfFormWidgets = []
-        pdfOCRBlocksByPage = [:]
-        isPDFOCRRunning = false
-        pdfOCRStatusMessage = nil
         pdfSearchToken = UUID()
         pdfOutlineLoadToken = UUID()
         currentViewportCenter = .zero
@@ -6611,7 +6606,12 @@ final class DrawingModel {
 
     /// Toggles the Freeform-style floating Pencil Squeeze Ribbon Palette at the Pencil tip
     /// (falling back to the last tracked macOS/Sidecar or iPadOS hover point, then viewport center).
+    /// Blocked in PDF Reading Mode — only opens in Canvas Mode or PDF Annotation Mode.
     func togglePencilSqueezePalette(at location: CGPoint?, fallbackSize: CGSize) {
+        if isPDFMode && !isPDFAnnotationMode {
+            showPencilSqueezePalette = false
+            return
+        }
         if showPencilSqueezePalette {
             showPencilSqueezePalette = false
             return
@@ -6949,6 +6949,7 @@ final class DrawingModel {
         if !isPDFAnnotationMode {
             cancelTextEditing()
             clearLassoSelection()
+            dismissPencilSqueezePalette()
         }
     }
 
@@ -6958,6 +6959,7 @@ final class DrawingModel {
         if !active {
             cancelTextEditing()
             clearLassoSelection()
+            dismissPencilSqueezePalette()
         }
     }
 
@@ -7175,8 +7177,19 @@ final class DrawingModel {
 
     // Phase 1: Search, Text Selection, Text Markup & Bookmarks
 
+    func focusPDFPageInput() {
+        guard isPDFMode else { return }
+        if !isToolbarVisible {
+            isToolbarVisible = true
+        }
+        pdfPageInputFocusTrigger &+= 1
+    }
+
     func openPDFSearch() {
         guard isPDFMode else { return }
+        if !isToolbarVisible {
+            isToolbarVisible = true
+        }
         showPDFSearchBar = true
         pdfSearchFocusTrigger &+= 1
     }
@@ -7591,7 +7604,7 @@ final class DrawingModel {
         pdfUnlockError = nil
     }
 
-    // Phase 5: Advanced Export (Filters + Redaction Baking + Security), Print & On-Device OCR
+    // Phase 5: Advanced Export (Filters + Redaction Baking + Security) & Print
 
     func exportAdvancedPDFData(
         filter: PDFExportFilter = .none,
@@ -7648,36 +7661,6 @@ final class DrawingModel {
         }
         let jobName = currentBoardId.flatMap { id in boards.first(where: { $0.id == id })?.name } ?? "Tissue Box PDF"
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
-    }
-
-    func runPDFOCROnCurrentPage(copyToClipboard: Bool = true) {
-        guard let pdf = pdfDocument, !pdf.pdfData.isEmpty, !isPDFOCRRunning else { return }
-        let pageIdx = pdf.clampedPageIndex(currentPDFPageIndex)
-        let data = pdf.pdfData
-        isPDFOCRRunning = true
-        pdfOCRStatusMessage = "Recognizing text on Page \(pageIdx + 1)…"
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let blocks = PDFOCREngine.recognizeText(onPage: pageIdx, in: data)
-            let joined = PDFOCREngine.copyAllRecognizedText(for: blocks)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.pdfOCRBlocksByPage[pageIdx] = blocks
-                self.isPDFOCRRunning = false
-                if joined.isEmpty {
-                    self.pdfOCRStatusMessage = "No text detected on Page \(pageIdx + 1)."
-                } else {
-                    if copyToClipboard {
-                        #if os(macOS)
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(joined, forType: .string)
-                        #else
-                        UIPasteboard.general.string = joined
-                        #endif
-                    }
-                    self.pdfOCRStatusMessage = "Recognized \(blocks.count) text blocks on Page \(pageIdx + 1) (copied)."
-                }
-            }
-        }
     }
 
     /// Opens a PDF file (fast metadata-only page size extraction) into a bounded PDF Tissue.

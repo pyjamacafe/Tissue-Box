@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   colorToCss,
@@ -8,6 +8,9 @@ import {
   type ToolbarItemID,
 } from '../types/model';
 import { Icon, type IconName } from './Icons';
+import { parsePDFPageQuery } from './PDFNavigation';
+
+export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions';
 
 interface ToolbarProps {
   settingsTool: Tool | null;
@@ -16,7 +19,11 @@ interface ToolbarProps {
   setShowScenes: (v: boolean | ((prev: boolean) => boolean)) => void;
   showPDFSidebar: boolean;
   onTogglePDFSidebar: () => void;
-  onOpenPDFGoToPage?: () => void;
+  activePDFSubBar?: ActivePDFSubBar;
+  onTogglePDFSubBar?: (bar: 'pages' | 'viewOptions') => void;
+  onClosePDFSubBar?: () => void;
+  onTogglePDFAnnotate?: () => void;
+  pageJumpFocusTrigger?: number;
   showPDFSearch?: boolean;
   onOpenPDFSearch?: () => void;
   onOpenSignatureModal?: () => void;
@@ -24,7 +31,6 @@ interface ToolbarProps {
   onOpenSlideshow?: () => void;
   onRotateCurrentPage?: () => void;
   onOpenInspector?: () => void;
-  onRunOCR?: () => void;
   onPrintPDF?: () => void;
   onOpenExportOptions?: () => void;
   showMore: boolean;
@@ -89,11 +95,40 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   const state = useDrawingState();
   const [draggedItem, setDraggedItem] = useState<ToolbarItemID | null>(null);
   const [trayDropActive, setTrayDropActive] = useState(false);
+  const [isEditingPageNum, setIsEditingPageNum] = useState(false);
+  const [pageNumDraft, setPageNumDraft] = useState('');
+  const pageInputRef = useRef<HTMLInputElement>(null);
+  const prevJumpTriggerRef = useRef(props.pageJumpFocusTrigger ?? 0);
 
   const isVertical =
     state.appSettings.toolbarDockEdge === 'left' || state.appSettings.toolbarDockEdge === 'right';
   const isPDFMode = state.pdfDocument !== null;
   const pdfPageCount = state.pdfDocument?.pageSizes.length ?? 0;
+
+  useEffect(() => {
+    if (!isPDFMode) {
+      setIsEditingPageNum(false);
+    }
+  }, [isPDFMode]);
+
+  useEffect(() => {
+    const trigger = props.pageJumpFocusTrigger ?? 0;
+    if (trigger > prevJumpTriggerRef.current && isPDFMode && pdfPageCount > 0) {
+      const clamped = Math.min(Math.max(state.currentPDFPageIndex, 0), pdfPageCount - 1);
+      setPageNumDraft(String(clamped + 1));
+      setIsEditingPageNum(true);
+    }
+    prevJumpTriggerRef.current = trigger;
+  }, [props.pageJumpFocusTrigger, isPDFMode, pdfPageCount, state.currentPDFPageIndex]);
+
+  useEffect(() => {
+    if (!isEditingPageNum) return;
+    const input = pageInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [isEditingPageNum]);
   const hasSelection = drawingStore.hasSelection;
   const isEmptyCanvas =
     state.strokes.length === 0 &&
@@ -364,31 +399,63 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           <>
             {(() => {
               const isTwoPage = state.pdfDocument?.scrollMode === 'twoPage';
-              const clampedIdx = Math.min(Math.max(state.currentPDFPageIndex, 0), Math.max(pdfPageCount - 1, 0));
+              const clampedIdx = Math.min(
+                Math.max(state.currentPDFPageIndex, 0),
+                Math.max(pdfPageCount - 1, 0)
+              );
               const spreadLeft = Math.floor(clampedIdx / 2) * 2;
               const atFirst = isTwoPage ? spreadLeft <= 0 : state.currentPDFPageIndex <= 0;
-              const atLast = isTwoPage ? spreadLeft + 2 >= pdfPageCount : state.currentPDFPageIndex >= pdfPageCount - 1;
+              const atLast = isTwoPage
+                ? spreadLeft + 2 >= pdfPageCount
+                : state.currentPDFPageIndex >= pdfPageCount - 1;
               const pageBadgeLabel =
                 isTwoPage && pdfPageCount > 1 && spreadLeft + 1 < pdfPageCount
                   ? `${spreadLeft + 1}–${spreadLeft + 2} / ${pdfPageCount}`
                   : `${clampedIdx + 1} / ${pdfPageCount}`;
+              const activeSubBar = props.activePDFSubBar ?? 'none';
+
+              const startInlinePageEdit = () => {
+                if (pdfPageCount <= 0) return;
+                setPageNumDraft(String(clampedIdx + 1));
+                setIsEditingPageNum(true);
+              };
+
+              const commitInlinePageEdit = (e: React.FormEvent) => {
+                e.preventDefault();
+                const target = parsePDFPageQuery(pageNumDraft, clampedIdx, pdfPageCount);
+                if (target !== null) {
+                  drawingStore.goToPDFPage(target, undefined, true);
+                }
+                setIsEditingPageNum(false);
+              };
+
+              const zm = state.pdfZoomMode;
+              const fitIcon: IconName =
+                zm === 'fitWidth' ? 'arrowsH' : zm === 'fitHeight' ? 'arrowsV' : 'center';
+              const fitTooltip =
+                zm === 'fitWidth'
+                  ? 'Page Fit: Fit Width (Click for Fit Height)'
+                  : zm === 'fitHeight'
+                    ? 'Page Fit: Fit Height (Click for Free Zoom)'
+                    : 'Page Fit: Free Zoom (Click for Fit Width)';
+
               return (
                 <>
+                  {/* 1. Sidebar toggle */}
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${props.showPDFSidebar ? 'subtle-active' : ''}`}
+                    data-tooltip="Toggle Sidebar"
+                    data-shortcut={`${modKey}\\`}
+                    aria-label="Toggle PDF Sidebar"
+                    aria-pressed={props.showPDFSidebar}
+                    onClick={() => props.onTogglePDFSidebar()}
+                  >
+                    <Icon name="sidebarLeft" size={15} />
+                  </button>
+
+                  {/* 2. Page Navigation group: < | 1 / 12 inline input | > | optional Import pill */}
                   <div className={`scenes-group pages-toolbar-group ${isVertical ? 'vertical' : ''}`}>
-                    <button
-                      type="button"
-                      className={`toolbar-btn compact ${props.showPDFSidebar ? 'subtle-active' : ''}`}
-                      data-tooltip="Toggle Contents Sidebar"
-                      data-shortcut="⌘\"
-                      aria-label="Toggle PDF Contents Sidebar"
-                      aria-pressed={props.showPDFSidebar}
-                      onClick={() => {
-                        props.setShowMore(false);
-                        props.onTogglePDFSidebar();
-                      }}
-                    >
-                      <Icon name="sidebarLeft" size={15} />
-                    </button>
                     <button
                       type="button"
                       className="toolbar-btn compact"
@@ -396,37 +463,51 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       data-tooltip="Previous Page"
                       data-shortcut=","
                       aria-label="Previous Page (,)"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        drawingStore.previousPDFPage();
-                      }}
+                      onClick={() => drawingStore.previousPDFPage()}
                     >
                       <Icon name="chevronLeft" size={14} />
                     </button>
-                    <button
-                      type="button"
-                      className={`toolbar-btn pages-trigger-btn ${props.showScenes ? 'subtle-active' : ''}`}
-                      data-tooltip="Pages & View Options"
-                      aria-label={`Pages (${state.currentPDFPageIndex + 1} of ${pdfPageCount})`}
-                      aria-expanded={props.showScenes}
-                      onClick={() => {
-                        const willOpen = !props.showScenes;
-                        props.setSettingsTool(null);
-                        props.setShowMore(false);
-                        if (willOpen && state.isPDFAnnotationMode) {
-                          drawingStore.setPDFAnnotationMode(false);
-                          drawingStore.setActivePDFOverlayTool('none');
-                        }
-                        props.setShowScenes(willOpen);
-                      }}
-                    >
-                      <Icon name="pages" size={17} />
-                      {pdfPageCount > 0 && (
-                        <span className="pages-badge">
-                          {pageBadgeLabel}
-                        </span>
-                      )}
-                    </button>
+
+                    {isEditingPageNum ? (
+                      <form
+                        className="pdf-page-inline-editor"
+                        onSubmit={commitInlinePageEdit}
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          ref={pageInputRef}
+                          type="text"
+                          inputMode="numeric"
+                          className="pdf-page-inline-input"
+                          value={pageNumDraft}
+                          aria-label="Jump to page number"
+                          onChange={(e) => setPageNumDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setIsEditingPageNum(false);
+                            }
+                          }}
+                          onBlur={() => setIsEditingPageNum(false)}
+                        />
+                        {!isVertical && (
+                          <span className="pdf-page-inline-total">/ {pdfPageCount}</span>
+                        )}
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        className="pdf-page-badge-btn"
+                        data-tooltip="Jump to Page"
+                        data-shortcut={`${modKey}G`}
+                        aria-label={`Page ${clampedIdx + 1} of ${pdfPageCount} — click to jump`}
+                        onClick={startInlinePageEdit}
+                      >
+                        <span className="pages-badge">{pageBadgeLabel}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="toolbar-btn compact"
@@ -434,114 +515,117 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                       data-tooltip="Next Page"
                       data-shortcut="."
                       aria-label="Next Page (.)"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        drawingStore.nextPDFPage();
-                      }}
+                      onClick={() => drawingStore.nextPDFPage()}
                     >
                       <Icon name="chevronRight" size={14} />
                     </button>
-                    {props.onOpenPDFSearch && (
+
+                    {props.onImportCurrentPDF && (
                       <button
                         type="button"
-                        className={`toolbar-btn compact ${props.showPDFSearch ? 'subtle-active' : ''}`}
-                        data-tooltip="Find in PDF"
-                        data-shortcut={`${modKey}F`}
-                        aria-label="Find in PDF"
-                        aria-pressed={Boolean(props.showPDFSearch)}
-                        onClick={() => {
-                          props.setShowMore(false);
-                          props.onOpenPDFSearch?.();
-                        }}
+                        className="toolbar-import-pill"
+                        data-tooltip="Import PDF into All Tissues"
+                        aria-label="Import PDF into All Tissues"
+                        onClick={() => props.onImportCurrentPDF?.()}
                       >
-                        <Icon name="search" size={14} />
+                        <Icon name="download" size={13} />
+                        {!isVertical && <span>Import</span>}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className={`toolbar-btn compact ${(state.pdfDocument?.bookmarks ?? []).some((b) => b.pageIndex === clampedIdx) ? 'subtle-active' : ''}`}
-                      data-tooltip="Bookmark Page"
-                      data-shortcut={`${modKey}D`}
-                      aria-label="Toggle Bookmark on Current Page"
-                      aria-pressed={(state.pdfDocument?.bookmarks ?? []).some((b) => b.pageIndex === clampedIdx)}
-                      onClick={() => {
-                        props.setShowMore(false);
-                        drawingStore.toggleBookmarkCurrentPDFPage();
-                      }}
-                    >
-                      <svg
-                        width={14}
-                        height={14}
-                        viewBox="0 0 24 24"
-                        fill={(state.pdfDocument?.bookmarks ?? []).some((b) => b.pageIndex === clampedIdx) ? 'currentColor' : 'none'}
-                        stroke="currentColor"
-                        strokeWidth={1.85}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" />
-                      </svg>
-                    </button>
                   </div>
 
+                  {/* 3. Divider */}
                   <div className="toolbar-divider" />
 
+                  {/* 4. Pages icon */}
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${activeSubBar === 'pages' ? 'subtle-active' : ''}`}
+                    data-tooltip="Pages"
+                    aria-label="Pages"
+                    aria-expanded={activeSubBar === 'pages'}
+                    onClick={() => props.onTogglePDFSubBar?.('pages')}
+                  >
+                    <Icon name="pages" size={16} />
+                  </button>
+
+                  {/* 5. View Options icon */}
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${activeSubBar === 'viewOptions' ? 'subtle-active' : ''}`}
+                    data-tooltip="View Options"
+                    aria-label="View Options"
+                    aria-expanded={activeSubBar === 'viewOptions'}
+                    onClick={() => props.onTogglePDFSubBar?.('viewOptions')}
+                  >
+                    <Icon name="sliders" size={15} />
+                  </button>
+
+                  {/* 6. Find icon */}
+                  {props.onOpenPDFSearch && (
+                    <button
+                      type="button"
+                      className={`toolbar-btn compact ${props.showPDFSearch ? 'subtle-active' : ''}`}
+                      data-tooltip="Find in PDF"
+                      data-shortcut={`${modKey}F`}
+                      aria-label="Find in PDF"
+                      aria-pressed={Boolean(props.showPDFSearch)}
+                      onClick={() => props.onOpenPDFSearch?.()}
+                    >
+                      <Icon name="search" size={15} />
+                    </button>
+                  )}
+
+                  {/* 7. Divider */}
+                  <div className="toolbar-divider" />
+
+                  {/* 8. Zoom Level control: - | 100% (reset to 100% Free Zoom) | + */}
                   <div className={`pdf-zoom-control-group ${isVertical ? 'vertical' : ''}`}>
                     <button
                       type="button"
                       className="toolbar-btn compact"
                       data-tooltip="Zoom Out"
                       aria-label="Zoom Out"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        drawingStore.zoomOutPDF();
-                      }}
+                      onClick={() => drawingStore.zoomOutPDF()}
                     >
                       <Icon name="zoomOut" size={15} />
                     </button>
-                    {(() => {
-                      const zm = state.pdfZoomMode;
-                      const zoomIcon: IconName =
-                        zm === 'fitWidth' ? 'arrowsH' : zm === 'fitHeight' ? 'arrowsV' : 'center';
-                      const zoomTooltip =
-                        zm === 'fitWidth'
-                          ? 'Zoom: Fit Width (Click for Fit Height)'
-                          : zm === 'fitHeight'
-                            ? 'Zoom: Fit Height (Click for Free Zoom)'
-                            : 'Zoom: Free (Click for Fit Width)';
-                      return (
-                        <button
-                          type="button"
-                          className={`toolbar-zoom-pct-btn ${zm !== 'free' ? 'subtle-active' : ''}`}
-                          data-tooltip={zoomTooltip}
-                          aria-label={zoomTooltip}
-                          onClick={() => {
-                            props.setShowMore(false);
-                            drawingStore.cyclePDFZoomMode();
-                          }}
-                        >
-                          <Icon name={zoomIcon} size={13} />
-                          {!isVertical && <span>{Math.round(state.zoomDisplayScale * 100)}%</span>}
-                        </button>
-                      );
-                    })()}
+                    <button
+                      type="button"
+                      className="toolbar-zoom-pct-btn"
+                      data-tooltip="Actual Size (100%)"
+                      aria-label={`Zoom ${Math.round(state.zoomDisplayScale * 100)}% — click for 100% actual size`}
+                      onClick={() => drawingStore.setPDFZoomMode('free')}
+                    >
+                      <span>{Math.round(state.zoomDisplayScale * 100)}%</span>
+                    </button>
                     <button
                       type="button"
                       className="toolbar-btn compact"
                       data-tooltip="Zoom In"
                       aria-label="Zoom In"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        drawingStore.zoomInPDF();
-                      }}
+                      onClick={() => drawingStore.zoomInPDF()}
                     >
                       <Icon name="zoomIn" size={15} />
                     </button>
                   </div>
 
+                  {/* 9. Separate Page Fitment button: Fit Width <-> Fit Height <-> Free Zoom */}
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${zm !== 'free' ? 'subtle-active' : ''}`}
+                    data-tooltip={fitTooltip}
+                    aria-label={fitTooltip}
+                    aria-pressed={zm !== 'free'}
+                    onClick={() => drawingStore.cyclePDFZoomMode()}
+                  >
+                    <Icon name={fitIcon} size={15} />
+                  </button>
+
+                  {/* 10. Divider */}
                   <div className="toolbar-divider" />
 
+                  {/* 11. Annotate */}
                   <button
                     type="button"
                     className={`toolbar-btn compact ${state.isPDFAnnotationMode ? 'active' : ''}`}
@@ -554,39 +638,70 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     aria-label="Toggle PDF Annotation Tools"
                     aria-pressed={state.isPDFAnnotationMode}
                     onClick={() => {
-                      props.setShowMore(false);
-                      props.setSettingsTool(null);
-                      if (state.isPDFAnnotationMode) {
-                        drawingStore.setActivePDFOverlayTool('none');
+                      if (props.onTogglePDFAnnotate) {
+                        props.onTogglePDFAnnotate();
                       } else {
-                        props.setShowScenes(false);
+                        props.setSettingsTool(null);
+                        if (state.isPDFAnnotationMode) {
+                          drawingStore.setActivePDFOverlayTool('none');
+                        } else {
+                          props.onClosePDFSubBar?.();
+                        }
+                        drawingStore.togglePDFAnnotationMode();
                       }
-                      drawingStore.togglePDFAnnotationMode();
                     }}
                   >
                     <Icon name="scribble" size={16} />
                   </button>
 
-                  {props.onImportCurrentPDF && (
+                  {/* 12. Divider */}
+                  <div className="toolbar-divider" />
+
+                  {/* 13. Print & Export directly on main PDF toolbar */}
+                  {props.onPrintPDF && (
                     <button
                       type="button"
-                      className="toolbar-import-pill"
-                      data-tooltip="Import PDF into All Tissues"
-                      aria-label="Import PDF into All Tissues"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        props.onImportCurrentPDF?.();
-                      }}
+                      className="toolbar-btn compact"
+                      data-tooltip="Print PDF"
+                      data-shortcut={`${modKey}P`}
+                      aria-label="Print PDF"
+                      onClick={() => props.onPrintPDF?.()}
                     >
-                      <Icon name="download" size={13} />
-                      {!isVertical && <span>Import</span>}
+                      <Icon name="printer" size={15} />
                     </button>
                   )}
+                  {props.onOpenExportOptions && (
+                    <button
+                      type="button"
+                      className="toolbar-btn compact"
+                      data-tooltip="Export PDF…"
+                      aria-label="Export PDF"
+                      onClick={() => props.onOpenExportOptions?.()}
+                    >
+                      <Icon name="upload" size={15} />
+                    </button>
+                  )}
+
+                  {/* 14. Close (X) at extreme right */}
+                  <button
+                    type="button"
+                    className="toolbar-btn compact"
+                    data-tooltip="Close PDF"
+                    data-shortcut="H"
+                    aria-label="Close PDF (H)"
+                    onClick={() => {
+                      props.setSettingsTool(null);
+                      props.onClosePDFSubBar?.();
+                      props.setShowScenes(false);
+                      props.setShowMore(false);
+                      props.onHome();
+                    }}
+                  >
+                    <Icon name="close" size={16} />
+                  </button>
                 </>
               );
             })()}
-
-            <div className="toolbar-divider" />
           </>
         ) : (
           <>
@@ -828,7 +943,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           >
             Done
           </button>
-        ) : (
+        ) : !isPDFMode ? (
           <>
             <button
               type="button"
@@ -848,9 +963,9 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               type="button"
               data-tour-id="canvas-home-more"
               className="toolbar-btn"
-              data-tooltip={isPDFMode ? 'Close PDF' : 'Close Tissue'}
+              data-tooltip="Close Tissue"
               data-shortcut="H"
-              aria-label={isPDFMode ? 'Close PDF (H)' : 'Close Tissue (H)'}
+              aria-label="Close Tissue (H)"
               onClick={() => {
                 props.setSettingsTool(null);
                 props.setShowScenes(false);
@@ -861,10 +976,83 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               <Icon name="close" size={17} />
             </button>
           </>
-        )}
+        ) : null}
       </div>
 
-      {isPDFMode && props.showScenes && !props.isCustomizing && (() => {
+      {/* Pages Sub-Toolbar */}
+      {isPDFMode && props.activePDFSubBar === 'pages' && !props.isCustomizing && (() => {
+        const clampedIdx = Math.min(
+          Math.max(state.currentPDFPageIndex, 0),
+          Math.max(pdfPageCount - 1, 0)
+        );
+        const isBookmarked = (state.pdfDocument?.bookmarks ?? []).some(
+          (b) => b.pageIndex === clampedIdx
+        );
+        return (
+          <div
+            className={`glass-surface pdf-annotation-subbar pdf-pages-subbar ${isVertical ? 'vertical' : ''}`}
+            role="toolbar"
+            aria-label="PDF Pages Actions"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {props.onOpenPageOrganizer && (
+              <button
+                type="button"
+                className="toolbar-btn"
+                data-tooltip="Organize & Edit Pages"
+                aria-label="Organize & Edit Pages"
+                onClick={() => {
+                  props.onClosePDFSubBar?.();
+                  props.onOpenPageOrganizer?.();
+                }}
+              >
+                <Icon name="layers" size={16} />
+              </button>
+            )}
+            {props.onRotateCurrentPage && (
+              <button
+                type="button"
+                className="toolbar-btn"
+                data-tooltip="Rotate Page 90°"
+                data-shortcut={`${modKey}R`}
+                aria-label="Rotate Page 90°"
+                onClick={() => props.onRotateCurrentPage?.()}
+              >
+                <Icon name="rotateCw" size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`toolbar-btn ${isBookmarked ? 'subtle-active' : ''}`}
+              data-tooltip={isBookmarked ? 'Remove Bookmark' : 'Bookmark Page'}
+              data-shortcut={`${modKey}D`}
+              aria-label={isBookmarked ? 'Remove Bookmark on Current Page' : 'Bookmark Current Page'}
+              aria-pressed={isBookmarked}
+              onClick={() => drawingStore.toggleBookmarkCurrentPDFPage()}
+            >
+              <Icon name={isBookmarked ? 'bookmarkFilled' : 'bookmark'} size={15} />
+            </button>
+            {props.onOpenInspector && (
+              <button
+                type="button"
+                className="toolbar-btn"
+                data-tooltip="Document Inspector"
+                data-shortcut={`${modKey}I`}
+                aria-label="Document Inspector"
+                onClick={() => {
+                  props.onClosePDFSubBar?.();
+                  props.onOpenInspector?.();
+                }}
+              >
+                <Icon name="about" size={16} />
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* View Options Sub-Toolbar */}
+      {isPDFMode && props.activePDFSubBar === 'viewOptions' && !props.isCustomizing && (() => {
         const scrollMode = state.pdfDocument?.scrollMode ?? 'continuous';
         const appearance = state.pdfDocument?.appearance ?? 'original';
         const showShadow = state.appSettings.showPDFPageShadow !== false;
@@ -941,50 +1129,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             >
               <Icon name={state.isPDFZoomLocked ? 'lock' : 'lockOpen'} size={15} />
             </button>
-
-            <div className="toolbar-divider" />
-
-            {props.onOpenPDFGoToPage && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Go to Page or Section"
-                data-shortcut={`${modKey}G`}
-                aria-label="Go to Page or Section"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onOpenPDFGoToPage?.();
-                }}
-              >
-                <Icon name="pages" size={16} />
-              </button>
-            )}
-            {props.onOpenPageOrganizer && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Organize & Edit Pages"
-                aria-label="Organize Pages"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onOpenPageOrganizer?.();
-                }}
-              >
-                <Icon name="layers" size={16} />
-              </button>
-            )}
-            {props.onRotateCurrentPage && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Rotate Page 90°"
-                data-shortcut={`${modKey}R`}
-                aria-label="Rotate Page 90°"
-                onClick={() => props.onRotateCurrentPage?.()}
-              >
-                <Icon name="rotateCw" size={16} />
-              </button>
-            )}
             {props.onOpenSlideshow && (
               <button
                 type="button"
@@ -992,72 +1136,11 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                 data-tooltip="Present Slideshow"
                 aria-label="Present Slideshow"
                 onClick={() => {
-                  props.setShowScenes(false);
+                  props.onClosePDFSubBar?.();
                   props.onOpenSlideshow?.();
                 }}
               >
                 <Icon name="playRect" size={16} />
-              </button>
-            )}
-
-            <div className="toolbar-divider" />
-
-            {props.onOpenInspector && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Document Inspector"
-                data-shortcut={`${modKey}I`}
-                aria-label="Document Inspector"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onOpenInspector?.();
-                }}
-              >
-                <Icon name="about" size={16} />
-              </button>
-            )}
-            {props.onRunOCR && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Extract / Recognize Text (OCR)"
-                aria-label="Extract Text (OCR)"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onRunOCR?.();
-                }}
-              >
-                <Icon name="sparkles" size={16} />
-              </button>
-            )}
-            {props.onPrintPDF && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Print PDF"
-                data-shortcut={`${modKey}P`}
-                aria-label="Print PDF"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onPrintPDF?.();
-                }}
-              >
-                <Icon name="exportPDF" size={16} />
-              </button>
-            )}
-            {props.onOpenExportOptions && (
-              <button
-                type="button"
-                className="toolbar-btn"
-                data-tooltip="Export PDF with Filters & Security…"
-                aria-label="Export Options"
-                onClick={() => {
-                  props.setShowScenes(false);
-                  props.onOpenExportOptions?.();
-                }}
-              >
-                <Icon name="sliders" size={16} />
               </button>
             )}
           </div>
@@ -1081,11 +1164,13 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             props.settingsTool !== 'text' &&
             !isSelectionTool(props.settingsTool)
         );
+        const activeSubBar = props.activePDFSubBar ?? 'none';
         if (
           !isPDFMode ||
           !state.isPDFAnnotationMode ||
           props.isCustomizing ||
-          props.showScenes ||
+          activeSubBar !== 'none' ||
+          props.showPDFSearch ||
           hasInlineSelectionPill ||
           hasToolSettingsPill
         ) {
@@ -1251,8 +1336,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         );
       })()}
 
-      {/* More Popover */}
-      {props.showMore && !props.isCustomizing && (() => {
+      {/* More Popover (Tissue/Canvas mode only; skipped in PDF view) */}
+      {!isPDFMode && props.showMore && !props.isCustomizing && (() => {
         const unpinnedSet = new Set<ToolbarItemID>(unpinned);
         const actionItems: ToolbarItemID[] = (
           ['copy', 'paste', 'center', 'fitContent', 'openFile', 'renameTissue'] as ToolbarItemID[]

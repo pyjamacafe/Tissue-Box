@@ -820,9 +820,25 @@ class DrawingCanvasView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
+            let sizeChanged = abs(bounds.size.width - lastPDFLayoutSize.width) > 0.5
+                || abs(bounds.size.height - lastPDFLayoutSize.height) > 0.5
+            lastPDFLayoutSize = bounds.size
             if model.needsPDFFit {
                 model.needsPDFFit = false
                 let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+                scale = target.scale
+                offset = target.offset
+                gridView.setNeedsDisplay()
+                committedLayer.setNeedsDisplay()
+                liveOverlay.setNeedsDisplay()
+            } else if sizeChanged && model.pdfZoomMode != .free {
+                let target = pdf.viewport(
+                    for: model.pdfZoomMode,
+                    pageIndex: model.currentPDFPageIndex,
+                    viewportSize: bounds.size,
+                    currentOffset: offset,
+                    currentScale: scale
+                )
                 scale = target.scale
                 offset = target.offset
                 gridView.setNeedsDisplay()
@@ -910,6 +926,7 @@ class DrawingCanvasView: UIView {
         }
         return tv
     }()
+    private var lastPDFLayoutSize: CGSize = .zero
     private var lastTextSelectionRevision: Int = -1
     private var lastRichCommandId: Int = -1
     private var lastRichBaseFontSize: CGFloat = 0
@@ -1750,6 +1767,7 @@ class DrawingCanvasView: UIView {
             if touch.type == .pencil {
                 model.setPDFAnnotationMode(true)
             } else {
+                onBeginDraw?()
                 return
             }
         }
@@ -3557,6 +3575,36 @@ struct CanvasView: View {
                         return nil
                     }
                     return event
+                case "g":
+                    if model.isPDFMode {
+                        model.focusPDFPageInput()
+                        return nil
+                    }
+                    return event
+                case "\\":
+                    if model.isPDFMode {
+                        model.showPDFSidebar.toggle()
+                        return nil
+                    }
+                    return event
+                case "[":
+                    if model.isPDFMode {
+                        model.goBackPDFHistory()
+                        return nil
+                    }
+                    return event
+                case "]":
+                    if model.isPDFMode {
+                        model.goForwardPDFHistory()
+                        return nil
+                    }
+                    return event
+                case "l":
+                    if model.isPDFMode {
+                        model.togglePDFZoomLock()
+                        return nil
+                    }
+                    return event
                 case "d":
                     if model.isPDFMode {
                         model.toggleBookmarkCurrentPDFPage()
@@ -4151,6 +4199,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
         }
         private var draggingPDFOverlay: DraggingPDFOverlay? = nil
         private var pdfTextSelectionDrag: (pageIndex: Int, startNorm: CGPoint)? = nil
+        private var handledRightClickRadialMenu: Bool = false
 
         // Hardware NSCursor caches (zero WindowServer frame lag)
         private static let moveHandleCursor: NSCursor = {
@@ -4553,6 +4602,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 // Reading Mode: triple-click selects line, double-click selects word,
                 // single-click on link follows link, click-and-drag over selectable text selects lines.
                 if !h.model.isPDFAnnotationMode && !isPencil(event) {
+                    h.onBeginDraw?()
                     let normPt = CGPoint(x: nx, y: ny)
                     if event.clickCount >= 3 {
                         if let lineSel = PDFTextEngine.selectLine(
@@ -4604,6 +4654,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
 
             if shouldPanWithNonPencil(event, handler: h) {
+                h.onBeginDraw?()
                 isFingerPanning = true
                 lastPanPoint = loc
                 NSCursor.closedHand.set()
@@ -4722,6 +4773,36 @@ struct DrawingInputOverlay: NSViewRepresentable {
             guard let h = handler, shouldAcceptInput(event, handler: h) else { return }
             h.onEnd()
             updateHoverDot(at: loc)
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            guard let h = handler else {
+                handledRightClickRadialMenu = false
+                super.rightMouseDown(with: event)
+                return
+            }
+            let model = h.model
+            // Open the radial palette on right-click in Canvas Mode and PDF Annotation Mode ONLY.
+            // Never open the radial palette in PDF Reading Mode.
+            if !model.isEditingText && (!model.isPDFMode || model.isPDFAnnotationMode) {
+                handledRightClickRadialMenu = true
+                let loc = convert(event.locationInWindow, from: nil)
+                let fallback = bounds.size.width > 0 && bounds.size.height > 0
+                    ? bounds.size
+                    : CGSize(width: 1000, height: 700)
+                model.togglePencilSqueezePalette(at: loc, fallbackSize: fallback)
+                return
+            }
+            handledRightClickRadialMenu = false
+            super.rightMouseDown(with: event)
+        }
+
+        override func rightMouseUp(with event: NSEvent) {
+            if handledRightClickRadialMenu {
+                handledRightClickRadialMenu = false
+                return
+            }
+            super.rightMouseUp(with: event)
         }
 
         override func mouseMoved(with event: NSEvent) {

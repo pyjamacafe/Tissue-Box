@@ -15,27 +15,9 @@ export interface PDFSearchBarProps {
   style?: React.CSSProperties;
 }
 
-const iconButtonStyle = (disabled: boolean): React.CSSProperties => ({
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  width: 26,
-  height: 26,
-  borderRadius: 9999,
-  border: 'none',
-  background: disabled ? 'transparent' : 'var(--hover)',
-  color: disabled ? 'var(--text-secondary)' : 'var(--text)',
-  opacity: disabled ? 0.38 : 1,
-  cursor: disabled ? 'default' : 'pointer',
-  padding: 0,
-  flexShrink: 0,
-  transition: 'background-color 0.12s ease, opacity 0.12s ease',
-});
-
 /**
- * Floating Liquid Glass full-text PDF search bar (⌘F).
- * Handles auto-focus, Enter / Shift+Enter match cycling, Escape to close,
- * and stops pointer/keyboard propagation into the underlying canvas.
+ * Compact Liquid Glass full-text PDF search sub-toolbar (⌘F),
+ * rendered centered directly below the main PDF toolbar.
  */
 export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
   query,
@@ -96,19 +78,12 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
     <div
       role="search"
       aria-label="Find in PDF"
-      className={className ? `glass-surface pdf-search-bar ${className}` : 'glass-surface pdf-search-bar'}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 8,
-        padding: '7px 11px',
-        borderRadius: 14,
-        pointerEvents: 'auto',
-        color: 'var(--text)',
-        userSelect: 'none',
-        WebkitUserSelect: 'none',
-        ...style,
-      }}
+      className={
+        className
+          ? `glass-surface pdf-annotation-subbar pdf-search-bar ${className}`
+          : 'glass-surface pdf-annotation-subbar pdf-search-bar'
+      }
+      style={style}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
@@ -120,14 +95,7 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
         }
       }}
     >
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          color: trimmed ? 'var(--accent)' : 'var(--text-secondary)',
-          flexShrink: 0,
-        }}
-      >
+      <span className={`pdf-search-lead-icon ${trimmed ? 'active' : ''}`}>
         <Icon name="search" size={15} />
       </span>
 
@@ -139,65 +107,28 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
         onKeyDown={handleKeyDown}
         placeholder="Find in PDF…"
         aria-label="Search text in PDF"
+        className="pdf-search-input"
         spellCheck={false}
         autoComplete="off"
-        style={{
-          width: 196,
-          minWidth: 120,
-          maxWidth: 260,
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: 'var(--text)',
-          fontSize: 13,
-          fontWeight: 500,
-          lineHeight: 1.3,
-          userSelect: 'text',
-          WebkitUserSelect: 'text',
-        }}
       />
 
       {query.length > 0 && (
         <button
           type="button"
+          className="pdf-search-clear-btn"
           onClick={() => {
             onQueryChange('');
             inputRef.current?.focus();
           }}
           title="Clear search"
           aria-label="Clear search"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 20,
-            height: 20,
-            borderRadius: 9999,
-            border: 'none',
-            background: 'var(--hover)',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-            padding: 0,
-            flexShrink: 0,
-          }}
         >
           <Icon name="close" size={12} />
         </button>
       )}
 
       {isSearching ? (
-        <span
-          aria-label="Searching"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 22,
-            height: 22,
-            color: 'var(--accent)',
-            flexShrink: 0,
-          }}
-        >
+        <span aria-label="Searching" className="pdf-search-spinner">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <circle
               cx="12"
@@ -225,41 +156,22 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
           </svg>
         </span>
       ) : counterLabel ? (
-        <span
-          style={{
-            fontSize: 11,
-            fontWeight: 600,
-            fontVariantNumeric: 'tabular-nums',
-            whiteSpace: 'nowrap',
-            padding: '3px 8px',
-            borderRadius: 9999,
-            background: hasMatches ? 'var(--hover)' : 'rgba(255, 59, 48, 0.12)',
-            color: hasMatches ? 'var(--text-secondary)' : 'var(--danger)',
-            flexShrink: 0,
-          }}
-        >
+        <span className={`pdf-search-counter ${hasMatches ? '' : 'empty'}`}>
           {counterLabel}
         </span>
       ) : null}
 
-      <div
-        aria-hidden="true"
-        style={{
-          width: 1,
-          height: 18,
-          background: 'var(--surface-border)',
-          flexShrink: 0,
-        }}
-      />
+      <div className="toolbar-divider" aria-hidden="true" />
 
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+      <div className="pdf-search-nav-group">
         <button
           type="button"
+          className="toolbar-btn compact pdf-search-nav-btn"
           onClick={onPrev}
           disabled={!hasMatches}
-          title="Previous match (Shift+Enter)"
+          data-tooltip="Previous Match"
+          data-shortcut="⇧↵"
           aria-label="Previous match"
-          style={iconButtonStyle(!hasMatches)}
         >
           <svg
             width="14"
@@ -278,11 +190,12 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
 
         <button
           type="button"
+          className="toolbar-btn compact pdf-search-nav-btn"
           onClick={onNext}
           disabled={!hasMatches}
-          title="Next match (Enter)"
+          data-tooltip="Next Match"
+          data-shortcut="↵"
           aria-label="Next match"
-          style={iconButtonStyle(!hasMatches)}
         >
           <Icon name="chevronDown" size={14} />
         </button>
@@ -290,13 +203,11 @@ export const PDFSearchBar: React.FC<PDFSearchBarProps> = ({
 
       <button
         type="button"
+        className="toolbar-btn compact pdf-search-nav-btn"
         onClick={onClose}
-        title="Close find bar (Esc)"
+        data-tooltip="Close Find"
+        data-shortcut="Esc"
         aria-label="Close find bar"
-        style={{
-          ...iconButtonStyle(false),
-          color: 'var(--text-secondary)',
-        }}
       >
         <Icon name="close" size={13} />
       </button>
