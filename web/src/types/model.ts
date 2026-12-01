@@ -134,7 +134,7 @@ export interface TextLabel {
   rotation: number;
 }
 
-export type PDFScrollMode = 'continuous' | 'singlePage' | 'twoPage';
+export type PDFScrollMode = 'continuous' | 'continuousHorizontal' | 'singlePage' | 'twoPage';
 
 export type PDFZoomMode = 'fitWidth' | 'fitHeight' | 'free';
 

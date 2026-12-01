@@ -310,7 +310,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                     })
                   }
                 >
-                  <option value="continuous">Continuous</option>
+                  <option value="continuous">Continuous (Vertical)</option>
+                  <option value="continuousHorizontal">Continuous (Horizontal)</option>
                   <option value="twoPage">Two Page</option>
                   <option value="singlePage">Single Page</option>
                 </select>

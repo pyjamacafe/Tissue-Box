@@ -5,12 +5,14 @@ import Foundation
 /// Scroll mode for bounded PDF document canvas mode.
 nonisolated enum PDFScrollMode: String, Codable, CaseIterable, Sendable {
     case continuous
+    case continuousHorizontal
     case singlePage
     case twoPage
 
     var title: String {
         switch self {
         case .continuous: return "Continuous"
+        case .continuousHorizontal: return "Horizontal"
         case .singlePage: return "Single"
         case .twoPage: return "Two Page"
         }
@@ -19,6 +21,7 @@ nonisolated enum PDFScrollMode: String, Codable, CaseIterable, Sendable {
     var systemImage: String {
         switch self {
         case .continuous: return "rectangle.split.1x2"
+        case .continuousHorizontal: return "rectangle.split.3x1"
         case .singlePage: return "doc"
         case .twoPage: return "book.pages"
         }
@@ -538,9 +541,19 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
 
     /// Deterministic canvas-space rect for page `index` (0-based):
     /// - `.continuous` / `.singlePage`: single column (`minX = -width / 2`, vertical stack).
+    /// - `.continuousHorizontal`: single horizontal strip (`minY = -height / 2`, left-to-right).
     /// - `.twoPage`: side-by-side 2-page spreads `(0,1), (2,3), ...` centered horizontally.
     func pageRect(at index: Int) -> CGRect {
         guard pageSizes.indices.contains(index) else { return .zero }
+        if scrollMode == .continuousHorizontal {
+            var minX: Double = 0
+            for k in 0..<index {
+                minX += pageSizes[k].x + pageGap
+            }
+            let w = pageSizes[index].x
+            let h = pageSizes[index].y
+            return CGRect(x: minX, y: -h / 2.0, width: w, height: h)
+        }
         if scrollMode == .twoPage {
             let row = index / 2
             var rowY: Double = 0
@@ -585,9 +598,21 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         return leftRect
     }
 
-    /// Bounding box enclosing the entire page stack (single-column or two-page spreads).
+    /// Bounding box enclosing the entire page stack (single-column, horizontal strip, or two-page spreads).
     var totalBounds: CGRect {
         guard !pageSizes.isEmpty else { return .zero }
+        if scrollMode == .continuousHorizontal {
+            var totalW: Double = 0
+            var maxH: Double = 0
+            for (idx, sz) in pageSizes.enumerated() {
+                totalW += sz.x
+                if sz.y > maxH { maxH = sz.y }
+                if idx + 1 < pageSizes.count {
+                    totalW += pageGap
+                }
+            }
+            return CGRect(x: 0, y: -maxH / 2.0, width: totalW, height: maxH)
+        }
         if scrollMode == .twoPage {
             let rowCount = (pageSizes.count + 1) / 2
             var maxW: Double = 0
@@ -618,11 +643,11 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         return CGRect(x: -maxW / 2.0, y: 0, width: maxW, height: totalH)
     }
 
-    /// Active viewport bounding region: full stack in `.continuous`/`.twoPage` mode, single page in `.singlePage` mode.
+    /// Active viewport bounding region: full stack in `.continuous`/`.continuousHorizontal`/`.twoPage` mode, single page in `.singlePage` mode.
     func activeBounds(currentPageIndex: Int) -> CGRect {
         guard !pageSizes.isEmpty else { return .zero }
         switch scrollMode {
-        case .continuous, .twoPage:
+        case .continuous, .continuousHorizontal, .twoPage:
             return totalBounds
         case .singlePage:
             return pageRect(at: clampedPageIndex(currentPageIndex))
@@ -636,7 +661,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
             let idx = clampedPageIndex(activeSinglePage ?? 0)
             return pageRect(at: idx).contains(point) ? idx : nil
         }
-        if scrollMode == .twoPage {
+        if scrollMode == .twoPage || scrollMode == .continuousHorizontal {
             for i in 0..<pageSizes.count {
                 if pageRect(at: i).contains(point) { return i }
             }
@@ -665,7 +690,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
             let idx = clampedPageIndex(activeSinglePage ?? 0)
             return pageRect(at: idx).intersects(rect) ? [idx] : []
         }
-        if scrollMode == .twoPage {
+        if scrollMode == .twoPage || scrollMode == .continuousHorizontal {
             var result: [Int] = []
             for i in 0..<pageSizes.count {
                 if pageRect(at: i).intersects(rect) {
@@ -757,11 +782,62 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         return bestIdx
     }
 
+    /// Page index closest horizontally to `centerX` (used in `.continuousHorizontal` scroll mode).
+    func closestPageIndex(toCenterX centerX: CGFloat) -> Int {
+        guard !pageSizes.isEmpty else { return 0 }
+        let cx = Double(centerX)
+        var bestIdx = 0
+        var bestDist = Double.greatestFiniteMagnitude
+        var x: Double = 0
+        for i in 0..<pageSizes.count {
+            let w = pageSizes[i].x
+            if cx >= x && cx <= x + w {
+                return i
+            }
+            let midX = x + w / 2.0
+            let dist = abs(cx - midX)
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = i
+            }
+            x += w + pageGap
+        }
+        return bestIdx
+    }
+
     /// Returns the page index (or spread's left page index in `.twoPage` mode) with the largest
-    /// vertical overlap inside `visibleRect`, breaking ties by proximity to `visibleRect.midY`
-    /// and falling back to `closestPageIndex(toCenterY: visibleRect.midY)` when no page intersects.
+    /// overlap along the primary scroll axis inside `visibleRect`, breaking ties by proximity to center.
     func activePageIndex(inVisibleRect visibleRect: CGRect) -> Int {
         guard !pageSizes.isEmpty else { return 0 }
+        if scrollMode == .continuousHorizontal {
+            let visMinX = Double(visibleRect.minX)
+            let visMaxX = Double(visibleRect.maxX)
+            let visMidX = Double(visibleRect.midX)
+            guard visMaxX > visMinX else {
+                return closestPageIndex(toCenterX: visibleRect.midX)
+            }
+            var bestIdx = -1
+            var bestOverlap: Double = 0
+            var bestCenterDist = Double.greatestFiniteMagnitude
+            var x: Double = 0
+            for i in 0..<pageSizes.count {
+                let w = pageSizes[i].x
+                let overlap = max(0, min(x + w, visMaxX) - max(x, visMinX))
+                if overlap > 0 {
+                    let centerDist = abs(visMidX - (x + w / 2.0))
+                    if overlap > bestOverlap + 1.0 || (abs(overlap - bestOverlap) <= 1.0 && centerDist < bestCenterDist) {
+                        bestOverlap = overlap
+                        bestCenterDist = centerDist
+                        bestIdx = i
+                    }
+                }
+                x += w + pageGap
+            }
+            if bestIdx >= 0 {
+                return bestIdx
+            }
+            return closestPageIndex(toCenterX: visibleRect.midX)
+        }
         let visMinY = Double(visibleRect.minY)
         let visMaxY = Double(visibleRect.maxY)
         let visMidY = Double(visibleRect.midY)
@@ -837,7 +913,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         let fullPageFit = pageFitScale(for: viewportSize, pageIndex: safeIdx)
         let minScale = max(0.15, fullPageFit * 0.85)
         switch scrollMode {
-        case .singlePage, .twoPage:
+        case .singlePage, .twoPage, .continuousHorizontal:
             return min(max(fullPageFit, minScale), 6.0)
         case .continuous:
             let pr = pageRect(at: safeIdx)
@@ -871,15 +947,16 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         let bounds = activeBounds(currentPageIndex: safeIdx)
         let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
         let bottomMargin = min(CGFloat(48), viewportSize.height * 0.10)
+        let sideMargin: CGFloat = scrollMode == .continuousHorizontal ? min(CGFloat(56), viewportSize.width * 0.10) : 0
 
         let scaledW = bounds.width * s
         let clampedX: CGFloat
-        // Lock horizontally centered whenever the page fits within the viewport width (zero side wobble)
-        if scaledW <= viewportSize.width + 1.0 {
+        // Lock horizontally centered whenever the content fits within the viewport width (zero side wobble)
+        if scaledW + sideMargin * 2 <= viewportSize.width + 1.0 {
             clampedX = viewportSize.width / 2 - bounds.midX * s
         } else {
-            let minOffX = viewportSize.width - bounds.maxX * s
-            let maxOffX = -bounds.minX * s
+            let minOffX = (viewportSize.width - sideMargin) - bounds.maxX * s
+            let maxOffX = sideMargin - bounds.minX * s
             clampedX = min(max(offset.width, minOffX), maxOffX)
         }
 
@@ -933,6 +1010,9 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
             return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
         case .fitWidth:
             let targetScale = fitWidthScale(for: viewportSize, pageIndex: safeIdx)
+            if scrollMode == .continuousHorizontal {
+                return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
+            }
             if let curOff = currentOffset, let curScale = currentScale, curScale > 0.01, scrollMode != .singlePage {
                 let centerCanvasY = (viewportSize.height / 2 - curOff.height) / curScale
                 let rawOffset = CGSize(
@@ -944,6 +1024,17 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
             return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
         case .free:
             let targetScale: CGFloat = 1.0
+            if scrollMode == .continuousHorizontal {
+                if let curOff = currentOffset, let curScale = currentScale, curScale > 0.01 {
+                    let centerCanvasX = (viewportSize.width / 2 - curOff.width) / curScale
+                    let rawOffset = CGSize(
+                        width: viewportSize.width / 2 - centerCanvasX * targetScale,
+                        height: viewportSize.height / 2 - pr.midY * targetScale
+                    )
+                    return clampedViewport(offset: rawOffset, scale: targetScale, viewportSize: viewportSize, currentPageIndex: safeIdx)
+                }
+                return viewportForPage(safeIdx, scale: targetScale, viewportSize: viewportSize)
+            }
             if let curOff = currentOffset, let curScale = currentScale, curScale > 0.01, scrollMode != .singlePage {
                 let centerCanvasY = (viewportSize.height / 2 - curOff.height) / curScale
                 let rawOffset = CGSize(
@@ -1015,7 +1106,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         let topMargin = min(CGFloat(72), viewportSize.height * 0.16)
         let rawOffset: CGSize
         switch scrollMode {
-        case .singlePage:
+        case .singlePage, .continuousHorizontal:
             let bottomMargin = min(CGFloat(48), viewportSize.height * 0.10)
             let centerY = (topMargin + (viewportSize.height - bottomMargin)) / 2
             rawOffset = CGSize(

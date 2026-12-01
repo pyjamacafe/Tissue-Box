@@ -339,7 +339,9 @@ export function decodeWBJson(jsonText: string): SaveData {
         ? 'singlePage'
         : pd.scrollMode === 'twoPage'
           ? 'twoPage'
-          : 'continuous';
+          : pd.scrollMode === 'continuousHorizontal'
+            ? 'continuousHorizontal'
+            : 'continuous';
     const appearance: PDFPageAppearance =
       pd.appearance === 'dim' || pd.appearance === 'smartInvert' ? pd.appearance : 'original';
     const pageGap =
@@ -989,7 +991,13 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeUInt32(pdfBlobIndex);
     writer.writeFloat64(pdfDoc.pageGap);
     writer.writeUInt8(
-      pdfDoc.scrollMode === 'singlePage' ? 1 : pdfDoc.scrollMode === 'twoPage' ? 2 : 0
+      pdfDoc.scrollMode === 'singlePage'
+        ? 1
+        : pdfDoc.scrollMode === 'twoPage'
+          ? 2
+          : pdfDoc.scrollMode === 'continuousHorizontal'
+            ? 3
+            : 0
     );
     writer.writeUInt8(
       pdfDoc.appearance === 'dim' ? 1 : pdfDoc.appearance === 'smartInvert' ? 2 : 0
@@ -1324,7 +1332,13 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       pdfDataBase64 = blobBase64[pdfBlobIndex];
     }
     const scrollMode: PDFScrollMode =
-      scrollModeCode === 1 ? 'singlePage' : scrollModeCode === 2 ? 'twoPage' : 'continuous';
+      scrollModeCode === 1
+        ? 'singlePage'
+        : scrollModeCode === 2
+          ? 'twoPage'
+          : scrollModeCode === 3
+            ? 'continuousHorizontal'
+            : 'continuous';
     const appearance: PDFPageAppearance =
       appearanceCode === 1 ? 'dim' : appearanceCode === 2 ? 'smartInvert' : 'original';
     pdfDocument = {

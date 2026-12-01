@@ -38,6 +38,7 @@ import {
   pdfPageIndexAtPoint,
   pdfPageRect,
   pdfSpreadRect,
+  pdfTotalBounds,
   pdfViewportForZoomMode,
   pdfVisiblePageIndices,
   shouldAutoCollapsePDFSidebarOnHorizontalShrink,
@@ -439,10 +440,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const sz = canvasSizeRef.current;
     if (sz.width <= 0 || sz.height <= 0) return;
     const safeScale = Math.max(vp.scale, 0.01);
-    const viewTop = -vp.offsetY / safeScale;
-    const viewBottom = (sz.height - vp.offsetY) / safeScale;
-    const centerY = (sz.height / 2 - vp.offsetY) / safeScale;
-    const closest = pdfClosestPageIndex(doc, centerY, { top: viewTop, bottom: viewBottom });
+    let closest: number;
+    if (doc.scrollMode === 'continuousHorizontal') {
+      const viewLeft = -vp.offsetX / safeScale;
+      const viewRight = (sz.width - vp.offsetX) / safeScale;
+      const centerX = (sz.width / 2 - vp.offsetX) / safeScale;
+      closest = pdfClosestPageIndex(doc, centerX, { top: viewLeft, bottom: viewRight });
+    } else {
+      const viewTop = -vp.offsetY / safeScale;
+      const viewBottom = (sz.height - vp.offsetY) / safeScale;
+      const centerY = (sz.height / 2 - vp.offsetY) / safeScale;
+      closest = pdfClosestPageIndex(doc, centerY, { top: viewTop, bottom: viewBottom });
+    }
     if (closest !== currentPDFPageRef.current) {
       currentPDFPageRef.current = closest;
       drawingStore.setCurrentPDFPageIndex(closest);
@@ -474,6 +483,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     setViewport((v) => {
       const proposed = { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale };
       const clamped = clampPDFViewport(doc, proposed, canvasSizeRef.current, currentPDFPageRef.current);
+      if (doc.scrollMode === 'continuousHorizontal') {
+        let nextX = clamped.offsetX;
+        if (Math.abs(proposed.offsetX - clamped.offsetX) > 0.5) {
+          const maxOverscroll = 120;
+          const candidateX = v.offsetX + dx * 0.32;
+          nextX = Math.min(Math.max(candidateX, clamped.offsetX - maxOverscroll), clamped.offsetX + maxOverscroll);
+        }
+        return { offsetX: nextX, offsetY: clamped.offsetY, scale: clamped.scale };
+      }
       let nextY = clamped.offsetY;
       // Gentle elastic rubber-band overscroll on Y while keeping X strictly clamped
       if (Math.abs(proposed.offsetY - clamped.offsetY) > 0.5) {
@@ -522,35 +540,58 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           scale: cur.scale,
         };
         const clamped = clampPDFViewport(activeDoc, next, canvasSizeRef.current, currentPDFPageRef.current);
-        if (Math.abs(next.offsetX - clamped.offsetX) > 0.5) vx = 0;
-
+        let nextX = clamped.offsetX;
         let nextY = clamped.offsetY;
-        const overY = next.offsetY - clamped.offsetY;
-        if (Math.abs(overY) > 0.5 && activeDoc.scrollMode !== 'singlePage') {
-          const springFactor = 1 - Math.exp(-16 * dt);
-          nextY = next.offsetY - overY * springFactor;
-          vy *= Math.pow(0.82, dt * 60);
-          if (Math.abs(nextY - clamped.offsetY) < 0.8 && Math.abs(vy) < 35) {
-            nextY = clamped.offsetY;
-            vx = 0;
-            vy = 0;
+        if (activeDoc.scrollMode === 'continuousHorizontal') {
+          if (Math.abs(next.offsetY - clamped.offsetY) > 0.5) vy = 0;
+          const overX = next.offsetX - clamped.offsetX;
+          if (Math.abs(overX) > 0.5) {
+            const springFactor = 1 - Math.exp(-16 * dt);
+            nextX = next.offsetX - overX * springFactor;
+            vx *= Math.pow(0.82, dt * 60);
+            if (Math.abs(nextX - clamped.offsetX) < 0.8 && Math.abs(vx) < 35) {
+              nextX = clamped.offsetX;
+              vx = 0;
+              vy = 0;
+            }
+          } else {
+            const decay = Math.pow(0.998, dt * 1000);
+            vx *= decay;
+            vy *= decay;
           }
         } else {
-          const decay = Math.pow(0.998, dt * 1000);
-          vx *= decay;
-          vy *= decay;
+          if (Math.abs(next.offsetX - clamped.offsetX) > 0.5) vx = 0;
+          const overY = next.offsetY - clamped.offsetY;
+          if (Math.abs(overY) > 0.5 && activeDoc.scrollMode !== 'singlePage') {
+            const springFactor = 1 - Math.exp(-16 * dt);
+            nextY = next.offsetY - overY * springFactor;
+            vy *= Math.pow(0.82, dt * 60);
+            if (Math.abs(nextY - clamped.offsetY) < 0.8 && Math.abs(vy) < 35) {
+              nextY = clamped.offsetY;
+              vx = 0;
+              vy = 0;
+            }
+          } else {
+            const decay = Math.pow(0.998, dt * 1000);
+            vx *= decay;
+            vy *= decay;
+          }
         }
 
         const nextSpeed = Math.hypot(vx, vy);
         const wasFast = isPDFScrollingFastRef.current;
         isPDFScrollingFastRef.current = nextSpeed > 900;
 
-        const nextVp = { offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale };
+        const nextVp = { offsetX: nextX, offsetY: nextY, scale: clamped.scale };
         viewportRef.current = nextVp;
         setViewport(nextVp);
         syncCurrentPDFPageFromViewport(nextVp);
 
-        if (nextSpeed < 22 && Math.abs(nextY - clamped.offsetY) < 0.8) {
+        if (
+          nextSpeed < 22 &&
+          Math.abs(nextX - clamped.offsetX) < 0.8 &&
+          Math.abs(nextY - clamped.offsetY) < 0.8
+        ) {
           inertiaRafRef.current = null;
           isPDFScrollingFastRef.current = false;
           const settled = clampPDFViewport(activeDoc, nextVp, canvasSizeRef.current, currentPDFPageRef.current);
@@ -978,7 +1019,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const sz = canvasSizeRef.current;
         const marginTop = Math.min(84, sz.height * 0.14);
         const offsetY =
-          doc.scrollMode === 'singlePage'
+          doc.scrollMode === 'singlePage' || doc.scrollMode === 'continuousHorizontal'
             ? sz.height / 2 - (pr.y + pr.height / 2) * curScale
             : marginTop - pr.y * curScale;
         const target = clampPDFViewport(
@@ -1955,10 +1996,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         if (wheelRafRef.current === null) {
           wheelRafRef.current = requestAnimationFrame(() => {
             wheelRafRef.current = null;
-            const { dx, dy } = pendingWheelDeltaRef.current;
+            let { dx, dy } = pendingWheelDeltaRef.current;
             pendingWheelDeltaRef.current.dx = 0;
             pendingWheelDeltaRef.current.dy = 0;
             if (dx === 0 && dy === 0) return;
+            const activeDoc = pdfDocRef.current;
+            if (
+              activeDoc &&
+              activeDoc.scrollMode === 'continuousHorizontal' &&
+              Math.abs(dy) > Math.abs(dx)
+            ) {
+              const cur = viewportRef.current;
+              const sz = canvasSizeRef.current;
+              const bounds = pdfTotalBounds(activeDoc);
+              const marginV = Math.min(84, sz.height * 0.14) + Math.min(56, sz.height * 0.12);
+              if (bounds.height * cur.scale + marginV <= sz.height + 2) {
+                dx = dy;
+                dy = 0;
+              }
+            }
             setClampedViewport((v) => ({
               ...v,
               offsetX: v.offsetX - dx,

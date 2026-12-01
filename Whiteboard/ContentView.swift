@@ -1960,14 +1960,23 @@ struct ContentView: View {
         let showShadow = model.appSettings.showPDFPageShadow
 
         return layout {
-            // Group 1 — Layout (Continuous, Two Page, Single Page)
+            // Group 1 — Layout (Vertical Continuous, Horizontal Continuous, Two Page, Single Page)
             pdfSubBarIconButton(
                 id: "pdfOptLayoutContinuous",
                 systemImage: "rectangle.grid.1x2",
                 isActive: scrollMode == .continuous,
-                tooltip: "Continuous Scroll"
+                tooltip: "Continuous Scroll (Vertical)"
             ) {
                 model.setPDFScrollMode(.continuous)
+            }
+
+            pdfSubBarIconButton(
+                id: "pdfOptLayoutContinuousHorizontal",
+                systemImage: "rectangle.split.3x1",
+                isActive: scrollMode == .continuousHorizontal,
+                tooltip: "Continuous Scroll (Horizontal)"
+            ) {
+                model.setPDFScrollMode(.continuousHorizontal)
             }
 
             pdfSubBarIconButton(

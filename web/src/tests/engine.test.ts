@@ -110,8 +110,15 @@ import {
 import {
   boardKindLabel,
   defaultSortDirection,
+  groupBoardsByFolderForListView,
   sortBoardsForLibrary,
 } from '../utils/boardListSort';
+import {
+  buildReleaseDownloadGroups,
+  detectUserOS,
+  dismissPrivacyBannerForVersion,
+  shouldShowPrivacyBanner,
+} from '../utils/appDownloads';
 import {
   DEFAULT_LIGHT_PRESETS,
   generateId,
@@ -3208,19 +3215,19 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(boardKindLabel(boards[0])).toBe('Tissue');
     expect(boardKindLabel(boards[2])).toBe('PDF · 12p');
 
-    // Name ascending (natural sort: Tissue 2 before Tissue 10; pinned stays first)
+    // Name ascending sorts by folder name first (Design -> Work -> unfiled), then filename within folder
     expect(sortBoardsForLibrary(boards, folders, 'name', 'asc').map((b) => b.id)).toEqual([
       'pin',
       'pdf1',
-      't2',
       't10',
+      't2',
     ]);
-    // Name descending
+    // Name descending sorts folders Z->A (Work -> Design -> unfiled), then filename Z->A within folder
     expect(sortBoardsForLibrary(boards, folders, 'name', 'desc').map((b) => b.id)).toEqual([
       'pin',
       't10',
-      't2',
       'pdf1',
+      't2',
     ]);
     // Date Modified descending vs ascending
     expect(sortBoardsForLibrary(boards, folders, 'modified', 'desc').map((b) => b.id)).toEqual([
@@ -3464,5 +3471,156 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
         newCanvasSize: { width: 652, height: 900 },
       })
     ).toBe(false);
+  });
+
+  it('supports horizontal continuous PDF scrolling layout, clamping, annotation re-mapping, and binary .wb codec round-trip', async () => {
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: 'JVBERi0xLjQ=',
+      pageSizes: [
+        { width: 600, height: 800 },
+        { width: 500, height: 700 },
+        { width: 600, height: 800 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuousHorizontal',
+      appearance: 'original',
+    };
+
+    // Pages laid out left-to-right centered vertically on Y=0
+    expect(pdfPageRect(doc, 0)).toEqual({ x: 0, y: -400, width: 600, height: 800 });
+    expect(pdfPageRect(doc, 1)).toEqual({ x: 624, y: -350, width: 500, height: 700 });
+    expect(pdfPageRect(doc, 2)).toEqual({ x: 1148, y: -400, width: 600, height: 800 });
+    expect(pdfTotalBounds(doc)).toEqual({ x: 0, y: -400, width: 1748, height: 800 });
+
+    // Horizontal page tracking picks page with largest visible horizontal overlap
+    expect(pdfClosestPageIndex(doc, 250, { top: 0, bottom: 600 })).toBe(0);
+    expect(pdfClosestPageIndex(doc, 860, { top: 600, bottom: 1150 })).toBe(1);
+    expect(pdfClosestPageIndex(doc, 1450, { top: 1120, bottom: 1800 })).toBe(2);
+
+    // Clamping allows horizontal panning across full strip while centering vertically
+    const clampedRight = clampPDFViewport(
+      doc,
+      { offsetX: -900, offsetY: 250, scale: 1.0 },
+      { width: 900, height: 1000 },
+      0
+    );
+    expect(clampedRight.offsetX).toBeCloseTo(-900, 1);
+
+    // Switching continuous -> continuousHorizontal translates stroke anchored to page 1
+    const store = new DrawingStore();
+    const vertDoc: PDFCanvasDocument = { ...doc, scrollMode: 'continuous' };
+    const p1Vert = pdfPageRect(vertDoc, 1);
+    store.loadSaveData({
+      strokes: [
+        makeStroke([
+          { x: p1Vert.x + 50, y: p1Vert.y + 60 },
+          { x: p1Vert.x + 150, y: p1Vert.y + 120 },
+        ]),
+      ],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: vertDoc,
+    });
+    store.setPDFScrollMode('continuousHorizontal');
+    const afterDoc = store.getSnapshot().pdfDocument!;
+    expect(afterDoc.scrollMode).toBe('continuousHorizontal');
+    const p1Horiz = pdfPageRect(afterDoc, 1);
+    const movedStroke = store.getSnapshot().strokes[0];
+    expect(movedStroke.points[0].x).toBeCloseTo(p1Horiz.x + 50, 2);
+    expect(movedStroke.points[0].y).toBeCloseTo(p1Horiz.y + 60, 2);
+
+    // Binary .wb round-trip preserves continuousHorizontal scroll mode
+    const encoded = await encodeWBBinary({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: doc,
+    });
+    const decoded = await decodeWBBinary(encoded);
+    expect(decoded.pdfDocument?.scrollMode).toBe('continuousHorizontal');
+  });
+
+  it('groups list view files by collapsible folder and sorts by folder name then filename within each folder', () => {
+    const boards = [
+      { id: 'w2', name: 'Notes 10', created: 100, modified: 500, isPinned: false },
+      { id: 'w1', name: 'Notes 2', created: 200, modified: 300, isPinned: false },
+      { id: 'd2', name: 'Wireframe', created: 300, modified: 400, isPinned: false },
+      { id: 'd1', name: 'Architecture', created: 400, modified: 200, isPinned: false },
+      { id: 'u1', name: 'Scratchpad', created: 50, modified: 600, isPinned: false },
+    ];
+    const folders = [
+      { id: 'f-work', name: 'Work', boardIds: ['w2', 'w1'] },
+      { id: 'f-design', name: 'Design', boardIds: ['d2', 'd1'] },
+    ];
+
+    const ascGroups = groupBoardsByFolderForListView(boards, folders, 'name', 'asc');
+    expect(ascGroups.map((g) => g.name)).toEqual(['Design', 'Work', 'Unfiled']);
+    expect(ascGroups[0].boards.map((b) => b.name)).toEqual(['Architecture', 'Wireframe']);
+    expect(ascGroups[1].boards.map((b) => b.name)).toEqual(['Notes 2', 'Notes 10']);
+    expect(ascGroups[2].boards.map((b) => b.name)).toEqual(['Scratchpad']);
+
+    const descGroups = groupBoardsByFolderForListView(boards, folders, 'name', 'desc');
+    expect(descGroups.map((g) => g.name)).toEqual(['Work', 'Design', 'Unfiled']);
+    expect(descGroups[0].boards.map((b) => b.name)).toEqual(['Notes 10', 'Notes 2']);
+    expect(descGroups[1].boards.map((b) => b.name)).toEqual(['Wireframe', 'Architecture']);
+  });
+
+  it('hides green banner on desktop, dismisses per version on web until update arrives, and resolves OS download packages', () => {
+    const map = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+
+    // Never shown on Linux/Windows desktop app
+    expect(shouldShowPrivacyBanner('2.32.0', true, fakeStorage)).toBe(false);
+
+    // Shown on web until dismissed for current version, then reappears on next update
+    expect(shouldShowPrivacyBanner('2.32.0', false, fakeStorage)).toBe(true);
+    dismissPrivacyBannerForVersion('2.32.0', fakeStorage);
+    expect(shouldShowPrivacyBanner('2.32.0', false, fakeStorage)).toBe(false);
+    expect(shouldShowPrivacyBanner('2.33.0', false, fakeStorage)).toBe(true);
+
+    // OS detection
+    expect(detectUserOS('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel')).toBe('macos');
+    expect(detectUserOS('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32')).toBe('windows');
+    expect(detectUserOS('Mozilla/5.0 (X11; Linux x86_64)', 'Linux x86_64')).toBe('linux');
+
+    // Direct release package resolution (never redirects to HTML release page)
+    const live = buildReleaseDownloadGroups(
+      'v2.32.0',
+      [
+        {
+          name: 'TissueBox-2.32.0-macOS-arm64.dmg',
+          browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v2.32.0/TissueBox-2.32.0-macOS-arm64.dmg',
+          size: 18_500_000,
+        },
+        {
+          name: 'TissueBox-2.32.0-Windows-x64.exe',
+          browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v2.32.0/TissueBox-2.32.0-Windows-x64.exe',
+          size: 82_000_000,
+        },
+        {
+          name: 'TissueBox-2.32.0-Linux-amd64.deb',
+          browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v2.32.0/TissueBox-2.32.0-Linux-amd64.deb',
+          size: 74_000_000,
+        },
+      ],
+      true
+    );
+    expect(live.tagName).toBe('v2.32.0');
+    expect(live.groups.map((g) => g.os)).toEqual(['macos', 'windows', 'linux', 'ios']);
+    for (const g of live.groups) {
+      for (const pkg of g.packages) {
+        expect(pkg.downloadUrl).toContain('/releases/download/v2.32.0/');
+        expect(pkg.downloadUrl).not.toContain('/releases/latest');
+      }
+    }
+    const macDmg = live.groups[0].packages[0];
+    expect(macDmg.sizeBytes).toBe(18_500_000);
   });
 });

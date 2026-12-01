@@ -2642,6 +2642,8 @@ final class WhiteboardTests: XCTestCase {
         model.previousPDFPage()
         XCTAssertEqual(model.currentPDFPageIndex, 0)
         model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .continuousHorizontal)
+        model.togglePDFScrollMode()
         XCTAssertEqual(model.pdfDocument?.scrollMode, .twoPage)
         model.togglePDFScrollMode()
         XCTAssertEqual(model.pdfDocument?.scrollMode, .singlePage)
@@ -2862,8 +2864,10 @@ final class WhiteboardTests: XCTestCase {
         model.previousPDFPage()
         XCTAssertEqual(model.currentPDFPageIndex, 1, "Already on first spread (0,1); must not stall onto 0")
 
-        // togglePDFScrollMode cycles continuous -> twoPage -> singlePage -> continuous
+        // togglePDFScrollMode cycles continuous -> continuousHorizontal -> twoPage -> singlePage -> continuous
         model.setPDFScrollMode(.continuous)
+        model.togglePDFScrollMode()
+        XCTAssertEqual(model.pdfDocument?.scrollMode, .continuousHorizontal)
         model.togglePDFScrollMode()
         XCTAssertEqual(model.pdfDocument?.scrollMode, .twoPage)
         model.togglePDFScrollMode()
@@ -4188,13 +4192,14 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(WelcomeView.boardKindLabel(b1), "Tissue")
         XCTAssertEqual(WelcomeView.boardKindLabel(b3), "PDF · 8p")
 
+        // Sorting by name sorts by folder name first (Design -> Work -> unfiled), then filename within folder
         XCTAssertEqual(
             WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .name, ascending: true).map(\.id),
-            ["pin", "pdf1", "t2", "t10"]
+            ["pin", "pdf1", "t10", "t2"]
         )
         XCTAssertEqual(
             WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .name, ascending: false).map(\.id),
-            ["pin", "t10", "t2", "pdf1"]
+            ["pin", "t10", "pdf1", "t2"]
         )
         XCTAssertEqual(
             WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .modified, ascending: false).map(\.id),
@@ -4338,5 +4343,74 @@ final class WhiteboardTests: XCTestCase {
             ),
             "Opening sidebar without outer window shrink must never auto-collapse"
         )
+    }
+
+    @MainActor
+    func testHorizontalContinuousPDFScrollModeAndFolderGroupedListSorting() throws {
+        // 1. Horizontal Continuous PDF scroll layout, active page tracking, annotation translation, and binary .wb codec
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 600, height: 800),
+            CGSize(width: 500, height: 700),
+            CGSize(width: 600, height: 800),
+        ])
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "HorizScrollDoc"))
+        let vertDoc = try XCTUnwrap(model.pdfDocument)
+        let p1Vert = vertDoc.pageRect(at: 1)
+        model.strokes.append(Stroke(
+            points: [
+                CGPoint(x: p1Vert.minX + 50, y: p1Vert.minY + 60),
+                CGPoint(x: p1Vert.minX + 150, y: p1Vert.minY + 120),
+            ],
+            color: .black,
+            lineWidth: 2,
+            isEraser: false
+        ))
+
+        model.setPDFScrollMode(.continuousHorizontal)
+        let horizDoc = try XCTUnwrap(model.pdfDocument)
+        XCTAssertEqual(horizDoc.scrollMode, .continuousHorizontal)
+        XCTAssertEqual(horizDoc.pageRect(at: 0), CGRect(x: 0, y: -400, width: 600, height: 800))
+        XCTAssertEqual(horizDoc.pageRect(at: 1), CGRect(x: 624, y: -350, width: 500, height: 700))
+        XCTAssertEqual(horizDoc.pageRect(at: 2), CGRect(x: 1148, y: -400, width: 600, height: 800))
+        XCTAssertEqual(horizDoc.totalBounds, CGRect(x: 0, y: -400, width: 1748, height: 800))
+
+        // Horizontal active page detection
+        XCTAssertEqual(horizDoc.activePageIndex(inVisibleRect: CGRect(x: 0, y: -400, width: 600, height: 800)), 0)
+        XCTAssertEqual(horizDoc.activePageIndex(inVisibleRect: CGRect(x: 610, y: -400, width: 520, height: 800)), 1)
+        XCTAssertEqual(horizDoc.activePageIndex(inVisibleRect: CGRect(x: 1140, y: -400, width: 600, height: 800)), 2)
+
+        // Annotation stayed anchored to page 1 after layout switch
+        let p1Horiz = horizDoc.pageRect(at: 1)
+        XCTAssertEqual(model.strokes[0].points[0].x, p1Horiz.minX + 50, accuracy: 0.01)
+        XCTAssertEqual(model.strokes[0].points[0].y, p1Horiz.minY + 60, accuracy: 0.01)
+
+        // Binary .wb round-trip preserves .continuousHorizontal
+        let saveData = SaveData(strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: horizDoc)
+        let bin = try WBBinaryCodec.encode(saveData)
+        let decoded = try WBBinaryCodec.decode(bin)
+        XCTAssertEqual(decoded.pdfDocument?.scrollMode, .continuousHorizontal)
+
+        // 2. Collapsible folder grouping + folder-name-then-filename sorting
+        let w2 = BoardMeta(id: "w2", name: "Notes 10", created: Date(timeIntervalSince1970: 100), modified: Date(timeIntervalSince1970: 500), isPinned: false)
+        let w1 = BoardMeta(id: "w1", name: "Notes 2", created: Date(timeIntervalSince1970: 200), modified: Date(timeIntervalSince1970: 300), isPinned: false)
+        let d2 = BoardMeta(id: "d2", name: "Wireframe", created: Date(timeIntervalSince1970: 300), modified: Date(timeIntervalSince1970: 400), isPinned: false)
+        let d1 = BoardMeta(id: "d1", name: "Architecture", created: Date(timeIntervalSince1970: 400), modified: Date(timeIntervalSince1970: 200), isPinned: false)
+        let u1 = BoardMeta(id: "u1", name: "Scratchpad", created: Date(timeIntervalSince1970: 50), modified: Date(timeIntervalSince1970: 600), isPinned: false)
+        let folders = [
+            BoardFolder(id: "f-work", name: "Work", boardIds: ["w2", "w1"]),
+            BoardFolder(id: "f-design", name: "Design", boardIds: ["d2", "d1"]),
+        ]
+
+        let ascGroups = WelcomeView.groupBoardsByFolder([w2, w1, d2, d1, u1], folders: folders, by: .name, ascending: true)
+        XCTAssertEqual(ascGroups.map(\.name), ["Design", "Work", "Unfiled"])
+        XCTAssertEqual(ascGroups[0].boards.map(\.name), ["Architecture", "Wireframe"])
+        XCTAssertEqual(ascGroups[1].boards.map(\.name), ["Notes 2", "Notes 10"])
+        XCTAssertEqual(ascGroups[2].boards.map(\.name), ["Scratchpad"])
+
+        let descGroups = WelcomeView.groupBoardsByFolder([w2, w1, d2, d1, u1], folders: folders, by: .name, ascending: false)
+        XCTAssertEqual(descGroups.map(\.name), ["Work", "Design", "Unfiled"])
+        XCTAssertEqual(descGroups[0].boards.map(\.name), ["Notes 10", "Notes 2"])
+        XCTAssertEqual(descGroups[1].boards.map(\.name), ["Wireframe", "Architecture"])
     }
 }

@@ -1580,6 +1580,7 @@ export class DrawingStore {
       typeof raw.showPDFPageShadow === 'boolean' ? raw.showPDFPageShadow : base.showPDFPageShadow;
     merged.defaultPDFScrollMode =
       raw.defaultPDFScrollMode === 'continuous' ||
+      raw.defaultPDFScrollMode === 'continuousHorizontal' ||
       raw.defaultPDFScrollMode === 'singlePage' ||
       raw.defaultPDFScrollMode === 'twoPage'
         ? raw.defaultPDFScrollMode
@@ -3604,6 +3605,7 @@ export class DrawingStore {
       }
       if (
         a.defaultPDFScrollMode === 'continuous' ||
+        a.defaultPDFScrollMode === 'continuousHorizontal' ||
         a.defaultPDFScrollMode === 'singlePage' ||
         a.defaultPDFScrollMode === 'twoPage'
       ) {

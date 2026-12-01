@@ -650,6 +650,7 @@ nonisolated enum WBBinaryCodec {
         case .continuous: return 0
         case .singlePage: return 1
         case .twoPage: return 2
+        case .continuousHorizontal: return 3
         }
     }
 
@@ -657,6 +658,7 @@ nonisolated enum WBBinaryCodec {
         switch code {
         case 1: return .singlePage
         case 2: return .twoPage
+        case 3: return .continuousHorizontal
         default: return .continuous
         }
     }

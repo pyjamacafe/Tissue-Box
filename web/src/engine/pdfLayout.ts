@@ -24,11 +24,25 @@ export function clampPDFPageIndex(doc: PDFCanvasDocument, index: number): number
  * Computes the canvas-space rectangle of PDF page `index`.
  * Matches Native contract byte-for-byte:
  * - `'continuous'` / `'singlePage'`: single column centered on X=0
+ * - `'continuousHorizontal'`: single horizontal strip centered on Y=0
  * - `'twoPage'`: side-by-side 2-page spreads `(0,1), (2,3), ...` centered horizontally
  */
 export function pdfPageRect(doc: PDFCanvasDocument, index: number): Rect {
   if (index < 0 || index >= doc.pageSizes.length) {
     return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  if (doc.scrollMode === 'continuousHorizontal') {
+    let x = 0;
+    for (let k = 0; k < index; k++) {
+      x += doc.pageSizes[k].width + doc.pageGap;
+    }
+    const sz = doc.pageSizes[index];
+    return {
+      x,
+      y: -sz.height / 2,
+      width: sz.width,
+      height: sz.height,
+    };
   }
   if (doc.scrollMode === 'twoPage') {
     const spreadGap = Math.min(doc.pageGap, 16);
@@ -90,6 +104,22 @@ export function pdfSpreadRect(doc: PDFCanvasDocument, index: number): Rect {
 export function pdfTotalBounds(doc: PDFCanvasDocument): Rect {
   const count = doc.pageSizes.length;
   if (count === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  if (doc.scrollMode === 'continuousHorizontal') {
+    let totalW = 0;
+    let maxH = 0;
+    for (let i = 0; i < count; i++) {
+      const sz = doc.pageSizes[i];
+      totalW += sz.width;
+      if (sz.height > maxH) maxH = sz.height;
+      if (i < count - 1) totalW += doc.pageGap;
+    }
+    return {
+      x: 0,
+      y: -maxH / 2,
+      width: totalW,
+      height: maxH,
+    };
+  }
   if (doc.scrollMode === 'twoPage') {
     const spreadGap = Math.min(doc.pageGap, 16);
     const rowCount = Math.ceil(count / 2);
@@ -179,12 +209,13 @@ export function pdfVisiblePageIndices(
  */
 export function pdfClosestPageIndex(
   doc: PDFCanvasDocument,
-  canvasY: number,
+  canvasAxisPos: number,
   visibleRange?: { top: number; bottom: number }
 ): number {
   const count = doc.pageSizes.length;
   if (count === 0) return 0;
 
+  const isHorizontal = doc.scrollMode === 'continuousHorizontal';
   const isTwoPage = doc.scrollMode === 'twoPage';
   const rowCount = isTwoPage ? Math.ceil(count / 2) : count;
 
@@ -200,26 +231,32 @@ export function pdfClosestPageIndex(
     Number.isFinite(visibleRange.bottom) &&
     visibleRange.bottom > visibleRange.top;
 
-  let y = 0;
+  let cursor = 0;
   for (let r = 0; r < rowCount; r++) {
-    const h = isTwoPage
-      ? Math.max(
-          doc.pageSizes[r * 2].height,
-          r * 2 + 1 < count ? doc.pageSizes[r * 2 + 1].height : 0
-        )
-      : doc.pageSizes[r].height;
-    const rowTop = y;
-    const rowBottom = y + h;
-    const centerY = y + h / 2;
-    const containsCenter = canvasY >= rowTop && canvasY <= rowBottom;
+    const span = isHorizontal
+      ? doc.pageSizes[r].width
+      : isTwoPage
+        ? Math.max(
+            doc.pageSizes[r * 2].height,
+            r * 2 + 1 < count ? doc.pageSizes[r * 2 + 1].height : 0
+          )
+        : doc.pageSizes[r].height;
+    const rowStart = cursor;
+    const rowEnd = cursor + span;
+    const centerPos = cursor + span / 2;
+    const containsCenter = canvasAxisPos >= rowStart && canvasAxisPos <= rowEnd;
     const edgeDist =
-      canvasY < rowTop ? rowTop - canvasY : canvasY > rowBottom ? canvasY - rowBottom : 0;
-    const centerDist = Math.abs(canvasY - centerY);
+      canvasAxisPos < rowStart
+        ? rowStart - canvasAxisPos
+        : canvasAxisPos > rowEnd
+          ? canvasAxisPos - rowEnd
+          : 0;
+    const centerDist = Math.abs(canvasAxisPos - centerPos);
 
     if (hasRange) {
       const overlap = Math.max(
         0,
-        Math.min(rowBottom, visibleRange.bottom) - Math.max(rowTop, visibleRange.top)
+        Math.min(rowEnd, visibleRange.bottom) - Math.max(rowStart, visibleRange.top)
       );
       if (overlap > 0 || bestOverlap > 0) {
         const significantlyMoreVisible = overlap > bestOverlap + 1;
@@ -236,7 +273,7 @@ export function pdfClosestPageIndex(
           bestCenterDist = centerDist;
           bestRow = r;
         }
-        y += h + doc.pageGap;
+        cursor += span + doc.pageGap;
         continue;
       }
     }
@@ -251,7 +288,7 @@ export function pdfClosestPageIndex(
       bestRow = r;
     }
 
-    y += h + doc.pageGap;
+    cursor += span + doc.pageGap;
   }
 
   return isTwoPage ? bestRow * 2 : bestRow;
@@ -298,7 +335,9 @@ export function pdfFitWidthViewport(
   const scale = Math.min(Math.max(availW / Math.max(pr.width, 1), PDF_MIN_SCALE_FLOOR), PDF_MAX_SCALE);
   const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
   let offsetY: number;
-  if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
+  if (doc.scrollMode === 'continuousHorizontal') {
+    offsetY = canvasSize.height / 2 - (pr.y + pr.height / 2) * scale;
+  } else if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
     const centerCanvasY = (canvasSize.height / 2 - currentViewport.offsetY) / currentViewport.scale;
     offsetY = canvasSize.height / 2 - centerCanvasY * scale;
   } else {
@@ -327,7 +366,7 @@ export function pdfFitHeightViewport(
   const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
   const topMargin = Math.min(72, canvasSize.height * 0.16);
   const offsetY =
-    doc.scrollMode === 'singlePage'
+    doc.scrollMode === 'singlePage' || doc.scrollMode === 'continuousHorizontal'
       ? canvasSize.height / 2 - (pr.y + pr.height / 2) * scale
       : topMargin - pr.y * scale;
   return clampPDFViewport(doc, { offsetX, offsetY, scale }, canvasSize, idx);
@@ -353,9 +392,15 @@ export function pdfViewportForZoomMode(
   const idx = clampPDFPageIndex(doc, pageIndex);
   const pr = pdfSpreadRect(doc, idx);
   const scale = 1.0;
-  const offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
+  let offsetX = canvasSize.width / 2 - (pr.x + pr.width / 2) * scale;
   let offsetY: number;
-  if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
+  if (doc.scrollMode === 'continuousHorizontal') {
+    if (currentViewport && currentViewport.scale > 0.01) {
+      const centerCanvasX = (canvasSize.width / 2 - currentViewport.offsetX) / currentViewport.scale;
+      offsetX = canvasSize.width / 2 - centerCanvasX * scale;
+    }
+    offsetY = canvasSize.height / 2 - (pr.y + pr.height / 2) * scale;
+  } else if (currentViewport && currentViewport.scale > 0.01 && doc.scrollMode !== 'singlePage') {
     const centerCanvasY = (canvasSize.height / 2 - currentViewport.offsetY) / currentViewport.scale;
     offsetY = canvasSize.height / 2 - centerCanvasY * scale;
   } else {
@@ -399,17 +444,18 @@ export function clampPDFViewport(
 
   const marginTop = Math.min(84, canvasSize.height * 0.14);
   const marginBottom = Math.min(56, canvasSize.height * 0.12);
+  const marginSide = doc.scrollMode === 'continuousHorizontal' ? Math.min(56, canvasSize.width * 0.1) : 0;
 
   const scaledW = bounds.width * scale;
   const scaledH = bounds.height * scale;
 
   let offsetX: number;
-  // Strictly center horizontally whenever the page fits within the viewport width (zero side wobble)
-  if (scaledW <= canvasSize.width + 1) {
+  // Strictly center horizontally whenever the content fits within the viewport width (zero side wobble)
+  if (scaledW + marginSide * 2 <= canvasSize.width + 1) {
     offsetX = canvasSize.width / 2 - (bounds.x + bounds.width / 2) * scale;
   } else {
-    const minOffsetX = canvasSize.width - (bounds.x + bounds.width) * scale;
-    const maxOffsetX = -bounds.x * scale;
+    const minOffsetX = canvasSize.width - marginSide - (bounds.x + bounds.width) * scale;
+    const maxOffsetX = marginSide - bounds.x * scale;
     offsetX = Math.min(Math.max(viewport.offsetX, minOffsetX), maxOffsetX);
   }
 

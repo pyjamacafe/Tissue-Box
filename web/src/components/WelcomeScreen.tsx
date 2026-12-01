@@ -2,10 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
 import { ConfirmModal, PromptModal } from './Modals';
+import { DownloadAppModal } from './DownloadAppModal';
 import { isDesktopApp } from '../utils/desktopBridge';
+import {
+  dismissPrivacyBannerForVersion,
+  shouldShowPrivacyBanner,
+} from '../utils/appDownloads';
 import {
   boardKindLabel,
   defaultSortDirection,
+  groupBoardsByFolderForListView,
   isValidBoardSortColumn,
   sortBoardsForLibrary,
   type BoardSortColumn,
@@ -88,6 +94,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   );
   const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
     const saved = localStorage.getItem('tissuebox.sortMode');
+    if (saved === 'folder') return 'name';
     return isValidBoardSortColumn(saved) ? saved : 'modified';
   });
   const [sortDirection, setSortDirection] = useState<BoardSortDirection>(() => {
@@ -104,6 +111,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [inlineRenameText, setInlineRenameText] = useState('');
   const [showEmptyTrashConfirm, setShowEmptyTrashConfirm] = useState(false);
   const [permDeleteEntry, setPermDeleteEntry] = useState<TrashEntry | null>(null);
+  const [showDownloadApp, setShowDownloadApp] = useState(false);
+  const [showPrivacyBanner, setShowPrivacyBanner] = useState<boolean>(() =>
+    shouldShowPrivacyBanner(__APP_VERSION__, isDesktopApp())
+  );
   const [contextMenu, setContextMenu] = useState<{
     board: BoardMeta;
     x: number;
@@ -115,8 +126,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{ name: string; trashId: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('tissuebox.welcomeSidebarCollapsed.v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [columnWidths, setColumnWidths] = useState<FinderColumnWidths>(() => loadFinderColumnWidths());
   const [resizingColumn, setResizingColumn] = useState<ResizableFinderColumn | null>(null);
+  const [collapsedListFolders, setCollapsedListFolders] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('tissuebox.finderCollapsedFolders.v1');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
 
   const searchRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -169,8 +197,44 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   }, [sortDirection]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('tissuebox.welcomeSidebarCollapsed.v1', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sidebarCollapsed]);
+
+  const handleToggleSidebar = () => {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 430px)').matches) {
+      setSidebarOpen((v) => !v);
+    } else {
+      setSidebarCollapsed((v) => !v);
+    }
+  };
+
+  useEffect(() => {
     saveFinderColumnWidths(columnWidths);
   }, [columnWidths]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'tissuebox.finderCollapsedFolders.v1',
+        JSON.stringify(Array.from(collapsedListFolders))
+      );
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [collapsedListFolders]);
+
+  const toggleListFolderCollapsed = (groupKey: string) => {
+    setCollapsedListFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
 
   // Synchronize Finder list column widths across open windows / tabs / instances
   useEffect(() => {
@@ -330,6 +394,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     sortDirection,
   ]);
 
+  const groupedListBoards = useMemo(
+    () =>
+      groupBoardsByFolderForListView(
+        filteredBoards,
+        props.folders,
+        sortColumn,
+        sortDirection,
+        section.kind === 'recents'
+      ),
+    [filteredBoards, props.folders, sortColumn, sortDirection, section.kind]
+  );
+
   const sectionTitle =
     section.kind === 'all'
       ? 'All Tissues'
@@ -394,7 +470,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       }}
     >
       {/* Sidebar */}
-      <aside className={`welcome-sidebar ${sidebarOpen ? 'open' : ''}`} data-tour-id="welcome-sidebar">
+      <aside
+        className={`welcome-sidebar${sidebarOpen ? ' open' : ''}${sidebarCollapsed ? ' collapsed' : ''}`}
+        aria-hidden={sidebarCollapsed || undefined}
+        data-tour-id="welcome-sidebar"
+      >
         <div className="sidebar-brand">
           <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="sidebar-logo" />
           <span className="sidebar-title">Tissue Box</span>
@@ -550,6 +630,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           <div className="sidebar-footer-meta-row">
             <span className="sidebar-version">v{__APP_VERSION__}</span>
             <div className="sidebar-footer-icon-group">
+              {!isDesktopApp() && (
+                <button
+                  type="button"
+                  className="sidebar-footer-icon-btn"
+                  title="Download App (macOS, Windows, Linux, iPadOS)"
+                  aria-label="Download App"
+                  onClick={() => setShowDownloadApp(true)}
+                >
+                  <Icon name="download" size={16} />
+                </button>
+              )}
               <button
                 type="button"
                 className="sidebar-footer-icon-btn"
@@ -579,11 +670,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           <div className="titlebar-left">
             <button
               type="button"
-              className="mini-icon-btn mobile-menu-btn"
-              title="Toggle Sidebar"
-              onClick={() => setSidebarOpen((v) => !v)}
+              className={`titlebar-icon-btn sidebar-collapse-btn${!sidebarCollapsed ? ' active' : ''}`}
+              title={sidebarCollapsed ? 'Show Sidebar' : 'Hide Sidebar'}
+              aria-label={sidebarCollapsed ? 'Show Sidebar' : 'Hide Sidebar'}
+              aria-expanded={!sidebarCollapsed}
+              onClick={handleToggleSidebar}
             >
-              <Icon name="list" size={16} />
+              <Icon name="sidebarLeft" size={17} />
             </button>
             <div>
               <h1 className="welcome-heading">{sectionTitle}</h1>
@@ -637,7 +730,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   <option value="created">Date Created</option>
                   <option value="name">Name</option>
                   <option value="kind">Kind</option>
-                  <option value="folder">Folder</option>
                 </select>
                 <button
                   type="button"
@@ -686,37 +778,40 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           </div>
         </header>
 
-        <div className="welcome-privacy-banner" role="note" aria-label="Local storage privacy notice">
-          <div className="welcome-privacy-copy">
-            <Icon name="lock" size={13} className="welcome-privacy-icon" />
-            <span>
-              {isDesktopApp() ? (
-                <>
-                  <strong>100% Local &amp; Private:</strong> Runs offline on your computer — your
-                  tissues, PDFs, and annotations stay strictly on this device and are never uploaded
-                  anywhere.
-                </>
-              ) : (
-                <>
-                  <strong>100% Local &amp; Private:</strong> No files are uploaded to any server —
-                  all your tissues, PDFs, and data stay locally on this device (even offline).
-                </>
-              )}
-            </span>
+        {showPrivacyBanner && !isDesktopApp() && (
+          <div className="welcome-privacy-banner" role="note" aria-label="Local storage privacy notice">
+            <div className="welcome-privacy-copy">
+              <Icon name="lock" size={13} className="welcome-privacy-icon" />
+              <span>
+                <strong>100% Local &amp; Private:</strong> No files are uploaded to any server —
+                all your tissues, PDFs, and data stay locally on this device (even offline).
+              </span>
+            </div>
+            <div className="welcome-privacy-actions">
+              <button
+                type="button"
+                className="welcome-privacy-download"
+                title="Download Tissue Box for macOS, Windows, Linux, or iPadOS"
+                onClick={() => setShowDownloadApp(true)}
+              >
+                <Icon name="download" size={12} />
+                <span>Download App</span>
+              </button>
+              <button
+                type="button"
+                className="welcome-privacy-close"
+                title="Close until next update"
+                aria-label="Close banner until next update"
+                onClick={() => {
+                  dismissPrivacyBannerForVersion(__APP_VERSION__);
+                  setShowPrivacyBanner(false);
+                }}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </div>
           </div>
-          {!isDesktopApp() && (
-            <a
-              className="welcome-privacy-download"
-              href="https://github.com/pyjamacafe/Tissue-Box/releases/latest"
-              target="_blank"
-              rel="noreferrer"
-              title="Download Tissue Box for Windows (.exe), Linux (.deb / .AppImage), or macOS (.dmg)"
-            >
-              <Icon name="download" size={12} />
-              <span>Desktop App</span>
-            </a>
-          )}
-        </div>
+        )}
 
         <div
           className={`welcome-content${
@@ -931,7 +1026,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   '--finder-col-modified': `${columnWidths.modified}px`,
                   '--finder-col-created': `${columnWidths.created}px`,
                   '--finder-col-kind': `${columnWidths.kind}px`,
-                  '--finder-col-folder': `${columnWidths.folder}px`,
                 } as React.CSSProperties
               }
             >
@@ -942,10 +1036,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     { key: 'modified' as const, label: 'Date Modified', cls: 'col-modified' },
                     { key: 'created' as const, label: 'Date Created', cls: 'col-created' },
                     { key: 'kind' as const, label: 'Kind', cls: 'col-kind' },
-                    { key: 'folder' as const, label: 'Folder', cls: 'col-folder' },
                   ] as const
                 ).map((col) => {
-                  const isActive = sortColumn === col.key;
+                  const isActive =
+                    sortColumn === col.key || (col.key === 'name' && sortColumn === 'folder');
                   const isResizing = resizingColumn === col.key;
                   return (
                     <div
@@ -987,149 +1081,195 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               </div>
 
               <div className="finder-list-body" role="rowgroup">
-                {filteredBoards.map((board, rowIdx) => {
-                  const folderName = folderNameByBoardId.get(board.id) ?? null;
-                  const kindLabel = boardKindLabel(board);
+                {groupedListBoards.map((group) => {
+                  const isCollapsed = collapsedListFolders.has(group.key);
+                  const dropKey = `list-folder:${group.key}`;
                   return (
-                    <div
-                      key={board.id}
-                      role="row"
-                      className={`finder-list-row ${rowIdx % 2 === 1 ? 'is-alt' : ''}`}
-                      draggable
-                      onDragStart={() => setDraggedBoardId(board.id)}
-                      onDragEnd={() => {
-                        setDraggedBoardId(null);
-                        setDropTargetKey(null);
-                      }}
-                      onClick={() => handleBoardCardClick(board)}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        startInlineRename(board);
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        openBoardContextMenu(board, e.clientX, e.clientY);
-                      }}
-                    >
-                      <div className="finder-cell col-name" role="cell">
-                        <span
-                          className={`finder-doc-icon ${board.isPDF ? 'is-pdf' : 'is-tissue'}`}
-                          aria-hidden="true"
-                        >
-                          <Icon name={board.isPDF ? 'exportPDF' : 'pen'} size={12} />
-                        </span>
-                        {board.isPinned && (
-                          <Icon name="pin" size={11} className="finder-row-pin" />
-                        )}
-                        {inlineRenameId === board.id ? (
-                          <input
-                            autoFocus
-                            className="inline-rename-input finder-inline-rename"
-                            value={inlineRenameText}
-                            onClick={(e) => e.stopPropagation()}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setInlineRenameText(e.target.value)}
-                            onBlur={() => commitInlineRename(board.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                commitInlineRename(board.id);
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                setInlineRenameId(null);
-                              }
-                            }}
-                          />
-                        ) : (
-                          <span className="finder-name-text" title={board.name}>
-                            {board.name}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="finder-cell col-modified" role="cell" title={new Date(board.modified).toLocaleString()}>
-                        {formatFinderDate(board.modified)}
-                      </div>
-
-                      <div className="finder-cell col-created" role="cell" title={new Date(board.created).toLocaleString()}>
-                        {formatFinderDate(board.created)}
-                      </div>
-
-                      <div className="finder-cell col-kind" role="cell">
-                        <span className={`finder-kind-text ${board.isPDF ? 'is-pdf' : ''}`}>
-                          {kindLabel}
-                        </span>
-                      </div>
-
-                      <div className="finder-cell col-folder" role="cell" title={folderName ?? undefined}>
-                        {folderName ? (
-                          <span className="finder-folder-text">
-                            <Icon name="folder" size={11} className="finder-folder-icon" />
-                            <span>{folderName}</span>
-                          </span>
-                        ) : (
-                          <span className="finder-muted-dash">—</span>
-                        )}
-                      </div>
-
+                    <React.Fragment key={group.key}>
                       <div
-                        className="finder-cell col-actions"
-                        role="cell"
-                        onClick={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => e.stopPropagation()}
+                        role="row"
+                        className={`finder-folder-group-row${dropTargetKey === dropKey ? ' drop-target' : ''}`}
+                        onDragOver={(e) => {
+                          if (draggedBoardId) {
+                            e.preventDefault();
+                            setDropTargetKey(dropKey);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropTargetKey === dropKey) setDropTargetKey(null);
+                        }}
+                        onDrop={() => {
+                          if (draggedBoardId) {
+                            props.onMoveBoardToFolder(draggedBoardId, group.folderId);
+                          }
+                          setDraggedBoardId(null);
+                          setDropTargetKey(null);
+                        }}
                       >
-                        <div className="finder-export-group">
-                          <button
-                            type="button"
-                            className="finder-export-btn is-icon"
-                            data-tooltip="Export PNG"
-                            aria-label={`Export ${board.name} as PNG`}
-                            onClick={() => props.onExportBoardPNG(board.id)}
-                          >
-                            <Icon name="exportPNG" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="finder-export-btn is-icon"
-                            data-tooltip="Export JPEG"
-                            aria-label={`Export ${board.name} as JPEG`}
-                            onClick={() => props.onExportBoardJPEG(board.id)}
-                          >
-                            <Icon name="exportJPEG" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="finder-export-btn is-icon"
-                            data-tooltip="Export PDF"
-                            aria-label={`Export ${board.name} as PDF`}
-                            onClick={() => props.onExportBoardPDF(board.id)}
-                          >
-                            <Icon name="exportPDF" size={14} />
-                          </button>
-                          {!board.isPDF && (
-                            <button
-                              type="button"
-                              className="finder-export-btn is-icon"
-                              data-tooltip="Export Scenes (PDF)"
-                              aria-label={`Export ${board.name} scenes as PDF`}
-                              onClick={() => props.onExportBoardScenesPDF(board.id)}
-                            >
-                              <Icon name="scenes" size={14} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="finder-export-btn is-icon"
-                            data-tooltip="Save Tissue File (.wb)"
-                            aria-label={`Save ${board.name} as .wb`}
-                            onClick={() => props.onExportBoardWB(board.id)}
-                          >
-                            <Icon name="saveWB" size={14} />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          className="finder-folder-group-btn"
+                          aria-expanded={!isCollapsed}
+                          onClick={() => toggleListFolderCollapsed(group.key)}
+                        >
+                          <Icon
+                            name={isCollapsed ? 'chevronRight' : 'chevronDown'}
+                            size={12}
+                            className="finder-folder-chevron"
+                          />
+                          <Icon
+                            name={group.isUnfiled ? 'thumbnails' : 'folder'}
+                            size={13}
+                            className={`finder-folder-group-icon${group.isUnfiled ? ' is-unfiled' : ''}`}
+                          />
+                          <span className="finder-folder-group-name">{group.name}</span>
+                          <span className="finder-folder-group-count">{group.boards.length}</span>
+                        </button>
                       </div>
-                    </div>
+
+                      {!isCollapsed &&
+                        group.boards.map((board, rowIdx) => {
+                          const kindLabel = boardKindLabel(board);
+                          return (
+                            <div
+                              key={board.id}
+                              role="row"
+                              className={`finder-list-row is-grouped ${rowIdx % 2 === 1 ? 'is-alt' : ''}`}
+                              draggable
+                              onDragStart={() => setDraggedBoardId(board.id)}
+                              onDragEnd={() => {
+                                setDraggedBoardId(null);
+                                setDropTargetKey(null);
+                              }}
+                              onClick={() => handleBoardCardClick(board)}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                startInlineRename(board);
+                              }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openBoardContextMenu(board, e.clientX, e.clientY);
+                              }}
+                            >
+                              <div className="finder-cell col-name" role="cell">
+                                <span
+                                  className={`finder-doc-icon ${board.isPDF ? 'is-pdf' : 'is-tissue'}`}
+                                  aria-hidden="true"
+                                >
+                                  <Icon name={board.isPDF ? 'exportPDF' : 'pen'} size={12} />
+                                </span>
+                                {board.isPinned && (
+                                  <Icon name="pin" size={11} className="finder-row-pin" />
+                                )}
+                                {inlineRenameId === board.id ? (
+                                  <input
+                                    autoFocus
+                                    className="inline-rename-input finder-inline-rename"
+                                    value={inlineRenameText}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => setInlineRenameText(e.target.value)}
+                                    onBlur={() => commitInlineRename(board.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitInlineRename(board.id);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setInlineRenameId(null);
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <span className="finder-name-text" title={board.name}>
+                                    {board.name}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div
+                                className="finder-cell col-modified"
+                                role="cell"
+                                title={new Date(board.modified).toLocaleString()}
+                              >
+                                {formatFinderDate(board.modified)}
+                              </div>
+
+                              <div
+                                className="finder-cell col-created"
+                                role="cell"
+                                title={new Date(board.created).toLocaleString()}
+                              >
+                                {formatFinderDate(board.created)}
+                              </div>
+
+                              <div className="finder-cell col-kind" role="cell">
+                                <span className={`finder-kind-text ${board.isPDF ? 'is-pdf' : ''}`}>
+                                  {kindLabel}
+                                </span>
+                              </div>
+
+                              <div
+                                className="finder-cell col-actions"
+                                role="cell"
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="finder-export-group">
+                                  <button
+                                    type="button"
+                                    className="finder-export-btn is-icon"
+                                    data-tooltip="Export PNG"
+                                    aria-label={`Export ${board.name} as PNG`}
+                                    onClick={() => props.onExportBoardPNG(board.id)}
+                                  >
+                                    <Icon name="exportPNG" size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="finder-export-btn is-icon"
+                                    data-tooltip="Export JPEG"
+                                    aria-label={`Export ${board.name} as JPEG`}
+                                    onClick={() => props.onExportBoardJPEG(board.id)}
+                                  >
+                                    <Icon name="exportJPEG" size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="finder-export-btn is-icon"
+                                    data-tooltip="Export PDF"
+                                    aria-label={`Export ${board.name} as PDF`}
+                                    onClick={() => props.onExportBoardPDF(board.id)}
+                                  >
+                                    <Icon name="exportPDF" size={14} />
+                                  </button>
+                                  {!board.isPDF && (
+                                    <button
+                                      type="button"
+                                      className="finder-export-btn is-icon"
+                                      data-tooltip="Export Scenes (PDF)"
+                                      aria-label={`Export ${board.name} scenes as PDF`}
+                                      onClick={() => props.onExportBoardScenesPDF(board.id)}
+                                    >
+                                      <Icon name="scenes" size={14} />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="finder-export-btn is-icon"
+                                    data-tooltip="Save Tissue File (.wb)"
+                                    aria-label={`Save ${board.name} as .wb`}
+                                    onClick={() => props.onExportBoardWB(board.id)}
+                                  >
+                                    <Icon name="saveWB" size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -1422,6 +1562,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           onCancel={() => setPermDeleteEntry(null)}
         />
       )}
+
+      <DownloadAppModal
+        open={showDownloadApp}
+        onClose={() => setShowDownloadApp(false)}
+      />
     </div>
   );
 };

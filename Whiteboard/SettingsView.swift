@@ -101,7 +101,8 @@ struct SettingsView: View {
                 // MARK: PDF Reader
                 Section {
                     Picker("Default Page Layout", selection: $model.appSettings.defaultPDFScrollMode) {
-                        Text("Continuous").tag(PDFScrollMode.continuous)
+                        Text("Continuous (Vertical)").tag(PDFScrollMode.continuous)
+                        Text("Continuous (Horizontal)").tag(PDFScrollMode.continuousHorizontal)
                         Text("Two Page").tag(PDFScrollMode.twoPage)
                         Text("Single Page").tag(PDFScrollMode.singlePage)
                     }

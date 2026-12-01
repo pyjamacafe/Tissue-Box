@@ -1074,12 +1074,22 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             <button
               type="button"
               className={`toolbar-btn ${scrollMode === 'continuous' ? 'subtle-active' : ''}`}
-              data-tooltip="Continuous Scroll"
-              aria-label="Continuous Scroll"
+              data-tooltip="Continuous Scroll (Vertical)"
+              aria-label="Continuous Scroll (Vertical)"
               aria-pressed={scrollMode === 'continuous'}
               onClick={() => drawingStore.setPDFScrollMode('continuous')}
             >
               <Icon name="scrollContinuous" size={16} />
+            </button>
+            <button
+              type="button"
+              className={`toolbar-btn ${scrollMode === 'continuousHorizontal' ? 'subtle-active' : ''}`}
+              data-tooltip="Continuous Scroll (Horizontal)"
+              aria-label="Continuous Scroll (Horizontal)"
+              aria-pressed={scrollMode === 'continuousHorizontal'}
+              onClick={() => drawingStore.setPDFScrollMode('continuousHorizontal')}
+            >
+              <Icon name="scrollHorizontal" size={16} />
             </button>
             <button
               type="button"

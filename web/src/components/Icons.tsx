@@ -64,6 +64,7 @@ export type IconName =
   | 'importPDF'
   | 'pages'
   | 'scrollContinuous'
+  | 'scrollHorizontal'
   | 'scrollSingle'
   | 'openFile'
   | 'help'
@@ -624,6 +625,14 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <rect x="6" y="3.5" width="12" height="7" rx="1.5" />
           <rect x="6" y="13.5" width="12" height="7" rx="1.5" />
+        </svg>
+      );
+    case 'scrollHorizontal':
+      return (
+        <svg {...common}>
+          <path d="M2.5 5.5H4.5C5.2 5.5 5.8 6.1 5.8 6.8V17.2C5.8 17.9 5.2 18.5 4.5 18.5H2.5" />
+          <rect x="8.2" y="5.5" width="7.6" height="13" rx="1.5" />
+          <path d="M21.5 5.5H19.5C18.8 5.5 18.2 6.1 18.2 6.8V17.2C18.2 17.9 18.8 18.5 19.5 18.5H21.5" />
         </svg>
       );
     case 'scrollSingle':

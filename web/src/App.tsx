@@ -2076,7 +2076,11 @@ export const App: React.FC = () => {
         if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
           e.preventDefault();
           if (state.pdfDocument) {
-            drawingStore.previousPDFPage();
+            if (e.key === 'ArrowLeft' && state.pdfDocument.scrollMode === 'continuousHorizontal') {
+              drawingStore.panViewportBy(220, 0);
+            } else {
+              drawingStore.previousPDFPage();
+            }
           } else if (state.scenes.length > 1) {
             drawingStore.goToPreviousScene();
           } else {
@@ -2087,7 +2091,11 @@ export const App: React.FC = () => {
         if (e.key === 'ArrowRight' || e.key === 'PageDown') {
           e.preventDefault();
           if (state.pdfDocument) {
-            drawingStore.nextPDFPage();
+            if (e.key === 'ArrowRight' && state.pdfDocument.scrollMode === 'continuousHorizontal') {
+              drawingStore.panViewportBy(-220, 0);
+            } else {
+              drawingStore.nextPDFPage();
+            }
           } else if (state.scenes.length > 1) {
             drawingStore.goToNextScene();
           } else {
@@ -2098,7 +2106,11 @@ export const App: React.FC = () => {
         if (e.key === 'ArrowUp') {
           e.preventDefault();
           if (state.pdfDocument) {
-            if (state.pdfDocument.scrollMode === 'singlePage' || state.pdfDocument.scrollMode === 'twoPage') {
+            if (
+              state.pdfDocument.scrollMode === 'singlePage' ||
+              state.pdfDocument.scrollMode === 'twoPage' ||
+              state.pdfDocument.scrollMode === 'continuousHorizontal'
+            ) {
               drawingStore.previousPDFPage();
             } else {
               drawingStore.panViewportBy(0, 200);
@@ -2111,7 +2123,11 @@ export const App: React.FC = () => {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           if (state.pdfDocument) {
-            if (state.pdfDocument.scrollMode === 'singlePage' || state.pdfDocument.scrollMode === 'twoPage') {
+            if (
+              state.pdfDocument.scrollMode === 'singlePage' ||
+              state.pdfDocument.scrollMode === 'twoPage' ||
+              state.pdfDocument.scrollMode === 'continuousHorizontal'
+            ) {
               drawingStore.nextPDFPage();
             } else {
               drawingStore.panViewportBy(0, -200);

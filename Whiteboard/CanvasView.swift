@@ -1540,22 +1540,41 @@ class DrawingCanvasView: UIView {
             currentPageIndex: model.currentPDFPageIndex,
             lockScale: model.isPDFZoomLocked
         )
-        // Always clamp X strictly (zero side wobble)
-        offset.width = clamped.offset.width
-        // Allow gentle elastic rubber-band overscroll on Y (continuous mode)
-        if pdf.scrollMode != .singlePage && abs(proposed.height - clamped.offset.height) > 0.5 {
-            let overscroll = offset.height - clamped.offset.height
-            let resistance: CGFloat = 0.32
-            let nextY = offset.height + dy * resistance
-            let maxOverscroll: CGFloat = 120
-            let minBound = clamped.offset.height - maxOverscroll
-            let maxBound = clamped.offset.height + maxOverscroll
-            offset.height = min(max(nextY, minBound), maxBound)
-            if abs(overscroll) > maxOverscroll && (overscroll * dy > 0) {
-                offset.height = overscroll > 0 ? maxBound : minBound
+        if pdf.scrollMode == .continuousHorizontal {
+            // Keep Y strictly clamped and allow gentle elastic rubber-band overscroll on X
+            offset.height = clamped.offset.height
+            if abs(proposed.width - clamped.offset.width) > 0.5 {
+                let overscroll = offset.width - clamped.offset.width
+                let resistance: CGFloat = 0.32
+                let nextX = offset.width + dx * resistance
+                let maxOverscroll: CGFloat = 120
+                let minBound = clamped.offset.width - maxOverscroll
+                let maxBound = clamped.offset.width + maxOverscroll
+                offset.width = min(max(nextX, minBound), maxBound)
+                if abs(overscroll) > maxOverscroll && (overscroll * dx > 0) {
+                    offset.width = overscroll > 0 ? maxBound : minBound
+                }
+            } else {
+                offset.width = clamped.offset.width
             }
         } else {
-            offset.height = clamped.offset.height
+            // Always clamp X strictly (zero side wobble)
+            offset.width = clamped.offset.width
+            // Allow gentle elastic rubber-band overscroll on Y (continuous mode)
+            if pdf.scrollMode != .singlePage && abs(proposed.height - clamped.offset.height) > 0.5 {
+                let overscroll = offset.height - clamped.offset.height
+                let resistance: CGFloat = 0.32
+                let nextY = offset.height + dy * resistance
+                let maxOverscroll: CGFloat = 120
+                let minBound = clamped.offset.height - maxOverscroll
+                let maxBound = clamped.offset.height + maxOverscroll
+                offset.height = min(max(nextY, minBound), maxBound)
+                if abs(overscroll) > maxOverscroll && (overscroll * dy > 0) {
+                    offset.height = overscroll > 0 ? maxBound : minBound
+                }
+            } else {
+                offset.height = clamped.offset.height
+            }
         }
         // Throttle live currentPDFPageIndex updates to ~15 Hz during active scroll, with a trailing
         // 90ms settle timer so lifting the finger always snaps to the exact visible page.
@@ -1629,28 +1648,51 @@ class DrawingCanvasView: UIView {
                 viewportSize: bounds.size,
                 currentPageIndex: model.currentPDFPageIndex
             )
-            // Keep X strictly clamped
-            offset.width = clamped.offset.width
-            if abs(next.width - clamped.offset.width) > 0.5 {
-                inertiaVelocity.x = 0
-            }
-
-            let overY = next.height - clamped.offset.height
-            if abs(overY) > 0.5 && pdf.scrollMode != .singlePage {
-                // Damped spring-back toward clamped edge
-                let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
-                offset.height = next.height - overY * springFactor
-                inertiaVelocity.y *= CGFloat(pow(0.82, dt * 60.0))
-                if abs(offset.height - clamped.offset.height) < 0.8 && abs(inertiaVelocity.y) < 35 {
-                    offset.height = clamped.offset.height
-                    inertiaVelocity = .zero
+            if pdf.scrollMode == .continuousHorizontal {
+                // Keep Y clamped; elastic damped spring-back on X
+                offset.height = clamped.offset.height
+                if abs(next.height - clamped.offset.height) > 0.5 {
+                    inertiaVelocity.y = 0
+                }
+                let overX = next.width - clamped.offset.width
+                if abs(overX) > 0.5 {
+                    let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
+                    offset.width = next.width - overX * springFactor
+                    inertiaVelocity.x *= CGFloat(pow(0.82, dt * 60.0))
+                    if abs(offset.width - clamped.offset.width) < 0.8 && abs(inertiaVelocity.x) < 35 {
+                        offset.width = clamped.offset.width
+                        inertiaVelocity = .zero
+                    }
+                } else {
+                    offset.width = clamped.offset.width
+                    let decay = CGFloat(pow(0.998, dt * 1000.0))
+                    inertiaVelocity.x *= decay
+                    inertiaVelocity.y *= decay
                 }
             } else {
-                offset.height = clamped.offset.height
-                // Classic UIScrollView normal deceleration rate (~0.998 per ms)
-                let decay = CGFloat(pow(0.998, dt * 1000.0))
-                inertiaVelocity.x *= decay
-                inertiaVelocity.y *= decay
+                // Keep X strictly clamped
+                offset.width = clamped.offset.width
+                if abs(next.width - clamped.offset.width) > 0.5 {
+                    inertiaVelocity.x = 0
+                }
+
+                let overY = next.height - clamped.offset.height
+                if abs(overY) > 0.5 && pdf.scrollMode != .singlePage {
+                    // Damped spring-back toward clamped edge
+                    let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
+                    offset.height = next.height - overY * springFactor
+                    inertiaVelocity.y *= CGFloat(pow(0.82, dt * 60.0))
+                    if abs(offset.height - clamped.offset.height) < 0.8 && abs(inertiaVelocity.y) < 35 {
+                        offset.height = clamped.offset.height
+                        inertiaVelocity = .zero
+                    }
+                } else {
+                    offset.height = clamped.offset.height
+                    // Classic UIScrollView normal deceleration rate (~0.998 per ms)
+                    let decay = CGFloat(pow(0.998, dt * 1000.0))
+                    inertiaVelocity.x *= decay
+                    inertiaVelocity.y *= decay
+                }
             }
 
             let speed = hypot(inertiaVelocity.x, inertiaVelocity.y)
@@ -1668,7 +1710,9 @@ class DrawingCanvasView: UIView {
             committedLayer.setNeedsDisplay()
             liveOverlay.setNeedsDisplay()
 
-            let settled = speed < 22 && abs(offset.height - clamped.offset.height) < 0.8
+            let settled = speed < 22
+                && abs(offset.width - clamped.offset.width) < 0.8
+                && abs(offset.height - clamped.offset.height) < 0.8
             if settled {
                 stopScrollInertia(syncPage: true)
                 applyPDFClampIfNeeded()
@@ -3851,8 +3895,17 @@ struct CanvasView: View {
                 if !model.showWelcome && !model.showAbout && !model.isEditingText {
                     switch event.keyCode {
                     case 123: // Left Arrow
-                        if model.showPDFSlideshow || model.isPDFMode {
+                        if model.showPDFSlideshow {
                             model.previousPDFPage()
+                        } else if let pdf = model.pdfDocument {
+                            if pdf.scrollMode == .continuousHorizontal {
+                                let step = min(CGFloat(260), max(CGFloat(140), (viewSize?.width ?? 900) * 0.28))
+                                offset.width += step
+                                clampMacPDFViewportIfNeeded()
+                                reportMacViewport()
+                            } else {
+                                model.previousPDFPage()
+                            }
                         } else if model.scenes.count > 1 {
                             model.goToPreviousScene()
                         } else {
@@ -3861,8 +3914,17 @@ struct CanvasView: View {
                         }
                         return nil
                     case 124: // Right Arrow
-                        if model.showPDFSlideshow || model.isPDFMode {
+                        if model.showPDFSlideshow {
                             model.nextPDFPage()
+                        } else if let pdf = model.pdfDocument {
+                            if pdf.scrollMode == .continuousHorizontal {
+                                let step = min(CGFloat(260), max(CGFloat(140), (viewSize?.width ?? 900) * 0.28))
+                                offset.width -= step
+                                clampMacPDFViewportIfNeeded()
+                                reportMacViewport()
+                            } else {
+                                model.nextPDFPage()
+                            }
                         } else if model.scenes.count > 1 {
                             model.goToNextScene()
                         } else {
@@ -3874,7 +3936,7 @@ struct CanvasView: View {
                         if model.showPDFSlideshow {
                             model.previousPDFPage()
                         } else if let pdf = model.pdfDocument {
-                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage {
+                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage || pdf.scrollMode == .continuousHorizontal {
                                 model.previousPDFPage()
                             } else {
                                 let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
@@ -3891,7 +3953,7 @@ struct CanvasView: View {
                         if model.showPDFSlideshow {
                             model.nextPDFPage()
                         } else if let pdf = model.pdfDocument {
-                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage {
+                            if pdf.scrollMode == .singlePage || pdf.scrollMode == .twoPage || pdf.scrollMode == .continuousHorizontal {
                                 model.nextPDFPage()
                             } else {
                                 let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
@@ -4086,8 +4148,20 @@ struct CanvasView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: settle)
                 }
             }
-            offset.width += dx
-            offset.height += dy
+            var effectiveDx = dx
+            var effectiveDy = dy
+            if let pdf = model.pdfDocument,
+               pdf.scrollMode == .continuousHorizontal,
+               abs(dy) > abs(dx),
+               let sz = viewSize, sz.height > 0 {
+                let marginV = min(CGFloat(72), sz.height * 0.16) + min(CGFloat(48), sz.height * 0.10)
+                if pdf.totalBounds.height * scale + marginV <= sz.height + 2.0 {
+                    effectiveDx = dy
+                    effectiveDy = 0
+                }
+            }
+            offset.width += effectiveDx
+            offset.height += effectiveDy
             let now = CACurrentMediaTime()
             let shouldSyncNow = !isFast || isScrollEnd || (now - lastMacPDFPageSyncTime) >= 0.065
             clampMacPDFViewportIfNeeded(updateCurrentPage: shouldSyncNow)

@@ -43,6 +43,7 @@ struct WelcomeView: View {
     @AppStorage("viewMode") private var viewMode: ViewMode = .thumbnails
     @AppStorage("boardSort") private var sortRaw: String = SortMode.modified.rawValue
     @AppStorage("boardSortAscending") private var sortAscending: Bool = false
+    @AppStorage("finderCollapsedFoldersJSON") private var collapsedFoldersJSON: String = "[]"
 
     // Persisted Finder-style List View column widths (shared via UserDefaults across sessions & windows)
     @AppStorage(FinderColumnSpec.nameStorageKey) private var nameColWidth: Double = FinderColumnSpec.nameDefault
@@ -88,6 +89,39 @@ struct WelcomeView: View {
             guard value.isFinite else { return defaultWidth(for: column) }
             let range = bounds(for: column)
             return min(range.upperBound, max(range.lowerBound, CGFloat(value.rounded())))
+        }
+    }
+
+    @State private var draggedListGroupDropKey: String? = nil
+
+    struct FolderBoardGroup: Identifiable {
+        let id: String
+        let folderId: String?
+        let name: String
+        let isUnfiled: Bool
+        let boards: [BoardMeta]
+    }
+
+    static let unfiledGroupKey = "__unfiled__"
+
+    private var collapsedListFolderKeys: Set<String> {
+        guard let data = collapsedFoldersJSON.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(arr)
+    }
+
+    private func toggleListFolderCollapsed(_ key: String) {
+        var next = collapsedListFolderKeys
+        if next.contains(key) {
+            next.remove(key)
+        } else {
+            next.insert(key)
+        }
+        if let data = try? JSONEncoder().encode(Array(next).sorted()),
+           let str = String(data: data, encoding: .utf8) {
+            collapsedFoldersJSON = str
         }
     }
 
@@ -760,13 +794,13 @@ struct WelcomeView: View {
 
             ToolbarItem(placement: .automatic) {
                 Menu {
-                    ForEach(SortMode.allCases, id: \.self) { mode in
+                    ForEach([SortMode.name, .modified, .created, .kind], id: \.self) { mode in
                         Button {
                             toggleSortColumn(mode)
                         } label: {
                             HStack {
                                 Text(mode.rawValue)
-                                if sortMode == mode {
+                                if sortMode == mode || (mode == .name && sortMode == .folder) {
                                     Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
                                 }
                             }
@@ -1042,32 +1076,53 @@ struct WelcomeView: View {
         #endif
     }
 
+    private var groupedDisplayedBoards: [FolderBoardGroup] {
+        Self.groupBoardsByFolder(
+            displayedBoards,
+            folders: model.folders,
+            by: sortMode,
+            ascending: sortAscending
+        )
+    }
+
     private var finderListView: some View {
         GeometryReader { geo in
             let nameW = columnWidth(for: .name)
             let modifiedW = columnWidth(for: .modified)
             let createdW = columnWidth(for: .created)
             let kindW = columnWidth(for: .kind)
-            let folderW = columnWidth(for: .folder)
-            // 7 HStack children (5 data cols + Spacer + actions) => 6 gaps of 10pt
-            let totalTableWidth = 18 + nameW + modifiedW + createdW + kindW + folderW + Self.finderActionsColWidth + 60 + 18
+            // 6 HStack children (4 data cols + Spacer + actions) => 5 gaps of 10pt
+            let totalTableWidth = 18 + nameW + modifiedW + createdW + kindW + Self.finderActionsColWidth + 50 + 18
             let contentWidth = max(geo.size.width, totalTableWidth)
+            let groups = groupedDisplayedBoards
+            let collapsedKeys = collapsedListFolderKeys
 
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
                         Color.clear.frame(height: 6)
-                        ForEach(Array(displayedBoards.enumerated()), id: \.element.id) { index, board in
-                            finderBoardRow(
-                                board,
-                                rowIndex: index,
-                                nameWidth: nameW,
-                                modifiedWidth: modifiedW,
-                                createdWidth: createdW,
-                                kindWidth: kindW,
-                                folderWidth: folderW
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { groupIdx, group in
+                            let isCollapsed = collapsedKeys.contains(group.id)
+                            finderFolderGroupHeaderRow(
+                                group,
+                                isCollapsed: isCollapsed,
+                                isFirst: groupIdx == 0
                             )
                             .padding(.horizontal, 10)
+
+                            if !isCollapsed {
+                                ForEach(Array(group.boards.enumerated()), id: \.element.id) { index, board in
+                                    finderBoardRow(
+                                        board,
+                                        rowIndex: index,
+                                        nameWidth: nameW,
+                                        modifiedWidth: modifiedW,
+                                        createdWidth: createdW,
+                                        kindWidth: kindW
+                                    )
+                                    .padding(.horizontal, 10)
+                                }
+                            }
                         }
                         Color.clear.frame(height: 10)
                     } header: {
@@ -1077,7 +1132,6 @@ struct WelcomeView: View {
                                 finderResizableColumnHeader(.modified, width: modifiedW)
                                 finderResizableColumnHeader(.created, width: createdW)
                                 finderResizableColumnHeader(.kind, width: kindW)
-                                finderResizableColumnHeader(.folder, width: folderW)
 
                                 Spacer(minLength: 0)
 
@@ -1103,8 +1157,73 @@ struct WelcomeView: View {
         }
     }
 
+    private func finderFolderGroupHeaderRow(
+        _ group: FolderBoardGroup,
+        isCollapsed: Bool,
+        isFirst: Bool
+    ) -> some View {
+        let isDropTarget = draggedListGroupDropKey == group.id
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                toggleListFolderCollapsed(group.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 12, alignment: .center)
+
+                Image(systemName: group.isUnfiled ? "square.grid.2x2" : "folder.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(group.isUnfiled ? .secondary.opacity(0.75) : .accentColor)
+
+                Text(group.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text("\(group.boards.count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule()
+                            .fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                    )
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isDropTarget ? Color.accentColor.opacity(0.14) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, isFirst ? 0 : 6)
+        .pointingHand()
+        .dropDestination(for: String.self) { items, _ in
+            guard let boardId = items.first else { return false }
+            model.moveBoard(boardId: boardId, toFolder: group.folderId)
+            draggedListGroupDropKey = nil
+            return true
+        } isTargeted: { targeted in
+            draggedListGroupDropKey = targeted ? group.id : (draggedListGroupDropKey == group.id ? nil : draggedListGroupDropKey)
+        }
+    }
+
     private func finderResizableColumnHeader(_ column: SortMode, width: CGFloat) -> some View {
-        let isActive = sortMode == column
+        let isActive = sortMode == column || (column == .name && sortMode == .folder)
         let bounds = FinderColumnSpec.bounds(for: column)
         return HStack(spacing: 0) {
             Button {
@@ -1157,12 +1276,10 @@ struct WelcomeView: View {
         nameWidth: CGFloat,
         modifiedWidth: CGFloat,
         createdWidth: CGFloat,
-        kindWidth: CGFloat,
-        folderWidth: CGFloat
+        kindWidth: CGFloat
     ) -> some View {
         let isPDF = board.pdfPageCount != nil
         let isHovered = hoveredBoard == board.id
-        let folderName = model.folderName(forBoardId: board.id)
         let kindLabel = Self.boardKindLabel(board)
         let rowFill: Color = {
             if isHovered {
@@ -1175,7 +1292,7 @@ struct WelcomeView: View {
         }()
 
         return HStack(spacing: 10) {
-            // Name column (thin icon + pin + full name or inline rename)
+            // Name column (indented under collapsible folder group)
             HStack(spacing: 7) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 4)
@@ -1221,6 +1338,7 @@ struct WelcomeView: View {
                         .help(board.name)
                 }
             }
+            .padding(.leading, 20)
             .frame(width: nameWidth, alignment: .leading)
 
             // Date Modified column
@@ -1250,25 +1368,6 @@ struct WelcomeView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: kindWidth, alignment: .leading)
-
-            // Folder column
-            HStack(spacing: 4) {
-                if let folderName {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary.opacity(0.75))
-                    Text(folderName)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                } else {
-                    Text("—")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary.opacity(0.45))
-                }
-            }
-            .frame(width: folderWidth, alignment: .leading)
 
             Spacer(minLength: 0)
 
@@ -1776,6 +1875,50 @@ struct WelcomeView: View {
         return "Tissue"
     }
 
+    private static func compareFolderNames(_ lf: String, _ rf: String, ascending: Bool) -> ComparisonResult {
+        if !lf.isEmpty && rf.isEmpty { return .orderedAscending }
+        if lf.isEmpty && !rf.isEmpty { return .orderedDescending }
+        if lf.isEmpty && rf.isEmpty { return .orderedSame }
+        let cmp = lf.localizedStandardCompare(rf)
+        if cmp == .orderedSame { return .orderedSame }
+        return ascending ? cmp : (cmp == .orderedAscending ? .orderedDescending : .orderedAscending)
+    }
+
+    private static func compareBoardsByColumn(
+        _ lhs: BoardMeta,
+        _ rhs: BoardMeta,
+        by mode: SortMode,
+        ascending: Bool
+    ) -> ComparisonResult {
+        let comparison: ComparisonResult
+        switch mode {
+        case .name, .folder:
+            comparison = lhs.name.localizedStandardCompare(rhs.name)
+        case .created:
+            if lhs.created < rhs.created { comparison = .orderedAscending }
+            else if lhs.created > rhs.created { comparison = .orderedDescending }
+            else { comparison = .orderedSame }
+        case .modified:
+            if lhs.modified < rhs.modified { comparison = .orderedAscending }
+            else if lhs.modified > rhs.modified { comparison = .orderedDescending }
+            else { comparison = .orderedSame }
+        case .kind:
+            let lIsPDF = lhs.pdfPageCount != nil ? 1 : 0
+            let rIsPDF = rhs.pdfPageCount != nil ? 1 : 0
+            if lIsPDF != rIsPDF {
+                comparison = lIsPDF < rIsPDF ? .orderedAscending : .orderedDescending
+            } else if let lp = lhs.pdfPageCount, let rp = rhs.pdfPageCount, lp != rp {
+                comparison = lp < rp ? .orderedAscending : .orderedDescending
+            } else {
+                comparison = .orderedSame
+            }
+        }
+        if comparison != .orderedSame {
+            return ascending ? comparison : (comparison == .orderedAscending ? .orderedDescending : .orderedAscending)
+        }
+        return lhs.name.localizedStandardCompare(rhs.name)
+    }
+
     static func sortBoards(
         _ boards: [BoardMeta],
         folderName: (String) -> String?,
@@ -1785,45 +1928,87 @@ struct WelcomeView: View {
         boards.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
 
-            let comparison: ComparisonResult
-            switch mode {
-            case .name:
-                comparison = lhs.name.localizedStandardCompare(rhs.name)
-            case .created:
-                if lhs.created < rhs.created { comparison = .orderedAscending }
-                else if lhs.created > rhs.created { comparison = .orderedDescending }
-                else { comparison = .orderedSame }
-            case .modified:
-                if lhs.modified < rhs.modified { comparison = .orderedAscending }
-                else if lhs.modified > rhs.modified { comparison = .orderedDescending }
-                else { comparison = .orderedSame }
-            case .kind:
-                let lIsPDF = lhs.pdfPageCount != nil ? 1 : 0
-                let rIsPDF = rhs.pdfPageCount != nil ? 1 : 0
-                if lIsPDF != rIsPDF {
-                    comparison = lIsPDF < rIsPDF ? .orderedAscending : .orderedDescending
-                } else if let lp = lhs.pdfPageCount, let rp = rhs.pdfPageCount, lp != rp {
-                    comparison = lp < rp ? .orderedAscending : .orderedDescending
-                } else {
-                    comparison = .orderedSame
-                }
-            case .folder:
+            if mode == .name || mode == .folder {
                 let lf = folderName(lhs.id) ?? ""
                 let rf = folderName(rhs.id) ?? ""
-                if !lf.isEmpty && rf.isEmpty {
-                    comparison = .orderedAscending
-                } else if lf.isEmpty && !rf.isEmpty {
-                    comparison = .orderedDescending
-                } else {
-                    comparison = lf.localizedStandardCompare(rf)
+                let folderCmp = compareFolderNames(lf, rf, ascending: ascending)
+                if folderCmp != .orderedSame {
+                    return folderCmp == .orderedAscending
                 }
+                let nameCmp = lhs.name.localizedStandardCompare(rhs.name)
+                if nameCmp != .orderedSame {
+                    return ascending ? (nameCmp == .orderedAscending) : (nameCmp == .orderedDescending)
+                }
+                return lhs.id < rhs.id
             }
 
-            if comparison != .orderedSame {
-                return ascending ? (comparison == .orderedAscending) : (comparison == .orderedDescending)
-            }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            let colCmp = compareBoardsByColumn(lhs, rhs, by: mode, ascending: ascending)
+            return colCmp == .orderedAscending
         }
+    }
+
+    static func groupBoardsByFolder(
+        _ boards: [BoardMeta],
+        folders: [BoardFolder],
+        by mode: SortMode,
+        ascending: Bool
+    ) -> [FolderBoardGroup] {
+        var folderByBoardId: [String: BoardFolder] = [:]
+        for folder in folders {
+            for bid in folder.boardIds where folderByBoardId[bid] == nil {
+                folderByBoardId[bid] = folder
+            }
+        }
+
+        var bucketOrder: [String] = []
+        var bucketMeta: [String: (folderId: String?, name: String, isUnfiled: Bool)] = [:]
+        var bucketBoards: [String: [BoardMeta]] = [:]
+
+        for board in boards {
+            let f = folderByBoardId[board.id]
+            let key = f?.id ?? Self.unfiledGroupKey
+            if bucketBoards[key] == nil {
+                bucketOrder.append(key)
+                bucketMeta[key] = (folderId: f?.id, name: f?.name ?? "Unfiled", isUnfiled: f == nil)
+                bucketBoards[key] = []
+            }
+            bucketBoards[key]?.append(board)
+        }
+
+        var groups: [FolderBoardGroup] = bucketOrder.compactMap { key in
+            guard let meta = bucketMeta[key], let items = bucketBoards[key] else { return nil }
+            let sortedItems = items.sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                return compareBoardsByColumn(lhs, rhs, by: mode, ascending: ascending) == .orderedAscending
+            }
+            return FolderBoardGroup(
+                id: key,
+                folderId: meta.folderId,
+                name: meta.name,
+                isUnfiled: meta.isUnfiled,
+                boards: sortedItems
+            )
+        }
+
+        groups.sort { a, b in
+            if mode == .name || mode == .folder {
+                let cmp = compareFolderNames(
+                    a.isUnfiled ? "" : a.name,
+                    b.isUnfiled ? "" : b.name,
+                    ascending: ascending
+                )
+                return cmp == .orderedAscending
+            }
+            if let aLead = a.boards.first, let bLead = b.boards.first {
+                let leadCmp = compareBoardsByColumn(aLead, bLead, by: mode, ascending: ascending)
+                if leadCmp != .orderedSame {
+                    return leadCmp == .orderedAscending
+                }
+            }
+            return compareFolderNames(a.isUnfiled ? "" : a.name, b.isUnfiled ? "" : b.name, ascending: true) == .orderedAscending
+        }
+
+        return groups
     }
 
     private var displayedBoards: [BoardMeta] {

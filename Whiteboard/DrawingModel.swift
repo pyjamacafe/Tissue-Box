@@ -7525,7 +7525,8 @@ final class DrawingModel {
     func togglePDFScrollMode() {
         guard let pdf = pdfDocument else { return }
         switch pdf.scrollMode {
-        case .continuous: setPDFScrollMode(.twoPage)
+        case .continuous: setPDFScrollMode(.continuousHorizontal)
+        case .continuousHorizontal: setPDFScrollMode(.twoPage)
         case .twoPage: setPDFScrollMode(.singlePage)
         case .singlePage: setPDFScrollMode(.continuous)
         }
