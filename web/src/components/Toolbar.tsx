@@ -12,7 +12,7 @@ import { SealShieldIcon } from './PDFDigitalSignatureUI';
 import type { PDFDigitalSignatureStatus } from '../engine/pdfDigitalSignature';
 import { parsePDFPageQuery } from './PDFNavigation';
 
-export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions' | 'fitment';
+export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions';
 
 interface ToolbarProps {
   settingsTool: Tool | null;
@@ -22,7 +22,7 @@ interface ToolbarProps {
   showPDFSidebar: boolean;
   onTogglePDFSidebar: () => void;
   activePDFSubBar?: ActivePDFSubBar;
-  onTogglePDFSubBar?: (bar: 'pages' | 'viewOptions' | 'fitment') => void;
+  onTogglePDFSubBar?: (bar: 'pages' | 'viewOptions') => void;
   onClosePDFSubBar?: () => void;
   onTogglePDFAnnotate?: () => void;
   pageJumpFocusTrigger?: number;
@@ -435,13 +435,16 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               };
 
               const zm = state.pdfZoomMode;
+              const zoomPct = Math.round(state.zoomDisplayScale * 100);
               const zoomLocked = state.isPDFZoomLocked;
               const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
-              const fitIcon: IconName =
-                zm === 'fitWidth' ? 'arrowsH' : zm === 'fitHeight' ? 'arrowsV' : 'center';
-              const fitModeLabel =
-                zm === 'fitWidth' ? 'Fit Width' : zm === 'fitHeight' ? 'Fit Height' : 'Free Zoom';
-              const fitTooltip = `Page Fitment (${fitModeLabel})`;
+              const zoomModeTooltip = zoomLocked
+                ? zoomLockedTip
+                : zm === 'fitHeight'
+                  ? `Fit Height (${zoomPct}%) — Click for Fit Width`
+                  : zm === 'fitWidth'
+                    ? `Fit Width (${zoomPct}%) — Click for Free Zoom`
+                    : `Free Zoom (${zoomPct}%) — Click for Fit Height`;
 
               return (
                 <>
@@ -549,7 +552,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     aria-expanded={activeSubBar === 'viewOptions'}
                     onClick={() => props.onTogglePDFSubBar?.('viewOptions')}
                   >
-                    <Icon name="sliders" size={15} />
+                    <Icon name="eye" size={16} />
                   </button>
 
                   {/* 6. Find icon */}
@@ -570,7 +573,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   {/* 7. Divider */}
                   <div className="toolbar-divider" />
 
-                  {/* 8. Zoom Level control: - | 100% (reset to 100% Free Zoom) | + */}
+                  {/* 8. Zoom Level control: - | Fit Vertical / Fit Horizontal / Free Zoom % | + */}
                   <div className={`pdf-zoom-control-group ${isVertical ? 'vertical' : ''}`}>
                     <button
                       type="button"
@@ -585,18 +588,20 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     </button>
                     <button
                       type="button"
-                      className="toolbar-zoom-pct-btn"
+                      className={`toolbar-zoom-pct-btn ${zm !== 'free' ? 'subtle-active' : ''}`}
                       disabled={zoomLocked}
-                      data-tooltip={zoomLocked ? zoomLockedTip : 'Actual Size (100%)'}
+                      data-tooltip={zoomModeTooltip}
                       title={zoomLocked ? zoomLockedTip : undefined}
-                      aria-label={
-                        zoomLocked
-                          ? zoomLockedTip
-                          : `Zoom ${Math.round(state.zoomDisplayScale * 100)}% — click for 100% actual size`
-                      }
-                      onClick={() => drawingStore.setPDFZoomMode('free')}
+                      aria-label={zoomModeTooltip}
+                      onClick={() => drawingStore.cyclePDFZoomMode()}
                     >
-                      <span>{Math.round(state.zoomDisplayScale * 100)}%</span>
+                      {zm === 'fitHeight' ? (
+                        <Icon name="arrowsV" size={15} />
+                      ) : zm === 'fitWidth' ? (
+                        <Icon name="arrowsH" size={15} />
+                      ) : (
+                        <span>{zoomPct}%</span>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -611,16 +616,17 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     </button>
                   </div>
 
-                  {/* 9. Page Fitment sub-toolbar toggle */}
+                  {/* 9. Zoom Lock toggle (placed where Page Fitment used to sit) */}
                   <button
                     type="button"
-                    className={`toolbar-btn compact ${activeSubBar === 'fitment' || zm !== 'free' ? 'subtle-active' : ''}`}
-                    data-tooltip={fitTooltip}
-                    aria-label={fitTooltip}
-                    aria-expanded={activeSubBar === 'fitment'}
-                    onClick={() => props.onTogglePDFSubBar?.('fitment')}
+                    className={`toolbar-btn compact ${zoomLocked ? 'subtle-active' : ''}`}
+                    data-tooltip={zoomLocked ? 'Unlock Zoom' : 'Lock Zoom'}
+                    data-shortcut={`${modKey}L`}
+                    aria-label={zoomLocked ? 'Unlock PDF Zoom' : 'Lock PDF Zoom'}
+                    aria-pressed={zoomLocked}
+                    onClick={() => drawingStore.togglePDFZoomLock()}
                   >
-                    <Icon name={fitIcon} size={15} />
+                    <Icon name={zoomLocked ? 'lock' : 'lockOpen'} size={15} />
                   </button>
 
                   {/* 10. Divider */}
@@ -659,56 +665,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   <div className="toolbar-divider" />
 
                   {/* 13. Print & Export directly on main PDF toolbar */}
-                  {/* 13a. Digital Signatures / Sign with DSC */}
-                  {(props.onOpenDigitalSignatures || props.onOpenDigitalSignModal) && (() => {
-                    const sigSt = props.pdfSignatureStatus ?? null;
-                    const sigCount = props.pdfSignatureCount ?? 0;
-                    const sigColor =
-                      sigSt === 'validTrusted'
-                        ? '#22a855'
-                        : sigSt === 'invalid'
-                          ? '#e53935'
-                          : sigSt
-                            ? '#e68a00'
-                            : undefined;
-                    const sigBg =
-                      sigSt === 'validTrusted'
-                        ? 'rgba(34, 168, 85, 0.14)'
-                        : sigSt === 'invalid'
-                          ? 'rgba(229, 57, 53, 0.14)'
-                          : sigSt
-                            ? 'rgba(230, 138, 0, 0.14)'
-                            : undefined;
-                    return (
-                      <button
-                        type="button"
-                        className="toolbar-btn compact"
-                        style={sigColor ? { color: sigColor, background: sigBg } : undefined}
-                        data-tooltip={
-                          sigCount > 0
-                            ? `Digital Signatures (${sigCount}) — Verify or Sign`
-                            : 'Digitally Sign PDF (DSC / Certificate)'
-                        }
-                        data-shortcut={`${modKey}⇧K`}
-                        aria-label={
-                          sigCount > 0
-                            ? `Digital Signatures (${sigCount})`
-                            : 'Digitally Sign PDF'
-                        }
-                        onClick={() => {
-                          props.onClosePDFSubBar?.();
-                          if (sigCount > 0 && props.onOpenDigitalSignatures) {
-                            props.onOpenDigitalSignatures();
-                          } else {
-                            props.onOpenDigitalSignModal?.();
-                          }
-                        }}
-                      >
-                        <SealShieldIcon status={sigSt} size={15} />
-                      </button>
-                    );
-                  })()}
-
                   {props.onPrintPDF && (
                     <button
                       type="button"
@@ -1204,22 +1160,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               <Icon name="rectShape" size={16} />
             </button>
 
-            <div className="toolbar-divider" />
-
-            {/* Group 4 — Zoom Lock */}
-            <button
-              type="button"
-              className={`toolbar-btn ${state.isPDFZoomLocked ? 'subtle-active' : ''}`}
-              data-tooltip={state.isPDFZoomLocked ? 'Unlock Zoom' : 'Lock Zoom'}
-              data-shortcut={`${modKey}L`}
-              aria-label={state.isPDFZoomLocked ? 'Unlock PDF Zoom' : 'Lock PDF Zoom'}
-              aria-pressed={state.isPDFZoomLocked}
-              onClick={() => drawingStore.togglePDFZoomLock()}
-            >
-              <Icon name={state.isPDFZoomLocked ? 'lock' : 'lockOpen'} size={15} />
-            </button>
-
-            {/* Group 5 — Presentation */}
+            {/* Group 4 — Presentation */}
             {props.onOpenSlideshow && (
               <>
                 <div className="toolbar-divider" />
@@ -1237,58 +1178,6 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                 </button>
               </>
             )}
-          </div>
-        );
-      })()}
-
-      {/* Fitment Sub-Toolbar */}
-      {isPDFMode && props.activePDFSubBar === 'fitment' && !props.isCustomizing && (() => {
-        const zm = state.pdfZoomMode;
-        const zoomLocked = state.isPDFZoomLocked;
-        const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
-        return (
-          <div
-            className={`glass-surface pdf-annotation-subbar pdf-fitment-subbar ${isVertical ? 'vertical' : ''}`}
-            role="toolbar"
-            aria-label="PDF Page Fitment"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              className={`toolbar-btn ${zm === 'fitWidth' ? 'subtle-active' : ''}`}
-              disabled={zoomLocked}
-              data-tooltip={zoomLocked ? zoomLockedTip : 'Fit Width'}
-              title={zoomLocked ? zoomLockedTip : undefined}
-              aria-label={zoomLocked ? zoomLockedTip : 'Fit Width'}
-              aria-pressed={zm === 'fitWidth'}
-              onClick={() => drawingStore.setPDFZoomMode('fitWidth')}
-            >
-              <Icon name="arrowsH" size={16} />
-            </button>
-            <button
-              type="button"
-              className={`toolbar-btn ${zm === 'fitHeight' ? 'subtle-active' : ''}`}
-              disabled={zoomLocked}
-              data-tooltip={zoomLocked ? zoomLockedTip : 'Fit Height'}
-              title={zoomLocked ? zoomLockedTip : undefined}
-              aria-label={zoomLocked ? zoomLockedTip : 'Fit Height'}
-              aria-pressed={zm === 'fitHeight'}
-              onClick={() => drawingStore.setPDFZoomMode('fitHeight')}
-            >
-              <Icon name="arrowsV" size={16} />
-            </button>
-            <button
-              type="button"
-              className={`toolbar-btn ${zm === 'free' ? 'subtle-active' : ''}`}
-              disabled={zoomLocked}
-              data-tooltip={zoomLocked ? zoomLockedTip : 'Free Zoom (100%)'}
-              title={zoomLocked ? zoomLockedTip : undefined}
-              aria-label={zoomLocked ? zoomLockedTip : 'Free Zoom (100%)'}
-              aria-pressed={zm === 'free'}
-              onClick={() => drawingStore.setPDFZoomMode('free')}
-            >
-              <Icon name="center" size={16} />
-            </button>
           </div>
         );
       })()}

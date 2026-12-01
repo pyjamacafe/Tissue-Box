@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  computePDFAnnotatedPages,
+  type PDFPageAnnotationSummary,
+} from '../engine/pdfLayout';
+import {
   acquireSharedPDFTileCache,
   releaseSharedPDFTileCache,
   type PDFPageTileCache,
 } from '../engine/pdfRenderer';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
-import type { PDFOutlineItem, PDFReturnPillState } from '../types/model';
+import type { PDFJumpLocation, PDFOutlineItem, PDFReturnPillState } from '../types/model';
 import { Icon } from './Icons';
 
 // MARK: - Shared Helpers
@@ -51,6 +55,244 @@ export function findActiveOutlineId(
   visit(items);
   return bestId;
 }
+
+export function findOutlineTitleForPage(
+  items: PDFOutlineItem[],
+  pageIndex: number
+): string | null {
+  let bestTitle: string | null = null;
+  let bestPage = -1;
+  const visit = (list: PDFOutlineItem[]) => {
+    for (const item of list) {
+      if (item.pageIndex !== null && item.pageIndex <= pageIndex && item.pageIndex >= bestPage) {
+        bestPage = item.pageIndex;
+        bestTitle = item.title;
+      }
+      if (item.children.length > 0) visit(item.children);
+    }
+  };
+  visit(items);
+  return bestTitle;
+}
+
+function formatAnnotationSummary(summary: PDFPageAnnotationSummary): string {
+  const parts: string[] = [];
+  if (summary.drawingCount > 0) {
+    parts.push(`${summary.drawingCount} ${summary.drawingCount === 1 ? 'drawing' : 'drawings'}`);
+  }
+  if (summary.markupCount > 0) {
+    parts.push(`${summary.markupCount} ${summary.markupCount === 1 ? 'markup' : 'markups'}`);
+  }
+  if (summary.noteCount > 0) {
+    parts.push(`${summary.noteCount} ${summary.noteCount === 1 ? 'note' : 'notes'}`);
+  }
+  if (summary.redactionCount > 0) {
+    parts.push(`${summary.redactionCount} ${summary.redactionCount === 1 ? 'redaction' : 'redactions'}`);
+  }
+  return parts.join(' · ');
+}
+
+interface PDFHistoryStackButtonProps {
+  direction: 'back' | 'forward';
+  stack: PDFJumpLocation[];
+  outline?: PDFOutlineItem[];
+  preferAbove?: boolean;
+  className: string;
+  disabled: boolean;
+  ariaLabel: string;
+  title?: string;
+  dataTooltip?: string;
+  dataShortcut?: string;
+  onStep: () => void;
+  onJumpToStackIndex: (stackIndex: number) => void;
+  children: React.ReactNode;
+}
+
+const PDFHistoryStackButton: React.FC<PDFHistoryStackButtonProps> = ({
+  direction,
+  stack,
+  outline = [],
+  preferAbove = false,
+  className,
+  disabled,
+  ariaLabel,
+  title,
+  dataTooltip,
+  dataShortcut,
+  onStep,
+  onJumpToStackIndex,
+  children,
+}) => {
+  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(
+    null
+  );
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const pressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+
+  const openMenu = () => {
+    if (disabled || stack.length === 0) return;
+    const rect = btnRef.current?.getBoundingClientRect();
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const menuW = 244;
+    const left = Math.max(8, Math.min((rect?.left ?? 16), vw - menuW - 8));
+    if (preferAbove && rect) {
+      setMenuPos({ left, bottom: Math.max(8, vh - rect.top + 8) });
+    } else if (rect) {
+      const spaceBelow = vh - rect.bottom;
+      if (spaceBelow < 180 && rect.top > spaceBelow) {
+        setMenuPos({ left, bottom: Math.max(8, vh - rect.top + 8) });
+      } else {
+        setMenuPos({ left, top: rect.bottom + 6 });
+      }
+    } else {
+      setMenuPos({ left, top: 48 });
+    }
+  };
+
+  useEffect(() => {
+    if (!menuPos) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        menuRef.current?.contains(target) ||
+        btnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMenuPos(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuPos(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuPos]);
+
+  useEffect(() => {
+    return () => {
+      if (pressTimerRef.current !== null) {
+        window.clearTimeout(pressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearPressTimer = () => {
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  };
+
+  const orderedEntries = useMemo(() => {
+    const out: Array<{ stackIndex: number; location: PDFJumpLocation; step: number }> = [];
+    for (let i = stack.length - 1, step = 1; i >= 0; i--, step++) {
+      out.push({ stackIndex: i, location: stack[i], step });
+    }
+    return out;
+  }, [stack]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={className}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menuPos)}
+        title={title}
+        data-tooltip={menuPos ? undefined : dataTooltip}
+        data-shortcut={menuPos ? undefined : dataShortcut}
+        onPointerDown={(e) => {
+          if (disabled || e.button !== 0) return;
+          longPressFiredRef.current = false;
+          clearPressTimer();
+          pressTimerRef.current = window.setTimeout(() => {
+            pressTimerRef.current = null;
+            longPressFiredRef.current = true;
+            openMenu();
+          }, 360);
+        }}
+        onPointerUp={clearPressTimer}
+        onPointerLeave={clearPressTimer}
+        onPointerCancel={clearPressTimer}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (longPressFiredRef.current) {
+            longPressFiredRef.current = false;
+            return;
+          }
+          setMenuPos(null);
+          onStep();
+        }}
+        onContextMenu={(e) => {
+          if (disabled || stack.length === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          clearPressTimer();
+          openMenu();
+        }}
+      >
+        {children}
+      </button>
+
+      {menuPos && orderedEntries.length > 0 && (
+        <div
+          ref={menuRef}
+          className="glass-surface pdf-history-stack-menu"
+          role="menu"
+          aria-label={direction === 'back' ? 'Back Jump History' : 'Forward Jump History'}
+          style={{ left: menuPos.left, top: menuPos.top, bottom: menuPos.bottom }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="pdf-history-stack-header">
+            <Icon name={direction === 'back' ? 'returnBack' : 'returnForward'} size={12} />
+            <span>{direction === 'back' ? 'Back History' : 'Forward History'}</span>
+            <span className="pdf-history-stack-badge">{stack.length}</span>
+          </div>
+          <div className="pdf-history-stack-list">
+            {orderedEntries.map((entry) => {
+              const section = findOutlineTitleForPage(outline, entry.location.pageIndex);
+              return (
+                <button
+                  key={`${entry.stackIndex}-${entry.location.pageIndex}`}
+                  type="button"
+                  role="menuitem"
+                  className="pdf-history-stack-item"
+                  onClick={() => {
+                    setMenuPos(null);
+                    onJumpToStackIndex(entry.stackIndex);
+                  }}
+                >
+                  <span className="pdf-history-stack-page">p. {entry.location.pageIndex + 1}</span>
+                  {section && (
+                    <span className="pdf-history-stack-section" title={section}>
+                      {section}
+                    </span>
+                  )}
+                  <span className="pdf-history-stack-step">
+                    {direction === 'back' ? `-${entry.step}` : `+${entry.step}`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
 
 export function flattenOutlineWithPages(items: PDFOutlineItem[]): PDFOutlineItem[] {
   const out: PDFOutlineItem[] = [];
@@ -114,7 +356,7 @@ type SidebarTab = 'pages' | 'contents' | 'annotations' | 'bookmarks' | 'search';
 const SIDEBAR_TAB_LABELS: Record<SidebarTab, string> = {
   pages: 'Thumbnails',
   contents: 'Table of Contents',
-  annotations: 'Highlights & Notes',
+  annotations: 'Annotations',
   bookmarks: 'Bookmarks',
   search: 'Search Results',
 };
@@ -142,6 +384,7 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
 
   // Default to Thumbnails ('pages') like macOS Preview
   const [tab, setTab] = useState<SidebarTab>('pages');
+  const [showAnnotatedOnly, setShowAnnotatedOnly] = useState(false);
   const [tocFilterQuery, setTocFilterQuery] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [thumbs, setThumbs] = useState<Record<number, string>>({});
@@ -169,6 +412,7 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   // Reset sidebar view to Thumbnails when PDF changes
   useEffect(() => {
     setTab('pages');
+    setShowAnnotatedOnly(false);
     prevTabBeforeSearchRef.current = 'pages';
     setExpandedIds(new Set());
     setTocFilterQuery('');
@@ -339,6 +583,25 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
     return set;
   }, [pdfDoc?.bookmarks]);
 
+  const annotatedPages = useMemo(() => {
+    if (!pdfDoc) return [];
+    return computePDFAnnotatedPages(pdfDoc, {
+      strokes: state.strokes,
+      fills: state.fills,
+      shapes: state.shapes,
+      textLabels: state.textLabels,
+      placedImages: state.placedImages,
+    });
+  }, [pdfDoc, state.strokes, state.fills, state.shapes, state.textLabels, state.placedImages]);
+
+  const annotatedByPage = useMemo(() => {
+    const map = new Map<number, PDFPageAnnotationSummary>();
+    for (const entry of annotatedPages) {
+      map.set(entry.pageIndex, entry);
+    }
+    return map;
+  }, [annotatedPages]);
+
   const activeOutlineId = useMemo(
     () => findActiveOutlineId(outline, activePage),
     [outline, activePage]
@@ -425,44 +688,50 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
         <div className="pdf-sidebar-header">
           <div className="pdf-sidebar-top-row">
             <div className="pdf-history-group">
-              <button
-                type="button"
+              <PDFHistoryStackButton
+                direction="back"
+                stack={state.pdfBackStack}
+                outline={outline}
                 className="mini-icon-btn"
                 disabled={!canGoBack}
-                aria-label={
+                ariaLabel={
                   backTargetPage !== null
-                    ? `Back to p. ${backTargetPage + 1}`
+                    ? `Back to p. ${backTargetPage + 1} (hold for history)`
                     : 'Back to previous jump'
                 }
-                data-tooltip={
+                dataTooltip={
                   backTargetPage !== null
-                    ? `Back to p. ${backTargetPage + 1}`
+                    ? `Back to p. ${backTargetPage + 1} · Hold for history`
                     : 'Back to Previous Jump'
                 }
-                data-shortcut={`${modKey}[`}
-                onClick={() => drawingStore.goBackPDFHistory()}
+                dataShortcut={`${modKey}[`}
+                onStep={() => drawingStore.goBackPDFHistory()}
+                onJumpToStackIndex={(idx) => drawingStore.jumpBackPDFHistory(idx)}
               >
                 <Icon name="chevronLeft" size={14} />
-              </button>
-              <button
-                type="button"
+              </PDFHistoryStackButton>
+              <PDFHistoryStackButton
+                direction="forward"
+                stack={state.pdfForwardStack}
+                outline={outline}
                 className="mini-icon-btn"
                 disabled={!canGoForward}
-                aria-label={
+                ariaLabel={
                   forwardTargetPage !== null
-                    ? `Forward to p. ${forwardTargetPage + 1}`
+                    ? `Forward to p. ${forwardTargetPage + 1} (hold for history)`
                     : 'Forward jump'
                 }
-                data-tooltip={
+                dataTooltip={
                   forwardTargetPage !== null
-                    ? `Forward to p. ${forwardTargetPage + 1}`
+                    ? `Forward to p. ${forwardTargetPage + 1} · Hold for history`
                     : 'Forward Jump'
                 }
-                data-shortcut={`${modKey}]`}
-                onClick={() => drawingStore.goForwardPDFHistory()}
+                dataShortcut={`${modKey}]`}
+                onStep={() => drawingStore.goForwardPDFHistory()}
+                onJumpToStackIndex={(idx) => drawingStore.jumpForwardPDFHistory(idx)}
               >
                 <Icon name="chevronRight" size={14} />
-              </button>
+              </PDFHistoryStackButton>
             </div>
 
             <span className="pdf-sidebar-title">{SIDEBAR_TAB_LABELS[tab]}</span>
@@ -509,11 +778,18 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
               role="tab"
               aria-selected={tab === 'annotations'}
               className={`pdf-sidebar-tab ${tab === 'annotations' ? 'active' : ''}`}
-              data-tooltip="Highlights & Notes"
-              aria-label="Highlights & Notes"
+              data-tooltip={
+                annotatedPages.length > 0
+                  ? `Annotations (${annotatedPages.length} annotated ${annotatedPages.length === 1 ? 'page' : 'pages'})`
+                  : 'Annotations'
+              }
+              aria-label="Annotations"
               onClick={() => setTab('annotations')}
             >
               <Icon name="sharpie" size={14} />
+              {annotatedPages.length > 0 && (
+                <span className="pdf-sidebar-tab-dot is-annotated" aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
@@ -543,10 +819,38 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
 
         {tab === 'pages' ? (
           <div className="pdf-sidebar-body">
+            {annotatedPages.length > 0 && (
+              <div className="pdf-sidebar-thumb-filter" role="tablist" aria-label="Filter pages">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!showAnnotatedOnly}
+                  className={`pdf-sidebar-thumb-filter-btn ${!showAnnotatedOnly ? 'active' : ''}`}
+                  onClick={() => setShowAnnotatedOnly(false)}
+                >
+                  All ({pageCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={showAnnotatedOnly}
+                  className={`pdf-sidebar-thumb-filter-btn is-annotated ${showAnnotatedOnly ? 'active' : ''}`}
+                  onClick={() => setShowAnnotatedOnly(true)}
+                >
+                  <Icon name="scribble" size={11} />
+                  <span>Annotated ({annotatedPages.length})</span>
+                </button>
+              </div>
+            )}
             <ol ref={thumbListRef} className="pdf-sidebar-thumb-list" aria-label="PDF page thumbnails">
-              {pdfDoc.pageSizes.map((sz, idx) => {
+              {(showAnnotatedOnly && annotatedPages.length > 0
+                ? annotatedPages.map((p) => p.pageIndex)
+                : pdfDoc.pageSizes.map((_, i) => i)
+              ).map((idx) => {
+                const sz = pdfDoc.pageSizes[idx];
                 const isActive = idx === activePage;
                 const isBookmarked = bookmarkedPages.has(idx);
+                const annotationSummary = annotatedByPage.get(idx);
                 const aspect = sz.height > 0 ? Math.max(0.5, Math.min(1.6, sz.width / sz.height)) : 0.77;
                 const thumbUrl = thumbs[idx];
                 return (
@@ -565,6 +869,18 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
                           <img src={thumbUrl} alt={`Page ${idx + 1}`} />
                         ) : (
                           <span className="page-thumb-placeholder">{idx + 1}</span>
+                        )}
+                        {annotationSummary && (
+                          <span
+                            className="pdf-sidebar-thumb-annotated"
+                            title={`Page ${idx + 1}: ${formatAnnotationSummary(annotationSummary)}`}
+                            aria-label={`${annotationSummary.totalCount} annotations`}
+                          >
+                            <Icon name="scribble" size={10} />
+                            {annotationSummary.totalCount > 1 && (
+                              <span>{annotationSummary.totalCount}</span>
+                            )}
+                          </span>
                         )}
                         {isBookmarked && (
                           <span
@@ -772,93 +1088,137 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
               const markups = pdfDoc.textMarkups ?? [];
               const notes = pdfDoc.stickyNotes ?? [];
               const redactions = pdfDoc.redactions ?? [];
-              const total = markups.length + notes.length + redactions.length;
-              if (total === 0) {
+              const detailedTotal = markups.length + notes.length + redactions.length;
+              if (detailedTotal === 0 && annotatedPages.length === 0) {
                 return (
                   <div className="pdf-sidebar-empty">
-                    <strong>No Highlights or Notes</strong>
-                    <p>Select PDF text to highlight, underline, or strikethrough, or drop Sticky Notes and Redactions from the Annotate bar.</p>
+                    <strong>No Annotations Yet</strong>
+                    <p>Draw, highlight, or add notes on any PDF page — annotated pages will be tracked here for quick return.</p>
                   </div>
                 );
               }
               return (
-                <ul className="pdf-sidebar-item-list" aria-label="PDF Annotations">
-                  {markups.map((m) => (
-                    <li key={m.id} className="pdf-sidebar-item-row">
-                      <button
-                        type="button"
-                        className="pdf-sidebar-item-main"
-                        onClick={() => drawingStore.goToPDFPage(m.pageIndex, undefined, true)}
-                      >
-                        <span
-                          className="pdf-sidebar-color-dot"
-                          style={{
-                            backgroundColor: `rgba(${Math.round(m.color.r * 255)}, ${Math.round(m.color.g * 255)}, ${Math.round(m.color.b * 255)}, 0.9)`,
-                          }}
-                        />
-                        <span className="pdf-sidebar-item-title">
-                          {m.quotedText?.trim() || `${m.kind[0].toUpperCase()}${m.kind.slice(1)}`}
-                        </span>
-                        <span className="pdf-sidebar-item-meta">p. {m.pageIndex + 1}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="mini-icon-btn"
-                        aria-label="Delete markup"
-                        onClick={() => drawingStore.deletePDFTextMarkup(m.id)}
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
-                    </li>
-                  ))}
-                  {notes.map((n) => (
-                    <li key={n.id} className="pdf-sidebar-item-row">
-                      <button
-                        type="button"
-                        className="pdf-sidebar-item-main"
-                        onClick={() => {
-                          drawingStore.goToPDFPage(n.pageIndex, undefined, true);
-                          drawingStore.setActivePDFStickyNoteId(n.id);
-                        }}
-                      >
-                        <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#f5c542' }} />
-                        <span className="pdf-sidebar-item-title">
-                          {n.text.trim() || (n.style === 'callout' ? 'Callout Note' : 'Sticky Note')}
-                        </span>
-                        <span className="pdf-sidebar-item-meta">p. {n.pageIndex + 1}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="mini-icon-btn"
-                        aria-label="Delete sticky note"
-                        onClick={() => drawingStore.deletePDFStickyNote(n.id)}
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
-                    </li>
-                  ))}
-                  {redactions.map((r) => (
-                    <li key={r.id} className="pdf-sidebar-item-row">
-                      <button
-                        type="button"
-                        className="pdf-sidebar-item-main"
-                        onClick={() => drawingStore.goToPDFPage(r.pageIndex, undefined, true)}
-                      >
-                        <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#111111' }} />
-                        <span className="pdf-sidebar-item-title">{r.label || 'Redacted Area'}</span>
-                        <span className="pdf-sidebar-item-meta">p. {r.pageIndex + 1}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="mini-icon-btn"
-                        aria-label="Remove redaction"
-                        onClick={() => drawingStore.deletePDFRedaction(r.id)}
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <div className="pdf-sidebar-annotations-stack">
+                  {annotatedPages.length > 0 && (
+                    <div className="pdf-sidebar-annotated-section">
+                      <div className="pdf-sidebar-section-heading">
+                        <Icon name="scribble" size={11} />
+                        <span>Annotated Pages</span>
+                        <span className="pdf-sidebar-section-count">{annotatedPages.length}</span>
+                      </div>
+                      <ul className="pdf-sidebar-item-list" aria-label="Annotated PDF Pages">
+                        {annotatedPages.map((summary) => {
+                          const isCurrent = summary.pageIndex === activePage;
+                          return (
+                            <li
+                              key={`ap-${summary.pageIndex}`}
+                              className={`pdf-sidebar-item-row ${isCurrent ? 'active' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                className="pdf-sidebar-item-main"
+                                onClick={() =>
+                                  drawingStore.goToPDFPage(summary.pageIndex, undefined, true)
+                                }
+                              >
+                                <span className="pdf-sidebar-annotated-page-num">
+                                  Page {summary.pageIndex + 1}
+                                </span>
+                                <span
+                                  className="pdf-sidebar-item-title pdf-sidebar-annotated-summary"
+                                  title={formatAnnotationSummary(summary)}
+                                >
+                                  {formatAnnotationSummary(summary)}
+                                </span>
+                                <span className="pdf-sidebar-item-meta">{summary.totalCount}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {detailedTotal > 0 && (
+                    <ul className="pdf-sidebar-item-list" aria-label="PDF Annotations">
+                      {markups.map((m) => (
+                        <li key={m.id} className="pdf-sidebar-item-row">
+                          <button
+                            type="button"
+                            className="pdf-sidebar-item-main"
+                            onClick={() => drawingStore.goToPDFPage(m.pageIndex, undefined, true)}
+                          >
+                            <span
+                              className="pdf-sidebar-color-dot"
+                              style={{
+                                backgroundColor: `rgba(${Math.round(m.color.r * 255)}, ${Math.round(m.color.g * 255)}, ${Math.round(m.color.b * 255)}, 0.9)`,
+                              }}
+                            />
+                            <span className="pdf-sidebar-item-title">
+                              {m.quotedText?.trim() || `${m.kind[0].toUpperCase()}${m.kind.slice(1)}`}
+                            </span>
+                            <span className="pdf-sidebar-item-meta">p. {m.pageIndex + 1}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-icon-btn"
+                            aria-label="Delete markup"
+                            onClick={() => drawingStore.deletePDFTextMarkup(m.id)}
+                          >
+                            <Icon name="trash" size={12} />
+                          </button>
+                        </li>
+                      ))}
+                      {notes.map((n) => (
+                        <li key={n.id} className="pdf-sidebar-item-row">
+                          <button
+                            type="button"
+                            className="pdf-sidebar-item-main"
+                            onClick={() => {
+                              drawingStore.goToPDFPage(n.pageIndex, undefined, true);
+                              drawingStore.setActivePDFStickyNoteId(n.id);
+                            }}
+                          >
+                            <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#f5c542' }} />
+                            <span className="pdf-sidebar-item-title">
+                              {n.text.trim() || (n.style === 'callout' ? 'Callout Note' : 'Sticky Note')}
+                            </span>
+                            <span className="pdf-sidebar-item-meta">p. {n.pageIndex + 1}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-icon-btn"
+                            aria-label="Delete sticky note"
+                            onClick={() => drawingStore.deletePDFStickyNote(n.id)}
+                          >
+                            <Icon name="trash" size={12} />
+                          </button>
+                        </li>
+                      ))}
+                      {redactions.map((r) => (
+                        <li key={r.id} className="pdf-sidebar-item-row">
+                          <button
+                            type="button"
+                            className="pdf-sidebar-item-main"
+                            onClick={() => drawingStore.goToPDFPage(r.pageIndex, undefined, true)}
+                          >
+                            <span className="pdf-sidebar-color-dot" style={{ backgroundColor: '#111111' }} />
+                            <span className="pdf-sidebar-item-title">{r.label || 'Redacted Area'}</span>
+                            <span className="pdf-sidebar-item-meta">p. {r.pageIndex + 1}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-icon-btn"
+                            aria-label="Remove redaction"
+                            onClick={() => drawingStore.deletePDFRedaction(r.id)}
+                          >
+                            <Icon name="trash" size={12} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               );
             })()}
           </div>
@@ -1094,9 +1454,10 @@ export const PDFGoToPageModal: React.FC<PDFGoToPageModalProps> = ({
 interface PDFReturnPillProps {
   /** @deprecated Pill now reads full `pdfBackStack` & `pdfForwardStack` from store directly. */
   pill?: PDFReturnPillState | null;
+  outline?: PDFOutlineItem[];
 }
 
-export const PDFReturnPill: React.FC<PDFReturnPillProps> = () => {
+export const PDFReturnPill: React.FC<PDFReturnPillProps> = ({ outline = [] }) => {
   const state = useDrawingState();
   const dock = state.appSettings.toolbarDockEdge;
   const backCount = state.pdfBackStack.length;
@@ -1116,15 +1477,19 @@ export const PDFReturnPill: React.FC<PDFReturnPillProps> = () => {
       aria-label="PDF Jump History"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <button
-        type="button"
+      <PDFHistoryStackButton
+        direction="back"
+        stack={state.pdfBackStack}
+        outline={outline}
+        preferAbove
         className="pdf-return-pill-action pdf-return-pill-back"
         disabled={backTarget === null}
-        aria-label={backTarget !== null ? `Back to page ${backTarget + 1}` : 'No back history'}
-        title={backTarget !== null ? `Back to p. ${backTarget + 1} (${modKey}[)` : 'No back history'}
-        data-tooltip={backTarget !== null ? `Back to p. ${backTarget + 1}` : undefined}
-        data-shortcut={backTarget !== null ? `${modKey}[` : undefined}
-        onClick={() => drawingStore.goBackPDFHistory()}
+        ariaLabel={backTarget !== null ? `Back to page ${backTarget + 1} (hold for history)` : 'No back history'}
+        title={backTarget !== null ? `Back to p. ${backTarget + 1} (${modKey}[) · Hold for history` : 'No back history'}
+        dataTooltip={backTarget !== null ? `Back to p. ${backTarget + 1} · Hold for history` : undefined}
+        dataShortcut={backTarget !== null ? `${modKey}[` : undefined}
+        onStep={() => drawingStore.goBackPDFHistory()}
+        onJumpToStackIndex={(idx) => drawingStore.jumpBackPDFHistory(idx)}
       >
         <Icon name="returnBack" size={13} />
         <span>{backTarget !== null ? `p. ${backTarget + 1}` : 'Back'}</span>
@@ -1133,19 +1498,23 @@ export const PDFReturnPill: React.FC<PDFReturnPillProps> = () => {
             {backCount}
           </span>
         )}
-      </button>
+      </PDFHistoryStackButton>
 
       <div className="pdf-return-pill-divider" aria-hidden="true" />
 
-      <button
-        type="button"
+      <PDFHistoryStackButton
+        direction="forward"
+        stack={state.pdfForwardStack}
+        outline={outline}
+        preferAbove
         className="pdf-return-pill-action pdf-return-pill-forward"
         disabled={fwdTarget === null}
-        aria-label={fwdTarget !== null ? `Forward to page ${fwdTarget + 1}` : 'No forward history'}
-        title={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1} (${modKey}])` : 'No forward history'}
-        data-tooltip={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1}` : undefined}
-        data-shortcut={fwdTarget !== null ? `${modKey}]` : undefined}
-        onClick={() => drawingStore.goForwardPDFHistory()}
+        ariaLabel={fwdTarget !== null ? `Forward to page ${fwdTarget + 1} (hold for history)` : 'No forward history'}
+        title={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1} (${modKey}]) · Hold for history` : 'No forward history'}
+        dataTooltip={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1} · Hold for history` : undefined}
+        dataShortcut={fwdTarget !== null ? `${modKey}]` : undefined}
+        onStep={() => drawingStore.goForwardPDFHistory()}
+        onJumpToStackIndex={(idx) => drawingStore.jumpForwardPDFHistory(idx)}
       >
         {fwdCount > 1 && (
           <span className="pdf-return-pill-count" aria-label={`${fwdCount} forward steps`}>
@@ -1154,7 +1523,7 @@ export const PDFReturnPill: React.FC<PDFReturnPillProps> = () => {
         )}
         <span>{fwdTarget !== null ? `p. ${fwdTarget + 1}` : 'Forward'}</span>
         <Icon name="returnForward" size={13} />
-      </button>
+      </PDFHistoryStackButton>
 
       <div className="pdf-return-pill-divider" aria-hidden="true" />
 

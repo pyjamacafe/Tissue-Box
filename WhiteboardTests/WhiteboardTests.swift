@@ -3486,20 +3486,21 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(storage.string, "Hello World")
         XCTAssertEqual(MarkdownTextEngine.markdown(from: storage, baseBold: false), "Hello **World**")
 
-        // 5. PDF Zoom Mode 3-way cycle (Fit Width -> Fit Height -> Free Zoom) & Fit Width/Height viewport math
+        // 5. PDF Zoom Mode 3-way cycle (Free Zoom -> Vertical Fit -> Horizontal Fit -> Free Zoom)
         let wideViewport = CGSize(width: 1200, height: 800)
         let pdfDoc = try XCTUnwrap(model.pdfDocument)
         let fitW = pdfDoc.fitWidthScale(for: wideViewport, pageIndex: 0)
         let fitH = pdfDoc.fitHeightScale(for: wideViewport, pageIndex: 0)
         XCTAssertGreaterThan(fitW, fitH, "Portrait PDF page on landscape window must zoom larger in Fit Width than Fit Height")
-        model.setPDFZoomMode(.fitWidth)
-        XCTAssertEqual(model.pdfZoomMode, .fitWidth)
+        model.setPDFZoomMode(.free)
+        XCTAssertEqual(model.pdfZoomMode, .free)
         model.cyclePDFZoomMode()
         XCTAssertEqual(model.pdfZoomMode, .fitHeight)
         model.cyclePDFZoomMode()
-        XCTAssertEqual(model.pdfZoomMode, .free)
-        model.cyclePDFZoomMode()
         XCTAssertEqual(model.pdfZoomMode, .fitWidth)
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .free)
+        model.setPDFZoomMode(.fitWidth)
         model.zoomInPDF()
         XCTAssertEqual(model.pdfZoomMode, .free, "Manual zoom step must transition to Free Zoom")
 
@@ -3634,6 +3635,9 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.pdfZoomMode, .fitHeight)
         XCTAssertEqual(model.pendingPDFZoomModeApply, .fitHeight)
         XCTAssertGreaterThan(model.pdfZoomModeRevision, revBeforeLock)
+
+        model.cyclePDFZoomMode()
+        XCTAssertEqual(model.pdfZoomMode, .fitWidth)
 
         model.cyclePDFZoomMode()
         XCTAssertEqual(model.pdfZoomMode, .free)
@@ -4225,5 +4229,114 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(Spec.clamped(195.4, for: .folder), 195)
         XCTAssertEqual(Spec.clamped(10, for: .kind), 56)
         XCTAssertEqual(Spec.clamped(500, for: .kind), 240)
+    }
+
+    @MainActor
+    func testPDFAnnotatedPageTrackingHistoryStackJumpAndSidebarAutoCollapse() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+            CGSize(width: 600, height: 800),
+        ])
+        XCTAssertTrue(model.importPDFFile(data: pdfBytes, suggestedName: "AnnotatedNavDoc"))
+        let pdfDoc = try XCTUnwrap(model.pdfDocument)
+
+        // Add freehand stroke on page 1, text markup + redaction on page 2, sticky note on page 4
+        let p1Rect = pdfDoc.pageRect(at: 1)
+        model.strokes.append(Stroke(
+            points: [
+                CGPoint(x: p1Rect.minX + 40, y: p1Rect.minY + 40),
+                CGPoint(x: p1Rect.minX + 120, y: p1Rect.minY + 90),
+            ],
+            color: .black,
+            lineWidth: 2,
+            isEraser: false
+        ))
+        model.pdfDocument?.textMarkups.append(PDFTextMarkup(
+            pageIndex: 2,
+            kind: .highlight,
+            rects: [PDFNormalizedRect(x: 0.1, y: 0.1, width: 0.3, height: 0.05)],
+            color: CodableColor(.yellow),
+            quotedText: "Key point"
+        ))
+        model.pdfDocument?.redactions.append(PDFRedaction(
+            pageIndex: 2,
+            rect: PDFNormalizedRect(x: 0.4, y: 0.4, width: 0.2, height: 0.05)
+        ))
+        model.pdfDocument?.stickyNotes.append(PDFStickyNote(
+            pageIndex: 4,
+            x: 0.25,
+            y: 0.25,
+            text: "Follow up"
+        ))
+
+        let annotated = model.pdfAnnotatedPages()
+        XCTAssertEqual(annotated.map(\.pageIndex), [1, 2, 4])
+        XCTAssertEqual(annotated[0].drawingCount, 1)
+        XCTAssertEqual(annotated[0].totalCount, 1)
+        XCTAssertEqual(annotated[1].markupCount, 1)
+        XCTAssertEqual(annotated[1].redactionCount, 1)
+        XCTAssertEqual(annotated[1].totalCount, 2)
+        XCTAssertEqual(annotated[2].noteCount, 1)
+        XCTAssertEqual(annotated[2].totalCount, 1)
+
+        // Multi-step history stack jump preserves exact intermediate pages for round-tripping
+        model.goToPDFPage(2, recordHistory: true)
+        model.goToPDFPage(4, recordHistory: true)
+        model.goToPDFPage(1, recordHistory: true)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 2, 4])
+
+        model.jumpBackPDFHistory(toStackIndex: 0)
+        XCTAssertEqual(model.currentPDFPageIndex, 0)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [1, 4, 2])
+
+        model.jumpForwardPDFHistory(toStackIndex: 0)
+        XCTAssertEqual(model.currentPDFPageIndex, 1)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 2, 4])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [])
+
+        // Horizontal window shrink zero-right-margin sidebar auto-collapse check
+        let updatedDoc = try XCTUnwrap(model.pdfDocument)
+        XCTAssertFalse(
+            updatedDoc.shouldAutoCollapseSidebarOnHorizontalShrink(
+                pageIndex: 0,
+                zoomMode: .free,
+                isZoomLocked: false,
+                currentOffset: .zero,
+                currentScale: 1.0,
+                previousOuterWidth: 1100,
+                newOuterWidth: 1009,
+                newCanvasPaneSize: CGSize(width: 760, height: 900)
+            )
+        )
+        XCTAssertTrue(
+            updatedDoc.shouldAutoCollapseSidebarOnHorizontalShrink(
+                pageIndex: 0,
+                zoomMode: .free,
+                isZoomLocked: false,
+                currentOffset: .zero,
+                currentScale: 1.0,
+                previousOuterWidth: 900,
+                newOuterWidth: 849,
+                newCanvasPaneSize: CGSize(width: 600, height: 900)
+            )
+        )
+        XCTAssertFalse(
+            updatedDoc.shouldAutoCollapseSidebarOnHorizontalShrink(
+                pageIndex: 0,
+                zoomMode: .free,
+                isZoomLocked: false,
+                currentOffset: .zero,
+                currentScale: 1.5,
+                previousOuterWidth: 900,
+                newOuterWidth: 900,
+                newCanvasPaneSize: CGSize(width: 651, height: 900)
+            ),
+            "Opening sidebar without outer window shrink must never auto-collapse"
+        )
     }
 }

@@ -1407,9 +1407,9 @@ enum PDFZoomMode: String, Codable, Equatable, CaseIterable {
 
     var nextMode: PDFZoomMode {
         switch self {
-        case .fitWidth: return .fitHeight
-        case .fitHeight: return .free
-        case .free: return .fitWidth
+        case .free: return .fitHeight
+        case .fitHeight: return .fitWidth
+        case .fitWidth: return .free
         }
     }
 
@@ -7122,6 +7122,92 @@ final class DrawingModel {
         pdfDocument?.pageIndex(at: point, activeSinglePage: currentPDFPageIndex)
     }
 
+    struct PDFPageAnnotationSummary: Identifiable, Equatable {
+        var id: Int { pageIndex }
+        let pageIndex: Int
+        let drawingCount: Int
+        let markupCount: Int
+        let noteCount: Int
+        let redactionCount: Int
+
+        var totalCount: Int { drawingCount + markupCount + noteCount + redactionCount }
+
+        var summaryText: String {
+            var parts: [String] = []
+            if drawingCount > 0 { parts.append("\(drawingCount) \(drawingCount == 1 ? "drawing" : "drawings")") }
+            if markupCount > 0 { parts.append("\(markupCount) \(markupCount == 1 ? "markup" : "markups")") }
+            if noteCount > 0 { parts.append("\(noteCount) \(noteCount == 1 ? "note" : "notes")") }
+            if redactionCount > 0 { parts.append("\(redactionCount) \(redactionCount == 1 ? "redaction" : "redactions")") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    /// Computes per-page annotation summaries across all PDF pages (freehand strokes, fills, shapes,
+    /// text labels, placed images/signatures, text markups, sticky notes, and redactions).
+    func pdfAnnotatedPages() -> [PDFPageAnnotationSummary] {
+        guard let pdf = pdfDocument, pdf.pageCount > 0 else { return [] }
+        let count = pdf.pageCount
+        var drawings = Array(repeating: 0, count: count)
+        var markups = Array(repeating: 0, count: count)
+        var notes = Array(repeating: 0, count: count)
+        var redactions = Array(repeating: 0, count: count)
+
+        for stroke in strokes where !stroke.isEraser && !stroke.points.isEmpty {
+            let bounds = GeometryEngine.strokeBounds(stroke)
+            if let owner = pdf.owningPageIndex(for: bounds), (0..<count).contains(owner) {
+                drawings[owner] += 1
+            }
+        }
+        for fill in fills {
+            let bounds = fill.boundingBox()
+            if !bounds.isNull, let owner = pdf.owningPageIndex(for: bounds), (0..<count).contains(owner) {
+                drawings[owner] += 1
+            }
+        }
+        for shape in shapes {
+            let bounds = shape.rotatedBoundingBox()
+            if !bounds.isNull, let owner = pdf.owningPageIndex(for: bounds), (0..<count).contains(owner) {
+                drawings[owner] += 1
+            }
+        }
+        for label in textLabels {
+            let bounds = label.rotatedBoundingBox()
+            if !bounds.isNull, let owner = pdf.owningPageIndex(for: bounds), (0..<count).contains(owner) {
+                drawings[owner] += 1
+            }
+        }
+        for img in placedImages {
+            let bounds = img.rotatedBoundingBox()
+            if !bounds.isNull, let owner = pdf.owningPageIndex(for: bounds), (0..<count).contains(owner) {
+                drawings[owner] += 1
+            }
+        }
+        for m in pdf.textMarkups where (0..<count).contains(m.pageIndex) {
+            markups[m.pageIndex] += 1
+        }
+        for n in pdf.stickyNotes where (0..<count).contains(n.pageIndex) {
+            notes[n.pageIndex] += 1
+        }
+        for r in pdf.redactions where (0..<count).contains(r.pageIndex) {
+            redactions[r.pageIndex] += 1
+        }
+
+        var result: [PDFPageAnnotationSummary] = []
+        for idx in 0..<count {
+            let total = drawings[idx] + markups[idx] + notes[idx] + redactions[idx]
+            if total > 0 {
+                result.append(PDFPageAnnotationSummary(
+                    pageIndex: idx,
+                    drawingCount: drawings[idx],
+                    markupCount: markups[idx],
+                    noteCount: notes[idx],
+                    redactionCount: redactions[idx]
+                ))
+            }
+        }
+        return result
+    }
+
     func goToPDFPage(_ index: Int, recordHistory: Bool = true) {
         guard let pdf = pdfDocument, pdf.pageCount > 0 else { return }
         let clamped = pdf.clampedPageIndex(index)
@@ -7147,7 +7233,15 @@ final class DrawingModel {
     }
 
     func goBackPDFHistory() {
-        guard let pdf = pdfDocument, pdf.pageCount > 0, let target = pdfBackStack.popLast() else { return }
+        guard !pdfBackStack.isEmpty else { return }
+        jumpBackPDFHistory(toStackIndex: pdfBackStack.count - 1)
+    }
+
+    func jumpBackPDFHistory(toStackIndex index: Int) {
+        guard let pdf = pdfDocument, pdf.pageCount > 0, pdfBackStack.indices.contains(index) else { return }
+        let target = pdfBackStack[index]
+        let skipped = Array(pdfBackStack[(index + 1)...].reversed())
+        pdfBackStack = Array(pdfBackStack[..<index])
         let originPage = currentPDFPageIndex
         let origin = PDFJumpLocation(
             pageIndex: originPage,
@@ -7155,6 +7249,7 @@ final class DrawingModel {
             viewportScale: currentViewportScale
         )
         pdfForwardStack.append(origin)
+        pdfForwardStack.append(contentsOf: skipped)
         if pdfForwardStack.count > 50 {
             pdfForwardStack.removeFirst(pdfForwardStack.count - 50)
         }
@@ -7173,7 +7268,15 @@ final class DrawingModel {
     }
 
     func goForwardPDFHistory() {
-        guard let pdf = pdfDocument, pdf.pageCount > 0, let target = pdfForwardStack.popLast() else { return }
+        guard !pdfForwardStack.isEmpty else { return }
+        jumpForwardPDFHistory(toStackIndex: pdfForwardStack.count - 1)
+    }
+
+    func jumpForwardPDFHistory(toStackIndex index: Int) {
+        guard let pdf = pdfDocument, pdf.pageCount > 0, pdfForwardStack.indices.contains(index) else { return }
+        let target = pdfForwardStack[index]
+        let skipped = Array(pdfForwardStack[(index + 1)...].reversed())
+        pdfForwardStack = Array(pdfForwardStack[..<index])
         let originPage = currentPDFPageIndex
         let origin = PDFJumpLocation(
             pageIndex: originPage,
@@ -7181,6 +7284,7 @@ final class DrawingModel {
             viewportScale: currentViewportScale
         )
         pdfBackStack.append(origin)
+        pdfBackStack.append(contentsOf: skipped)
         if pdfBackStack.count > 50 {
             pdfBackStack.removeFirst(pdfBackStack.count - 50)
         }

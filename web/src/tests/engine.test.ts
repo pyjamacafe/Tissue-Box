@@ -60,6 +60,7 @@ import {
 } from '../engine/pdfExport';
 import {
   clampPDFViewport,
+  computePDFAnnotatedPages,
   pdfClosestPageIndex,
   pdfFitHeightViewport,
   pdfFitWidthViewport,
@@ -68,6 +69,7 @@ import {
   pdfTotalBounds,
   pdfViewportForZoomMode,
   pdfVisiblePageIndices,
+  shouldAutoCollapsePDFSidebarOnHorizontalShrink,
 } from '../engine/pdfLayout';
 import { extractPDFPageSizes } from '../engine/pdfRenderer';
 import {
@@ -2687,7 +2689,7 @@ describe('Bounded PDF Document Canvas Mode', () => {
     ]);
     expect(editableDomToMarkdown(root, false)).toBe(`${sampleMd}\nLine 2`);
 
-    // 5. PDF Zoom Mode 3-way toggle (Fit Width -> Fit Height -> Free Zoom) & Fit Width vs Fit Height scale
+    // 5. PDF Zoom Mode 3-way toggle (Free Zoom -> Vertical Fit -> Horizontal Fit -> Free Zoom)
     const pdfDoc = store.getSnapshot().pdfDocument!;
     const fitW = pdfFitWidthViewport(pdfDoc, 0, { width: 1200, height: 800 });
     const fitH = pdfFitHeightViewport(pdfDoc, 0, { width: 1200, height: 800 });
@@ -2695,14 +2697,15 @@ describe('Bounded PDF Document Canvas Mode', () => {
     const freeVp = pdfViewportForZoomMode(pdfDoc, 'free', 0, { width: 1200, height: 800 });
     expect(freeVp.scale).toBeCloseTo(1.0, 2);
 
-    store.setPDFZoomMode('fitWidth');
-    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    store.setPDFZoomMode('free');
+    expect(store.getSnapshot().pdfZoomMode).toBe('free');
     store.cyclePDFZoomMode();
     expect(store.getSnapshot().pdfZoomMode).toBe('fitHeight');
     store.cyclePDFZoomMode();
-    expect(store.getSnapshot().pdfZoomMode).toBe('free');
-    store.cyclePDFZoomMode();
     expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('free');
+    store.setPDFZoomMode('fitWidth');
     store.zoomInPDF();
     expect(store.getSnapshot().pdfZoomMode).toBe('free');
 
@@ -2781,6 +2784,11 @@ describe('Bounded PDF Document Canvas Mode', () => {
     store.setPDFZoomMode('fitHeight');
     expect(store.getSnapshot().pdfZoomMode).toBe('fitHeight');
     expect(store.getSnapshot().pendingPDFZoomModeApply?.mode).toBe('fitHeight');
+    store.consumePendingPDFZoomModeApply();
+
+    store.cyclePDFZoomMode();
+    expect(store.getSnapshot().pdfZoomMode).toBe('fitWidth');
+    expect(store.getSnapshot().pendingPDFZoomModeApply?.mode).toBe('fitWidth');
     store.consumePendingPDFZoomModeApply();
 
     store.cyclePDFZoomMode();
@@ -3298,5 +3306,163 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     });
     store.set(FINDER_COLUMN_WIDTHS_STORAGE_KEY, '{broken json');
     expect(loadFinderColumnWidths(fakeStorage)).toEqual(DEFAULT_FINDER_COLUMN_WIDTHS);
+  });
+
+  it('tracks annotated PDF pages, supports multi-step jump history stacks, and auto-collapses PDF sidebar when right page margin reaches zero', () => {
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: 'JVBERi0xLjQ=',
+      pageSizes: [
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+        { width: 600, height: 800 },
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+      textMarkups: [
+        {
+          id: 'm1',
+          pageIndex: 2,
+          kind: 'highlight',
+          rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
+          color: { r: 1, g: 0.9, b: 0, a: 1 },
+          quotedText: 'Important',
+          createdAt: 1,
+        },
+      ],
+      stickyNotes: [
+        {
+          id: 'n1',
+          pageIndex: 4,
+          x: 0.2,
+          y: 0.2,
+          style: 'sticky',
+          text: 'Check later',
+          color: { r: 1, g: 0.85, b: 0.3, a: 1 },
+          createdAt: 2,
+        },
+      ],
+      redactions: [
+        {
+          id: 'r1',
+          pageIndex: 2,
+          rect: { x: 0.4, y: 0.4, width: 0.2, height: 0.06 },
+        },
+      ],
+    };
+
+    // Put a freehand stroke on page 1 (index 1) and a text label on page 2 (index 2)
+    const p1Rect = pdfPageRect(doc, 1);
+    const p2Rect = pdfPageRect(doc, 2);
+    const annotated = computePDFAnnotatedPages(doc, {
+      strokes: [
+        {
+          id: 's1',
+          points: [
+            { x: p1Rect.x + 40, y: p1Rect.y + 40 },
+            { x: p1Rect.x + 120, y: p1Rect.y + 80 },
+          ],
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          lineWidth: 2,
+          isEraser: false,
+          presetIndex: 0,
+          isCatmullRom: false,
+          isSharpie: false,
+        },
+      ],
+      fills: [],
+      shapes: [],
+      textLabels: [
+        {
+          id: 't1',
+          text: 'Margin note',
+          position: { x: p2Rect.x + 50, y: p2Rect.y + 50 },
+          fontSize: 16,
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          presetIndex: 0,
+          isBold: false,
+          rotation: 0,
+        },
+      ],
+      placedImages: [],
+    });
+
+    expect(annotated.map((a) => a.pageIndex)).toEqual([1, 2, 4]);
+    expect(annotated[0]).toMatchObject({ pageIndex: 1, drawingCount: 1, totalCount: 1 });
+    expect(annotated[1]).toMatchObject({
+      pageIndex: 2,
+      drawingCount: 1,
+      markupCount: 1,
+      redactionCount: 1,
+      totalCount: 3,
+    });
+    expect(annotated[2]).toMatchObject({ pageIndex: 4, noteCount: 1, totalCount: 1 });
+
+    // Multi-step back/forward history jumps preserve skipped entries in order
+    const store = new DrawingStore();
+    store.loadSaveData({ strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: doc });
+    store.consumePendingPDFPageJump();
+    store.goToPDFPage(2, undefined, true); // back: [0], current: 2
+    store.goToPDFPage(4, undefined, true); // back: [0, 2], current: 4
+    store.goToPDFPage(1, undefined, true); // back: [0, 2, 4], current: 1
+    expect(store.getSnapshot().pdfBackStack.map((j) => j.pageIndex)).toEqual([0, 2, 4]);
+
+    // Jump straight back to index 0 (page 0), skipping pages 4 and 2 into forward stack
+    store.jumpBackPDFHistory(0);
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(0);
+    expect(store.getSnapshot().pdfBackStack.map((j) => j.pageIndex)).toEqual([]);
+    expect(store.getSnapshot().pdfForwardStack.map((j) => j.pageIndex)).toEqual([1, 4, 2]);
+
+    // Jump straight forward to index 0 (page 1), restoring pages 2 and 4 onto back stack
+    store.jumpForwardPDFHistory(0);
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(1);
+    expect(store.getSnapshot().pdfBackStack.map((j) => j.pageIndex)).toEqual([0, 2, 4]);
+    expect(store.getSnapshot().pdfForwardStack.map((j) => j.pageIndex)).toEqual([]);
+
+    // Horizontal window shrink sidebar auto-collapse check
+    const baseVp = { offsetX: 0, offsetY: 0, scale: 1.0 };
+    // Plenty of right margin (page 600px in 760px pane => 80px margin) -> keep sidebar open
+    expect(
+      shouldAutoCollapsePDFSidebarOnHorizontalShrink({
+        doc,
+        pageIndex: 0,
+        zoomMode: 'free',
+        isZoomLocked: false,
+        currentViewport: baseVp,
+        prevOuterWidth: 1100,
+        newOuterWidth: 1008,
+        newCanvasSize: { width: 760, height: 900 },
+      })
+    ).toBe(false);
+
+    // Horizontal shrink leaves zero right margin (page 600px in 600px pane => 0px margin) -> auto-collapse
+    expect(
+      shouldAutoCollapsePDFSidebarOnHorizontalShrink({
+        doc,
+        pageIndex: 0,
+        zoomMode: 'free',
+        isZoomLocked: false,
+        currentViewport: baseVp,
+        prevOuterWidth: 900,
+        newOuterWidth: 848,
+        newCanvasSize: { width: 600, height: 900 },
+      })
+    ).toBe(true);
+
+    // Same outer width (e.g. user manually opened sidebar while zoomed in) -> NEVER auto-collapse
+    expect(
+      shouldAutoCollapsePDFSidebarOnHorizontalShrink({
+        doc,
+        pageIndex: 0,
+        zoomMode: 'free',
+        isZoomLocked: false,
+        currentViewport: { offsetX: 0, offsetY: 0, scale: 1.5 },
+        prevOuterWidth: 900,
+        newOuterWidth: 900,
+        newCanvasSize: { width: 652, height: 900 },
+      })
+    ).toBe(false);
   });
 });

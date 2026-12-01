@@ -11,7 +11,7 @@ struct PDFSidebarView: View {
     enum Tab: String, CaseIterable {
         case pages = "Thumbnails"
         case contents = "Table of Contents"
-        case annotations = "Highlights & Notes"
+        case annotations = "Annotations"
         case bookmarks = "Bookmarks"
         case search = "Search Results"
 
@@ -28,6 +28,7 @@ struct PDFSidebarView: View {
 
     var model: DrawingModel
     @State private var selectedTab: Tab = .pages
+    @State private var showAnnotatedOnly: Bool = false
     @State private var searchText: String = ""
     @State private var expandedIds: Set<String> = []
     @State private var hoveredRowId: String? = nil
@@ -44,18 +45,27 @@ struct PDFSidebarView: View {
         Set((model.pdfDocument?.bookmarks ?? []).map(\.pageIndex))
     }
 
+    private var annotatedPages: [DrawingModel.PDFPageAnnotationSummary] {
+        let _ = model.committedRevision
+        let _ = model.pdfRenderRevision
+        return model.pdfAnnotatedPages()
+    }
+
     var body: some View {
         let _ = model.pdfRenderRevision
+        let _ = model.committedRevision
+        let currentAnnotated = annotatedPages
         VStack(spacing: 0) {
-            headerBar
+            headerBar(annotatedPageCount: currentAnnotated.count)
             Divider().opacity(0.45)
             switch selectedTab {
             case .pages:
-                pagesTabBody
+                pagesTabBody(annotatedPages: currentAnnotated)
             case .contents:
                 contentsTabBody
             case .annotations:
                 PDFAnnotationsListView(
+                    annotatedPages: currentAnnotated,
                     textMarkups: model.pdfDocument?.textMarkups ?? [],
                     stickyNotes: model.pdfDocument?.stickyNotes ?? [],
                     redactions: model.pdfDocument?.redactions ?? [],
@@ -123,25 +133,33 @@ struct PDFSidebarView: View {
 
     // MARK: Header
 
-    private var headerBar: some View {
+    private func headerBar(annotatedPageCount: Int) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                // Back / Forward Jump History
+                // Back / Forward Jump History (click to step, hold for stack menu)
                 HStack(spacing: 3) {
                     let backHelp: String = {
                         if let target = model.pdfBackStack.last {
-                            return "Back to p. \(target.pageIndex + 1) (⌘[)"
+                            return "Back to p. \(target.pageIndex + 1) (⌘[) · Hold for history"
                         }
                         return "Back to Previous Jump (⌘[)"
                     }()
                     let forwardHelp: String = {
                         if let target = model.pdfForwardStack.last {
-                            return "Forward to p. \(target.pageIndex + 1) (⌘])"
+                            return "Forward to p. \(target.pageIndex + 1) (⌘]) · Hold for history"
                         }
                         return "Forward Jump (⌘])"
                     }()
 
-                    Button(action: { model.goBackPDFHistory() }) {
+                    PDFHistoryStackButton(
+                        direction: .back,
+                        stack: model.pdfBackStack,
+                        outlineItems: model.pdfOutlineItems,
+                        popoverEdge: .bottom,
+                        tooltip: backHelp,
+                        onStep: { model.goBackPDFHistory() },
+                        onJumpToStackIndex: { idx in model.jumpBackPDFHistory(toStackIndex: idx) }
+                    ) {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 11.5, weight: .semibold))
                             .frame(width: 24, height: 24)
@@ -149,12 +167,16 @@ struct PDFSidebarView: View {
                             .foregroundColor(model.canGoBackPDFHistory ? .primary : .secondary.opacity(0.4))
                             .clipShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!model.canGoBackPDFHistory)
-                    .help(backHelp)
-                    .pointingHand()
 
-                    Button(action: { model.goForwardPDFHistory() }) {
+                    PDFHistoryStackButton(
+                        direction: .forward,
+                        stack: model.pdfForwardStack,
+                        outlineItems: model.pdfOutlineItems,
+                        popoverEdge: .bottom,
+                        tooltip: forwardHelp,
+                        onStep: { model.goForwardPDFHistory() },
+                        onJumpToStackIndex: { idx in model.jumpForwardPDFHistory(toStackIndex: idx) }
+                    ) {
                         Image(systemName: "chevron.forward")
                             .font(.system(size: 11.5, weight: .semibold))
                             .frame(width: 24, height: 24)
@@ -162,10 +184,6 @@ struct PDFSidebarView: View {
                             .foregroundColor(model.canGoForwardPDFHistory ? .primary : .secondary.opacity(0.4))
                             .clipShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!model.canGoForwardPDFHistory)
-                    .help(forwardHelp)
-                    .pointingHand()
                 }
 
                 Spacer(minLength: 4)
@@ -198,17 +216,34 @@ struct PDFSidebarView: View {
             HStack(spacing: 2) {
                 ForEach(Tab.allCases, id: \.self) { tab in
                     let isSelected = selectedTab == tab
+                    let showBadgeDot = (tab == .annotations && annotatedPageCount > 0)
+                        || (tab == .search && !model.pdfSearchMatches.isEmpty)
+                    let tabHelp: String = {
+                        if tab == .annotations && annotatedPageCount > 0 {
+                            return "Annotations (\(annotatedPageCount) annotated \(annotatedPageCount == 1 ? "page" : "pages"))"
+                        }
+                        return tab.rawValue
+                    }()
                     Button(action: { selectedTab = tab }) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
-                            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-                            .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.72))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                            if showBadgeDot {
+                                Circle()
+                                    .fill(tab == .annotations ? Color.orange : Color.accentColor)
+                                    .frame(width: 5, height: 5)
+                                    .padding(.top, 3)
+                                    .padding(.trailing, 5)
+                            }
+                        }
+                        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.72))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help(tab.rawValue)
+                    .help(tabHelp)
                     .pointingHand()
                 }
             }
@@ -447,54 +482,105 @@ struct PDFSidebarView: View {
 
     // MARK: Thumbnails Tab (Single Centered Column — macOS Preview Style)
 
-    private var pagesTabBody: some View {
+    private func pagesTabBody(annotatedPages: [DrawingModel.PDFPageAnnotationSummary]) -> some View {
         let bookmarked = bookmarkedPageIndices
+        let annotatedMap = Dictionary(uniqueKeysWithValues: annotatedPages.map { ($0.pageIndex, $0) })
+        let filterActive = showAnnotatedOnly && !annotatedPages.isEmpty
+        let visibleIndices: [Int] = filterActive ? annotatedPages.map(\.pageIndex) : Array(0..<pageCount)
         let scrollMode = model.pdfDocument?.scrollMode ?? .continuous
         let activeSpreadLeft = (model.currentPDFPageIndex / 2) * 2
-        return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .center, spacing: 16) {
-                    ForEach(0..<pageCount, id: \.self) { idx in
-                        let isTileActive: Bool = (scrollMode == .twoPage)
-                            ? (idx == activeSpreadLeft || idx == activeSpreadLeft + 1)
-                            : (idx == model.currentPDFPageIndex)
-                        sidebarThumbnailTile(
-                            index: idx,
-                            isActive: isTileActive,
-                            isBookmarked: bookmarked.contains(idx)
-                        )
-                        .id(idx)
+
+        return VStack(spacing: 0) {
+            if !annotatedPages.isEmpty {
+                HStack(spacing: 4) {
+                    Button(action: { showAnnotatedOnly = false }) {
+                        Text("All (\(pageCount))")
+                            .font(.system(size: 11, weight: !filterActive ? .semibold : .medium).monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4.5)
+                            .background(!filterActive ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .foregroundColor(!filterActive ? .accentColor : .secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-            }
-            .onAppear {
-                if pageCount > 0 {
-                    proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
-                }
-            }
-            .onChange(of: model.currentPDFPageIndex) { _, newIdx in
-                if model.isPDFScrollingFast {
-                    proxy.scrollTo(newIdx, anchor: .center)
-                } else {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        proxy.scrollTo(newIdx, anchor: .center)
+                    .buttonStyle(.plain)
+                    .pointingHand()
+
+                    Button(action: { showAnnotatedOnly = true }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "scribble")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Annotated (\(annotatedPages.count))")
+                                .font(.system(size: 11, weight: filterActive ? .semibold : .medium).monospacedDigit())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(filterActive ? Color.orange.opacity(0.18) : Color.clear)
+                        .foregroundColor(filterActive ? .orange : .secondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .pointingHand()
                 }
+                .padding(3)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
             }
-            .onChange(of: model.isPDFScrollingFast) { _, isFast in
-                if !isFast && pageCount > 0 {
-                    withAnimation(.easeOut(duration: 0.16)) {
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .center, spacing: 16) {
+                        ForEach(visibleIndices, id: \.self) { idx in
+                            let isTileActive: Bool = (scrollMode == .twoPage)
+                                ? (idx == activeSpreadLeft || idx == activeSpreadLeft + 1)
+                                : (idx == model.currentPDFPageIndex)
+                            sidebarThumbnailTile(
+                                index: idx,
+                                isActive: isTileActive,
+                                isBookmarked: bookmarked.contains(idx),
+                                annotationSummary: annotatedMap[idx]
+                            )
+                            .id(idx)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+                .onAppear {
+                    if visibleIndices.contains(model.currentPDFPageIndex) {
                         proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
+                    }
+                }
+                .onChange(of: model.currentPDFPageIndex) { _, newIdx in
+                    guard visibleIndices.contains(newIdx) else { return }
+                    if model.isPDFScrollingFast {
+                        proxy.scrollTo(newIdx, anchor: .center)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(newIdx, anchor: .center)
+                        }
+                    }
+                }
+                .onChange(of: model.isPDFScrollingFast) { _, isFast in
+                    if !isFast && visibleIndices.contains(model.currentPDFPageIndex) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
+                        }
                     }
                 }
             }
         }
     }
 
-    private func sidebarThumbnailTile(index: Int, isActive: Bool, isBookmarked: Bool) -> some View {
+    private func sidebarThumbnailTile(
+        index: Int,
+        isActive: Bool,
+        isBookmarked: Bool,
+        annotationSummary: DrawingModel.PDFPageAnnotationSummary?
+    ) -> some View {
         let thumb = model.pdfPageThumbnail(for: index)
         let aspect: CGFloat = {
             if let sz = model.pdfDocument?.pageSizes, sz.indices.contains(index), sz[index].y > 0 {
@@ -508,7 +594,7 @@ struct PDFSidebarView: View {
             model.goToPDFPage(index, recordHistory: true)
         }) {
             VStack(spacing: 6) {
-                ZStack(alignment: .topTrailing) {
+                ZStack {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(model.pdfDocument?.appearance == .smartInvert ? Color(white: 0.12) : Color.white)
                         .aspectRatio(aspect, contentMode: .fit)
@@ -542,18 +628,39 @@ struct PDFSidebarView: View {
                             radius: isActive ? 5 : 3,
                             y: 1.5
                         )
-
-                    if isBookmarked {
-                        Image(systemName: "bookmark.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                            .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
-                            .padding(6)
-                    }
+                        .overlay(alignment: .topLeading) {
+                            if let summary = annotationSummary {
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: "scribble")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                    if summary.totalCount > 1 {
+                                        Text("\(summary.totalCount)")
+                                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                    }
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .background(Color.orange)
+                                .clipShape(Capsule())
+                                .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                                .padding(6)
+                                .help("Page \(index + 1): \(summary.summaryText)")
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if isBookmarked {
+                                Image(systemName: "bookmark.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                                    .padding(6)
+                            }
+                        }
                 }
                 .padding(3)
                 .background(
@@ -600,6 +707,23 @@ struct PDFSidebarView: View {
         }
         visit(items)
         return bestId
+    }
+
+    static func outlineTitle(forPage pageIndex: Int, in items: [PDFOutlineItem]) -> String? {
+        var bestTitle: String? = nil
+        var bestPage: Int = -1
+
+        func visit(_ list: [PDFOutlineItem]) {
+            for item in list {
+                if let p = item.pageIndex, p <= pageIndex, p >= bestPage {
+                    bestPage = p
+                    bestTitle = item.title
+                }
+                visit(item.children)
+            }
+        }
+        visit(items)
+        return bestTitle
     }
 
     /// Parses `"42"` (1-based page), `"+10"`, or `"-5"` into a clamped 0-based page index.
@@ -832,6 +956,130 @@ struct PDFGoToPageOverlay: View {
     }
 }
 
+// MARK: - Long-Press Jump History Stack Button (Sidebar & Floating Pill)
+
+struct PDFHistoryStackButton<Label: View>: View {
+    enum Direction { case back, forward }
+
+    let direction: Direction
+    let stack: [DrawingModel.PDFJumpLocation]
+    let outlineItems: [PDFOutlineItem]
+    let popoverEdge: Edge
+    let tooltip: String
+    let onStep: () -> Void
+    let onJumpToStackIndex: (Int) -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var showStackPopover = false
+
+    private var isDisabled: Bool { stack.isEmpty }
+
+    private var orderedEntries: [(stackIndex: Int, location: DrawingModel.PDFJumpLocation, step: Int)] {
+        stack.indices.reversed().enumerated().map { offset, idx in
+            (stackIndex: idx, location: stack[idx], step: offset + 1)
+        }
+    }
+
+    var body: some View {
+        label()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard !isDisabled else { return }
+                onStep()
+            }
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.35)
+                    .onEnded { _ in
+                        guard !isDisabled else { return }
+                        showStackPopover = true
+                    }
+            )
+            .contextMenu {
+                if !isDisabled {
+                    ForEach(orderedEntries, id: \.stackIndex) { entry in
+                        let section = PDFSidebarView.outlineTitle(forPage: entry.location.pageIndex, in: outlineItems)
+                        Button {
+                            onJumpToStackIndex(entry.stackIndex)
+                        } label: {
+                            if let section, !section.isEmpty {
+                                Text("Page \(entry.location.pageIndex + 1) — \(section)")
+                            } else {
+                                Text("Page \(entry.location.pageIndex + 1)")
+                            }
+                        }
+                    }
+                }
+            }
+            .popover(isPresented: $showStackPopover, arrowEdge: popoverEdge) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Image(systemName: direction == .back ? "arrow.uturn.backward" : "arrow.uturn.forward")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.accentColor)
+                        Text(direction == .back ? "Back History" : "Forward History")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Text("\(stack.count)")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.primary.opacity(0.07))
+                            .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+
+                    Divider().opacity(0.45)
+
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(orderedEntries, id: \.stackIndex) { entry in
+                                let section = PDFSidebarView.outlineTitle(forPage: entry.location.pageIndex, in: outlineItems)
+                                Button {
+                                    showStackPopover = false
+                                    onJumpToStackIndex(entry.stackIndex)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text("p. \(entry.location.pageIndex + 1)")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(.primary)
+                                            .frame(minWidth: 42, alignment: .leading)
+
+                                        if let section, !section.isEmpty {
+                                            Text(section)
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
+
+                                        Spacer(minLength: 4)
+
+                                        Text(direction == .back ? "-\(entry.step)" : "+\(entry.step)")
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundColor(.secondary.opacity(0.75))
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6.5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .pointingHand()
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .frame(maxHeight: 260)
+                }
+                .frame(width: 240)
+            }
+            .help(tooltip)
+            .accessibilityAddTraits(.isButton)
+            .pointingHand()
+    }
+}
+
 // MARK: - Floating Dual Back & Forward Jump History Pill ("↩ p. 14 | p. 92 ↪ ×")
 
 struct PDFReturnPillView: View {
@@ -852,8 +1100,16 @@ struct PDFReturnPillView: View {
         let forwardCount = model.pdfForwardStack.count
 
         HStack(spacing: 4) {
-            // Back jump button
-            Button(action: { model.goBackPDFHistory() }) {
+            // Back jump button (click to step, hold for stack menu)
+            PDFHistoryStackButton(
+                direction: .back,
+                stack: model.pdfBackStack,
+                outlineItems: model.pdfOutlineItems,
+                popoverEdge: .top,
+                tooltip: backTargetPage.map { "Back to p. \($0 + 1) (⌘[) · Hold for history" } ?? "No Back History (⌘[)",
+                onStep: { model.goBackPDFHistory() },
+                onJumpToStackIndex: { idx in model.jumpBackPDFHistory(toStackIndex: idx) }
+            ) {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 11, weight: .semibold))
@@ -875,17 +1131,21 @@ struct PDFReturnPillView: View {
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(!canBack)
-            .help(backTargetPage.map { "Back to p. \($0 + 1) (⌘[)" } ?? "No Back History (⌘[)")
-            .pointingHand()
 
             Divider()
                 .frame(height: 16)
                 .opacity(0.45)
 
-            // Forward jump button
-            Button(action: { model.goForwardPDFHistory() }) {
+            // Forward jump button (click to step, hold for stack menu)
+            PDFHistoryStackButton(
+                direction: .forward,
+                stack: model.pdfForwardStack,
+                outlineItems: model.pdfOutlineItems,
+                popoverEdge: .top,
+                tooltip: forwardTargetPage.map { "Forward to p. \($0 + 1) (⌘]) · Hold for history" } ?? "No Forward History (⌘])",
+                onStep: { model.goForwardPDFHistory() },
+                onJumpToStackIndex: { idx in model.jumpForwardPDFHistory(toStackIndex: idx) }
+            ) {
                 HStack(spacing: 5) {
                     if forwardCount > 1 {
                         Text("\(forwardCount)")
@@ -907,10 +1167,6 @@ struct PDFReturnPillView: View {
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(!canForward)
-            .help(forwardTargetPage.map { "Forward to p. \($0 + 1) (⌘])" } ?? "No Forward History (⌘])")
-            .pointingHand()
 
             Button(action: {
                 withAnimation(.easeOut(duration: 0.16)) {

@@ -1082,62 +1082,52 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         <div className="finder-export-group">
                           <button
                             type="button"
-                            className="finder-export-btn"
+                            className="finder-export-btn is-icon"
                             data-tooltip="Export PNG"
                             aria-label={`Export ${board.name} as PNG`}
                             onClick={() => props.onExportBoardPNG(board.id)}
                           >
-                            PNG
+                            <Icon name="exportPNG" size={14} />
                           </button>
                           <button
                             type="button"
-                            className="finder-export-btn"
+                            className="finder-export-btn is-icon"
                             data-tooltip="Export JPEG"
                             aria-label={`Export ${board.name} as JPEG`}
                             onClick={() => props.onExportBoardJPEG(board.id)}
                           >
-                            JPG
+                            <Icon name="exportJPEG" size={14} />
                           </button>
                           <button
                             type="button"
-                            className="finder-export-btn"
+                            className="finder-export-btn is-icon"
                             data-tooltip="Export PDF"
                             aria-label={`Export ${board.name} as PDF`}
                             onClick={() => props.onExportBoardPDF(board.id)}
                           >
-                            PDF
+                            <Icon name="exportPDF" size={14} />
                           </button>
                           {!board.isPDF && (
                             <button
                               type="button"
-                              className="finder-export-btn"
+                              className="finder-export-btn is-icon"
                               data-tooltip="Export Scenes (PDF)"
                               aria-label={`Export ${board.name} scenes as PDF`}
                               onClick={() => props.onExportBoardScenesPDF(board.id)}
                             >
-                              Scenes
+                              <Icon name="scenes" size={14} />
                             </button>
                           )}
                           <button
                             type="button"
-                            className="finder-export-btn"
+                            className="finder-export-btn is-icon"
                             data-tooltip="Save Tissue File (.wb)"
                             aria-label={`Save ${board.name} as .wb`}
                             onClick={() => props.onExportBoardWB(board.id)}
                           >
-                            .wb
+                            <Icon name="saveWB" size={14} />
                           </button>
                         </div>
-                        <span className="finder-actions-divider" aria-hidden="true" />
-                        <button
-                          type="button"
-                          className="finder-trash-btn"
-                          data-tooltip="Move to Trash"
-                          aria-label={`Move ${board.name} to Trash`}
-                          onClick={() => handleTrashWithToast(board)}
-                        >
-                          <Icon name="trash" size={13} />
-                        </button>
                       </div>
                     </div>
                   );

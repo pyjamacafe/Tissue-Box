@@ -537,6 +537,7 @@ struct PDFAnnotationsListView: View {
         case redactions = "Redactions"
     }
 
+    var annotatedPages: [DrawingModel.PDFPageAnnotationSummary] = []
     let textMarkups: [PDFTextMarkup]
     var stickyNotes: [PDFStickyNote] = []
     var redactions: [PDFRedaction] = []
@@ -675,7 +676,7 @@ struct PDFAnnotationsListView: View {
                 }
             }
 
-            if filteredEntries.isEmpty {
+            if filteredEntries.isEmpty && annotatedPages.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
                     Image(systemName: "highlighter")
@@ -684,7 +685,7 @@ struct PDFAnnotationsListView: View {
                     Text("No Annotations")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.primary)
-                    Text("Select PDF text to highlight, underline, or strike through passages, or add sticky notes.")
+                    Text("Draw, highlight, or add notes on any PDF page — annotated pages will be tracked here for quick return.")
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -695,27 +696,88 @@ struct PDFAnnotationsListView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(groupedByPage, id: \.pageIndex) { group in
+                        if !annotatedPages.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
-                                // Page group header
                                 HStack(spacing: 6) {
-                                    Text("Page \(group.pageIndex + 1)")
-                                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                        .foregroundColor(group.pageIndex == currentPageIndex ? .accentColor : .secondary)
-                                    Text("\(group.items.count)")
-                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    Image(systemName: "scribble")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.orange)
+                                    Text("Annotated Pages")
+                                        .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(.secondary)
+                                    Text("\(annotatedPages.count)")
+                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(.orange)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Color.primary.opacity(0.06))
+                                        .background(Color.orange.opacity(0.14))
                                         .clipShape(Capsule())
                                     Spacer()
                                 }
                                 .padding(.horizontal, 6)
-                                .padding(.top, 2)
+                                .padding(.top, 6)
 
-                                ForEach(group.items) { entry in
-                                    annotationRow(entry)
+                                ForEach(annotatedPages) { summary in
+                                    let isCurrent = summary.pageIndex == currentPageIndex
+                                    Button(action: { onSelectPage(summary.pageIndex) }) {
+                                        HStack(spacing: 8) {
+                                            Text("Page \(summary.pageIndex + 1)")
+                                                .font(.system(size: 12, weight: isCurrent ? .bold : .semibold).monospacedDigit())
+                                                .foregroundColor(isCurrent ? .accentColor : .primary)
+                                            Text(summary.summaryText)
+                                                .font(.system(size: 11))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            Spacer(minLength: 4)
+                                            Text("\(summary.totalCount)")
+                                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                                .foregroundColor(isCurrent ? .accentColor : .secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(isCurrent ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                                                .clipShape(Capsule())
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(isCurrent ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.035))
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .pointingHand()
+                                }
+                            }
+                        }
+
+                        if !filteredEntries.isEmpty {
+                            if !annotatedPages.isEmpty {
+                                Divider().opacity(0.35).padding(.horizontal, 6)
+                            }
+                            ForEach(groupedByPage, id: \.pageIndex) { group in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    // Page group header
+                                    HStack(spacing: 6) {
+                                        Text("Page \(group.pageIndex + 1)")
+                                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                            .foregroundColor(group.pageIndex == currentPageIndex ? .accentColor : .secondary)
+                                        Text("\(group.items.count)")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.primary.opacity(0.06))
+                                            .clipShape(Capsule())
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.top, 2)
+
+                                    ForEach(group.items) { entry in
+                                        annotationRow(entry)
+                                    }
                                 }
                             }
                         }

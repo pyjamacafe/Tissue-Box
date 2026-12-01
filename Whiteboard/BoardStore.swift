@@ -956,6 +956,52 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         }
     }
 
+    /// Returns true when the outer window is shrinking horizontally and the active PDF
+    /// page/spread's right edge has no margin left on the right side of the canvas pane.
+    func shouldAutoCollapseSidebarOnHorizontalShrink(
+        pageIndex: Int,
+        zoomMode: PDFZoomMode,
+        isZoomLocked: Bool,
+        currentOffset: CGSize,
+        currentScale: CGFloat,
+        previousOuterWidth: CGFloat,
+        newOuterWidth: CGFloat,
+        newCanvasPaneSize: CGSize,
+        marginThreshold: CGFloat = 1.5
+    ) -> Bool {
+        guard !pageSizes.isEmpty, newCanvasPaneSize.height > 0 else {
+            return false
+        }
+        guard previousOuterWidth > 0, newOuterWidth < previousOuterWidth - 0.5 else {
+            return false
+        }
+        if newCanvasPaneSize.width <= 0 {
+            return true
+        }
+        let safeIdx = clampedPageIndex(pageIndex)
+        let effective: (offset: CGSize, scale: CGFloat)
+        if zoomMode != .free && !isZoomLocked {
+            effective = viewport(
+                for: zoomMode,
+                pageIndex: safeIdx,
+                viewportSize: newCanvasPaneSize,
+                currentOffset: currentOffset,
+                currentScale: currentScale
+            )
+        } else {
+            effective = clampedViewport(
+                offset: currentOffset,
+                scale: currentScale,
+                viewportSize: newCanvasPaneSize,
+                currentPageIndex: safeIdx
+            )
+        }
+        let pr = spreadRect(for: safeIdx)
+        let pageScreenRight = pr.maxX * effective.scale + effective.offset.width
+        let rightMargin = newCanvasPaneSize.width - pageScreenRight
+        return rightMargin <= marginThreshold
+    }
+
     /// Computes a clamped viewport framing page `index` (top-aligned in continuous mode, centered in single-page mode).
     func viewportForPage(
         _ index: Int,

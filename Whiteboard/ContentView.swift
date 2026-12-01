@@ -56,7 +56,7 @@ struct ContentView: View {
     @State private var exportType: UTType = .data
 
     enum ExportFormat: String { case wb, png, jpeg, pdf, scenesPDF, singleScenePDF }
-    enum ActivePDFSubBar: Equatable { case none, pages, viewOptions, fitment }
+    enum ActivePDFSubBar: Equatable { case none, pages, viewOptions }
 
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
@@ -73,6 +73,34 @@ struct ContentView: View {
                 WelcomeView(model: model, onStart: { model.showWelcome = false })
             } else {
                 ZStack {
+                    // Track outer window width separately from the canvas pane so toggling the sidebar never triggers auto-collapse.
+                    GeometryReader { outerGeo in
+                        Color.clear
+                            .onChange(of: outerGeo.size.width) { oldOuterW, newOuterW in
+                                guard model.isPDFMode,
+                                      model.showPDFSidebar,
+                                      let pdf = model.pdfDocument else { return }
+                                let sidebarTotalWidth: CGFloat = 249
+                                let paneSize = CGSize(
+                                    width: max(0, newOuterW - sidebarTotalWidth),
+                                    height: max(1, outerGeo.size.height)
+                                )
+                                if pdf.shouldAutoCollapseSidebarOnHorizontalShrink(
+                                    pageIndex: model.currentPDFPageIndex,
+                                    zoomMode: model.pdfZoomMode,
+                                    isZoomLocked: model.isPDFZoomLocked,
+                                    currentOffset: model.currentViewportOffset,
+                                    currentScale: model.currentViewportScale,
+                                    previousOuterWidth: oldOuterW,
+                                    newOuterWidth: newOuterW,
+                                    newCanvasPaneSize: paneSize
+                                ) {
+                                    model.showPDFSidebar = false
+                                }
+                            }
+                    }
+                    .allowsHitTesting(false)
+
                     HStack(spacing: 0) {
                         // Docked macOS Preview–style Left PDF Sidebar (pushes canvas right cleanly)
                         if model.isPDFMode && model.showPDFSidebar {
@@ -1007,9 +1035,6 @@ struct ContentView: View {
             } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .viewOptions {
                 pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .fitment {
-                pdfFitmentSubBar
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -1514,25 +1539,6 @@ struct ContentView: View {
         }
     }
 
-    private func togglePDFFitmentSubBar() {
-        showSettings = false
-        cancelPDFPageNumberInput()
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-            if activePDFSubBar == .fitment {
-                activePDFSubBar = .none
-            } else {
-                activePDFSubBar = .fitment
-                settingsTool = nil
-                if model.showPDFSearchBar {
-                    model.closePDFSearch()
-                }
-                if model.isPDFAnnotationMode {
-                    exitPDFAnnotationMode()
-                }
-            }
-        }
-    }
-
     private func togglePDFFindSubBar() {
         showSettings = false
         cancelPDFPageNumberInput()
@@ -1637,7 +1643,7 @@ struct ContentView: View {
 
         // 5. View Options sub-toolbar toggle
         Button(action: togglePDFViewOptionsSubBar) {
-            Image(systemName: "slider.horizontal.3")
+            Image(systemName: "eye")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
                 .background(
@@ -1679,8 +1685,17 @@ struct ContentView: View {
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        // 8 & 9. Zoom Level control (- | 100% | +) + Dedicated Page Fitment sub-toolbar toggle
+        // 8. Zoom Level control (- | Fit Height / Fit Width / Free Zoom % | +) + Zoom Lock
         let isZoomLocked = model.isPDFZoomLocked
+        let zoomPct = Int((model.zoomDisplayScale * 100).rounded())
+        let zoomModeTooltip: String = {
+            if isZoomLocked { return "Zoom is locked (⌘L to unlock)" }
+            switch model.pdfZoomMode {
+            case .fitHeight: return "Fit Height (\(zoomPct)%) — Click for Fit Width"
+            case .fitWidth: return "Fit Width (\(zoomPct)%) — Click for Free Zoom"
+            case .free: return "Free Zoom (\(zoomPct)%) — Click for Fit Height"
+            }
+        }()
         let zoomLayout = isVertical
             ? AnyLayout(VStackLayout(spacing: 1))
             : AnyLayout(HStackLayout(spacing: 1))
@@ -1709,30 +1724,41 @@ struct ContentView: View {
             .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomOut" : nil }
             .pointingHand()
 
-            // 100% Zoom Level readout button -> resets to 100% actual size / Free Zoom
+            // Clicking cycles Fit Height (icon) → Fit Width (icon) → Free Zoom (%)
             Button(action: {
                 showSettings = false
-                model.setPDFZoomMode(.free)
+                model.cyclePDFZoomMode()
             }) {
-                Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
-                    .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .padding(.horizontal, isVertical ? 4 : 7)
-                    .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
-                    .background((hoveredTool == "pdfZoomReset" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(.primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+                Group {
+                    switch model.pdfZoomMode {
+                    case .fitHeight:
+                        Image(systemName: "arrow.up.and.down")
+                            .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                    case .fitWidth:
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                    case .free:
+                        Text("\(zoomPct)%")
+                            .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, isVertical ? 4 : 7)
+                .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
+                .background(
+                    model.pdfZoomMode != .free
+                        ? Color.accentColor.opacity(0.12)
+                        : ((hoveredTool == "pdfZoomReset" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
             }
             .buttonStyle(.plain)
             .disabled(isZoomLocked)
             .opacity(isZoomLocked ? 0.42 : 1.0)
-            .fastTooltip(
-                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Actual Size (100%)",
-                shortcut: isZoomLocked ? nil : "⌘0",
-                edge: toolbarTooltipEdge
-            )
+            .fastTooltip(zoomModeTooltip, edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomReset" : nil }
             .pointingHand()
 
@@ -1761,31 +1787,27 @@ struct ContentView: View {
             .pointingHand()
         }
 
-        // 9. Dedicated Page Fitment sub-toolbar toggle (Fit Width / Fit Height / Free Zoom)
-        Button(action: togglePDFFitmentSubBar) {
-            Image(systemName: model.pdfZoomMode.systemImage)
+        // 9. Zoom Lock toggle (placed where Page Fitment used to sit)
+        Button(action: {
+            showSettings = false
+            model.togglePDFZoomLock()
+        }) {
+            Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
                 .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
                 .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
                 .background(
-                    activePDFSubBar == .fitment
+                    isZoomLocked
                         ? Color.accentColor.opacity(0.18)
-                        : (model.pdfZoomMode != .free
-                            ? Color.accentColor.opacity(0.10)
-                            : (hoveredTool == "pdfFit" ? Color.primary.opacity(0.14) : .clear))
+                        : (hoveredTool == "pdfZoomLock" ? Color.primary.opacity(0.14) : .clear)
                 )
-                .foregroundColor(activePDFSubBar == .fitment || model.pdfZoomMode != .free ? .accentColor : .primary)
+                .foregroundColor(isZoomLocked ? .accentColor : .primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
                 .pencilHoverEffect()
         }
         .buttonStyle(.plain)
-        .fastTooltip(
-            isZoomLocked
-                ? "Page Fitment (\(model.pdfZoomMode.title)) · Zoom Locked"
-                : "Page Fitment (\(model.pdfZoomMode.title))",
-            edge: toolbarTooltipEdge
-        )
-        .onHover { hovering in hoveredTool = hovering ? "pdfFit" : nil }
+        .fastTooltip(isZoomLocked ? "Unlock Zoom" : "Lock Zoom", shortcut: "⌘L", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfZoomLock" : nil }
         .pointingHand()
 
         // 10. Divider
@@ -1813,57 +1835,6 @@ struct ContentView: View {
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
         // 13. Print & Export directly on the main PDF toolbar
-        // 13a. Digital Signatures / Sign with DSC
-        let sigOverall = model.pdfSignatureReport.overallStatus
-        let sigIconName: String = {
-            switch sigOverall {
-            case .validTrusted: return "checkmark.seal.fill"
-            case .validUntrusted, .validExpired, .validModifiedAfterSigning: return "exclamationmark.shield.fill"
-            case .invalid: return "xmark.seal.fill"
-            case .none: return "checkmark.seal"
-            }
-        }()
-        let sigTint: Color = {
-            switch sigOverall {
-            case .validTrusted: return .green
-            case .validUntrusted, .validExpired, .validModifiedAfterSigning: return .orange
-            case .invalid: return .red
-            case .none: return .primary
-            }
-        }()
-        let sigTooltip: String = {
-            if model.pdfSignatureReport.hasSignatures {
-                return "Digital Signatures (\(model.pdfSignatureReport.signatures.count)) — Click to Verify or Sign"
-            }
-            return "Digitally Sign PDF (DSC / Certificate)"
-        }()
-        Button(action: {
-            showSettings = false
-            activePDFSubBar = .none
-            if model.pdfSignatureReport.hasSignatures {
-                model.openPDFInspector(tab: .signatures)
-            } else {
-                model.showPDFDigitalSignSheet = true
-            }
-        }) {
-            Image(systemName: sigIconName)
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(
-                    sigOverall != nil
-                        ? sigTint.opacity(hoveredTool == "pdfDigitalSig" ? 0.24 : 0.14)
-                        : (hoveredTool == "pdfDigitalSig" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(sigTint)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .fastTooltip(sigTooltip, shortcut: "⌘⇧K", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfDigitalSig" : nil }
-        .pointingHand()
-
         Button(action: {
             showSettings = false
             activePDFSubBar = .none
@@ -2073,21 +2044,7 @@ struct ContentView: View {
             Divider()
                 .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
 
-            // Group 4 — Zoom Lock (⌘L)
-            pdfSubBarIconButton(
-                id: "pdfOptZoomLock",
-                systemImage: model.isPDFZoomLocked ? "lock.fill" : "lock.open",
-                isActive: model.isPDFZoomLocked,
-                tooltip: model.isPDFZoomLocked ? "Unlock Zoom" : "Lock Zoom",
-                shortcut: "⌘L"
-            ) {
-                model.togglePDFZoomLock()
-            }
-
-            Divider()
-                .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
-
-            // Group 5 — Presentation
+            // Group 4 — Presentation
             pdfSubBarIconButton(
                 id: "pdfOptPresent",
                 systemImage: "play.rectangle",
@@ -2096,53 +2053,6 @@ struct ContentView: View {
             ) {
                 activePDFSubBar = .none
                 model.showPDFSlideshow = true
-            }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, isVertical ? 6 : 10)
-        .padding(.vertical, isVertical ? 10 : 5)
-        .liquidGlassCapsule()
-        .defaultPointerOnContainer()
-        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
-    }
-
-    private var pdfFitmentSubBar: some View {
-        let isVertical = model.appSettings.toolbarDockEdge.isVertical
-        let layout = isVertical
-            ? AnyLayout(VStackLayout(spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 6))
-        let isLocked = model.isPDFZoomLocked
-
-        return layout {
-            pdfSubBarIconButton(
-                id: "pdfFitWidth",
-                systemImage: "arrow.left.and.right",
-                isActive: model.pdfZoomMode == .fitWidth,
-                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Fit Width",
-                isDisabled: isLocked
-            ) {
-                model.setPDFZoomMode(.fitWidth)
-            }
-
-            pdfSubBarIconButton(
-                id: "pdfFitHeight",
-                systemImage: "arrow.up.and.down",
-                isActive: model.pdfZoomMode == .fitHeight,
-                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Fit Height",
-                isDisabled: isLocked
-            ) {
-                model.setPDFZoomMode(.fitHeight)
-            }
-
-            pdfSubBarIconButton(
-                id: "pdfFitFree",
-                systemImage: "viewfinder",
-                isActive: model.pdfZoomMode == .free,
-                tooltip: isLocked ? "Zoom is locked (⌘L to unlock)" : "Free Zoom (100%)",
-                shortcut: isLocked ? nil : "⌘0",
-                isDisabled: isLocked
-            ) {
-                model.setPDFZoomMode(.free)
             }
         }
         .buttonStyle(.plain)

@@ -591,26 +591,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 const presets = getPresetsFor(tool);
                 return (
                   <div key={tool} className="settings-palette-row">
-                    <div className="settings-palette-header">
-                      <span className="settings-palette-title">
-                        <Icon name={icon} size={14} />
-                        <span>{label}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="row-icon-btn"
-                        title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
-                        onClick={() => {
-                          drawingStore.resetToolPresets(tool, paletteDark);
-                          setBanner({
-                            message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
-                            isError: false,
-                          });
-                        }}
-                      >
-                        <Icon name="restore" size={13} />
-                      </button>
-                    </div>
+                    <span className="settings-palette-title">
+                      <Icon name={icon} size={14} />
+                      <span>{label}</span>
+                    </span>
                     <div className="settings-palette-swatches">
                       {presets.map((c, idx) => (
                         <label
@@ -634,6 +618,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                         </label>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      className="row-icon-btn settings-palette-reset-btn"
+                      title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                      aria-label={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                      onClick={() => {
+                        drawingStore.resetToolPresets(tool, paletteDark);
+                        setBanner({
+                          message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
+                          isError: false,
+                        });
+                      }}
+                    >
+                      <Icon name="restore" size={13} />
+                    </button>
                   </div>
                 );
               })}

@@ -1,4 +1,14 @@
-import type { PDFCanvasDocument, PDFZoomMode, Point, Rect } from '../types/model';
+import type {
+  CanvasShape,
+  FillShape,
+  PDFCanvasDocument,
+  PDFZoomMode,
+  PlacedImage,
+  Point,
+  Rect,
+  Stroke,
+  TextLabel,
+} from '../types/model';
 import { rectContainsPoint, rectsIntersect } from './geometry';
 
 export const PDF_MIN_SCALE_FLOOR = 0.15;
@@ -473,4 +483,170 @@ export function pdfPageTranslationDeltas(
     deltas.push({ dx: newR.x - oldR.x, dy: newR.y - oldR.y });
   }
   return deltas;
+}
+
+export interface PDFPageAnnotationSummary {
+  pageIndex: number;
+  drawingCount: number;
+  markupCount: number;
+  noteCount: number;
+  redactionCount: number;
+  totalCount: number;
+}
+
+function pointsBounds(points: Point[]): Rect | null {
+  if (points.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+/**
+ * Computes per-page annotation summaries across all PDF pages, tracking freehand drawings
+ * (strokes, fills, shapes, text boxes, placed images/signatures) as well as text markups,
+ * sticky notes, and redactions.
+ */
+export function computePDFAnnotatedPages(
+  doc: PDFCanvasDocument,
+  canvasItems: {
+    strokes: Stroke[];
+    fills: FillShape[];
+    shapes: CanvasShape[];
+    textLabels: TextLabel[];
+    placedImages: PlacedImage[];
+  }
+): PDFPageAnnotationSummary[] {
+  const count = doc.pageSizes.length;
+  if (count === 0) return [];
+
+  const drawings = new Array<number>(count).fill(0);
+  const markups = new Array<number>(count).fill(0);
+  const notes = new Array<number>(count).fill(0);
+  const redactions = new Array<number>(count).fill(0);
+
+  for (const s of canvasItems.strokes) {
+    if (s.isEraser) continue;
+    const b = pointsBounds(s.points);
+    if (!b) continue;
+    const owner = pdfOwningPageIndex(doc, b);
+    if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;
+  }
+
+  for (const f of canvasItems.fills) {
+    const pts = f.contours.flat();
+    const b = pointsBounds(pts);
+    if (!b) continue;
+    const owner = pdfOwningPageIndex(doc, b);
+    if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;
+  }
+
+  for (const sh of canvasItems.shapes) {
+    const minX = Math.min(sh.start.x, sh.end.x);
+    const minY = Math.min(sh.start.y, sh.end.y);
+    const b: Rect = {
+      x: minX,
+      y: minY,
+      width: Math.max(1, Math.abs(sh.end.x - sh.start.x)),
+      height: Math.max(1, Math.abs(sh.end.y - sh.start.y)),
+    };
+    const owner = pdfOwningPageIndex(doc, b);
+    if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;
+  }
+
+  for (const t of canvasItems.textLabels) {
+    const b: Rect = { x: t.position.x, y: t.position.y, width: 20, height: Math.max(12, t.fontSize) };
+    const owner = pdfOwningPageIndex(doc, b);
+    if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;
+  }
+
+  for (const img of canvasItems.placedImages) {
+    const b: Rect = {
+      x: img.position.x,
+      y: img.position.y,
+      width: Math.max(1, img.size.width),
+      height: Math.max(1, img.size.height),
+    };
+    const owner = pdfOwningPageIndex(doc, b);
+    if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;
+  }
+
+  for (const m of doc.textMarkups ?? []) {
+    if (m.pageIndex >= 0 && m.pageIndex < count) markups[m.pageIndex]++;
+  }
+  for (const n of doc.stickyNotes ?? []) {
+    if (n.pageIndex >= 0 && n.pageIndex < count) notes[n.pageIndex]++;
+  }
+  for (const r of doc.redactions ?? []) {
+    if (r.pageIndex >= 0 && r.pageIndex < count) redactions[r.pageIndex]++;
+  }
+
+  const result: PDFPageAnnotationSummary[] = [];
+  for (let i = 0; i < count; i++) {
+    const total = drawings[i] + markups[i] + notes[i] + redactions[i];
+    if (total > 0) {
+      result.push({
+        pageIndex: i,
+        drawingCount: drawings[i],
+        markupCount: markups[i],
+        noteCount: notes[i],
+        redactionCount: redactions[i],
+        totalCount: total,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Returns true when the outer window is shrinking horizontally and the active PDF
+ * page/spread's right edge has no margin left on the right side of the canvas pane.
+ */
+export function shouldAutoCollapsePDFSidebarOnHorizontalShrink(params: {
+  doc: PDFCanvasDocument;
+  pageIndex: number;
+  zoomMode: PDFZoomMode;
+  isZoomLocked: boolean;
+  currentViewport: { offsetX: number; offsetY: number; scale: number };
+  prevOuterWidth: number;
+  newOuterWidth: number;
+  newCanvasSize: { width: number; height: number };
+  marginThreshold?: number;
+}): boolean {
+  const {
+    doc,
+    pageIndex,
+    zoomMode,
+    isZoomLocked,
+    currentViewport,
+    prevOuterWidth,
+    newOuterWidth,
+    newCanvasSize,
+    marginThreshold = 1.5,
+  } = params;
+  if (doc.pageSizes.length === 0 || newCanvasSize.height <= 0) {
+    return false;
+  }
+  if (prevOuterWidth <= 0 || newOuterWidth >= prevOuterWidth - 0.5) {
+    return false;
+  }
+  if (newCanvasSize.width <= 0) {
+    return true;
+  }
+  const idx = clampPDFPageIndex(doc, pageIndex);
+  const effectiveVp =
+    zoomMode !== 'free' && !isZoomLocked
+      ? pdfViewportForZoomMode(doc, zoomMode, idx, newCanvasSize, currentViewport)
+      : clampPDFViewport(doc, currentViewport, newCanvasSize, idx);
+  const pr = pdfSpreadRect(doc, idx);
+  const pageScreenRight = (pr.x + pr.width) * effectiveVp.scale + effectiveVp.offsetX;
+  const rightMargin = newCanvasSize.width - pageScreenRight;
+  return rightMargin <= marginThreshold;
 }

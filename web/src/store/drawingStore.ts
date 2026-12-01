@@ -775,10 +775,17 @@ export class DrawingStore {
   }
 
   goBackPDFHistory(): void {
+    if (this.state.pdfBackStack.length === 0) return;
+    this.jumpBackPDFHistory(this.state.pdfBackStack.length - 1);
+  }
+
+  jumpBackPDFHistory(stackIndex: number): void {
     const doc = this.state.pdfDocument;
-    if (!doc || doc.pageSizes.length === 0 || this.state.pdfBackStack.length === 0) return;
-    const target = this.state.pdfBackStack[this.state.pdfBackStack.length - 1];
-    const nextBack = this.state.pdfBackStack.slice(0, -1);
+    const stack = this.state.pdfBackStack;
+    if (!doc || doc.pageSizes.length === 0 || stackIndex < 0 || stackIndex >= stack.length) return;
+    const target = stack[stackIndex];
+    const skipped = stack.slice(stackIndex + 1).reverse();
+    const nextBack = stack.slice(0, stackIndex);
     const originPage = this.state.currentPDFPageIndex;
     const origin: PDFJumpLocation = {
       pageIndex: originPage,
@@ -786,7 +793,7 @@ export class DrawingStore {
       offsetY: this.lastViewport.offsetY,
       scale: this.lastViewport.scale,
     };
-    const nextForward = [...this.state.pdfForwardStack.slice(-49), origin];
+    const nextForward = [...this.state.pdfForwardStack, origin, ...skipped].slice(-50);
     const clampedTarget = clampPDFPageIndex(doc, target.pageIndex);
 
     this.emit({
@@ -809,10 +816,17 @@ export class DrawingStore {
   }
 
   goForwardPDFHistory(): void {
+    if (this.state.pdfForwardStack.length === 0) return;
+    this.jumpForwardPDFHistory(this.state.pdfForwardStack.length - 1);
+  }
+
+  jumpForwardPDFHistory(stackIndex: number): void {
     const doc = this.state.pdfDocument;
-    if (!doc || doc.pageSizes.length === 0 || this.state.pdfForwardStack.length === 0) return;
-    const target = this.state.pdfForwardStack[this.state.pdfForwardStack.length - 1];
-    const nextForward = this.state.pdfForwardStack.slice(0, -1);
+    const stack = this.state.pdfForwardStack;
+    if (!doc || doc.pageSizes.length === 0 || stackIndex < 0 || stackIndex >= stack.length) return;
+    const target = stack[stackIndex];
+    const skipped = stack.slice(stackIndex + 1).reverse();
+    const nextForward = stack.slice(0, stackIndex);
     const originPage = this.state.currentPDFPageIndex;
     const origin: PDFJumpLocation = {
       pageIndex: originPage,
@@ -820,7 +834,7 @@ export class DrawingStore {
       offsetY: this.lastViewport.offsetY,
       scale: this.lastViewport.scale,
     };
-    const nextBack = [...this.state.pdfBackStack.slice(-49), origin];
+    const nextBack = [...this.state.pdfBackStack, origin, ...skipped].slice(-50);
     const clampedTarget = clampPDFPageIndex(doc, target.pageIndex);
 
     this.emit({
@@ -946,11 +960,11 @@ export class DrawingStore {
   cyclePDFZoomMode(): void {
     if (!this.state.pdfDocument || this.state.isPDFZoomLocked) return;
     const next: PDFZoomMode =
-      this.state.pdfZoomMode === 'fitWidth'
+      this.state.pdfZoomMode === 'free'
         ? 'fitHeight'
         : this.state.pdfZoomMode === 'fitHeight'
-          ? 'free'
-          : 'fitWidth';
+          ? 'fitWidth'
+          : 'free';
     this.setPDFZoomMode(next);
   }
 

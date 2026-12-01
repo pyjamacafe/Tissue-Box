@@ -122,7 +122,8 @@ export type IconName =
   | 'scrollTwoPage'
   | 'printer'
   | 'bookmark'
-  | 'bookmarkFilled';
+  | 'bookmarkFilled'
+  | 'eye';
 
 interface IconProps {
   name: IconName;
@@ -1042,6 +1043,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
       return (
         <svg {...common}>
           <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" fill="currentColor" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...common}>
+          <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
         </svg>
       );
   }

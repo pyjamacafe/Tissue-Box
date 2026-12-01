@@ -1006,7 +1006,7 @@ struct WelcomeView: View {
 
     // MARK: - Finder-Style List View
 
-    private static let finderActionsColWidth: CGFloat = 228
+    private static let finderActionsColWidth: CGFloat = 152
 
     private func columnWidth(for column: SortMode) -> CGFloat {
         switch column {
@@ -1086,7 +1086,7 @@ struct WelcomeView: View {
                                     Text("Export")
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundColor(.secondary)
-                                        .padding(.trailing, 34)
+                                        .padding(.trailing, 2)
                                 }
                                 .frame(width: Self.finderActionsColWidth)
                             }
@@ -1272,47 +1272,26 @@ struct WelcomeView: View {
 
             Spacer(minLength: 0)
 
-            // All export options directly to the left of the Trash button
-            HStack(spacing: 6) {
+            // Compact icon-only export actions
+            HStack(spacing: 4) {
                 Spacer(minLength: 0)
-                HStack(spacing: 3) {
-                    FinderExportChipButton(title: "PNG", tooltip: "Export PNG", isDark: isDark) {
-                        exportBoard(board, kind: .png)
-                    }
-                    FinderExportChipButton(title: "JPG", tooltip: "Export JPEG", isDark: isDark) {
-                        exportBoard(board, kind: .jpeg)
-                    }
-                    FinderExportChipButton(title: "PDF", tooltip: "Export PDF", isDark: isDark) {
-                        exportBoard(board, kind: .pdf)
-                    }
-                    if !isPDF {
-                        FinderExportChipButton(title: "Scenes", tooltip: "Export Scenes (PDF)", isDark: isDark) {
-                            exportBoard(board, kind: .scenesPDF)
-                        }
-                    }
-                    FinderExportChipButton(title: ".wb", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
-                        exportBoard(board, kind: .wb)
+                FinderExportIconButton(systemName: "photo", tooltip: "Export PNG", isDark: isDark) {
+                    exportBoard(board, kind: .png)
+                }
+                FinderExportIconButton(systemName: "photo.fill", tooltip: "Export JPEG", isDark: isDark) {
+                    exportBoard(board, kind: .jpeg)
+                }
+                FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
+                    exportBoard(board, kind: .pdf)
+                }
+                if !isPDF {
+                    FinderExportIconButton(systemName: "rectangle.stack", tooltip: "Export Scenes (PDF)", isDark: isDark) {
+                        exportBoard(board, kind: .scenesPDF)
                     }
                 }
-
-                Rectangle()
-                    .fill(Color.primary.opacity(isDark ? 0.14 : 0.10))
-                    .frame(width: 0.75, height: 14)
-
-                Button {
-                    trashBoards([board])
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.red.opacity(isHovered ? 0.92 : 0.62))
-                        .frame(width: 24, height: 22)
-                        .background(isHovered ? Color.red.opacity(0.11) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .contentShape(Rectangle())
+                FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                    exportBoard(board, kind: .wb)
                 }
-                .buttonStyle(.plain)
-                .help("Move to Trash")
-                .pointingHand()
             }
             .frame(width: Self.finderActionsColWidth, alignment: .trailing)
         }
@@ -1898,10 +1877,10 @@ struct WelcomeView: View {
     }
 }
 
-// MARK: - Finder Inline Export Chip Button
+// MARK: - Finder Inline Export Icon Button
 
-private struct FinderExportChipButton: View {
-    let title: String
+private struct FinderExportIconButton: View {
+    let systemName: String
     let tooltip: String
     let isDark: Bool
     let action: () -> Void
@@ -1910,11 +1889,10 @@ private struct FinderExportChipButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(isHovered ? .white : .secondary)
-                .padding(.horizontal, 6)
-                .frame(height: 20)
+                .frame(width: 25, height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
                         .fill(
@@ -1926,6 +1904,7 @@ private struct FinderExportChipButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(tooltip)
         .help(tooltip)
         .onHover { isHovered = $0 }
         .pointingHand()

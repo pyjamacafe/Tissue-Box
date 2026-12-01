@@ -461,26 +461,21 @@ struct SettingsView: View {
 
     private func paletteEditorRow(tool: Tool, name: String, icon: String) -> some View {
         let colors = model.presetColors(for: tool, dark: paletteEditDark)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(name, systemImage: icon)
+        return HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+                    .frame(width: 16, alignment: .center)
+                Text(name)
                     .font(.callout.weight(.medium))
-                Spacer()
-                Button {
-                    model.resetPresets(for: tool, dark: paletteEditDark)
-                    showStatus("Reset \(name) \(paletteEditDark ? "Dark" : "Light") palette.")
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Reset \(name) palette to default colors")
-                .pointingHand()
+                    .lineLimit(1)
             }
+            .frame(width: 92, alignment: .leading)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 ForEach(colors.indices, id: \.self) { idx in
+                    let swatchColor = colors[idx]
                     ColorPicker(
                         "",
                         selection: Binding(
@@ -495,12 +490,43 @@ struct SettingsView: View {
                         supportsOpacity: false
                     )
                     .labelsHidden()
-                    .frame(width: 28, height: 28)
+                    .frame(width: 22, height: 22)
+                    .opacity(0.02)
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle()
+                            .fill(swatchColor)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.14), radius: 1.5, y: 0.75)
+                            .allowsHitTesting(false)
+                    }
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
                     .help("\(name) preset \(idx + 1)")
+                    .pointingHand()
                 }
-                Spacer(minLength: 0)
             }
+
+            Spacer(minLength: 6)
+
+            Button {
+                model.resetPresets(for: tool, dark: paletteEditDark)
+                showStatus("Reset \(name) \(paletteEditDark ? "Dark" : "Light") palette.")
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reset \(name) palette")
+            .help("Reset \(name) palette to default colors")
+            .pointingHand()
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }

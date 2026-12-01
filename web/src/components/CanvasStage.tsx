@@ -40,6 +40,7 @@ import {
   pdfSpreadRect,
   pdfViewportForZoomMode,
   pdfVisiblePageIndices,
+  shouldAutoCollapsePDFSidebarOnHorizontalShrink,
 } from '../engine/pdfLayout';
 import {
   acquireSharedPDFTileCache,
@@ -327,6 +328,8 @@ function executeRichTextCommand(
 }
 
 interface CanvasStageProps {
+  showPDFSidebar?: boolean;
+  onAutoCollapsePDFSidebar?: () => void;
   onBeginDraw?: () => void;
   onEditImageCaption?: () => void;
   onOpenRadialPalette?: (pos: { x: number; y: number }) => void;
@@ -362,6 +365,8 @@ function drawSmoothPolygon(
 }
 
 export const CanvasStage: React.FC<CanvasStageProps> = ({
+  showPDFSidebar = false,
+  onAutoCollapsePDFSidebar,
   onBeginDraw,
   onEditImageCaption,
   onOpenRadialPalette,
@@ -389,8 +394,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const pdfDocRef = useRef(state.pdfDocument);
   pdfDocRef.current = state.pdfDocument;
+  const pdfZoomModeRef = useRef(state.pdfZoomMode);
+  pdfZoomModeRef.current = state.pdfZoomMode;
   const pdfZoomLockedRef = useRef(Boolean(state.pdfDocument && state.isPDFZoomLocked));
   pdfZoomLockedRef.current = Boolean(state.pdfDocument && state.isPDFZoomLocked);
+  const showPDFSidebarRef = useRef(showPDFSidebar);
+  showPDFSidebarRef.current = showPDFSidebar;
+  const onAutoCollapsePDFSidebarRef = useRef(onAutoCollapsePDFSidebar);
+  onAutoCollapsePDFSidebarRef.current = onAutoCollapsePDFSidebar;
+  const prevOuterWidthRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 0
+  );
   const pdfReadingModeRef = useRef(Boolean(state.pdfDocument && !state.isPDFAnnotationMode));
   pdfReadingModeRef.current = Boolean(state.pdfDocument && !state.isPDFAnnotationMode);
   const currentPDFPageRef = useRef(state.currentPDFPageIndex);
@@ -688,7 +702,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const animRafRef = useRef<number | null>(null);
   const dashPhaseRef = useRef(0);
 
-  // Track canvas container size
+  // Track canvas container size (+ auto-collapse PDF sidebar when horizontal window shrink eliminates right page margin)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -698,6 +712,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         canvasSizeRef.current = nextSize;
         setCanvasSize(nextSize);
         setHasMeasuredSize(true);
+
+        const outerW = typeof window !== 'undefined' ? window.innerWidth : 0;
+        const prevOuterW = prevOuterWidthRef.current;
+        prevOuterWidthRef.current = outerW;
+
+        const doc = pdfDocRef.current;
+        if (
+          doc &&
+          showPDFSidebarRef.current &&
+          shouldAutoCollapsePDFSidebarOnHorizontalShrink({
+            doc,
+            pageIndex: currentPDFPageRef.current,
+            zoomMode: pdfZoomModeRef.current,
+            isZoomLocked: pdfZoomLockedRef.current,
+            currentViewport: viewportRef.current,
+            prevOuterWidth: prevOuterW,
+            newOuterWidth: outerW,
+            newCanvasSize: nextSize,
+          })
+        ) {
+          onAutoCollapsePDFSidebarRef.current?.();
+        }
       }
     };
     update();

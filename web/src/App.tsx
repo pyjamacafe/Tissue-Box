@@ -216,7 +216,7 @@ export const App: React.FC = () => {
     }
   }, [state.pdfDocument, state.isPDFAnnotationMode]);
 
-  const handleTogglePDFSubBar = useCallback((bar: 'pages' | 'viewOptions' | 'fitment') => {
+  const handleTogglePDFSubBar = useCallback((bar: 'pages' | 'viewOptions') => {
     setShowMore(false);
     setShowScenes(false);
     setSettingsTool(null);
@@ -2282,6 +2282,8 @@ export const App: React.FC = () => {
             <div className="canvas-workspace-pane">
               <CanvasStage
                 key={currentBoardId ?? 'canvas'}
+                showPDFSidebar={showPDFSidebar}
+                onAutoCollapsePDFSidebar={() => setShowPDFSidebar(false)}
                 onBeginDraw={() => {
                   if (state.pdfDocument || state.pinnedToolbarItems.includes(state.currentTool)) {
                     setSettingsTool(null);
@@ -2425,7 +2427,7 @@ export const App: React.FC = () => {
               {state.pdfDocument &&
                 state.showPDFJumpHistoryPill &&
                 (state.pdfBackStack.length > 0 || state.pdfForwardStack.length > 0) && (
-                  <PDFReturnPill />
+                  <PDFReturnPill outline={pdfOutline} />
                 )}
 
               {showZoomPill && state.isToolbarVisible && (() => {
