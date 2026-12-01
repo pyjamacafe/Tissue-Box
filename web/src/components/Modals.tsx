@@ -224,6 +224,30 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const versionLabel = desktop
     ? `Version ${desktop.version || __APP_VERSION__} (Desktop · ${formatDesktopPlatformLabel(desktop)})`
     : `Version ${__APP_VERSION__} (Web / PWA)`;
+  const [licenseTab, setLicenseTab] = React.useState<'mit' | 'third-party'>('mit');
+  const [thirdPartyText, setThirdPartyText] = React.useState<string | null>(null);
+  const [thirdPartyError, setThirdPartyError] = React.useState(false);
+
+  React.useEffect(() => {
+    if (licenseTab !== 'third-party' || thirdPartyText !== null || thirdPartyError) return;
+    let cancelled = false;
+    fetch(`${import.meta.env.BASE_URL}THIRD_PARTY_LICENSES.txt`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .then((text) => {
+        if (!cancelled) setThirdPartyText(text);
+      })
+      .catch(() => {
+        if (!cancelled) setThirdPartyError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [licenseTab, thirdPartyText, thirdPartyError]);
+
+  const thirdPartyUrl = 'https://github.com/pyjamacafe/Tissue-Box/blob/main/THIRD_PARTY_LICENSES.txt';
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -258,14 +282,61 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           </a>
 
           <div className="license-box">
-            <h4>MIT License</h4>
-            <pre>{`Copyright (c) 2025-2026 Piyush Itankar
+            <div className="license-box-header">
+              <div className="settings-segmented" role="tablist" aria-label="License notices">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={licenseTab === 'mit'}
+                  className={`settings-seg-btn ${licenseTab === 'mit' ? 'active' : ''}`}
+                  onClick={() => setLicenseTab('mit')}
+                >
+                  MIT License
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={licenseTab === 'third-party'}
+                  className={`settings-seg-btn ${licenseTab === 'third-party' ? 'active' : ''}`}
+                  onClick={() => setLicenseTab('third-party')}
+                >
+                  Third-Party Licenses
+                </button>
+              </div>
+            </div>
+
+            {licenseTab === 'mit' ? (
+              <pre>{`MIT License
+
+Copyright (c) 2025-2026 Piyush Itankar
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.`}</pre>
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`}</pre>
+            ) : thirdPartyError ? (
+              <div className="license-fallback">
+                <p>Could not load bundled third-party notices.</p>
+                <a
+                  href={thirdPartyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => {
+                    if (desktop) {
+                      e.preventDefault();
+                      void desktop.openExternal(thirdPartyUrl);
+                    }
+                  }}
+                >
+                  View THIRD_PARTY_LICENSES.txt on GitHub
+                </a>
+              </div>
+            ) : thirdPartyText === null ? (
+              <pre>Loading third-party license notices…</pre>
+            ) : (
+              <pre className="license-pre-scroll">{thirdPartyText}</pre>
+            )}
           </div>
         </div>
       </div>

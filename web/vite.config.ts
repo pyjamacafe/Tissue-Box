@@ -76,9 +76,42 @@ function sharedRootMediaPlugin(): Plugin {
 }
 
 /**
+ * Serves and copies the repo-root `THIRD_PARTY_LICENSES.txt` into `dist/` during `writeBundle`
+ * (before Workbox generates the PWA precache manifest) so both Web/PWA and Electron Desktop
+ * builds serve the verbatim third-party notices 100% offline.
+ */
+function thirdPartyLicensesPlugin(): Plugin {
+  const srcNotice = resolve(__dirname, '../THIRD_PARTY_LICENSES.txt');
+  return {
+    name: 'third-party-licenses',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url?.split('?')[0];
+        if (rawUrl?.endsWith('/THIRD_PARTY_LICENSES.txt') && existsSync(srcNotice)) {
+          const stat = statSync(srcNotice);
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Content-Length', String(stat.size));
+          res.setHeader('Cache-Control', 'no-cache');
+          createReadStream(srcNotice).pipe(res);
+          return;
+        }
+        next();
+      });
+    },
+    writeBundle() {
+      if (existsSync(srcNotice)) {
+        const outDir = resolve(__dirname, 'dist');
+        mkdirSync(outDir, { recursive: true });
+        copyFileSync(srcNotice, resolve(outDir, 'THIRD_PARTY_LICENSES.txt'));
+      }
+    },
+  };
+}
+
+/**
  * Serves and copies offline `pdfjs-dist` runtime assets (`wasm/`, `cmaps/`, `standard_fonts/`,
- * and `iccs/`) so JPEG2000/JBIG2/ICC image decoding and CJK/non-embedded fonts render 100% locally
- * in both Web/PWA and Electron builds with zero external CDN requests.
+ * `iccs/`, and `LICENSE`) so JPEG2000/JBIG2/ICC image decoding and CJK/non-embedded fonts render
+ * 100% locally in both Web/PWA and Electron builds with zero external CDN requests.
  */
 function pdfJsAssetsPlugin(): Plugin {
   const pdfJsRoot = resolve(__dirname, 'node_modules/pdfjs-dist');
@@ -102,6 +135,17 @@ function pdfJsAssetsPlugin(): Plugin {
         if (!rawUrl) {
           next();
           return;
+        }
+        if (rawUrl.endsWith('/pdfjs/LICENSE')) {
+          const licenseFile = resolve(pdfJsRoot, 'LICENSE');
+          if (existsSync(licenseFile) && statSync(licenseFile).isFile()) {
+            const stat = statSync(licenseFile);
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Content-Length', String(stat.size));
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            createReadStream(licenseFile).pipe(res);
+            return;
+          }
         }
         const match = /\/pdfjs\/(wasm|cmaps|standard_fonts|iccs)\/(.+)$/.exec(rawUrl);
         if (!match) {
@@ -130,6 +174,11 @@ function pdfJsAssetsPlugin(): Plugin {
     },
     writeBundle() {
       const outRoot = resolve(__dirname, 'dist/pdfjs');
+      mkdirSync(outRoot, { recursive: true });
+      const pdfJsLicense = resolve(pdfJsRoot, 'LICENSE');
+      if (existsSync(pdfJsLicense)) {
+        copyFileSync(pdfJsLicense, resolve(outRoot, 'LICENSE'));
+      }
       for (const dir of assetDirs) {
         const src = resolve(pdfJsRoot, dir);
         if (existsSync(src)) {
@@ -173,6 +222,7 @@ export default defineConfig({
   plugins: [
     react(),
     sharedRootMediaPlugin(),
+    thirdPartyLicensesPlugin(),
     pdfJsAssetsPlugin(),
     productionCspPlugin(),
     ...(isDesktopBuild
@@ -228,7 +278,7 @@ export default defineConfig({
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest,wasm}'],
+              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest,wasm,txt}'],
               maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
             },
           }),

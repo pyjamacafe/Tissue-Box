@@ -112,3 +112,5 @@ xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
 
 ## License
 Released under the [MIT License](LICENSE). Copyright © 2025-2026 Piyush Itankar.
+
+Native macOS and iPadOS builds link exclusively against Apple system frameworks with no third-party dependencies. Web / PWA and Windows / Linux Desktop builds include open-source third-party components; full verbatim copyright notices, licenses, and GPL v2 source availability information for bundled fonts are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) and accessible offline inside **About Tissue Box → Third-Party Licenses**.

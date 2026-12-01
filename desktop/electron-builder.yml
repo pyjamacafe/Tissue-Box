@@ -16,6 +16,12 @@ files:
   - build/icon.png
   - package.json
 
+extraResources:
+  - from: ../THIRD_PARTY_LICENSES.txt
+    to: THIRD_PARTY_LICENSES.txt
+  - from: ../LICENSE
+    to: LICENSE.tissue-box.txt
+
 fileAssociations:
   - ext: wb
     name: Tissue Box Document
