@@ -94,6 +94,117 @@ struct WelcomeView: View {
 
     @State private var draggedListGroupDropKey: String? = nil
 
+    /// Finder-style list selection state (single click, Cmd+click toggle, Shift+click range,
+    /// Up/Down + Shift+Up/Down keyboard navigation, and Cmd+A select-all).
+    nonisolated struct FinderListSelection: Equatable, Sendable {
+        var selectedIds: Set<String> = []
+        var anchorId: String? = nil
+        var cursorId: String? = nil
+
+        mutating func clear() {
+            selectedIds.removeAll()
+            anchorId = nil
+            cursorId = nil
+        }
+
+        mutating func selectSingle(_ id: String) {
+            selectedIds = [id]
+            anchorId = id
+            cursorId = id
+        }
+
+        mutating func selectAll(orderedIds: [String]) {
+            selectedIds = Set(orderedIds)
+            if anchorId == nil || !selectedIds.contains(anchorId!) {
+                anchorId = orderedIds.first
+            }
+            if cursorId == nil || !selectedIds.contains(cursorId!) {
+                cursorId = orderedIds.last
+            }
+        }
+
+        mutating func prune(validIds: Set<String>) {
+            selectedIds.formIntersection(validIds)
+            if let a = anchorId, !validIds.contains(a) { anchorId = nil }
+            if let c = cursorId, !validIds.contains(c) { cursorId = nil }
+        }
+
+        mutating func click(
+            id: String,
+            orderedIds: [String],
+            toggleModifier: Bool,
+            rangeModifier: Bool
+        ) {
+            if rangeModifier {
+                let anchor = anchorId ?? cursorId ?? id
+                if let aIdx = orderedIds.firstIndex(of: anchor),
+                   let bIdx = orderedIds.firstIndex(of: id) {
+                    let lo = min(aIdx, bIdx)
+                    let hi = max(aIdx, bIdx)
+                    let rangeSet = Set(orderedIds[lo...hi])
+                    if toggleModifier {
+                        selectedIds.formUnion(rangeSet)
+                    } else {
+                        selectedIds = rangeSet
+                    }
+                    anchorId = anchor
+                    cursorId = id
+                } else {
+                    selectSingle(id)
+                }
+            } else if toggleModifier {
+                if selectedIds.contains(id) {
+                    selectedIds.remove(id)
+                    if cursorId == id {
+                        cursorId = orderedIds.first(where: { selectedIds.contains($0) })
+                    }
+                    if anchorId == id {
+                        anchorId = cursorId
+                    }
+                } else {
+                    selectedIds.insert(id)
+                    anchorId = id
+                    cursorId = id
+                }
+            } else {
+                selectSingle(id)
+            }
+        }
+
+        mutating func move(direction: Int, extend: Bool, orderedIds: [String]) {
+            guard !orderedIds.isEmpty else { return }
+            if selectedIds.isEmpty || cursorId == nil {
+                let target = direction >= 0 ? orderedIds[0] : orderedIds[orderedIds.count - 1]
+                selectSingle(target)
+                return
+            }
+            let curIdx = cursorId.flatMap { orderedIds.firstIndex(of: $0) }
+                ?? (direction >= 0 ? -1 : orderedIds.count)
+            let nextIdx = max(0, min(orderedIds.count - 1, curIdx + (direction >= 0 ? 1 : -1)))
+            let nextId = orderedIds[nextIdx]
+            if extend {
+                let anchor = anchorId ?? cursorId ?? nextId
+                let aIdx = orderedIds.firstIndex(of: anchor) ?? nextIdx
+                let lo = min(aIdx, nextIdx)
+                let hi = max(aIdx, nextIdx)
+                selectedIds = Set(orderedIds[lo...hi])
+                anchorId = anchor
+                cursorId = nextId
+            } else {
+                selectSingle(nextId)
+            }
+        }
+
+        func orderedSelectedIds(in orderedIds: [String]) -> [String] {
+            orderedIds.filter { selectedIds.contains($0) }
+        }
+    }
+
+    @State private var listSelection = FinderListSelection()
+    #if os(macOS)
+    @State private var keyEventMonitor: Any? = nil
+    #endif
+
     struct FolderBoardGroup: Identifiable {
         let id: String
         let folderId: String?
@@ -242,6 +353,14 @@ struct WelcomeView: View {
                 model.prepareFirstLaunchOnboardingIfNeeded()
             }
             contentFocused = true
+            #if os(macOS)
+            installListKeyMonitor()
+            #endif
+        }
+        .onDisappear {
+            #if os(macOS)
+            removeListKeyMonitor()
+            #endif
         }
         .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
             if model.showWelcomeWalkthrough {
@@ -275,6 +394,13 @@ struct WelcomeView: View {
         }
         .onChange(of: selection) { _, newSelection in
             syncWelcomeFolderName(for: newSelection)
+            listSelection.clear()
+        }
+        .onChange(of: viewMode) { _, _ in
+            listSelection.clear()
+        }
+        .onChange(of: searchText) { _, _ in
+            listSelection.prune(validIds: Set(visibleListBoardIds))
         }
         .background(welcomeKeyboardShortcuts)
         .alert("New Folder", isPresented: $showNewFolder) {
@@ -348,11 +474,86 @@ struct WelcomeView: View {
         if renamingId != nil {
             renamingId = nil
             renameFocused = false
+        } else if !listSelection.selectedIds.isEmpty {
+            listSelection.clear()
         } else if !searchText.isEmpty || isSearchPresented {
             searchText = ""
             isSearchPresented = false
         }
     }
+
+    #if os(macOS)
+    private var isMacTextInputFocused: Bool {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+        return responder is NSTextView
+    }
+
+    private func installListKeyMonitor() {
+        removeListKeyMonitor()
+        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard viewMode == .list,
+                  selection != .trash,
+                  renamingId == nil,
+                  !showNewFolder,
+                  !showRenameFolder,
+                  !showEmptyTrashAlert,
+                  permanentDeleteEntry == nil,
+                  !isMacTextInputFocused else {
+                return event
+            }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let visibleIds = visibleListBoardIds
+
+            // Up Arrow (126) / Down Arrow (125)
+            if event.keyCode == 126 || event.keyCode == 125 {
+                let disallowed = flags.subtracting([.shift, .numericPad, .function])
+                guard disallowed.isEmpty, !visibleIds.isEmpty else { return event }
+                let direction = event.keyCode == 126 ? -1 : 1
+                listSelection.move(
+                    direction: direction,
+                    extend: flags.contains(.shift),
+                    orderedIds: visibleIds
+                )
+                return nil
+            }
+
+            // Return (36) / Keypad Enter (76) -> Rename selected single item
+            if (event.keyCode == 36 || event.keyCode == 76) && flags.subtracting([.numericPad, .function]).isEmpty {
+                if listSelection.selectedIds.count == 1,
+                   let id = listSelection.selectedIds.first,
+                   let board = displayedBoards.first(where: { $0.id == id }) {
+                    startRename(board)
+                    return nil
+                }
+            }
+
+            // Cmd+A -> Select All visible list rows
+            if event.keyCode == 0 && flags == .command && !visibleIds.isEmpty {
+                listSelection.selectAll(orderedIds: visibleIds)
+                return nil
+            }
+
+            // Cmd+Delete -> Move selected rows to Trash
+            if event.keyCode == 51 && flags == .command && !listSelection.selectedIds.isEmpty {
+                let targets = displayedBoards.filter { listSelection.selectedIds.contains($0.id) }
+                if !targets.isEmpty {
+                    trashBoards(targets)
+                    listSelection.clear()
+                    return nil
+                }
+            }
+
+            return event
+        }
+    }
+
+    private func removeListKeyMonitor() {
+        if let monitor = keyEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyEventMonitor = nil
+        }
+    }
+    #endif
 
     // MARK: - Sidebar
 
@@ -390,7 +591,8 @@ struct WelcomeView: View {
                         count: model.boards.count,
                         acceptsDrop: true,
                         onDropBoardIds: { ids in
-                            for id in ids { model.moveBoard(boardId: id, toFolder: nil) }
+                            let unpacked = ids.flatMap { $0.split(separator: "\n").map(String.init) }
+                            for id in unpacked { model.moveBoard(boardId: id, toFolder: nil) }
                         }
                     )
 
@@ -445,7 +647,8 @@ struct WelcomeView: View {
                                 tint: .accentColor,
                                 acceptsDrop: true,
                                 onDropBoardIds: { ids in
-                                    for id in ids { model.moveBoard(boardId: id, toFolder: folder.id) }
+                                    let unpacked = ids.flatMap { $0.split(separator: "\n").map(String.init) }
+                                    for id in unpacked { model.moveBoard(boardId: id, toFolder: folder.id) }
                                 }
                             )
                             .contextMenu {
@@ -849,7 +1052,11 @@ struct WelcomeView: View {
             return n == 0 ? "No deleted tissues" : "\(n) \(n == 1 ? "item" : "items") · Auto-deleted after 30 days"
         }
         let n = displayedBoards.count
-        return "\(n) \(n == 1 ? "tissue" : "tissues")"
+        let base = "\(n) \(n == 1 ? "tissue" : "tissues")"
+        if viewMode == .list && listSelection.selectedIds.count > 1 {
+            return "\(base) · \(listSelection.selectedIds.count) selected"
+        }
+        return base
     }
 
     // MARK: - Boards Grid / List
@@ -1108,6 +1315,13 @@ struct WelcomeView: View {
         )
     }
 
+    private var visibleListBoardIds: [String] {
+        let collapsed = collapsedListFolderKeys
+        return groupedDisplayedBoards.flatMap { group in
+            collapsed.contains(group.id) ? [] : group.boards.map(\.id)
+        }
+    }
+
     private var finderListView: some View {
         GeometryReader { geo in
             let nameW = columnWidth(for: .name)
@@ -1259,8 +1473,11 @@ struct WelcomeView: View {
         .padding(.bottom, 2)
         .pointingHand()
         .dropDestination(for: String.self) { items, _ in
-            guard let boardId = items.first else { return false }
-            model.moveBoard(boardId: boardId, toFolder: group.folderId)
+            let unpacked = items.flatMap { $0.split(separator: "\n").map(String.init) }
+            guard !unpacked.isEmpty else { return false }
+            for boardId in unpacked {
+                model.moveBoard(boardId: boardId, toFolder: group.folderId)
+            }
             draggedListGroupDropKey = nil
             return true
         } isTargeted: { targeted in
@@ -1326,16 +1543,26 @@ struct WelcomeView: View {
     ) -> some View {
         let isPDF = board.pdfPageCount != nil
         let isMD = board.isMarkdown
+        let isSelected = listSelection.selectedIds.contains(board.id)
         let isHovered = hoveredBoard == board.id
         let kindLabel = Self.boardKindLabel(board)
         let rowFill: Color = {
+            if isSelected {
+                return Color.accentColor.opacity(isDark ? 0.34 : 0.19)
+            }
             if isHovered {
-                return Color.accentColor.opacity(isDark ? 0.16 : 0.11)
+                return Color.accentColor.opacity(isDark ? 0.14 : 0.09)
             }
             if rowIndex % 2 == 1 {
                 return isDark ? Color.white.opacity(0.038) : Color.black.opacity(0.034)
             }
             return .clear
+        }()
+        let dragPayload: String = {
+            if isSelected && listSelection.selectedIds.count > 1 {
+                return listSelection.orderedSelectedIds(in: visibleListBoardIds).joined(separator: "\n")
+            }
+            return board.id
         }()
 
         return HStack(spacing: 10) {
@@ -1469,16 +1696,41 @@ struct WelcomeView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(rowFill)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isSelected ? Color.accentColor.opacity(isDark ? 0.65 : 0.45) : Color.clear, lineWidth: 1)
+        )
         .contentShape(Rectangle())
-        .onTapGesture {
-            handleBoardTap(board)
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                guard renamingId != board.id else { return }
+                listSelection.selectSingle(board.id)
+                openBoard(board)
+            }
+        )
+        .onTapGesture(count: 1) {
+            guard renamingId != board.id else { return }
+            #if os(macOS)
+            let flags = NSEvent.modifierFlags
+            let isCmd = flags.contains(.command)
+            let isShift = flags.contains(.shift)
+            #else
+            let isCmd = false
+            let isShift = false
+            #endif
+            listSelection.click(
+                id: board.id,
+                orderedIds: visibleListBoardIds,
+                toggleModifier: isCmd,
+                rangeModifier: isShift
+            )
         }
-        .draggable(board.id)
+        .draggable(dragPayload)
         .onHover { hovering in
             hoveredBoard = hovering ? board.id : nil
         }
         .pointingHand()
-        .contextMenu { boardContextMenu(board) }
+        .contextMenu { finderRowContextMenu(board) }
     }
 
     private func pdfBadgePill(pageCount: Int) -> some View {
@@ -1621,6 +1873,63 @@ struct WelcomeView: View {
     }
 
     // MARK: - Context Menu
+
+    @ViewBuilder
+    private func finderRowContextMenu(_ board: BoardMeta) -> some View {
+        let targets: [BoardMeta] = {
+            if listSelection.selectedIds.contains(board.id) && listSelection.selectedIds.count > 1 {
+                let ids = listSelection.selectedIds
+                return displayedBoards.filter { ids.contains($0.id) }
+            }
+            return [board]
+        }()
+
+        if targets.count > 1 {
+            let count = targets.count
+            let allPinned = targets.allSatisfy(\.isPinned)
+            Text("\(count) items selected")
+            Divider()
+            Button {
+                for target in targets {
+                    if target.isPinned == allPinned {
+                        model.togglePinBoard(id: target.id)
+                    }
+                }
+            } label: {
+                Label(allPinned ? "Unpin \(count) Items" : "Pin \(count) Items", systemImage: allPinned ? "pin.slash" : "pin")
+            }
+            Menu {
+                Button {
+                    for target in targets {
+                        model.moveBoard(boardId: target.id, toFolder: nil)
+                    }
+                } label: {
+                    Label("All Tissues", systemImage: "square.grid.2x2")
+                }
+                if !model.folders.isEmpty { Divider() }
+                ForEach(model.folders) { folder in
+                    Button {
+                        for target in targets {
+                            model.moveBoard(boardId: target.id, toFolder: folder.id)
+                        }
+                    } label: {
+                        Label(folder.name, systemImage: "folder")
+                    }
+                }
+            } label: {
+                Label("Move \(count) Items to Folder", systemImage: "folder")
+            }
+            Divider()
+            Button(role: .destructive) {
+                trashBoards(targets)
+                listSelection.clear()
+            } label: {
+                Label("Move \(count) Items to Trash", systemImage: "trash")
+            }
+        } else {
+            boardContextMenu(board)
+        }
+    }
 
     @ViewBuilder
     private func boardContextMenu(_ board: BoardMeta) -> some View {

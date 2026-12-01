@@ -27,6 +27,16 @@ import {
   type FinderColumnWidths,
   type ResizableFinderColumn,
 } from '../utils/finderListColumns';
+import {
+  clickFinderItem,
+  emptyFinderSelection,
+  moveFinderSelection,
+  orderedSelectedFinderIds,
+  pruneFinderSelection,
+  selectAllFinderItems,
+  selectSingleFinderItem,
+  type FinderListSelectionState,
+} from '../utils/finderListSelection';
 
 type SidebarSection =
   | { kind: 'all' }
@@ -120,7 +130,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     shouldShowPrivacyBanner(__APP_VERSION__, isDesktopApp())
   );
   const [contextMenu, setContextMenu] = useState<{
-    board: BoardMeta;
+    boards: BoardMeta[];
+    primary: BoardMeta;
     x: number;
     y: number;
   } | null>(null);
@@ -132,9 +143,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   } | null>(null);
   const [activeSubmenu, setActiveSubmenu] = useState<'folder' | 'export' | null>(null);
   const [newMenuAnchor, setNewMenuAnchor] = useState<'titlebar' | 'empty' | null>(null);
-  const [draggedBoardId, setDraggedBoardId] = useState<string | null>(null);
+  const [draggedBoardIds, setDraggedBoardIds] = useState<string[]>([]);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
-  const [undoToast, setUndoToast] = useState<{ name: string; trashId: string } | null>(null);
+  const [undoToast, setUndoToast] = useState<{ message: string; trashIds: string[] } | null>(null);
+  const [listSelection, setListSelection] = useState<FinderListSelectionState>(() =>
+    emptyFinderSelection()
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -315,35 +329,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     }
   };
 
-  // Welcome keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+Shift+N, Ctrl/Cmd+F, Esc)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined);
-        } else {
-          props.onCreateBoard(section.kind === 'folder' ? section.id : undefined);
-        }
-      } else if (mod && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        searchRef.current?.focus();
-      } else if (mod && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        props.onOpenWBFile();
-      } else if (e.key === 'Escape') {
-        if (contextMenu || trashContextMenu || folderContextMenu || newMenuAnchor) {
-          closeContextMenu();
-        } else if (searchText) {
-          setSearchText('');
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, contextMenu, trashContextMenu, folderContextMenu, newMenuAnchor, searchText]);
-
   const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
 
   const uniqueBoards = useMemo(() => {
@@ -419,6 +404,35 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     [filteredBoards, props.folders, sortColumn, sortDirection, section.kind]
   );
 
+  const visibleListBoards = useMemo(() => {
+    const out: BoardMeta[] = [];
+    for (const group of groupedListBoards) {
+      if (collapsedListFolders.has(group.key)) continue;
+      for (const b of group.boards) out.push(b);
+    }
+    return out;
+  }, [groupedListBoards, collapsedListFolders]);
+
+  const visibleListBoardIds = useMemo(
+    () => visibleListBoards.map((b) => b.id),
+    [visibleListBoards]
+  );
+
+  const boardById = useMemo(() => {
+    const map = new Map<string, BoardMeta>();
+    for (const b of uniqueBoards) map.set(b.id, b);
+    return map;
+  }, [uniqueBoards]);
+
+  useEffect(() => {
+    setListSelection(emptyFinderSelection());
+  }, [section, viewMode]);
+
+  useEffect(() => {
+    const validIds = new Set(visibleListBoardIds);
+    setListSelection((prev) => pruneFinderSelection(prev, validIds));
+  }, [visibleListBoardIds]);
+
   const sectionTitle =
     section.kind === 'all'
       ? 'All Tissues'
@@ -428,10 +442,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       ? 'Recently Deleted'
       : props.folders.find((f) => f.id === section.id)?.name ?? 'Folder';
 
+  const selectedListCount =
+    viewMode === 'list' && section.kind !== 'trash' ? listSelection.selectedIds.size : 0;
+
   const countLabel =
     section.kind === 'trash'
       ? `${props.trashedBoards.length} ${props.trashedBoards.length === 1 ? 'item' : 'items'} · Kept 30 days`
-      : `${filteredBoards.length} ${filteredBoards.length === 1 ? 'tissue' : 'tissues'}`;
+      : `${filteredBoards.length} ${filteredBoards.length === 1 ? 'tissue' : 'tissues'}${
+          selectedListCount > 1 ? ` · ${selectedListCount} selected` : ''
+        }`;
 
   const closeContextMenu = () => {
     setContextMenu(null);
@@ -441,9 +460,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     setNewMenuAnchor(null);
   };
 
-  const openBoardContextMenu = (board: BoardMeta, clientX: number, clientY: number) => {
-    const menuW = 210;
-    const menuH = 265;
+  const openBoardContextMenu = (
+    primary: BoardMeta,
+    clientX: number,
+    clientY: number,
+    boards: BoardMeta[] = [primary]
+  ) => {
+    const targetBoards = boards.length > 0 ? boards : [primary];
+    const menuW = 220;
+    const menuH = targetBoards.length > 1 ? 190 : 265;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
     const x = Math.max(10, Math.min(clientX, vw - menuW - 10));
@@ -452,7 +477,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     setFolderContextMenu(null);
     setActiveSubmenu(null);
     setNewMenuAnchor(null);
-    setContextMenu({ board, x, y });
+    setContextMenu({ boards: targetBoards, primary, x, y });
   };
 
   const openFolderContextMenu = (folder: BoardFolder, clientX: number, clientY: number) => {
@@ -529,13 +554,176 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     );
   };
 
-  const handleTrashWithToast = (board: BoardMeta) => {
+  const handleTrashBoardsWithToast = (boards: BoardMeta[]) => {
+    if (boards.length === 0) return;
     closeContextMenu();
-    props.onTrashBoard(board.id);
-    setUndoToast({ name: board.name, trashId: board.id });
+    for (const b of boards) {
+      props.onTrashBoard(b.id);
+    }
+    setListSelection(emptyFinderSelection());
+    const message =
+      boards.length === 1
+        ? `Moved “${boards[0].name}” to Trash`
+        : `Moved ${boards.length} items to Trash`;
+    setUndoToast({ message, trashIds: boards.map((b) => b.id) });
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setUndoToast(null), 5000);
   };
+
+  const handleTrashWithToast = (board: BoardMeta) => {
+    handleTrashBoardsWithToast([board]);
+  };
+
+  const handleBulkPinToggle = (boards: BoardMeta[]) => {
+    if (boards.length === 0) return;
+    const allPinned = boards.every((b) => b.isPinned);
+    for (const b of boards) {
+      if (allPinned ? b.isPinned : !b.isPinned) {
+        props.onTogglePinBoard(b.id);
+      }
+    }
+    closeContextMenu();
+  };
+
+  const handleBulkMoveToFolder = (boards: BoardMeta[], folderId: string | null) => {
+    for (const b of boards) {
+      props.onMoveBoardToFolder(b.id, folderId);
+    }
+    closeContextMenu();
+  };
+
+  const scrollFinderRowIntoView = (id: string | null) => {
+    if (!id || typeof document === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-finder-row-id="${CSS.escape(id)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  // Welcome keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+Shift+N, Ctrl/Cmd+F, Ctrl/Cmd+O, Esc, Finder list navigation)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined);
+        } else {
+          props.onCreateBoard(section.kind === 'folder' ? section.id : undefined);
+        }
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        props.onOpenWBFile();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (contextMenu || trashContextMenu || folderContextMenu || newMenuAnchor) {
+          closeContextMenu();
+        } else if (listSelection.selectedIds.size > 0) {
+          setListSelection(emptyFinderSelection());
+        } else if (searchText) {
+          setSearchText('');
+        }
+        return;
+      }
+
+      const modalOpen =
+        showNewFolder ||
+        renameFolder !== null ||
+        renameBoard !== null ||
+        showEmptyTrashConfirm ||
+        permDeleteEntry !== null ||
+        showDownloadApp ||
+        inlineRenameId !== null;
+
+      if (
+        isEditableTarget ||
+        modalOpen ||
+        viewMode !== 'list' ||
+        section.kind === 'trash' ||
+        visibleListBoardIds.length === 0
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const dir: -1 | 1 = e.key === 'ArrowDown' ? 1 : -1;
+        const next = moveFinderSelection(listSelection, dir, e.shiftKey, visibleListBoardIds);
+        setListSelection(next);
+        scrollFinderRowIntoView(next.cursorId);
+        return;
+      }
+
+      if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey) {
+        const selected = orderedSelectedFinderIds(listSelection, visibleListBoardIds);
+        if (selected.length === 1) {
+          const board = boardById.get(selected[0]);
+          if (board) {
+            e.preventDefault();
+            closeContextMenu();
+            startInlineRename(board);
+          }
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setListSelection(selectAllFinderItems(visibleListBoardIds));
+        return;
+      }
+
+      if (
+        (mod && (e.key === 'Backspace' || e.key === 'Delete')) ||
+        (!mod && !e.shiftKey && !e.altKey && e.key === 'Delete')
+      ) {
+        const selectedIds = orderedSelectedFinderIds(listSelection, visibleListBoardIds);
+        if (selectedIds.length > 0) {
+          e.preventDefault();
+          const boards = selectedIds
+            .map((id) => boardById.get(id))
+            .filter((b): b is BoardMeta => b !== undefined);
+          handleTrashBoardsWithToast(boards);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    section,
+    viewMode,
+    contextMenu,
+    trashContextMenu,
+    folderContextMenu,
+    newMenuAnchor,
+    searchText,
+    listSelection,
+    visibleListBoardIds,
+    boardById,
+    showNewFolder,
+    renameFolder,
+    renameBoard,
+    showEmptyTrashConfirm,
+    permDeleteEntry,
+    showDownloadApp,
+    inlineRenameId,
+  ]);
 
   return (
     <div
@@ -609,15 +797,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               setSidebarOpen(false);
             }}
             onDragOver={(e) => {
-              if (draggedBoardId) {
+              if (draggedBoardIds.length > 0) {
                 e.preventDefault();
                 setDropTargetKey('all');
               }
             }}
             onDragLeave={() => setDropTargetKey(null)}
             onDrop={() => {
-              if (draggedBoardId) props.onMoveBoardToFolder(draggedBoardId, null);
-              setDraggedBoardId(null);
+              for (const id of draggedBoardIds) props.onMoveBoardToFolder(id, null);
+              setDraggedBoardIds([]);
               setDropTargetKey(null);
             }}
           >
@@ -687,15 +875,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     openFolderContextMenu(folder, e.clientX, e.clientY);
                   }}
                   onDragOver={(e) => {
-                    if (draggedBoardId) {
+                    if (draggedBoardIds.length > 0) {
                       e.preventDefault();
                       setDropTargetKey(folder.id);
                     }
                   }}
                   onDragLeave={() => setDropTargetKey(null)}
                   onDrop={() => {
-                    if (draggedBoardId) props.onMoveBoardToFolder(draggedBoardId, folder.id);
-                    setDraggedBoardId(null);
+                    for (const id of draggedBoardIds) props.onMoveBoardToFolder(id, folder.id);
+                    setDraggedBoardIds([]);
                     setDropTargetKey(null);
                   }}
                 >
@@ -902,6 +1090,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               ? ' is-finder-list'
               : ''
           }`}
+          onClick={() => {
+            if (viewMode === 'list' && listSelection.selectedIds.size > 0) {
+              setListSelection(emptyFinderSelection());
+            }
+          }}
         >
           {section.kind === 'trash' ? (
             props.trashedBoards.length === 0 ? (
@@ -980,9 +1173,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   key={board.id}
                   className={`board-card ${board.isPDF ? 'is-pdf' : board.isMarkdown ? 'is-markdown' : ''}`}
                   draggable
-                  onDragStart={() => setDraggedBoardId(board.id)}
+                  onDragStart={() => setDraggedBoardIds([board.id])}
                   onDragEnd={() => {
-                    setDraggedBoardId(null);
+                    setDraggedBoardIds([]);
                     setDropTargetKey(null);
                   }}
                   onClick={() => handleBoardCardClick(board)}
@@ -1037,7 +1230,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         e.stopPropagation();
                         cancelPendingOpen();
                         const rect = e.currentTarget.getBoundingClientRect();
-                        if (contextMenu?.board.id === board.id) {
+                        if (
+                          contextMenu &&
+                          contextMenu.boards.length === 1 &&
+                          contextMenu.primary.id === board.id
+                        ) {
                           closeContextMenu();
                         } else {
                           openBoardContextMenu(board, rect.left, rect.bottom + 6);
@@ -1173,8 +1370,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       <div
                         role="row"
                         className={`finder-folder-group-row${group.isUnfiled ? ' is-unfiled' : ' is-folder'}${dropTargetKey === dropKey ? ' drop-target' : ''}`}
+                        onClick={(e) => e.stopPropagation()}
                         onDragOver={(e) => {
-                          if (draggedBoardId) {
+                          if (draggedBoardIds.length > 0) {
                             e.preventDefault();
                             setDropTargetKey(dropKey);
                           }
@@ -1183,10 +1381,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                           if (dropTargetKey === dropKey) setDropTargetKey(null);
                         }}
                         onDrop={() => {
-                          if (draggedBoardId) {
-                            props.onMoveBoardToFolder(draggedBoardId, group.folderId);
+                          for (const id of draggedBoardIds) {
+                            props.onMoveBoardToFolder(id, group.folderId);
                           }
-                          setDraggedBoardId(null);
+                          setDraggedBoardIds([]);
                           setDropTargetKey(null);
                         }}
                       >
@@ -1214,26 +1412,63 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       {!isCollapsed &&
                         group.boards.map((board, rowIdx) => {
                           const kindLabel = boardKindLabel(board);
+                          const isSelected = listSelection.selectedIds.has(board.id);
                           return (
                             <div
                               key={board.id}
                               role="row"
-                              className={`finder-list-row is-grouped ${rowIdx % 2 === 1 ? 'is-alt' : ''}`}
-                              draggable
-                              onDragStart={() => setDraggedBoardId(board.id)}
+                              aria-selected={isSelected}
+                              data-finder-row-id={board.id}
+                              className={`finder-list-row is-grouped${rowIdx % 2 === 1 ? ' is-alt' : ''}${
+                                isSelected ? ' is-selected' : ''
+                              }`}
+                              draggable={inlineRenameId !== board.id}
+                              onDragStart={() => {
+                                if (isSelected && listSelection.selectedIds.size > 1) {
+                                  setDraggedBoardIds(
+                                    orderedSelectedFinderIds(listSelection, visibleListBoardIds)
+                                  );
+                                } else {
+                                  setDraggedBoardIds([board.id]);
+                                }
+                              }}
                               onDragEnd={() => {
-                                setDraggedBoardId(null);
+                                setDraggedBoardIds([]);
                                 setDropTargetKey(null);
                               }}
-                              onClick={() => handleBoardCardClick(board)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (inlineRenameId === board.id) return;
+                                closeContextMenu();
+                                setListSelection((prev) =>
+                                  clickFinderItem(prev, board.id, visibleListBoardIds, {
+                                    toggleModifier: e.metaKey || e.ctrlKey,
+                                    rangeModifier: e.shiftKey,
+                                  })
+                                );
+                              }}
                               onDoubleClick={(e) => {
                                 e.stopPropagation();
-                                startInlineRename(board);
+                                if (inlineRenameId === board.id) return;
+                                closeContextMenu();
+                                setListSelection(selectSingleFinderItem(board.id));
+                                props.onOpenBoard(board.id);
                               }}
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                openBoardContextMenu(board, e.clientX, e.clientY);
+                                if (isSelected && listSelection.selectedIds.size > 1) {
+                                  const selectedBoards = orderedSelectedFinderIds(
+                                    listSelection,
+                                    visibleListBoardIds
+                                  )
+                                    .map((id) => boardById.get(id))
+                                    .filter((b): b is BoardMeta => b !== undefined);
+                                  openBoardContextMenu(board, e.clientX, e.clientY, selectedBoards);
+                                } else {
+                                  setListSelection(selectSingleFinderItem(board.id));
+                                  openBoardContextMenu(board, e.clientX, e.clientY, [board]);
+                                }
                               }}
                             >
                               <div className="finder-cell col-name" role="cell">
@@ -1425,12 +1660,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
         {undoToast && (
           <div className="glass-capsule undo-toast">
-            <span>Moved “{undoToast.name}” to Trash</span>
+            <span>{undoToast.message}</span>
             <button
               type="button"
               className="accent-chip-btn"
               onClick={() => {
-                props.onRestoreTrash(undoToast.trashId);
+                for (const id of undoToast.trashIds) {
+                  props.onRestoreTrash(id);
+                }
                 setUndoToast(null);
               }}
             >
@@ -1441,9 +1678,94 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       </main>
 
       {contextMenu && (() => {
-        const board = contextMenu.board;
+        const targetBoards = contextMenu.boards;
+        const isBulk = targetBoards.length > 1;
+        const board = contextMenu.primary;
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
-        const openLeft = contextMenu.x + 210 + 195 > vw;
+        const openLeft = contextMenu.x + 220 + 195 > vw;
+
+        if (isBulk) {
+          const count = targetBoards.length;
+          const allPinned = targetBoards.every((b) => b.isPinned);
+          return (
+            <div
+              className="glass-surface card-dropdown board-context-menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+            >
+              <div className="context-menu-header">{count} items selected</div>
+              <div className="context-menu-divider" />
+              <button
+                type="button"
+                onMouseEnter={() => setActiveSubmenu(null)}
+                onClick={() => handleBulkPinToggle(targetBoards)}
+              >
+                <Icon name={allPinned ? 'pinSlash' : 'pin'} size={14} />
+                <span className="menu-item-label">
+                  {allPinned ? `Unpin ${count} Items` : `Pin ${count} Items`}
+                </span>
+              </button>
+
+              <div
+                className="context-submenu-wrap"
+                onMouseEnter={() => setActiveSubmenu('folder')}
+              >
+                <button
+                  type="button"
+                  className={activeSubmenu === 'folder' ? 'submenu-open' : ''}
+                  onClick={() =>
+                    setActiveSubmenu((cur) => (cur === 'folder' ? null : 'folder'))
+                  }
+                >
+                  <Icon name="folder" size={14} />
+                  <span className="menu-item-label">Move {count} Items to Folder</span>
+                  <Icon name="chevronRight" size={12} className="menu-chevron" />
+                </button>
+                {activeSubmenu === 'folder' && (
+                  <div
+                    className={`glass-surface card-dropdown context-submenu ${openLeft ? 'open-left' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleBulkMoveToFolder(targetBoards, null)}
+                    >
+                      <Icon name="thumbnails" size={14} />
+                      <span className="menu-item-label">All Tissues</span>
+                    </button>
+                    {props.folders.length > 0 && <div className="context-menu-divider" />}
+                    {props.folders.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => handleBulkMoveToFolder(targetBoards, f.id)}
+                      >
+                        <Icon name="folder" size={14} />
+                        <span className="menu-item-label">{f.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="context-menu-divider" />
+
+              <button
+                type="button"
+                className="destructive"
+                onMouseEnter={() => setActiveSubmenu(null)}
+                onClick={() => handleTrashBoardsWithToast(targetBoards)}
+              >
+                <Icon name="trash" size={14} />
+                <span className="menu-item-label">Move {count} Items to Trash</span>
+              </button>
+            </div>
+          );
+        }
+
         return (
           <div
             className="glass-surface card-dropdown board-context-menu"

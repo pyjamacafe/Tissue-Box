@@ -1445,8 +1445,10 @@ struct MarkdownWorkspaceView: View {
                 .buttonStyle(.plain)
                 .help("Typography & Reading Theme")
                 .pointingHand()
-                .popover(isPresented: $showTypographyPopover, arrowEdge: .bottom) {
+                .popover(isPresented: $showTypographyPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                     typographyPopoverContent
+                        .preferredColorScheme(isDark ? .dark : .light)
+                        .colorScheme(isDark ? .dark : .light)
                 }
 
                 toolbarIconButton(
@@ -1658,41 +1660,55 @@ struct MarkdownWorkspaceView: View {
     private var typographyPopoverContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Reading Appearance")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.secondary)
 
             // Theme picker: Light / Warm Paper / Dark
             HStack(spacing: 6) {
                 themeSwatchButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
-                    model.appSettings.isDarkMode = false
+                    model.setThemeMode(.light)
                     model.updateMarkdownDocument { $0.warmPaper = false }
                 }
                 themeSwatchButton(title: "Warm", icon: "doc.plaintext", isSelected: !isDark && doc.warmPaper) {
-                    model.appSettings.isDarkMode = false
+                    model.setThemeMode(.light)
                     model.updateMarkdownDocument { $0.warmPaper = true }
                 }
                 themeSwatchButton(title: "Dark", icon: "moon.fill", isSelected: isDark) {
-                    model.appSettings.isDarkMode = true
+                    model.setThemeMode(.dark)
+                    model.updateMarkdownDocument { $0.warmPaper = false }
                 }
             }
 
-            Divider()
+            Divider().opacity(0.5)
 
             // Font Family
             VStack(alignment: .leading, spacing: 6) {
                 Text("Font Family")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundColor(.secondary)
-                Picker("Font Family", selection: Binding(
-                    get: { doc.fontFamily },
-                    set: { fam in model.updateMarkdownDocument { $0.fontFamily = fam } }
-                )) {
+                HStack(spacing: 2) {
                     ForEach(MarkdownFontFamily.allCases, id: \.self) { fam in
-                        Text(fam.title).tag(fam)
+                        let selected = doc.fontFamily == fam
+                        Button {
+                            model.updateMarkdownDocument { $0.fontFamily = fam }
+                        } label: {
+                            Text(fam.title)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                                .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
+                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .padding(3)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             }
 
             // Font Size (12...26pt)
@@ -1711,12 +1727,16 @@ struct MarkdownWorkspaceView: View {
                         model.updateMarkdownDocument { $0.fontSize = max(12, $0.fontSize - 1) }
                     } label: {
                         Text("A−")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 34, height: 26)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(width: 32, height: 24)
                             .background(Color.primary.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .foregroundColor(doc.fontSize <= 12 ? .secondary.opacity(0.4) : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(doc.fontSize <= 12)
+                    .pointingHand()
 
                     Slider(
                         value: Binding(
@@ -1726,17 +1746,22 @@ struct MarkdownWorkspaceView: View {
                         in: 12...26,
                         step: 1
                     )
+                    .controlSize(.small)
 
                     Button {
                         model.updateMarkdownDocument { $0.fontSize = min(26, $0.fontSize + 1) }
                     } label: {
                         Text("A+")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .frame(width: 34, height: 26)
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 24)
                             .background(Color.primary.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .foregroundColor(doc.fontSize >= 26 ? .secondary.opacity(0.4) : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(doc.fontSize >= 26)
+                    .pointingHand()
                 }
             }
 
@@ -1745,20 +1770,35 @@ struct MarkdownWorkspaceView: View {
                 Text("Reading Width")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundColor(.secondary)
-                Picker("Reading Width", selection: Binding(
-                    get: { doc.pageWidth },
-                    set: { w in model.updateMarkdownDocument { $0.pageWidth = w } }
-                )) {
+                HStack(spacing: 2) {
                     ForEach(MarkdownPageWidth.allCases, id: \.self) { w in
-                        Text(w.title).tag(w)
+                        let selected = doc.pageWidth == w
+                        let shortLabel: String = (w == .comfortable) ? "Normal" : w.title
+                        Button {
+                            model.updateMarkdownDocument { $0.pageWidth = w }
+                        } label: {
+                            Text(shortLabel)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                                .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
+                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .padding(3)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             }
         }
         .padding(14)
-        .frame(width: 264)
+        .frame(width: 280)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func themeSwatchButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -1768,6 +1808,7 @@ struct MarkdownWorkspaceView: View {
                     .font(.system(size: 13, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
@@ -1778,6 +1819,7 @@ struct MarkdownWorkspaceView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointingHand()

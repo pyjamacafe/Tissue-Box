@@ -2399,6 +2399,15 @@ kbd {
   margin: 4px 6px;
 }
 
+.context-menu-header {
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .dropdown-sub {
   border-top: 1px solid var(--surface-border);
   border-bottom: 1px solid var(--surface-border);
@@ -2676,7 +2685,9 @@ body.is-col-resizing * {
   padding: 3px 8px;
   border-radius: 6px;
   cursor: pointer;
-  transition: background-color 0.08s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.08s ease, box-shadow 0.08s ease;
 }
 
 .finder-list-row.is-grouped .finder-cell.col-name {
@@ -2697,6 +2708,18 @@ body.is-col-resizing * {
 
 .theme-dark .finder-list-row:hover {
   background: rgba(74, 168, 255, 0.15);
+}
+
+.finder-list-row.is-selected,
+.finder-list-row.is-selected:hover {
+  background: rgba(0, 122, 255, 0.19);
+  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.36);
+}
+
+.theme-dark .finder-list-row.is-selected,
+.theme-dark .finder-list-row.is-selected:hover {
+  background: rgba(74, 168, 255, 0.30);
+  box-shadow: inset 0 0 0 1px rgba(108, 184, 255, 0.45);
 }
 
 .finder-cell {

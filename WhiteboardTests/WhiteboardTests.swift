@@ -4432,4 +4432,61 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(descGroups[0].boards.map(\.name), ["Notes 10", "Notes 2"])
         XCTAssertEqual(descGroups[1].boards.map(\.name), ["Wireframe", "Architecture"])
     }
+
+    func testFinderListSelectionMultiSelectKeyboardAndPrune() {
+        let ids = ["a", "b", "c", "d", "e"]
+        var sel = WelcomeView.FinderListSelection()
+
+        // Single click selects one row
+        sel.click(id: "b", orderedIds: ids, toggleModifier: false, rangeModifier: false)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["b"])
+        XCTAssertEqual(sel.anchorId, "b")
+        XCTAssertEqual(sel.cursorId, "b")
+
+        // Cmd+Click adds a non-contiguous row
+        sel.click(id: "d", orderedIds: ids, toggleModifier: true, rangeModifier: false)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["b", "d"])
+
+        // Cmd+Click on an already-selected row toggles it off
+        sel.click(id: "b", orderedIds: ids, toggleModifier: true, rangeModifier: false)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["d"])
+
+        // Shift+Click selects a contiguous range from anchor to target
+        sel.click(id: "b", orderedIds: ids, toggleModifier: false, rangeModifier: false)
+        sel.click(id: "e", orderedIds: ids, toggleModifier: false, rangeModifier: true)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["b", "c", "d", "e"])
+        XCTAssertEqual(sel.anchorId, "b")
+        XCTAssertEqual(sel.cursorId, "e")
+
+        // Shift+Up contracts the range back toward anchor
+        sel.move(direction: -1, extend: true, orderedIds: ids)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["b", "c", "d"])
+        XCTAssertEqual(sel.cursorId, "d")
+
+        // Plain Down collapses selection to single row at next index
+        sel.move(direction: 1, extend: false, orderedIds: ids)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["e"])
+        XCTAssertEqual(sel.anchorId, "e")
+
+        // Plain Up moves to previous row
+        sel.move(direction: -1, extend: false, orderedIds: ids)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["d"])
+
+        // Shift+Up extends upward from anchor
+        sel.move(direction: -1, extend: true, orderedIds: ids)
+        sel.move(direction: -1, extend: true, orderedIds: ids)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["b", "c", "d"])
+
+        // Select All and prune when an item is removed/filtered out
+        sel.selectAll(orderedIds: ids)
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ids)
+        sel.prune(validIds: Set(["a", "c", "e"]))
+        XCTAssertEqual(sel.orderedSelectedIds(in: ids), ["a", "c", "e"])
+
+        // Clear empties selection
+        sel.clear()
+        XCTAssertTrue(sel.selectedIds.isEmpty)
+        XCTAssertNil(sel.anchorId)
+        XCTAssertNil(sel.cursorId)
+    }
 }

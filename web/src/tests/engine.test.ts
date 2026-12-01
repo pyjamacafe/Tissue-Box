@@ -54,6 +54,14 @@ import {
   saveFinderColumnWidths,
 } from '../utils/finderListColumns';
 import {
+  clickFinderItem,
+  emptyFinderSelection,
+  moveFinderSelection,
+  orderedSelectedFinderIds,
+  pruneFinderSelection,
+  selectAllFinderItems,
+} from '../utils/finderListSelection';
+import {
   exportAnnotatedPDFBytes,
   exportCanvasPDFBytes,
   exportScenesPDFBytes,
@@ -3624,5 +3632,50 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     }
     const macDmg = live.groups[0].packages[0];
     expect(macDmg.sizeBytes).toBe(18_500_000);
+  });
+
+  it('supports Finder-like list multi-select via click, Cmd/Ctrl+click, Shift+click, Shift+Up/Down, Select All, and prune', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    let sel = emptyFinderSelection();
+
+    // Single click selects one row
+    sel = clickFinderItem(sel, 'b', ids, { toggleModifier: false, rangeModifier: false });
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['b']);
+    expect(sel.anchorId).toBe('b');
+    expect(sel.cursorId).toBe('b');
+
+    // Cmd/Ctrl+Click adds non-contiguous row
+    sel = clickFinderItem(sel, 'd', ids, { toggleModifier: true, rangeModifier: false });
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['b', 'd']);
+
+    // Cmd/Ctrl+Click removes already-selected row
+    sel = clickFinderItem(sel, 'b', ids, { toggleModifier: true, rangeModifier: false });
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['d']);
+
+    // Shift+Click selects contiguous range
+    sel = clickFinderItem(sel, 'b', ids, { toggleModifier: false, rangeModifier: false });
+    sel = clickFinderItem(sel, 'e', ids, { toggleModifier: false, rangeModifier: true });
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['b', 'c', 'd', 'e']);
+
+    // Shift+ArrowUp shrinks range from cursor toward anchor
+    sel = moveFinderSelection(sel, -1, true, ids);
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['b', 'c', 'd']);
+    expect(sel.cursorId).toBe('d');
+
+    // Plain ArrowDown collapses to single row
+    sel = moveFinderSelection(sel, 1, false, ids);
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['e']);
+
+    // Plain ArrowUp moves up one row, then Shift+ArrowUp extends upward
+    sel = moveFinderSelection(sel, -1, false, ids);
+    sel = moveFinderSelection(sel, -1, true, ids);
+    sel = moveFinderSelection(sel, -1, true, ids);
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['b', 'c', 'd']);
+
+    // Select All and prune removed rows
+    sel = selectAllFinderItems(ids);
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(ids);
+    sel = pruneFinderSelection(sel, new Set(['a', 'c', 'e']));
+    expect(orderedSelectedFinderIds(sel, ids)).toEqual(['a', 'c', 'e']);
   });
 });
