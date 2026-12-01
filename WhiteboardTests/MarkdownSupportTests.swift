@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import XCTest
 @testable import Whiteboard
 
@@ -401,5 +402,96 @@ final class MarkdownSupportTests: XCTestCase {
 
         let diskAfterSave = try String(contentsOf: sampleURL, encoding: .utf8)
         XCTAssertEqual(diskAfterSave, "# Design Notes\n\n- [x] Ship Markdown")
+    }
+
+    // MARK: - 6. Non-Blocking Offscreen PDF Export & Smart Pagination
+
+    func testSmartPageSliceComputationAvoidsOrphanHeadingsAndShortBlocks() {
+        // Page height = 1000. Heading near bottom at y=910..940 should move to page 2.
+        let blocks: [MarkdownWebViewController.PDFBlockMetric] = [
+            .init(top: 0, bottom: 200, isHeading: true),
+            .init(top: 220, bottom: 880, isHeading: false),
+            .init(top: 910, bottom: 940, isHeading: true),
+            .init(top: 950, bottom: 1400, isHeading: false),
+        ]
+        let slices = MarkdownWebViewController.computePageSlices(
+            totalHeight: 1400,
+            sourcePageHeight: 1000,
+            blocks: blocks
+        )
+        XCTAssertEqual(slices.count, 2)
+        XCTAssertEqual(slices[0].start, 0, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(slices[0].end, 910)
+        XCTAssertEqual(slices[1].start, slices[0].end, accuracy: 0.01)
+        XCTAssertEqual(slices[1].end, 1400, accuracy: 0.01)
+
+        // Short paragraph straddling y=1000 (950..1080) should move cleanly to page 2.
+        let straddleBlocks: [MarkdownWebViewController.PDFBlockMetric] = [
+            .init(top: 0, bottom: 920, isHeading: false),
+            .init(top: 950, bottom: 1080, isHeading: false),
+            .init(top: 1100, bottom: 1500, isHeading: false),
+        ]
+        let straddleSlices = MarkdownWebViewController.computePageSlices(
+            totalHeight: 1500,
+            sourcePageHeight: 1000,
+            blocks: straddleBlocks
+        )
+        XCTAssertEqual(straddleSlices.count, 2)
+        XCTAssertLessThanOrEqual(straddleSlices[0].end, 950)
+        XCTAssertEqual(straddleSlices[1].end, 1500, accuracy: 0.01)
+    }
+
+    func testOffscreenAsyncMarkdownPDFExportCompletesQuicklyWithMultiPageLetterAndOutline() async throws {
+        var sections: [String] = ["# Export Regression Test\n\nIntro paragraph with math $E = mc^2$.\n"]
+        sections.append("""
+        ```mermaid
+        flowchart LR
+          A[Markdown] --> B[WKWebView]
+          B --> C[Paginated PDF]
+        ```
+        """)
+        for idx in 1...18 {
+            sections.append("""
+            ## Section \(idx)
+
+            Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+            """)
+        }
+        let source = sections.joined(separator: "\n\n")
+        let built = MarkdownDocumentEngine.buildHTMLDocument(
+            source: source,
+            options: MarkdownRenderOptions(
+                isDarkMode: false,
+                warmPaper: false,
+                fontSize: 16,
+                fontFamily: .sans,
+                pageWidth: .comfortable,
+                interactive: false,
+                title: "Export Regression Test"
+            )
+        )
+
+        let start = Date()
+        let pdfData = await MarkdownWebViewController.exportHTMLToPaginatedPDF(html: built.html, baseURL: nil)
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertLessThan(elapsed, 6.0, "Offscreen PDF export should complete quickly without hanging")
+        let data = try XCTUnwrap(pdfData, "PDF export must return non-nil Data")
+        XCTAssertGreaterThan(data.count, 1000)
+
+        let pdfDoc = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThanOrEqual(pdfDoc.pageCount, 2, "Multi-section Markdown should paginate across multiple US Letter pages")
+
+        let firstPage = try XCTUnwrap(pdfDoc.page(at: 0))
+        let bounds = firstPage.bounds(for: .mediaBox)
+        XCTAssertEqual(bounds.width, 612, accuracy: 1.0)
+        XCTAssertEqual(bounds.height, 792, accuracy: 1.0)
+
+        let fullText = pdfDoc.string ?? ""
+        XCTAssertTrue(fullText.contains("Export Regression Test"))
+        XCTAssertTrue(fullText.contains("Section 18"))
+
+        let outline = try XCTUnwrap(pdfDoc.outlineRoot)
+        XCTAssertGreaterThan(outline.numberOfChildren, 0, "Exported PDF should include heading outline bookmarks")
     }
 }

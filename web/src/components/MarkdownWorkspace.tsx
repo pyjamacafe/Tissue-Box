@@ -1130,34 +1130,48 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                   <Icon name="close" size={14} />
                 </button>
               </div>
-              <div className="md-sidebar-tabs" role="tablist">
+              <div className="md-sidebar-tabs" role="tablist" aria-label="Markdown Sidebar View">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={sidebarTab === 'outline'}
                   className={`md-sidebar-tab ${sidebarTab === 'outline' ? 'active' : ''}`}
+                  data-tooltip="Outline"
+                  aria-label="Outline"
                   onClick={() => setSidebarTab('outline')}
                 >
-                  Outline
+                  <Icon name="list" size={14} />
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={sidebarTab === 'bookmarks'}
                   className={`md-sidebar-tab ${sidebarTab === 'bookmarks' ? 'active' : ''}`}
+                  data-tooltip={bookmarks.length > 0 ? `Bookmarks (${bookmarks.length})` : 'Bookmarks'}
+                  aria-label="Bookmarks"
                   onClick={() => setSidebarTab('bookmarks')}
                 >
-                  Bookmarks{bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}
+                  <Icon name="bookmark" size={14} />
+                  {bookmarks.length > 0 && <span className="md-sidebar-tab-dot" aria-hidden="true" />}
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={sidebarTab === 'info'}
                   className={`md-sidebar-tab ${sidebarTab === 'info' ? 'active' : ''}`}
+                  data-tooltip="Document Info"
+                  aria-label="Document Info"
                   onClick={() => setSidebarTab('info')}
                 >
-                  Info
+                  <Icon name="about" size={14} />
                 </button>
+              </div>
+              <div className="md-sidebar-active-label">
+                {sidebarTab === 'outline'
+                  ? 'Outline'
+                  : sidebarTab === 'bookmarks'
+                    ? `Bookmarks${bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}`
+                    : 'Document Info'}
               </div>
             </div>
 

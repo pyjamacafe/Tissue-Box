@@ -2,7 +2,7 @@
   "name": "tissue-box-desktop",
   "productName": "Tissue Box",
   "desktopName": "tissue-box.desktop",
-  "version": "2.34.0",
+  "version": "2.34.1",
   "private": true,
   "description": "Quick vector sketching and local PDF annotation app — 100% offline-first desktop edition for Windows and Linux.",
   "author": {

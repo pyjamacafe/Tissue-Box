@@ -131,6 +131,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     y: number;
   } | null>(null);
   const [activeSubmenu, setActiveSubmenu] = useState<'folder' | 'export' | null>(null);
+  const [newMenuAnchor, setNewMenuAnchor] = useState<'titlebar' | 'empty' | null>(null);
   const [draggedBoardId, setDraggedBoardId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{ name: string; trashId: string } | null>(null);
@@ -332,7 +333,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         e.preventDefault();
         props.onOpenWBFile();
       } else if (e.key === 'Escape') {
-        if (contextMenu || trashContextMenu || folderContextMenu) {
+        if (contextMenu || trashContextMenu || folderContextMenu || newMenuAnchor) {
           closeContextMenu();
         } else if (searchText) {
           setSearchText('');
@@ -341,7 +342,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, contextMenu, trashContextMenu, folderContextMenu, searchText]);
+  }, [section, contextMenu, trashContextMenu, folderContextMenu, newMenuAnchor, searchText]);
 
   const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
 
@@ -437,6 +438,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     setTrashContextMenu(null);
     setFolderContextMenu(null);
     setActiveSubmenu(null);
+    setNewMenuAnchor(null);
   };
 
   const openBoardContextMenu = (board: BoardMeta, clientX: number, clientY: number) => {
@@ -449,6 +451,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     setTrashContextMenu(null);
     setFolderContextMenu(null);
     setActiveSubmenu(null);
+    setNewMenuAnchor(null);
     setContextMenu({ board, x, y });
   };
 
@@ -460,11 +463,70 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     setContextMenu(null);
     setTrashContextMenu(null);
     setActiveSubmenu(null);
+    setNewMenuAnchor(null);
     setFolderContextMenu({
       folder,
       x: Math.max(10, Math.min(clientX, vw - menuW - 10)),
       y: Math.max(10, Math.min(clientY, vh - menuH - 10)),
     });
+  };
+
+  const isMacPlatform =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+  const renderNewDropdownMenu = (anchor: 'titlebar' | 'empty') => {
+    const isOpen = newMenuAnchor === anchor;
+    const folderId = section.kind === 'folder' ? section.id : undefined;
+    return (
+      <div className="new-menu-wrap" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="primary-pill-btn"
+          title={`New (${isMacPlatform ? '⌘N Tissue · ⇧⌘N Markdown' : 'Ctrl+N Tissue · Ctrl+Shift+N Markdown'})`}
+          aria-haspopup="menu"
+          aria-expanded={isOpen}
+          onClick={() => {
+            setContextMenu(null);
+            setTrashContextMenu(null);
+            setFolderContextMenu(null);
+            setActiveSubmenu(null);
+            setNewMenuAnchor((cur) => (cur === anchor ? null : anchor));
+          }}
+        >
+          <Icon name="plus" size={anchor === 'titlebar' ? 15 : 14} />
+          <span>New</span>
+          <Icon name="chevronDown" size={12} className={`new-menu-chevron${isOpen ? ' open' : ''}`} />
+        </button>
+        {isOpen && (
+          <div className="glass-surface card-dropdown new-menu-dropdown" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setNewMenuAnchor(null);
+                props.onCreateBoard(folderId);
+              }}
+            >
+              <Icon name="pen" size={14} />
+              <span className="menu-item-label">Tissue</span>
+              <span className="new-menu-shortcut">{isMacPlatform ? '⌘N' : 'Ctrl+N'}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setNewMenuAnchor(null);
+                props.onCreateMarkdown(folderId);
+              }}
+            >
+              <Icon name="markdown" size={14} />
+              <span className="menu-item-label">Markdown</span>
+              <span className="new-menu-shortcut">{isMacPlatform ? '⇧⌘N' : 'Ctrl+⇧N'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const handleTrashWithToast = (board: BoardMeta) => {
@@ -577,6 +639,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               setContextMenu(null);
               setFolderContextMenu(null);
               setActiveSubmenu(null);
+              setNewMenuAnchor(null);
               const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
               const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
               setTrashContextMenu({
@@ -725,24 +788,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     onChange={(e) => setSearchText(e.target.value)}
                   />
                 </div>
-                <button
-                  type="button"
-                  className="primary-pill-btn"
-                  title="New Tissue (Ctrl/⌘N)"
-                  onClick={() => props.onCreateBoard(section.kind === 'folder' ? section.id : undefined)}
-                >
-                  <Icon name="plus" size={15} />
-                  <span>New Tissue</span>
-                </button>
-                <button
-                  type="button"
-                  className="secondary-pill-btn"
-                  title="New Markdown (Ctrl/⌘+Shift+N)"
-                  onClick={() => props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined)}
-                >
-                  <Icon name="markdown" size={15} />
-                  <span>New Markdown</span>
-                </button>
+                {renderNewDropdownMenu('titlebar')}
                 <button
                   type="button"
                   className="secondary-pill-btn"
@@ -918,26 +964,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   </button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      className="primary-pill-btn"
-                      onClick={() =>
-                        props.onCreateBoard(section.kind === 'folder' ? section.id : undefined)
-                      }
-                    >
-                      <Icon name="plus" size={14} />
-                      <span>New Tissue</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-pill-btn"
-                      onClick={() =>
-                        props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined)
-                      }
-                    >
-                      <Icon name="markdown" size={14} />
-                      <span>New Markdown</span>
-                    </button>
+                    {renderNewDropdownMenu('empty')}
                     <button type="button" className="secondary-pill-btn" onClick={props.onOpenWBFile}>
                       <Icon name="openFile" size={14} />
                       <span>Open File</span>

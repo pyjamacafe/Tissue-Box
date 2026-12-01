@@ -156,37 +156,12 @@ final class MarkdownWebViewController {
         webView?.evaluateJavaScript("window.scrollTo(0, \(y));", completionHandler: nil)
     }
 
-    func printCurrentDocument(title: String) {
-        guard let webView else { return }
-        #if os(macOS)
-        let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
-        printInfo.paperSize = NSSize(width: 612, height: 792)
-        printInfo.topMargin = 36
-        printInfo.bottomMargin = 36
-        printInfo.leftMargin = 36
-        printInfo.rightMargin = 36
-        printInfo.isHorizontallyCentered = true
-        printInfo.isVerticallyCentered = false
-        printInfo.horizontalPagination = .fit
-        printInfo.verticalPagination = .automatic
-        let op = webView.printOperation(with: printInfo)
-        op.jobTitle = title
-        op.showsPrintPanel = true
-        op.showsProgressPanel = true
-        if let window = webView.window ?? NSApp.keyWindow {
-            op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-        } else {
-            op.run()
+    func printCurrentDocument(html: String, baseURL: URL?, title: String) {
+        Task { @MainActor in
+            guard let data = await exportPaginatedPDF(html: html, baseURL: baseURL),
+                  !data.isEmpty else { return }
+            PDFPrintManager.printPDF(data: data, jobName: title)
         }
-        #else
-        let controller = UIPrintInteractionController.shared
-        let info = UIPrintInfo(dictionary: nil)
-        info.jobName = title
-        info.outputType = .general
-        controller.printInfo = info
-        controller.printFormatter = webView.viewPrintFormatter()
-        controller.present(animated: true, completionHandler: nil)
-        #endif
     }
 
     /// Static entry point for offscreen paginated PDF export (e.g. from Welcome screen).
@@ -198,20 +173,97 @@ final class MarkdownWebViewController {
     /// Exports a crisp, paginated US Letter multi-page PDF from rendered Markdown HTML
     /// (preserving LaTeX MathML, Mermaid SVGs, tables, alerts, and syntax highlighting).
     func exportPaginatedPDF(html: String, baseURL: URL?) async -> Data? {
-        // Render inside an offscreen print-ready WKWebView so PDF always uses clean light print layout
-        // regardless of whether the user is currently in Edit mode or Dark Mode!
+        // Render asynchronously via WKWebView.pdf(configuration:) inside an offscreen print-ready
+        // WKWebView so PDF always uses clean light print layout and NEVER triggers the macOS
+        // synchronous NSPrintOperation / lockFocus hang on layer-backed WKWebViews.
         if let data = await Self.exportHTMLToPaginatedPDF(html: html, baseURL: baseURL) {
             return data
         }
-        // Fallback to live webView createPDF sliced into Letter pages
+        // Fallback to live webView createPDF sliced into US Letter pages
         guard let webView else { return nil }
         if let raw = try? await webView.pdf(configuration: WKPDFConfiguration()) {
-            return Self.paginateIfNeeded(raw)
+            return await Task.detached(priority: .userInitiated) {
+                Self.paginateVectorPDF(raw, blocks: [], headings: [], pageBackgroundRGB: (1, 1, 1))
+            }.value
         }
         return nil
     }
 
-    static func paginateIfNeeded(_ rawPDFData: Data) -> Data {
+    nonisolated struct PDFBlockMetric: Sendable {
+        let top: Double
+        let bottom: Double
+        let isHeading: Bool
+    }
+
+    nonisolated struct PDFHeadingMetric: Sendable {
+        let level: Int
+        let title: String
+        let top: Double
+    }
+
+    nonisolated static func computePageSlices(
+        totalHeight: Double,
+        sourcePageHeight: Double,
+        blocks: [PDFBlockMetric],
+        maxPages: Int = 500
+    ) -> [(start: Double, end: Double)] {
+        guard totalHeight > 0.5, sourcePageHeight > 1 else {
+            return [(0, max(1, totalHeight))]
+        }
+        let sortedBlocks = blocks
+            .filter { $0.bottom > $0.top && $0.top >= 0 && $0.top < totalHeight }
+            .sorted { lhs, rhs in
+                if lhs.top != rhs.top { return lhs.top < rhs.top }
+                return lhs.bottom < rhs.bottom
+            }
+
+        var slices: [(start: Double, end: Double)] = []
+        var cursor: Double = 0
+        while cursor < totalHeight - 0.5 && slices.count < maxPages {
+            let idealEnd = cursor + sourcePageHeight
+            if idealEnd >= totalHeight - 0.5 {
+                slices.append((cursor, totalHeight))
+                break
+            }
+
+            let minEnd = cursor + sourcePageHeight * 0.55
+            var chosenEnd = idealEnd
+
+            // 1. Avoid orphan headings stranded in the bottom 14% of a page
+            let orphanBandStart = max(minEnd, idealEnd - sourcePageHeight * 0.14)
+            if let orphanHeading = sortedBlocks.first(where: {
+                $0.isHeading && $0.top >= orphanBandStart && $0.top < idealEnd
+            }) {
+                chosenEnd = max(minEnd, orphanHeading.top - 4.0)
+            } else {
+                // 2. Avoid slicing through the middle of a short block (heading, code block, table row, diagram, paragraph)
+                let straddling = sortedBlocks.filter {
+                    $0.top < idealEnd && $0.bottom > idealEnd && ($0.bottom - $0.top) <= sourcePageHeight * 0.45
+                }
+                if let earliest = straddling.min(by: { $0.top < $1.top }), earliest.top >= minEnd {
+                    chosenEnd = max(minEnd, earliest.top - 2.0)
+                }
+            }
+
+            let minAdvance = min(16.0, totalHeight - cursor)
+            let safeEnd = min(idealEnd, max(cursor + minAdvance, chosenEnd))
+            slices.append((cursor, safeEnd))
+            cursor = safeEnd
+        }
+
+        return slices.isEmpty ? [(0, totalHeight)] : slices
+    }
+
+    nonisolated static func paginateIfNeeded(_ rawPDFData: Data) -> Data {
+        paginateVectorPDF(rawPDFData, blocks: [], headings: [], pageBackgroundRGB: (1, 1, 1))
+    }
+
+    nonisolated static func paginateVectorPDF(
+        _ rawPDFData: Data,
+        blocks: [PDFBlockMetric],
+        headings: [PDFHeadingMetric],
+        pageBackgroundRGB: (CGFloat, CGFloat, CGFloat)
+    ) -> Data {
         guard let doc = PDFDocument(data: rawPDFData), doc.pageCount == 1,
               let singlePage = doc.page(at: 0) else {
             return rawPDFData
@@ -223,13 +275,17 @@ final class MarkdownWebViewController {
         let contentW = letterW - margin * 2
         let contentH = letterH - margin * 2
 
-        guard bounds.width > 1, bounds.height > letterH * 1.1 else {
+        guard bounds.width > 1, bounds.height > 1 else {
             return rawPDFData
         }
 
         let scale = contentW / bounds.width
-        let scaledTotalH = bounds.height * scale
-        let pageCount = max(1, Int(ceil(scaledTotalH / contentH)))
+        let sourcePageH = Double(contentH / scale)
+        let slices = computePageSlices(
+            totalHeight: Double(bounds.height),
+            sourcePageHeight: sourcePageH,
+            blocks: blocks
+        )
 
         let outData = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: letterW, height: letterH)
@@ -238,24 +294,101 @@ final class MarkdownWebViewController {
             return rawPDFData
         }
 
-        for pageIdx in 0..<pageCount {
+        let bgColor = CGColor(
+            red: pageBackgroundRGB.0,
+            green: pageBackgroundRGB.1,
+            blue: pageBackgroundRGB.2,
+            alpha: 1
+        )
+
+        for slice in slices {
+            let sliceH = CGFloat(max(0.5, slice.end - slice.start))
+            let scaledSliceH = min(contentH, sliceH * scale)
+
             ctx.beginPDFPage(nil)
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.setFillColor(bgColor)
             ctx.fill(mediaBox)
 
             ctx.saveGState()
-            let clipRect = CGRect(x: margin, y: margin, width: contentW, height: contentH)
+            let clipRect = CGRect(
+                x: margin,
+                y: letterH - margin - scaledSliceH,
+                width: contentW,
+                height: scaledSliceH
+            )
             ctx.clip(to: clipRect)
 
-            // PDF coordinates have origin at bottom-left; top of document is at scaledTotalH
-            let topSliceOffset = CGFloat(pageIdx) * contentH
-            let translateY = (letterH - margin) - (scaledTotalH - topSliceOffset)
-            ctx.translateBy(x: margin, y: translateY)
+            // PDF coordinates have origin at bottom-left:
+            // source pdfY = bounds.maxY - slice.start must map to destY = letterH - margin
+            let translateY = (letterH - margin) - (bounds.maxY - CGFloat(slice.start)) * scale
+            ctx.translateBy(x: margin - bounds.minX * scale, y: translateY)
             ctx.scaleBy(x: scale, y: scale)
             singlePage.draw(with: .mediaBox, to: ctx)
             ctx.restoreGState()
             ctx.endPDFPage()
         }
+        // Attach hierarchical PDF Table of Contents bookmarks matching Markdown headings directly via CoreGraphics
+        if !headings.isEmpty, !slices.isEmpty {
+            final class OutlineBuilderNode {
+                let level: Int
+                let title: String
+                let pageNumber: Int // 1-indexed per kCGPDFOutlineDestination
+                let destRect: CGRect
+                var children: [OutlineBuilderNode] = []
+
+                init(level: Int, title: String, pageNumber: Int, destRect: CGRect) {
+                    self.level = level
+                    self.title = title
+                    self.pageNumber = pageNumber
+                    self.destRect = destRect
+                }
+
+                func toDictionary() -> [String: Any] {
+                    var dict: [String: Any] = [
+                        kCGPDFOutlineTitle as String: title,
+                        kCGPDFOutlineDestination as String: pageNumber,
+                        kCGPDFOutlineDestinationRect as String: destRect.dictionaryRepresentation,
+                    ]
+                    if !children.isEmpty {
+                        dict[kCGPDFOutlineChildren as String] = children.map { $0.toDictionary() }
+                    }
+                    return dict
+                }
+            }
+
+            var topLevel: [OutlineBuilderNode] = []
+            var stack: [OutlineBuilderNode] = []
+            for heading in headings {
+                let sliceIndex = slices.firstIndex(where: {
+                    heading.top >= $0.start - 1.0 && heading.top < $0.end
+                }) ?? max(0, slices.count - 1)
+                let sliceStart = slices[sliceIndex].start
+                let offsetInPage = CGFloat(max(0, heading.top - sliceStart)) * scale
+                let destY = max(margin, min(letterH - margin - 20, (letterH - margin) - offsetInPage - 20))
+                let node = OutlineBuilderNode(
+                    level: heading.level,
+                    title: heading.title,
+                    pageNumber: sliceIndex + 1,
+                    destRect: CGRect(x: margin, y: destY, width: contentW, height: 24)
+                )
+                while let last = stack.last, last.level >= heading.level {
+                    stack.removeLast()
+                }
+                if let parent = stack.last {
+                    parent.children.append(node)
+                } else {
+                    topLevel.append(node)
+                }
+                stack.append(node)
+            }
+            if !topLevel.isEmpty {
+                let outlineDict: [String: Any] = [
+                    kCGPDFOutlineChildren as String: topLevel.map { $0.toDictionary() }
+                ]
+                CGPDFContextSetOutline(ctx, outlineDict as CFDictionary)
+            }
+        }
+
         ctx.closePDF()
         return outData as Data
     }
@@ -266,138 +399,176 @@ final class MarkdownWebViewController {
     }
 }
 
-/// Offscreen `WKWebView` runner that loads print-mode Markdown HTML and outputs a paginated US Letter PDF.
+/// Offscreen `WKWebView` runner that renders print-mode Markdown HTML asynchronously via
+/// `WKWebView.pdf(configuration:)` and slices it into clean, block-aware US Letter pages.
+/// Never calls synchronous AppKit `NSPrintOperation.run()` on a layer-backed `WKWebView`,
+/// eliminating main-thread hangs on macOS and iPadOS.
 @MainActor
 private final class OffscreenMarkdownPDFExporter: NSObject, WKNavigationDelegate {
+    private static let renderWidthPt: CGFloat = 720
+
     private var webView: WKWebView?
     private var continuation: CheckedContinuation<Data?, Never>?
-    #if os(macOS)
-    private var offscreenWindow: NSWindow?
-    #endif
+    private var timeoutTask: Task<Void, Never>?
+    private var hasStartedFinishing = false
 
     func generatePaginatedPDF(html: String, baseURL: URL?) async -> Data? {
         let config = WKWebViewConfiguration()
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 612, height: 792), configuration: config)
+        // Use a non-zero offscreen frame matching our print column density (720px -> scaled 0.75x onto 540pt US Letter)
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.renderWidthPt, height: 1000), configuration: config)
         wv.navigationDelegate = self
         self.webView = wv
-
-        #if os(macOS)
-        // Hosting briefly inside a hidden borderless offscreen window ensures NSPrintOperation layout runs reliably.
-        let win = NSWindow(
-            contentRect: NSRect(x: -10000, y: -10000, width: 612, height: 792),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        win.isReleasedWhenClosed = false
-        win.contentView = wv
-        self.offscreenWindow = win
-        #endif
 
         return await withCheckedContinuation { cont in
             self.continuation = cont
             wv.loadHTMLString(html, baseURL: baseURL)
 
-            // Safety timeout (8s) in case a slow remote image stalls page load
-            Task { @MainActor [weak self] in
+            // Safety timeout (8s) in case a slow remote image stalls navigation
+            self.timeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard let self, self.continuation != nil else { return }
-                self.finishExport()
+                guard let self, !self.hasStartedFinishing else { return }
+                self.beginAsyncPDFCapture()
             }
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        Task { @MainActor [weak self] in
-            // Allow WebKit layout, MathML metrics, and inline SVGs a brief frame to settle
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            self?.finishExport()
-        }
+        guard !hasStartedFinishing else { return }
+        beginAsyncPDFCapture()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         finishWith(nil)
     }
 
-    private func finishExport() {
-        guard continuation != nil, let wv = webView else { return }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finishWith(nil)
+    }
 
-        #if os(macOS)
-        // Try native WebKit paginated NSPrintOperation first
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tb-md-export-\(UUID().uuidString).pdf")
-        let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
-        printInfo.paperSize = NSSize(width: 612, height: 792)
-        printInfo.topMargin = 42
-        printInfo.bottomMargin = 42
-        printInfo.leftMargin = 42
-        printInfo.rightMargin = 42
-        printInfo.horizontalPagination = .fit
-        printInfo.verticalPagination = .automatic
-        printInfo.jobDisposition = .save
-        printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = tempURL
+    private func beginAsyncPDFCapture() {
+        guard !hasStartedFinishing, continuation != nil, let wv = webView else { return }
+        hasStartedFinishing = true
+        timeoutTask?.cancel()
+        timeoutTask = nil
 
-        let op = wv.printOperation(with: printInfo)
-        op.showsPrintPanel = false
-        op.showsProgressPanel = false
-        if op.run(),
-           let data = try? Data(contentsOf: tempURL),
-           !data.isEmpty {
-            try? FileManager.default.removeItem(at: tempURL)
-            finishWith(data)
-            return
-        }
-        try? FileManager.default.removeItem(at: tempURL)
-
-        // Fallback: WKWebView.pdf(configuration:) paginated into US Letter pages
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let raw = try? await wv.pdf(configuration: WKPDFConfiguration())
-            let paginated = raw.map { MarkdownWebViewController.paginateIfNeeded($0) }
-            self.finishWith(paginated)
-        }
-        #else
-        let renderer = UIPrintPageRenderer()
-        let formatter = wv.viewPrintFormatter()
-        formatter.perPageContentInsets = UIEdgeInsets(top: 36, left: 36, bottom: 36, right: 36)
-        renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
-        let paperRect = CGRect(x: 0, y: 0, width: 612, height: 792)
-        let printableRect = paperRect.insetBy(dx: 36, dy: 36)
-        renderer.setValue(NSValue(cgRect: paperRect), forKey: "paperRect")
-        renderer.setValue(NSValue(cgRect: printableRect), forKey: "printableRect")
 
-        if renderer.numberOfPages > 0 {
-            let pdfRenderer = UIGraphicsPDFRenderer(bounds: paperRect)
-            let data = pdfRenderer.pdfData { ctx in
-                for pageIdx in 0..<renderer.numberOfPages {
-                    ctx.beginPage()
-                    renderer.drawPage(at: pageIdx, in: ctx.pdfContextBounds)
+            // 1. Apply clean print layout overrides (remove screen toolbar padding, hide interactive chrome),
+            //    wait briefly for images/fonts (capped at 1.2s), and measure layout height + block break metrics.
+            let measureJS = """
+            (function() {
+              try {
+                var style = document.createElement('style');
+                style.textContent = 'html, body { height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; } '
+                  + '.md-article { max-width: 100% !important; padding: 2px 4px 12px 4px !important; margin: 0 !important; } '
+                  + '.md-copy-btn, .md-heading-anchor { display: none !important; }';
+                document.head.appendChild(style);
+              } catch (e) {}
+              var root = document.getElementById('md-root') || document.body;
+              var totalH = Math.max(
+                document.documentElement ? document.documentElement.scrollHeight : 0,
+                document.body ? document.body.scrollHeight : 0,
+                root ? Math.ceil(root.getBoundingClientRect().bottom) : 0,
+                100
+              );
+              var blocks = [];
+              var nodes = root ? root.querySelectorAll(':scope > *, li, tr') : [];
+              for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                var r = el.getBoundingClientRect();
+                if (r.height > 1 && r.bottom > 0) {
+                  var tag = el.tagName ? el.tagName.toUpperCase() : '';
+                  var isH = (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'H5' || tag === 'H6');
+                  blocks.push([r.top + window.scrollY, r.bottom + window.scrollY, isH ? 1 : 0]);
                 }
+              }
+              var headings = [];
+              var hNodes = root ? root.querySelectorAll('h1, h2, h3, h4, h5, h6') : [];
+              for (var j = 0; j < hNodes.length; j++) {
+                var h = hNodes[j];
+                var hr = h.getBoundingClientRect();
+                var lvl = parseInt(h.tagName.substring(1), 10) || 1;
+                var txt = (h.textContent || '').replace(/\\s+/g, ' ').trim();
+                if (txt) headings.push([lvl, txt, hr.top + window.scrollY]);
+              }
+              var isWarm = document.documentElement && document.documentElement.classList.contains('theme-warm');
+              return { height: totalH, blocks: blocks, headings: headings, isWarm: !!isWarm };
+            })()
+            """
+
+            // Brief settle for WebKit layout, MathML metrics, and inline SVGs
+            try? await Task.sleep(nanoseconds: 140_000_000)
+
+            var docHeight: CGFloat = 1000
+            var blocks: [MarkdownWebViewController.PDFBlockMetric] = []
+            var headings: [MarkdownWebViewController.PDFHeadingMetric] = []
+            var isWarm = false
+
+            if let rawMetrics = try? await wv.evaluateJavaScript(measureJS) as? [String: Any] {
+                if let h = rawMetrics["height"] as? Double, h.isFinite, h > 1 {
+                    docHeight = CGFloat(min(h, 200_000))
+                } else if let hNum = rawMetrics["height"] as? NSNumber {
+                    docHeight = CGFloat(min(max(1, hNum.doubleValue), 200_000))
+                }
+                if let rawBlocks = rawMetrics["blocks"] as? [[Any]] {
+                    blocks.reserveCapacity(rawBlocks.count)
+                    for entry in rawBlocks where entry.count >= 3 {
+                        if let t = (entry[0] as? NSNumber)?.doubleValue,
+                           let b = (entry[1] as? NSNumber)?.doubleValue {
+                            let isH = ((entry[2] as? NSNumber)?.intValue ?? 0) != 0
+                            blocks.append(.init(top: t, bottom: b, isHeading: isH))
+                        }
+                    }
+                }
+                if let rawHeadings = rawMetrics["headings"] as? [[Any]] {
+                    headings.reserveCapacity(rawHeadings.count)
+                    for entry in rawHeadings where entry.count >= 3 {
+                        if let lvl = (entry[0] as? NSNumber)?.intValue,
+                           let title = entry[1] as? String,
+                           let top = (entry[2] as? NSNumber)?.doubleValue {
+                            headings.append(.init(level: lvl, title: title, top: top))
+                        }
+                    }
+                }
+                isWarm = (rawMetrics["isWarm"] as? Bool) ?? false
             }
-            if !data.isEmpty {
-                finishWith(data)
+
+            // 2. Capture full-document crisp vector PDF asynchronously in WebContent process
+            let pdfConfig = WKPDFConfiguration()
+            pdfConfig.rect = CGRect(x: 0, y: 0, width: Self.renderWidthPt, height: max(1, ceil(docHeight)))
+
+            guard let rawPDF = try? await wv.pdf(configuration: pdfConfig), !rawPDF.isEmpty else {
+                self.finishWith(nil)
                 return
             }
-        }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let raw = try? await wv.pdf(configuration: WKPDFConfiguration())
-            let paginated = raw.map { MarkdownWebViewController.paginateIfNeeded($0) }
+
+            // 3. Slice into clean US Letter pages + attach heading outline off the main thread
+            let bgRGB: (CGFloat, CGFloat, CGFloat) = isWarm
+                ? (250.0 / 255.0, 246.0 / 255.0, 237.0 / 255.0)
+                : (1.0, 1.0, 1.0)
+            let capturedBlocks = blocks
+            let capturedHeadings = headings
+            let paginated = await Task.detached(priority: .userInitiated) {
+                MarkdownWebViewController.paginateVectorPDF(
+                    rawPDF,
+                    blocks: capturedBlocks,
+                    headings: capturedHeadings,
+                    pageBackgroundRGB: bgRGB
+                )
+            }.value
+
             self.finishWith(paginated)
         }
-        #endif
     }
 
     private func finishWith(_ data: Data?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         let cont = continuation
         continuation = nil
         webView?.navigationDelegate = nil
         webView = nil
-        #if os(macOS)
-        offscreenWindow?.contentView = nil
-        offscreenWindow?.close()
-        offscreenWindow = nil
-        #endif
         cont?.resume(returning: data)
     }
 }
@@ -887,7 +1058,7 @@ struct MarkdownWorkspaceView: View {
     enum SidebarTab: String, CaseIterable {
         case outline = "Outline"
         case bookmarks = "Bookmarks"
-        case info = "Info"
+        case info = "Document Info"
 
         var icon: String {
             switch self {
@@ -1703,13 +1874,53 @@ struct MarkdownWorkspaceView: View {
     // MARK: - Collapsible Left Sidebar (Outline / Bookmarks / Info)
 
     private var sidebarView: some View {
-        VStack(spacing: 0) {
+        let canGoBack = !model.markdownHeadingBackStack.isEmpty
+        let canGoForward = !model.markdownHeadingForwardStack.isEmpty
+        return VStack(spacing: 0) {
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
+                    // Back / Forward heading jump history (matches PDFSidebarView header)
+                    HStack(spacing: 3) {
+                        Button {
+                            navigateHeadingBack()
+                        } label: {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .background(Color.primary.opacity(canGoBack ? 0.08 : 0.03))
+                                .foregroundColor(canGoBack ? .primary : .secondary.opacity(0.4))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canGoBack)
+                        .help("Previous Heading")
+                        .pointingHand()
+
+                        Button {
+                            navigateHeadingForward()
+                        } label: {
+                            Image(systemName: "chevron.forward")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .background(Color.primary.opacity(canGoForward ? 0.08 : 0.03))
+                                .foregroundColor(canGoForward ? .primary : .secondary.opacity(0.4))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canGoForward)
+                        .help("Next Heading")
+                        .pointingHand()
+                    }
+
+                    Spacer(minLength: 4)
+
                     Text(sidebarTab.rawValue)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.primary)
-                    Spacer()
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                             model.showMarkdownSidebar = false
@@ -1727,23 +1938,39 @@ struct MarkdownWorkspaceView: View {
                     .pointingHand()
                 }
 
+                // Compact Preview-style icon switcher (matches PDFSidebarView cleanly with zero text wrapping)
                 HStack(spacing: 2) {
                     ForEach(SidebarTab.allCases, id: \.self) { tab in
                         let selected = sidebarTab == tab
-                        Button { sidebarTab = tab } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: tab.icon)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(tab.rawValue)
-                                    .font(.system(size: 11, weight: .semibold))
+                        let showBadgeDot = (tab == .bookmarks && !doc.bookmarks.isEmpty)
+                        let tabHelp: String = {
+                            if tab == .bookmarks && !doc.bookmarks.isEmpty {
+                                return "Bookmarks (\(doc.bookmarks.count))"
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
+                            return tab.rawValue
+                        }()
+                        Button { sidebarTab = tab } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5.5)
+                                if showBadgeDot {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 5, height: 5)
+                                        .padding(.top, 3)
+                                        .padding(.trailing, 8)
+                                }
+                            }
                             .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
                             .foregroundColor(selected ? .accentColor : .primary.opacity(0.72))
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .help(tabHelp)
+                        .accessibilityLabel(tabHelp)
                         .pointingHand()
                     }
                 }
@@ -1873,6 +2100,9 @@ struct MarkdownWorkspaceView: View {
                     systemImage: isActiveHeadingBookmarked ? "bookmark.slash" : "bookmark.fill"
                 )
                 .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
                 .background(Color.accentColor.opacity(0.14))
@@ -2063,9 +2293,13 @@ struct MarkdownWorkspaceView: View {
             Text(value)
                 .font(.system(size: 14, weight: .bold).monospacedDigit())
                 .foregroundColor(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Text(label)
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -2233,14 +2467,19 @@ struct MarkdownWorkspaceView: View {
     }
 
     private func printDocument() {
-        if doc.viewMode == .edit {
-            model.updateMarkdownDocument { $0.viewMode = .split }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                webController.printCurrentDocument(title: currentBoardName)
-            }
-        } else {
-            webController.printCurrentDocument(title: currentBoardName)
-        }
+        let printOptions = MarkdownRenderOptions(
+            isDarkMode: false,
+            warmPaper: false,
+            fontSize: doc.fontSize,
+            fontFamily: doc.fontFamily,
+            pageWidth: .comfortable,
+            baseDirectoryURL: baseDirectoryURL,
+            embeddedAssets: doc.embeddedAssets,
+            interactive: false,
+            title: currentBoardName
+        )
+        let built = MarkdownDocumentEngine.buildHTMLDocument(source: doc.source, options: printOptions)
+        webController.printCurrentDocument(html: built.html, baseURL: baseDirectoryURL, title: currentBoardName)
     }
 
     private func exportAsPDF(annotateAfter: Bool) {

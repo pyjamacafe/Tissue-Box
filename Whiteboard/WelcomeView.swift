@@ -771,20 +771,19 @@ struct WelcomeView: View {
                 .pointingHand()
             }
         } else {
-            // Order: New Tissue (+), New Markdown, Open, Search, Theme toggle, then Sort & View
+            // Order: New (Tissue / Markdown), Open, Search, Theme toggle, then Sort & View
             ToolbarItem(placement: .automatic) {
-                Button(action: createNewBoard) {
-                    Image(systemName: "plus")
+                Menu {
+                    Button(action: createNewBoard) {
+                        Label("Tissue", systemImage: "scribble.variable")
+                    }
+                    Button(action: createNewMarkdownBoard) {
+                        Label("Markdown", systemImage: "doc.text")
+                    }
+                } label: {
+                    Label("New", systemImage: "plus")
                 }
-                .help("New Tissue (⌘N)")
-                .pointingHand()
-            }
-
-            ToolbarItem(placement: .automatic) {
-                Button(action: createNewMarkdownBoard) {
-                    Image(systemName: "doc.text")
-                }
-                .help("New Markdown Document (⌘⇧N)")
+                .help("New (Tissue ⌘N · Markdown ⌘⇧N)")
                 .pointingHand()
             }
 
@@ -1808,22 +1807,21 @@ struct WelcomeView: View {
                         .pointingHand()
                     }
                 } else {
-                    Button(action: createNewBoard) {
-                        Label(activeFolderId != nil ? "New Tissue Here" : "New Tissue", systemImage: "plus")
+                    Menu {
+                        Button(action: createNewBoard) {
+                            Label("Tissue", systemImage: "scribble.variable")
+                        }
+                        Button(action: createNewMarkdownBoard) {
+                            Label("Markdown", systemImage: "doc.text")
+                        }
+                    } label: {
+                        Label("New", systemImage: "plus")
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                     }
+                    .menuStyle(.button)
                     .liquidGlassProminentButton()
-                    .pointingHand()
-
-                    Button(action: createNewMarkdownBoard) {
-                        Label("New Markdown", systemImage: "doc.text")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                    }
-                    .liquidGlassButton()
                     .pointingHand()
 
                     if selection == .all || (selection == .recents && model.boards.isEmpty) {
