@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   DesktopDiagnosticLogEntry,
   DesktopDiagnosticsStatus,
+  DesktopMarkdownChangedPayload,
+  DesktopMarkdownWriteResult,
   DesktopMeta,
   DesktopOpenFilePayload,
   DesktopPKCS11DriverInfo,
@@ -146,6 +148,41 @@ const desktopApi = {
 
   requestRFC3161Timestamp(req: DesktopTSARequest): Promise<DesktopTSAResult> {
     return ipcRenderer.invoke('desktop:dsc-request-tsa', req);
+  },
+
+  // Markdown Live Reload, Disk Write, Local Asset Resolution, & HTML Print/PDF
+  watchMarkdownFile(filePath: string): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:watch-markdown', filePath);
+  },
+
+  unwatchMarkdownFile(filePath: string): Promise<void> {
+    return ipcRenderer.invoke('desktop:unwatch-markdown', filePath);
+  },
+
+  writeMarkdownFile(filePath: string, content: string): Promise<DesktopMarkdownWriteResult> {
+    return ipcRenderer.invoke('desktop:write-markdown', { filePath, content });
+  },
+
+  resolveLocalAsset(markdownFilePath: string, relativeSrc: string): Promise<string | null> {
+    return ipcRenderer.invoke('desktop:resolve-local-asset', { markdownFilePath, relativeSrc });
+  },
+
+  printHTMLToPDF(html: string, title?: string): Promise<Uint8Array | null> {
+    return ipcRenderer.invoke('desktop:print-html-to-pdf', { html, title });
+  },
+
+  printHTML(html: string, title?: string): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:print-html', { html, title });
+  },
+
+  onMarkdownFileChanged(callback: (payload: DesktopMarkdownChangedPayload) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: DesktopMarkdownChangedPayload) => {
+      callback(payload);
+    };
+    ipcRenderer.on('desktop:markdown-file-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:markdown-file-changed', listener);
+    };
   },
 };
 

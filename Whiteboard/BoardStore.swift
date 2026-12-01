@@ -1235,6 +1235,237 @@ nonisolated struct CanvasScene: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// View mode for Markdown Document workspace.
+nonisolated enum MarkdownViewMode: String, Codable, CaseIterable, Sendable {
+    case read
+    case split
+    case edit
+
+    var title: String {
+        switch self {
+        case .read: return "Read"
+        case .split: return "Split"
+        case .edit: return "Edit"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .read: return "doc.richtext"
+        case .split: return "rectangle.split.2x1"
+        case .edit: return "pencil.line"
+        }
+    }
+}
+
+/// Font family choice for rendered Markdown reader.
+nonisolated enum MarkdownFontFamily: String, Codable, CaseIterable, Sendable {
+    case sans
+    case serif
+    case mono
+
+    var title: String {
+        switch self {
+        case .sans: return "Sans"
+        case .serif: return "Serif"
+        case .mono: return "Mono"
+        }
+    }
+}
+
+/// Reading column width preset for rendered Markdown reader.
+nonisolated enum MarkdownPageWidth: String, Codable, CaseIterable, Sendable {
+    case narrow
+    case comfortable
+    case wide
+
+    var title: String {
+        switch self {
+        case .narrow: return "Narrow"
+        case .comfortable: return "Comfortable"
+        case .wide: return "Wide"
+        }
+    }
+
+    var maxWidthCSS: String {
+        switch self {
+        case .narrow: return "640px"
+        case .comfortable: return "800px"
+        case .wide: return "1080px"
+        }
+    }
+}
+
+/// Saved heading bookmark persisted with a Markdown document.
+nonisolated struct MarkdownBookmark: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var headingId: String
+    var title: String
+    var line: Int
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        headingId: String,
+        title: String,
+        line: Int,
+        createdAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.headingId = headingId
+        self.title = title
+        self.line = line
+        self.createdAt = createdAt
+    }
+}
+
+/// Strictly portable JSON payload for `.wb` cross-platform interchange (omits local file paths & bookmarks).
+nonisolated struct PortableMarkdownPayload: Codable, Equatable, Sendable {
+    var source: String
+    var fileName: String?
+    var viewMode: MarkdownViewMode
+    var fontSize: Double
+    var fontFamily: MarkdownFontFamily
+    var pageWidth: MarkdownPageWidth
+    var warmPaper: Bool
+    var bookmarks: [MarkdownBookmark]
+    var embeddedAssets: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case source, fileName, viewMode, fontSize, fontFamily, pageWidth, warmPaper, bookmarks, embeddedAssets
+    }
+
+    init(
+        source: String,
+        fileName: String? = nil,
+        viewMode: MarkdownViewMode = .read,
+        fontSize: Double = 16.0,
+        fontFamily: MarkdownFontFamily = .sans,
+        pageWidth: MarkdownPageWidth = .comfortable,
+        warmPaper: Bool = false,
+        bookmarks: [MarkdownBookmark] = [],
+        embeddedAssets: [String: String]? = nil
+    ) {
+        self.source = source
+        self.fileName = fileName
+        self.viewMode = viewMode
+        self.fontSize = fontSize
+        self.fontFamily = fontFamily
+        self.pageWidth = pageWidth
+        self.warmPaper = warmPaper
+        self.bookmarks = bookmarks
+        self.embeddedAssets = embeddedAssets
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        viewMode = try c.decodeIfPresent(MarkdownViewMode.self, forKey: .viewMode) ?? .read
+        let rawFont = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 16.0
+        fontSize = min(max(rawFont, 12.0), 26.0)
+        fontFamily = try c.decodeIfPresent(MarkdownFontFamily.self, forKey: .fontFamily) ?? .sans
+        pageWidth = try c.decodeIfPresent(MarkdownPageWidth.self, forKey: .pageWidth) ?? .comfortable
+        warmPaper = try c.decodeIfPresent(Bool.self, forKey: .warmPaper) ?? false
+        bookmarks = try c.decodeIfPresent([MarkdownBookmark].self, forKey: .bookmarks) ?? []
+        embeddedAssets = try c.decodeIfPresent([String: String].self, forKey: .embeddedAssets)
+    }
+}
+
+/// Backing Markdown document model for first-class Markdown reading, editing, and live disk sync.
+/// Portable `.wb` serialization encodes ONLY the cross-platform portable keys and omits local-only
+/// `linkedFilePath` and `linkedBookmarkData`.
+nonisolated struct MarkdownDocument: Codable, Equatable, Sendable {
+    var source: String
+    var fileName: String?
+    var viewMode: MarkdownViewMode
+    var fontSize: Double
+    var fontFamily: MarkdownFontFamily
+    var pageWidth: MarkdownPageWidth
+    var warmPaper: Bool
+    var bookmarks: [MarkdownBookmark]
+    var embeddedAssets: [String: String]?
+
+    // Local-only non-portable metadata (stored only in internal StoredMarkdownRef, never in portable .wb)
+    var linkedFilePath: String?
+    var linkedBookmarkData: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case source, fileName, viewMode, fontSize, fontFamily, pageWidth, warmPaper, bookmarks, embeddedAssets
+    }
+
+    var isLinkedToDisk: Bool {
+        (linkedFilePath != nil && !(linkedFilePath?.isEmpty ?? true)) || linkedBookmarkData != nil
+    }
+
+    var portablePayload: PortableMarkdownPayload {
+        PortableMarkdownPayload(
+            source: source,
+            fileName: fileName,
+            viewMode: viewMode,
+            fontSize: fontSize,
+            fontFamily: fontFamily,
+            pageWidth: pageWidth,
+            warmPaper: warmPaper,
+            bookmarks: bookmarks,
+            embeddedAssets: embeddedAssets
+        )
+    }
+
+    init(
+        source: String = "",
+        fileName: String? = nil,
+        viewMode: MarkdownViewMode = .read,
+        fontSize: Double = 16.0,
+        fontFamily: MarkdownFontFamily = .sans,
+        pageWidth: MarkdownPageWidth = .comfortable,
+        warmPaper: Bool = false,
+        bookmarks: [MarkdownBookmark] = [],
+        embeddedAssets: [String: String]? = nil,
+        linkedFilePath: String? = nil,
+        linkedBookmarkData: Data? = nil
+    ) {
+        self.source = source
+        self.fileName = fileName
+        self.viewMode = viewMode
+        self.fontSize = min(max(fontSize, 12.0), 26.0)
+        self.fontFamily = fontFamily
+        self.pageWidth = pageWidth
+        self.warmPaper = warmPaper
+        self.bookmarks = bookmarks
+        self.embeddedAssets = embeddedAssets
+        self.linkedFilePath = linkedFilePath
+        self.linkedBookmarkData = linkedBookmarkData
+    }
+
+    init(
+        portable: PortableMarkdownPayload,
+        linkedFilePath: String? = nil,
+        linkedBookmarkData: Data? = nil
+    ) {
+        self.source = portable.source
+        self.fileName = portable.fileName
+        self.viewMode = portable.viewMode
+        self.fontSize = min(max(portable.fontSize, 12.0), 26.0)
+        self.fontFamily = portable.fontFamily
+        self.pageWidth = portable.pageWidth
+        self.warmPaper = portable.warmPaper
+        self.bookmarks = portable.bookmarks
+        self.embeddedAssets = portable.embeddedAssets
+        self.linkedFilePath = linkedFilePath
+        self.linkedBookmarkData = linkedBookmarkData
+    }
+
+    init(from decoder: Decoder) throws {
+        let portable = try PortableMarkdownPayload(from: decoder)
+        self.init(portable: portable, linkedFilePath: nil, linkedBookmarkData: nil)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try portablePayload.encode(to: encoder)
+    }
+}
+
 /// Portable serialized contents of a `.wb` board file (JSON-compatible for export/import).
 nonisolated struct SaveData: Codable, Sendable {
     let strokes: [Stroke]
@@ -1244,9 +1475,10 @@ nonisolated struct SaveData: Codable, Sendable {
     let shapes: [CanvasShape]
     let textLabels: [TextLabel]
     var pdfDocument: PDFCanvasDocument?
+    var markdownDocument: MarkdownDocument?
 
     enum CodingKeys: String, CodingKey {
-        case strokes, placedImages, fills, scenes, shapes, textLabels, pdfDocument
+        case strokes, placedImages, fills, scenes, shapes, textLabels, pdfDocument, markdownDocument
     }
 
     init(
@@ -1256,7 +1488,8 @@ nonisolated struct SaveData: Codable, Sendable {
         scenes: [CanvasScene] = [],
         shapes: [CanvasShape] = [],
         textLabels: [TextLabel] = [],
-        pdfDocument: PDFCanvasDocument? = nil
+        pdfDocument: PDFCanvasDocument? = nil,
+        markdownDocument: MarkdownDocument? = nil
     ) {
         self.strokes = strokes
         self.placedImages = placedImages
@@ -1265,6 +1498,7 @@ nonisolated struct SaveData: Codable, Sendable {
         self.shapes = shapes
         self.textLabels = textLabels
         self.pdfDocument = pdfDocument
+        self.markdownDocument = markdownDocument
     }
 
     init(from decoder: Decoder) throws {
@@ -1276,6 +1510,7 @@ nonisolated struct SaveData: Codable, Sendable {
         shapes = try c.decodeIfPresent([CanvasShape].self, forKey: .shapes) ?? []
         textLabels = try c.decodeIfPresent([TextLabel].self, forKey: .textLabels) ?? []
         pdfDocument = try c.decodeIfPresent(PDFCanvasDocument.self, forKey: .pdfDocument)
+        markdownDocument = try c.decodeIfPresent(MarkdownDocument.self, forKey: .markdownDocument)
     }
 }
 
@@ -1367,6 +1602,71 @@ private nonisolated struct StoredPDFRef: Codable, Sendable {
     }
 }
 
+private nonisolated struct StoredMarkdownRef: Codable, Sendable {
+    let source: String
+    let fileName: String?
+    let viewMode: MarkdownViewMode
+    let fontSize: Double
+    let fontFamily: MarkdownFontFamily
+    let pageWidth: MarkdownPageWidth
+    let warmPaper: Bool
+    let bookmarks: [MarkdownBookmark]
+    let embeddedAssets: [String: String]?
+    let linkedFilePath: String?
+    let linkedBookmarkData: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case source, fileName, viewMode, fontSize, fontFamily, pageWidth, warmPaper, bookmarks, embeddedAssets
+        case linkedFilePath, linkedBookmarkData
+    }
+
+    init(from doc: MarkdownDocument) {
+        self.source = doc.source
+        self.fileName = doc.fileName
+        self.viewMode = doc.viewMode
+        self.fontSize = doc.fontSize
+        self.fontFamily = doc.fontFamily
+        self.pageWidth = doc.pageWidth
+        self.warmPaper = doc.warmPaper
+        self.bookmarks = doc.bookmarks
+        self.embeddedAssets = doc.embeddedAssets
+        self.linkedFilePath = doc.linkedFilePath
+        self.linkedBookmarkData = doc.linkedBookmarkData
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        viewMode = try c.decodeIfPresent(MarkdownViewMode.self, forKey: .viewMode) ?? .read
+        let rawFont = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 16.0
+        fontSize = min(max(rawFont, 12.0), 26.0)
+        fontFamily = try c.decodeIfPresent(MarkdownFontFamily.self, forKey: .fontFamily) ?? .sans
+        pageWidth = try c.decodeIfPresent(MarkdownPageWidth.self, forKey: .pageWidth) ?? .comfortable
+        warmPaper = try c.decodeIfPresent(Bool.self, forKey: .warmPaper) ?? false
+        bookmarks = try c.decodeIfPresent([MarkdownBookmark].self, forKey: .bookmarks) ?? []
+        embeddedAssets = try c.decodeIfPresent([String: String].self, forKey: .embeddedAssets)
+        linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
+        linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
+    }
+
+    func toMarkdownDocument() -> MarkdownDocument {
+        MarkdownDocument(
+            source: source,
+            fileName: fileName,
+            viewMode: viewMode,
+            fontSize: fontSize,
+            fontFamily: fontFamily,
+            pageWidth: pageWidth,
+            warmPaper: warmPaper,
+            bookmarks: bookmarks,
+            embeddedAssets: embeddedAssets,
+            linkedFilePath: linkedFilePath,
+            linkedBookmarkData: linkedBookmarkData
+        )
+    }
+}
+
 private nonisolated struct BinaryBoardData: Codable, Sendable {
     let version: Int
     let strokes: [Stroke]
@@ -1376,9 +1676,10 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
     let shapes: [CanvasShape]
     let textLabels: [TextLabel]
     let pdfRef: StoredPDFRef?
+    let markdownRef: StoredMarkdownRef?
 
     enum CodingKeys: String, CodingKey {
-        case version, strokes, imageRefs, fills, scenes, shapes, textLabels, pdfRef
+        case version, strokes, imageRefs, fills, scenes, shapes, textLabels, pdfRef, markdownRef
     }
 
     init(
@@ -1389,7 +1690,8 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         scenes: [CanvasScene] = [],
         shapes: [CanvasShape] = [],
         textLabels: [TextLabel] = [],
-        pdfRef: StoredPDFRef? = nil
+        pdfRef: StoredPDFRef? = nil,
+        markdownRef: StoredMarkdownRef? = nil
     ) {
         self.version = version
         self.strokes = strokes
@@ -1399,6 +1701,7 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         self.shapes = shapes
         self.textLabels = textLabels
         self.pdfRef = pdfRef
+        self.markdownRef = markdownRef
     }
 
     init(from decoder: Decoder) throws {
@@ -1411,6 +1714,7 @@ private nonisolated struct BinaryBoardData: Codable, Sendable {
         shapes = try c.decodeIfPresent([CanvasShape].self, forKey: .shapes) ?? []
         textLabels = try c.decodeIfPresent([TextLabel].self, forKey: .textLabels) ?? []
         pdfRef = try c.decodeIfPresent(StoredPDFRef.self, forKey: .pdfRef)
+        markdownRef = try c.decodeIfPresent(StoredMarkdownRef.self, forKey: .markdownRef)
     }
 }
 
@@ -1424,9 +1728,14 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
     var isUnimported: Bool
     var linkedPDFPath: String?
     var sourcePDFHash: String?
+    var isMarkdown: Bool
+    var markdownWordCount: Int?
+    var sourceMarkdownHash: String?
+    var linkedMarkdownPath: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, created, modified, isPinned, pdfPageCount, isUnimported, linkedPDFPath, sourcePDFHash
+        case isMarkdown, markdownWordCount, sourceMarkdownHash, linkedMarkdownPath
     }
 
     init(
@@ -1438,7 +1747,11 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         pdfPageCount: Int? = nil,
         isUnimported: Bool = false,
         linkedPDFPath: String? = nil,
-        sourcePDFHash: String? = nil
+        sourcePDFHash: String? = nil,
+        isMarkdown: Bool = false,
+        markdownWordCount: Int? = nil,
+        sourceMarkdownHash: String? = nil,
+        linkedMarkdownPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1449,6 +1762,10 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         self.isUnimported = isUnimported
         self.linkedPDFPath = linkedPDFPath
         self.sourcePDFHash = sourcePDFHash
+        self.isMarkdown = isMarkdown
+        self.markdownWordCount = markdownWordCount
+        self.sourceMarkdownHash = sourceMarkdownHash
+        self.linkedMarkdownPath = linkedMarkdownPath
     }
 
     init(from decoder: Decoder) throws {
@@ -1462,6 +1779,10 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         isUnimported = try c.decodeIfPresent(Bool.self, forKey: .isUnimported) ?? false
         linkedPDFPath = try c.decodeIfPresent(String.self, forKey: .linkedPDFPath)
         sourcePDFHash = try c.decodeIfPresent(String.self, forKey: .sourcePDFHash)
+        isMarkdown = try c.decodeIfPresent(Bool.self, forKey: .isMarkdown) ?? false
+        markdownWordCount = try c.decodeIfPresent(Int.self, forKey: .markdownWordCount)
+        sourceMarkdownHash = try c.decodeIfPresent(String.self, forKey: .sourceMarkdownHash)
+        linkedMarkdownPath = try c.decodeIfPresent(String.self, forKey: .linkedMarkdownPath)
     }
 }
 
@@ -1866,7 +2187,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 scenes: binary.scenes,
                 shapes: binary.shapes,
                 textLabels: binary.textLabels,
-                pdfDocument: pdfDocument
+                pdfDocument: pdfDocument,
+                markdownDocument: binary.markdownRef?.toMarkdownDocument()
             )
         }
         return try JSONDecoder().decode(SaveData.self, from: data)
@@ -1962,15 +2284,17 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 caption: $0.caption
             )
         }
+        let markdownRef = saveData.markdownDocument.map { StoredMarkdownRef(from: $0) }
         let payload = BinaryBoardData(
-            version: 6,
+            version: 7,
             strokes: saveData.strokes,
             imageRefs: refs,
             fills: saveData.fills,
             scenes: saveData.scenes,
             shapes: saveData.shapes,
             textLabels: saveData.textLabels,
-            pdfRef: pdfRef
+            pdfRef: pdfRef,
+            markdownRef: markdownRef
         )
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

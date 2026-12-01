@@ -33,6 +33,16 @@ fileAssociations:
     description: Portable Document Format
     mimeType: application/pdf
     role: Editor
+  - ext: md
+    name: Markdown Document
+    description: Markdown text document
+    mimeType: text/markdown
+    role: Editor
+  - ext: markdown
+    name: Markdown Document
+    description: Markdown text document
+    mimeType: text/markdown
+    role: Editor
 
 publish:
   provider: github
@@ -71,6 +81,7 @@ linux:
   mimeTypes:
     - application/pdf
     - application/x-tissue-box
+    - text/markdown
   desktop:
     entry:
       Name: Tissue Box

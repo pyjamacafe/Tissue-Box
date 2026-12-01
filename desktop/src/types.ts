@@ -129,3 +129,14 @@ export interface DesktopTSAResult {
   tsaTokenBase64?: string;
   error?: string;
 }
+
+export interface DesktopMarkdownChangedPayload {
+  filePath: string;
+  content: string;
+  mtimeMs: number;
+}
+
+export interface DesktopMarkdownWriteResult {
+  ok: boolean;
+  error?: string;
+}

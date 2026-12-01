@@ -17,6 +17,8 @@ import type {
   FillOverlapMode,
   FillSettings,
   FillShape,
+  MarkdownBookmark,
+  MarkdownDocument,
   PDFBookmark,
   PDFCanvasDocument,
   PDFDocumentMetadata,
@@ -158,6 +160,7 @@ export interface DrawingState {
   needsResetZoom: boolean;
 
   pdfDocument: PDFCanvasDocument | null;
+  markdownDocument: MarkdownDocument | null;
   currentPDFPageIndex: number;
   activeDrawingPDFPageIndex: number | null;
   pendingPDFPageJump: {
@@ -303,6 +306,7 @@ export class DrawingStore {
       needsFitToContent: false,
       needsResetZoom: false,
       pdfDocument: null,
+      markdownDocument: null,
       currentPDFPageIndex: 0,
       activeDrawingPDFPageIndex: null,
       pendingPDFPageJump: null,
@@ -472,6 +476,7 @@ export class DrawingStore {
       shapes: this.state.shapes,
       textLabels: this.state.textLabels,
       ...(this.state.pdfDocument ? { pdfDocument: this.state.pdfDocument } : {}),
+      ...(this.state.markdownDocument ? { markdownDocument: this.state.markdownDocument } : {}),
     };
   }
 
@@ -482,6 +487,7 @@ export class DrawingStore {
     this.pendingDeselectPoint = null;
     this.needsDefaultSceneCapture = false;
     const pdfDoc = data.pdfDocument ?? null;
+    const mdDoc = data.markdownDocument ?? null;
     const defaultZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
     const defaultZoomLocked = Boolean(this.state.appSettings.defaultPDFZoomLocked);
     this.emit(
@@ -494,6 +500,7 @@ export class DrawingStore {
         scenes: data.scenes,
         activeSceneId: data.scenes[0]?.id ?? null,
         pdfDocument: pdfDoc,
+        markdownDocument: mdDoc,
         currentPDFPageIndex: 0,
         activeDrawingPDFPageIndex: null,
         pendingPDFPageJump: pdfDoc
@@ -525,6 +532,74 @@ export class DrawingStore {
       },
       true
     );
+  }
+
+  // MARK: - Markdown Document Controls
+
+  setMarkdownDocument(doc: MarkdownDocument | null): void {
+    this.emit({ markdownDocument: doc }, true);
+    this.scheduleAutoSave();
+  }
+
+  updateMarkdownSource(source: string): void {
+    const doc = this.state.markdownDocument;
+    if (!doc || doc.source === source) return;
+    this.emit({ markdownDocument: { ...doc, source } }, true);
+    this.scheduleAutoSave();
+  }
+
+  updateMarkdownSettings(
+    patch: Partial<
+      Pick<
+        MarkdownDocument,
+        | 'fileName'
+        | 'viewMode'
+        | 'fontSize'
+        | 'fontFamily'
+        | 'pageWidth'
+        | 'warmPaper'
+        | 'embeddedAssets'
+        | 'linkedFilePath'
+      >
+    >
+  ): void {
+    const doc = this.state.markdownDocument;
+    if (!doc) return;
+    const nextDoc: MarkdownDocument = { ...doc, ...patch };
+    if (patch.fontSize !== undefined) {
+      nextDoc.fontSize = Math.max(12, Math.min(26, Math.round(patch.fontSize)));
+    }
+    this.emit({ markdownDocument: nextDoc }, true);
+    this.scheduleAutoSave();
+  }
+
+  toggleMarkdownBookmark(heading: { headingId: string; title: string; line: number }): void {
+    const doc = this.state.markdownDocument;
+    if (!doc) return;
+    const existing = doc.bookmarks ?? [];
+    const found = existing.find((b) => b.headingId === heading.headingId);
+    const nextBookmarks: MarkdownBookmark[] = found
+      ? existing.filter((b) => b.headingId !== heading.headingId)
+      : [
+          ...existing,
+          {
+            id: generateId(),
+            headingId: heading.headingId,
+            title: heading.title,
+            line: heading.line,
+            createdAt: Date.now(),
+          },
+        ];
+    this.emit({ markdownDocument: { ...doc, bookmarks: nextBookmarks } }, true);
+    this.scheduleAutoSave();
+  }
+
+  deleteMarkdownBookmark(bookmarkId: string): void {
+    const doc = this.state.markdownDocument;
+    if (!doc || !doc.bookmarks) return;
+    const nextBookmarks = doc.bookmarks.filter((b) => b.id !== bookmarkId);
+    this.emit({ markdownDocument: { ...doc, bookmarks: nextBookmarks } }, true);
+    this.scheduleAutoSave();
   }
 
   // MARK: - PDF Document Canvas Controls

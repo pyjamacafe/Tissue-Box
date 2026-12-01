@@ -120,6 +120,17 @@ export interface DesktopTSAResult {
   error?: string;
 }
 
+export interface DesktopMarkdownChangedPayload {
+  filePath: string;
+  content: string;
+  mtimeMs: number;
+}
+
+export interface DesktopMarkdownWriteResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface TissueBoxDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
@@ -156,6 +167,14 @@ export interface TissueBoxDesktopBridge {
   signWithPKCS11?: (req: DesktopPKCS11SignRequest) => Promise<DesktopPKCS11SignResult>;
   verifyCertificateChainWithOS?: (chainDerBase64: string[]) => Promise<{ trusted: boolean }>;
   requestRFC3161Timestamp?: (req: DesktopTSARequest) => Promise<DesktopTSAResult>;
+  // First-class Markdown Live Reload, Save Back, Local Assets, & HTML Print/PDF
+  watchMarkdownFile?: (filePath: string) => Promise<boolean>;
+  unwatchMarkdownFile?: (filePath: string) => Promise<void>;
+  writeMarkdownFile?: (filePath: string, content: string) => Promise<DesktopMarkdownWriteResult>;
+  resolveLocalAsset?: (markdownFilePath: string, relativeSrc: string) => Promise<string | null>;
+  printHTMLToPDF?: (html: string, title?: string) => Promise<Uint8Array | null>;
+  printHTML?: (html: string, title?: string) => Promise<boolean>;
+  onMarkdownFileChanged?: (callback: (payload: DesktopMarkdownChangedPayload) => void) => () => void;
 }
 
 declare global {

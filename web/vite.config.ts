@@ -21,7 +21,7 @@ function productionCspPlugin(): Plugin {
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https: http:",
     "media-src 'self' blob:",
     "font-src 'self' data:",
     "worker-src 'self' blob:",
@@ -241,12 +241,13 @@ export default defineConfig({
                     'application/octet-stream': ['.wb'],
                     'application/json': ['.wb'],
                     'application/pdf': ['.pdf'],
+                    'text/markdown': ['.md', '.markdown'],
                   },
                 },
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest,wasm,txt}'],
+              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest,wasm,txt,woff2}'],
               maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
             },
           }),
@@ -259,6 +260,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'pdf-lib': ['pdf-lib'],
+          katex: ['katex'],
         },
       },
     },

@@ -335,6 +335,7 @@ interface CanvasStageProps {
   onOpenRadialPalette?: (pos: { x: number; y: number }) => void;
   onDropPDFFile?: (file: File) => void;
   onDropWBFile?: (file: File) => void;
+  onDropMarkdownFile?: (file: File) => void;
 }
 
 function resizeCssCursor(corner: number, rotation: number): string {
@@ -372,6 +373,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onOpenRadialPalette,
   onDropPDFFile,
   onDropWBFile,
+  onDropMarkdownFile,
 }) => {
   const state = useDrawingState();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -3126,6 +3128,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (pdfFile && onDropPDFFile) {
       e.preventDefault();
       onDropPDFFile(pdfFile);
+      return;
+    }
+
+    const mdFile = allFiles.find(
+      (f) =>
+        f.type === 'text/markdown' ||
+        f.name.toLowerCase().endsWith('.md') ||
+        f.name.toLowerCase().endsWith('.markdown')
+    );
+    if (mdFile && onDropMarkdownFile) {
+      e.preventDefault();
+      onDropMarkdownFile(mdFile);
       return;
     }
 

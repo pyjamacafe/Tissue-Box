@@ -1,0 +1,2326 @@
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
+@preconcurrency import WebKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+// MARK: - Formatting Actions
+
+enum MarkdownFormatSnippet: String, CaseIterable, Identifiable {
+    case bold, italic, strike, code, heading, link, bulletList, taskList, quote, codeBlock, table, math, mermaid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bold: return "Bold"
+        case .italic: return "Italic"
+        case .strike: return "Strikethrough"
+        case .code: return "Inline Code"
+        case .heading: return "Heading"
+        case .link: return "Link"
+        case .bulletList: return "Bullet List"
+        case .taskList: return "Task Checkbox"
+        case .quote: return "Blockquote"
+        case .codeBlock: return "Code Block"
+        case .table: return "Table"
+        case .math: return "Math Block"
+        case .mermaid: return "Mermaid Diagram"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .bold: return "bold"
+        case .italic: return "italic"
+        case .strike: return "strikethrough"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .heading: return "number"
+        case .link: return "link"
+        case .bulletList: return "list.bullet"
+        case .taskList: return "checklist"
+        case .quote: return "text.quote"
+        case .codeBlock: return "curlybraces.square"
+        case .table: return "tablecells"
+        case .math: return "x.squareroot"
+        case .mermaid: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    /// Computes replacement string and caret offset inside the replacement.
+    func apply(to selectedText: String) -> (replacement: String, cursorOffset: Int) {
+        let sel = selectedText
+        switch self {
+        case .bold:
+            let inner = sel.isEmpty ? "bold text" : sel
+            return ("**\(inner)**", sel.isEmpty ? 2 : 2 + inner.count + 2)
+        case .italic:
+            let inner = sel.isEmpty ? "italic text" : sel
+            return ("*\(inner)*", sel.isEmpty ? 1 : 1 + inner.count + 1)
+        case .strike:
+            let inner = sel.isEmpty ? "strikethrough" : sel
+            return ("~~\(inner)~~", sel.isEmpty ? 2 : 2 + inner.count + 2)
+        case .code:
+            let inner = sel.isEmpty ? "code" : sel
+            return ("`\(inner)`", sel.isEmpty ? 1 : 1 + inner.count + 1)
+        case .heading:
+            let inner = sel.isEmpty ? "Heading" : sel
+            return ("## \(inner)", 3 + inner.count)
+        case .link:
+            let inner = sel.isEmpty ? "link text" : sel
+            return ("[\(inner)](https://example.com)", inner.count + 3)
+        case .bulletList:
+            let inner = sel.isEmpty ? "List item" : sel
+            return ("- \(inner)", 2 + inner.count)
+        case .taskList:
+            let inner = sel.isEmpty ? "Task item" : sel
+            return ("- [ ] \(inner)", 6 + inner.count)
+        case .quote:
+            let inner = sel.isEmpty ? "Quoted note" : sel
+            return ("> \(inner)", 2 + inner.count)
+        case .codeBlock:
+            let inner = sel.isEmpty ? "// code here" : sel
+            let block = "```swift\n\(inner)\n```"
+            return (block, 9 + inner.count)
+        case .table:
+            let tbl = "| Column A | Column B |\n| :--- | :--- |\n| Value 1 | Value 2 |"
+            return (tbl, tbl.count)
+        case .math:
+            let inner = sel.isEmpty ? "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}" : sel
+            let block = "$$\n\(inner)\n$$"
+            return (block, 3 + inner.count)
+        case .mermaid:
+            let block = "```mermaid\nflowchart LR\n    A[Start] --> B[End]\n```"
+            return (block, block.count)
+        }
+    }
+}
+
+// MARK: - Controllers for WKWebView & Text Editor
+
+@MainActor
+final class MarkdownWebViewController {
+    weak var webView: WKWebView?
+    var lastScrollY: Double = 0
+    var onSearchResult: ((Int, Int) -> Void)?
+    var onToggleTask: ((Int) -> Void)?
+    var onCopyCode: ((Int) -> Void)?
+    var onActiveHeading: ((String) -> Void)?
+    var onHeadingNavigated: ((String) -> Void)?
+    var onScrollRatio: ((Double) -> Void)?
+
+    func scrollToHeading(_ id: String) {
+        guard let escaped = jsonStringLiteral(id) else { return }
+        webView?.evaluateJavaScript("window.__tbScrollToHeading && window.__tbScrollToHeading(\(escaped));", completionHandler: nil)
+    }
+
+    func scrollToRatio(_ ratio: Double) {
+        let clamped = min(max(ratio, 0), 1)
+        webView?.evaluateJavaScript("window.__tbScrollToRatio && window.__tbScrollToRatio(\(clamped));", completionHandler: nil)
+    }
+
+    func search(_ query: String) {
+        guard let escaped = jsonStringLiteral(query) else { return }
+        webView?.evaluateJavaScript("window.__tbSearch && window.__tbSearch(\(escaped));", completionHandler: nil)
+    }
+
+    func searchNext() {
+        webView?.evaluateJavaScript("window.__tbSearchNext && window.__tbSearchNext();", completionHandler: nil)
+    }
+
+    func searchPrev() {
+        webView?.evaluateJavaScript("window.__tbSearchPrev && window.__tbSearchPrev();", completionHandler: nil)
+    }
+
+    func clearSearch() {
+        webView?.evaluateJavaScript("window.__tbClearSearch && window.__tbClearSearch();", completionHandler: nil)
+    }
+
+    func captureScrollPosition(completion: @escaping @MainActor (Double) -> Void) {
+        guard let webView else { completion(lastScrollY); return }
+        webView.evaluateJavaScript("window.scrollY || 0") { value, _ in
+            let y = (value as? Double) ?? (value as? NSNumber)?.doubleValue ?? 0
+            Task { @MainActor in
+                self.lastScrollY = y
+                completion(y)
+            }
+        }
+    }
+
+    func restoreScrollPosition(_ y: Double) {
+        guard y > 0 else { return }
+        webView?.evaluateJavaScript("window.scrollTo(0, \(y));", completionHandler: nil)
+    }
+
+    func printCurrentDocument(title: String) {
+        guard let webView else { return }
+        #if os(macOS)
+        let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
+        printInfo.paperSize = NSSize(width: 612, height: 792)
+        printInfo.topMargin = 36
+        printInfo.bottomMargin = 36
+        printInfo.leftMargin = 36
+        printInfo.rightMargin = 36
+        printInfo.isHorizontallyCentered = true
+        printInfo.isVerticallyCentered = false
+        printInfo.horizontalPagination = .fit
+        printInfo.verticalPagination = .automatic
+        let op = webView.printOperation(with: printInfo)
+        op.jobTitle = title
+        op.showsPrintPanel = true
+        op.showsProgressPanel = true
+        if let window = webView.window ?? NSApp.keyWindow {
+            op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        } else {
+            op.run()
+        }
+        #else
+        let controller = UIPrintInteractionController.shared
+        let info = UIPrintInfo(dictionary: nil)
+        info.jobName = title
+        info.outputType = .general
+        controller.printInfo = info
+        controller.printFormatter = webView.viewPrintFormatter()
+        controller.present(animated: true, completionHandler: nil)
+        #endif
+    }
+
+    /// Static entry point for offscreen paginated PDF export (e.g. from Welcome screen).
+    static func exportHTMLToPaginatedPDF(html: String, baseURL: URL?) async -> Data? {
+        let loader = OffscreenMarkdownPDFExporter()
+        return await loader.generatePaginatedPDF(html: html, baseURL: baseURL)
+    }
+
+    /// Exports a crisp, paginated US Letter multi-page PDF from rendered Markdown HTML
+    /// (preserving LaTeX MathML, Mermaid SVGs, tables, alerts, and syntax highlighting).
+    func exportPaginatedPDF(html: String, baseURL: URL?) async -> Data? {
+        // Render inside an offscreen print-ready WKWebView so PDF always uses clean light print layout
+        // regardless of whether the user is currently in Edit mode or Dark Mode!
+        if let data = await Self.exportHTMLToPaginatedPDF(html: html, baseURL: baseURL) {
+            return data
+        }
+        // Fallback to live webView createPDF sliced into Letter pages
+        guard let webView else { return nil }
+        if let raw = try? await webView.pdf(configuration: WKPDFConfiguration()) {
+            return Self.paginateIfNeeded(raw)
+        }
+        return nil
+    }
+
+    static func paginateIfNeeded(_ rawPDFData: Data) -> Data {
+        guard let doc = PDFDocument(data: rawPDFData), doc.pageCount == 1,
+              let singlePage = doc.page(at: 0) else {
+            return rawPDFData
+        }
+        let bounds = singlePage.bounds(for: .mediaBox)
+        let letterW: CGFloat = 612
+        let letterH: CGFloat = 792
+        let margin: CGFloat = 36
+        let contentW = letterW - margin * 2
+        let contentH = letterH - margin * 2
+
+        guard bounds.width > 1, bounds.height > letterH * 1.1 else {
+            return rawPDFData
+        }
+
+        let scale = contentW / bounds.width
+        let scaledTotalH = bounds.height * scale
+        let pageCount = max(1, Int(ceil(scaledTotalH / contentH)))
+
+        let outData = NSMutableData()
+        var mediaBox = CGRect(x: 0, y: 0, width: letterW, height: letterH)
+        guard let consumer = CGDataConsumer(data: outData as CFMutableData),
+              let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            return rawPDFData
+        }
+
+        for pageIdx in 0..<pageCount {
+            ctx.beginPDFPage(nil)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(mediaBox)
+
+            ctx.saveGState()
+            let clipRect = CGRect(x: margin, y: margin, width: contentW, height: contentH)
+            ctx.clip(to: clipRect)
+
+            // PDF coordinates have origin at bottom-left; top of document is at scaledTotalH
+            let topSliceOffset = CGFloat(pageIdx) * contentH
+            let translateY = (letterH - margin) - (scaledTotalH - topSliceOffset)
+            ctx.translateBy(x: margin, y: translateY)
+            ctx.scaleBy(x: scale, y: scale)
+            singlePage.draw(with: .mediaBox, to: ctx)
+            ctx.restoreGState()
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        return outData as Data
+    }
+
+    private func jsonStringLiteral(_ value: String) -> String? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Offscreen `WKWebView` runner that loads print-mode Markdown HTML and outputs a paginated US Letter PDF.
+@MainActor
+private final class OffscreenMarkdownPDFExporter: NSObject, WKNavigationDelegate {
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<Data?, Never>?
+    #if os(macOS)
+    private var offscreenWindow: NSWindow?
+    #endif
+
+    func generatePaginatedPDF(html: String, baseURL: URL?) async -> Data? {
+        let config = WKWebViewConfiguration()
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 612, height: 792), configuration: config)
+        wv.navigationDelegate = self
+        self.webView = wv
+
+        #if os(macOS)
+        // Hosting briefly inside a hidden borderless offscreen window ensures NSPrintOperation layout runs reliably.
+        let win = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 612, height: 792),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        win.contentView = wv
+        self.offscreenWindow = win
+        #endif
+
+        return await withCheckedContinuation { cont in
+            self.continuation = cont
+            wv.loadHTMLString(html, baseURL: baseURL)
+
+            // Safety timeout (8s) in case a slow remote image stalls page load
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self, self.continuation != nil else { return }
+                self.finishExport()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in
+            // Allow WebKit layout, MathML metrics, and inline SVGs a brief frame to settle
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            self?.finishExport()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finishWith(nil)
+    }
+
+    private func finishExport() {
+        guard continuation != nil, let wv = webView else { return }
+
+        #if os(macOS)
+        // Try native WebKit paginated NSPrintOperation first
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tb-md-export-\(UUID().uuidString).pdf")
+        let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
+        printInfo.paperSize = NSSize(width: 612, height: 792)
+        printInfo.topMargin = 42
+        printInfo.bottomMargin = 42
+        printInfo.leftMargin = 42
+        printInfo.rightMargin = 42
+        printInfo.horizontalPagination = .fit
+        printInfo.verticalPagination = .automatic
+        printInfo.jobDisposition = .save
+        printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = tempURL
+
+        let op = wv.printOperation(with: printInfo)
+        op.showsPrintPanel = false
+        op.showsProgressPanel = false
+        if op.run(),
+           let data = try? Data(contentsOf: tempURL),
+           !data.isEmpty {
+            try? FileManager.default.removeItem(at: tempURL)
+            finishWith(data)
+            return
+        }
+        try? FileManager.default.removeItem(at: tempURL)
+
+        // Fallback: WKWebView.pdf(configuration:) paginated into US Letter pages
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let raw = try? await wv.pdf(configuration: WKPDFConfiguration())
+            let paginated = raw.map { MarkdownWebViewController.paginateIfNeeded($0) }
+            self.finishWith(paginated)
+        }
+        #else
+        let renderer = UIPrintPageRenderer()
+        let formatter = wv.viewPrintFormatter()
+        formatter.perPageContentInsets = UIEdgeInsets(top: 36, left: 36, bottom: 36, right: 36)
+        renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+        let paperRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let printableRect = paperRect.insetBy(dx: 36, dy: 36)
+        renderer.setValue(NSValue(cgRect: paperRect), forKey: "paperRect")
+        renderer.setValue(NSValue(cgRect: printableRect), forKey: "printableRect")
+
+        if renderer.numberOfPages > 0 {
+            let pdfRenderer = UIGraphicsPDFRenderer(bounds: paperRect)
+            let data = pdfRenderer.pdfData { ctx in
+                for pageIdx in 0..<renderer.numberOfPages {
+                    ctx.beginPage()
+                    renderer.drawPage(at: pageIdx, in: ctx.pdfContextBounds)
+                }
+            }
+            if !data.isEmpty {
+                finishWith(data)
+                return
+            }
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let raw = try? await wv.pdf(configuration: WKPDFConfiguration())
+            let paginated = raw.map { MarkdownWebViewController.paginateIfNeeded($0) }
+            self.finishWith(paginated)
+        }
+        #endif
+    }
+
+    private func finishWith(_ data: Data?) {
+        let cont = continuation
+        continuation = nil
+        webView?.navigationDelegate = nil
+        webView = nil
+        #if os(macOS)
+        offscreenWindow?.contentView = nil
+        offscreenWindow?.close()
+        offscreenWindow = nil
+        #endif
+        cont?.resume(returning: data)
+    }
+}
+
+@MainActor
+final class MarkdownEditorController {
+    #if os(macOS)
+    weak var textView: NSTextView?
+    weak var scrollView: NSScrollView?
+    #else
+    weak var textView: UITextView?
+    #endif
+    var isProgrammaticScroll = false
+
+    func applySnippet(_ snippet: MarkdownFormatSnippet) {
+        #if os(macOS)
+        guard let tv = textView else { return }
+        let range = tv.selectedRange()
+        let nsStr = tv.string as NSString
+        let selected = (range.location != NSNotFound && range.location + range.length <= nsStr.length)
+            ? nsStr.substring(with: range)
+            : ""
+        let (replacement, cursorOff) = snippet.apply(to: selected)
+        if tv.shouldChangeText(in: range, replacementString: replacement) {
+            tv.replaceCharacters(in: range, with: replacement)
+            tv.didChangeText()
+            let newLoc = min(range.location + cursorOff, (tv.string as NSString).length)
+            tv.setSelectedRange(NSRange(location: newLoc, length: 0))
+            tv.window?.makeFirstResponder(tv)
+        }
+        #else
+        guard let tv = textView else { return }
+        let range = tv.selectedRange
+        let nsStr = (tv.text ?? "") as NSString
+        let selected = (range.location != NSNotFound && range.location + range.length <= nsStr.length)
+            ? nsStr.substring(with: range)
+            : ""
+        let (replacement, cursorOff) = snippet.apply(to: selected)
+        let updated = nsStr.replacingCharacters(in: range, with: replacement)
+        tv.text = updated
+        let newLoc = min(range.location + cursorOff, (updated as NSString).length)
+        tv.selectedRange = NSRange(location: newLoc, length: 0)
+        tv.delegate?.textViewDidChange?(tv)
+        #endif
+    }
+
+    func scrollToRatio(_ ratio: Double) {
+        let clamped = min(max(ratio, 0), 1)
+        isProgrammaticScroll = true
+        #if os(macOS)
+        if let sv = scrollView, let docView = sv.documentView {
+            let maxY = max(0, docView.bounds.height - sv.contentView.bounds.height)
+            sv.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(clamped) * maxY))
+            sv.reflectScrolledClipView(sv.contentView)
+        }
+        #else
+        if let tv = textView {
+            let maxY = max(0, tv.contentSize.height - tv.bounds.height)
+            tv.setContentOffset(CGPoint(x: 0, y: CGFloat(clamped) * maxY), animated: false)
+        }
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.isProgrammaticScroll = false
+        }
+    }
+}
+
+// MARK: - Weak WKScriptMessageHandler Proxy (Prevents Retain Cycles)
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: (any WKScriptMessageHandler)?
+
+    init(target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+// MARK: - Cross-Platform WKWebView Preview Wrapper
+
+#if os(macOS)
+private struct MarkdownWebPreview: NSViewRepresentable {
+    let html: String
+    let baseURL: URL?
+    let controller: MarkdownWebViewController
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let userContent = WKUserContentController()
+        userContent.add(WeakScriptMessageHandler(target: context.coordinator), name: "tissueMarkdown")
+        config.userContentController = userContent
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.setValue(false, forKey: "drawsBackground")
+        controller.webView = webView
+        context.coordinator.lastLoadedHTML = html
+        webView.loadHTMLString(html, baseURL: baseURL)
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        controller.webView = webView
+        guard context.coordinator.lastLoadedHTML != html else { return }
+        context.coordinator.lastLoadedHTML = html
+        controller.captureScrollPosition { savedY in
+            context.coordinator.pendingRestoreScrollY = savedY
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "tissueMarkdown")
+        nsView.navigationDelegate = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let controller: MarkdownWebViewController
+        var lastLoadedHTML: String = ""
+        var pendingRestoreScrollY: Double = 0
+
+        init(controller: MarkdownWebViewController) {
+            self.controller = controller
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if pendingRestoreScrollY > 0 {
+                let y = pendingRestoreScrollY
+                pendingRestoreScrollY = 0
+                controller.restoreScrollPosition(y)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+                if let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https" || scheme == "mailto") {
+                    NSWorkspace.shared.open(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+            decisionHandler(.allow)
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let dict = message.body as? [String: Any],
+                  let type = dict["type"] as? String else { return }
+            switch type {
+            case "toggleTask":
+                if let line = dict["line"] as? Int { controller.onToggleTask?(line) }
+            case "copyCode":
+                if let idx = dict["index"] as? Int { controller.onCopyCode?(idx) }
+            case "activeHeading":
+                if let id = dict["id"] as? String { controller.onActiveHeading?(id) }
+            case "headingNavigated":
+                if let id = dict["id"] as? String { controller.onHeadingNavigated?(id) }
+            case "scrollRatio":
+                if let ratio = dict["ratio"] as? Double { controller.onScrollRatio?(ratio) }
+            case "searchResult":
+                let total = dict["total"] as? Int ?? 0
+                let current = dict["current"] as? Int ?? 0
+                controller.onSearchResult?(current, total)
+            default:
+                break
+            }
+        }
+    }
+}
+#else
+private struct MarkdownWebPreview: UIViewRepresentable {
+    let html: String
+    let baseURL: URL?
+    let controller: MarkdownWebViewController
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let userContent = WKUserContentController()
+        userContent.add(WeakScriptMessageHandler(target: context.coordinator), name: "tissueMarkdown")
+        config.userContentController = userContent
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        controller.webView = webView
+        context.coordinator.lastLoadedHTML = html
+        webView.loadHTMLString(html, baseURL: baseURL)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        controller.webView = webView
+        guard context.coordinator.lastLoadedHTML != html else { return }
+        context.coordinator.lastLoadedHTML = html
+        controller.captureScrollPosition { savedY in
+            context.coordinator.pendingRestoreScrollY = savedY
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "tissueMarkdown")
+        uiView.navigationDelegate = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let controller: MarkdownWebViewController
+        var lastLoadedHTML: String = ""
+        var pendingRestoreScrollY: Double = 0
+
+        init(controller: MarkdownWebViewController) {
+            self.controller = controller
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if pendingRestoreScrollY > 0 {
+                let y = pendingRestoreScrollY
+                pendingRestoreScrollY = 0
+                controller.restoreScrollPosition(y)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+                if let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https" || scheme == "mailto") {
+                    UIApplication.shared.open(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+            decisionHandler(.allow)
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let dict = message.body as? [String: Any],
+                  let type = dict["type"] as? String else { return }
+            switch type {
+            case "toggleTask":
+                if let line = dict["line"] as? Int { controller.onToggleTask?(line) }
+            case "copyCode":
+                if let idx = dict["index"] as? Int { controller.onCopyCode?(idx) }
+            case "activeHeading":
+                if let id = dict["id"] as? String { controller.onActiveHeading?(id) }
+            case "headingNavigated":
+                if let id = dict["id"] as? String { controller.onHeadingNavigated?(id) }
+            case "scrollRatio":
+                if let ratio = dict["ratio"] as? Double { controller.onScrollRatio?(ratio) }
+            case "searchResult":
+                let total = dict["total"] as? Int ?? 0
+                let current = dict["current"] as? Int ?? 0
+                controller.onSearchResult?(current, total)
+            default:
+                break
+            }
+        }
+    }
+}
+#endif
+
+// MARK: - Cross-Platform Monospace Markdown Code Editor
+
+#if os(macOS)
+private struct MarkdownCodeEditor: NSViewRepresentable {
+    @Binding var text: String
+    let isDarkMode: Bool
+    let warmPaper: Bool
+    let fontSize: Double
+    let controller: MarkdownEditorController
+    let onScrollRatio: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+
+        let textView = NSTextView()
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = NSSize(width: 24, height: 22)
+        textView.textContainer?.widthTracksTextView = true
+        textView.delegate = context.coordinator
+        textView.string = text
+
+        scrollView.documentView = textView
+        applyTheme(to: textView, scrollView: scrollView)
+
+        controller.textView = textView
+        controller.scrollView = scrollView
+
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.boundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        controller.textView = textView
+        controller.scrollView = scrollView
+        applyTheme(to: textView, scrollView: scrollView)
+        if textView.string != text && !context.coordinator.isUpdatingFromTextView {
+            let sel = textView.selectedRange()
+            textView.string = text
+            let maxLoc = (text as NSString).length
+            textView.setSelectedRange(NSRange(location: min(sel.location, maxLoc), length: 0))
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+    }
+
+    private func applyTheme(to textView: NSTextView, scrollView: NSScrollView) {
+        let editorFontSize = CGFloat(min(max(fontSize - 1.5, 12), 22))
+        textView.font = NSFont.monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
+        let bg: NSColor
+        let fg: NSColor
+        if isDarkMode {
+            bg = NSColor(red: 0.095, green: 0.10, blue: 0.115, alpha: 1.0)
+            fg = NSColor(red: 0.90, green: 0.92, blue: 0.95, alpha: 1.0)
+        } else if warmPaper {
+            bg = NSColor(red: 0.97, green: 0.95, blue: 0.90, alpha: 1.0)
+            fg = NSColor(red: 0.17, green: 0.14, blue: 0.11, alpha: 1.0)
+        } else {
+            bg = NSColor(red: 0.985, green: 0.988, blue: 0.992, alpha: 1.0)
+            fg = NSColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1.0)
+        }
+        scrollView.backgroundColor = bg
+        textView.backgroundColor = bg
+        textView.textColor = fg
+        textView.insertionPointColor = fg
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: MarkdownCodeEditor
+        var isUpdatingFromTextView = false
+
+        init(parent: MarkdownCodeEditor) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            isUpdatingFromTextView = true
+            parent.text = tv.string
+            isUpdatingFromTextView = false
+        }
+
+        @objc func boundsDidChange(_ notification: Notification) {
+            guard !parent.controller.isProgrammaticScroll,
+                  let sv = parent.controller.scrollView,
+                  let docView = sv.documentView else { return }
+            let maxY = max(1, docView.bounds.height - sv.contentView.bounds.height)
+            let ratio = Double(sv.contentView.bounds.origin.y / maxY)
+            parent.onScrollRatio(min(max(ratio, 0), 1))
+        }
+    }
+}
+#else
+private struct MarkdownCodeEditor: UIViewRepresentable {
+    @Binding var text: String
+    let isDarkMode: Bool
+    let warmPaper: Bool
+    let fontSize: Double
+    let controller: MarkdownEditorController
+    let onScrollRatio: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.textContainerInset = UIEdgeInsets(top: 20, left: 20, bottom: 80, right: 20)
+        tv.alwaysBounceVertical = true
+        tv.delegate = context.coordinator
+        tv.text = text
+        applyTheme(to: tv)
+        controller.textView = tv
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.parent = self
+        controller.textView = tv
+        applyTheme(to: tv)
+        if tv.text != text && !context.coordinator.isUpdatingFromTextView {
+            let sel = tv.selectedRange
+            tv.text = text
+            let maxLoc = (text as NSString).length
+            tv.selectedRange = NSRange(location: min(sel.location, maxLoc), length: 0)
+        }
+    }
+
+    private func applyTheme(to tv: UITextView) {
+        let editorFontSize = CGFloat(min(max(fontSize - 1.5, 12), 22))
+        tv.font = UIFont.monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
+        if isDarkMode {
+            tv.backgroundColor = UIColor(red: 0.095, green: 0.10, blue: 0.115, alpha: 1.0)
+            tv.textColor = UIColor(red: 0.90, green: 0.92, blue: 0.95, alpha: 1.0)
+        } else if warmPaper {
+            tv.backgroundColor = UIColor(red: 0.97, green: 0.95, blue: 0.90, alpha: 1.0)
+            tv.textColor = UIColor(red: 0.17, green: 0.14, blue: 0.11, alpha: 1.0)
+        } else {
+            tv.backgroundColor = UIColor(red: 0.985, green: 0.988, blue: 0.992, alpha: 1.0)
+            tv.textColor = UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1.0)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MarkdownCodeEditor
+        var isUpdatingFromTextView = false
+
+        init(parent: MarkdownCodeEditor) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            isUpdatingFromTextView = true
+            parent.text = textView.text ?? ""
+            isUpdatingFromTextView = false
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !parent.controller.isProgrammaticScroll else { return }
+            let maxY = max(1, scrollView.contentSize.height - scrollView.bounds.height)
+            let ratio = Double(scrollView.contentOffset.y / maxY)
+            parent.onScrollRatio(min(max(ratio, 0), 1))
+        }
+    }
+}
+#endif
+
+// MARK: - Main Markdown Workspace View
+
+struct MarkdownWorkspaceView: View {
+    var model: DrawingModel
+
+    enum SidebarTab: String, CaseIterable {
+        case outline = "Outline"
+        case bookmarks = "Bookmarks"
+        case info = "Info"
+
+        var icon: String {
+            switch self {
+            case .outline: return "list.bullet.indent"
+            case .bookmarks: return "bookmark"
+            case .info: return "info.circle"
+            }
+        }
+    }
+
+    @State private var webController = MarkdownWebViewController()
+    @State private var editorController = MarkdownEditorController()
+
+    @State private var renderedHTML: String = ""
+    @State private var parseResult: MarkdownParseResult = MarkdownParseResult(
+        bodyHTML: "",
+        outline: [],
+        frontmatter: [],
+        stats: MarkdownStats(wordCount: 0, characterCount: 0, lineCount: 0, readingTimeMinutes: 0, headingCount: 0, codeBlockCount: 0, tableCount: 0),
+        codeBlocks: []
+    )
+    @State private var renderDebounceWork: DispatchWorkItem?
+    @State private var sidebarTab: SidebarTab = .outline
+    @State private var outlineFilter: String = ""
+    @State private var showTypographyPopover: Bool = false
+    @State private var searchQuery: String = ""
+    @State private var searchCurrent: Int = 0
+    @State private var searchTotal: Int = 0
+    @FocusState private var isSearchFieldFocused: Bool
+
+    @State private var isExportingPDF: Bool = false
+    @State private var showingFileExporter: Bool = false
+    @State private var exportDoc = ExportDocument(data: Data())
+    @State private var exportContentType: UTType = .data
+    @State private var exportFilename: String = "Document"
+    @State private var isLinkingExportedMD: Bool = false
+    @State private var lastOuterWidth: CGFloat = 1120
+
+    private var doc: MarkdownDocument {
+        model.markdownDocument ?? MarkdownDocument()
+    }
+
+    private var isDark: Bool { model.appSettings.isDarkMode }
+
+    private var currentBoardName: String {
+        if let id = model.currentBoardId,
+           let board = model.boards.first(where: { $0.id == id }) {
+            return board.name
+        }
+        return doc.fileName?.replacingOccurrences(of: ".md", with: "") ?? "Untitled Markdown"
+    }
+
+    private var baseDirectoryURL: URL? {
+        if let path = doc.linkedFilePath, !path.isEmpty {
+            return URL(fileURLWithPath: path).deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    private var surfaceBackgroundColor: Color {
+        if isDark {
+            return Color(red: 0.082, green: 0.09, blue: 0.102)
+        } else if doc.warmPaper {
+            return Color(red: 0.98, green: 0.965, blue: 0.933)
+        } else {
+            return Color.white
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            surfaceBackgroundColor.ignoresSafeArea()
+
+            // Outer width monitor for responsive sidebar auto-collapse (< 760pt)
+            GeometryReader { outerGeo in
+                Color.clear
+                    .onAppear {
+                        lastOuterWidth = outerGeo.size.width
+                        if outerGeo.size.width < 760 && model.showMarkdownSidebar {
+                            model.showMarkdownSidebar = false
+                        }
+                    }
+                    .onChange(of: outerGeo.size.width) { oldW, newW in
+                        lastOuterWidth = newW
+                        if newW < 760 && newW < oldW && model.showMarkdownSidebar {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                model.showMarkdownSidebar = false
+                            }
+                        }
+                    }
+            }
+            .allowsHitTesting(false)
+
+            HStack(spacing: 0) {
+                if model.showMarkdownSidebar {
+                    sidebarView
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .leading))
+                    Divider()
+                }
+
+                // Main Content Pane (Read / Split / Edit)
+                ZStack(alignment: .top) {
+                    workspaceContentPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // Floating Glass Capsule Toolbar + Search Capsule + Conflict Banner
+                    VStack(spacing: 8) {
+                        floatingToolbar
+
+                        if model.showMarkdownSearch {
+                            floatingSearchCapsule
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if model.markdownDiskConflictContent != nil {
+                            diskConflictBanner
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 12)
+                    .padding(.horizontal, 14)
+
+                    // Transient Bottom Toast ("Reloaded from disk", "Saved to disk", "Copied code")
+                    if let toast = model.markdownStatusToast {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.accentColor)
+                                Text(toast)
+                                    .font(.system(size: 12.5, weight: .medium))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .liquidGlassCapsule()
+                            .padding(.bottom, 18)
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                    }
+
+                    // Exporting PDF progress pill
+                    if isExportingPDF {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Preparing PDF…")
+                                    .font(.system(size: 12.5, weight: .medium))
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .liquidGlassCapsule()
+                            .padding(.bottom, 22)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: model.showMarkdownSidebar)
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.showMarkdownSearch)
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.markdownDiskConflictContent != nil)
+            .animation(.easeInOut(duration: 0.2), value: model.markdownStatusToast)
+        }
+        .colorScheme(isDark ? .dark : .light)
+        .defaultPointerOnContainer()
+        .onAppear {
+            wireWebControllerCallbacks()
+            rebuildRenderedHTML(immediate: true)
+            model.startMarkdownFileWatcherIfLinked()
+        }
+        .onDisappear {
+            renderDebounceWork?.cancel()
+            model.stopMarkdownFileWatcher()
+            model.flushAutoSave()
+        }
+        .onChange(of: doc.source) { _, _ in
+            rebuildRenderedHTML(immediate: false)
+        }
+        .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: doc.fontFamily) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: doc.pageWidth) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: doc.warmPaper) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: model.appSettings.isDarkMode) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: model.markdownSearchFocusTrigger) { _, _ in
+            isSearchFieldFocused = true
+        }
+        .onChange(of: model.markdownPendingPrintTrigger) { _, _ in
+            guard model.markdownPendingPrintTrigger > 0 else { return }
+            printDocument()
+        }
+        .onChange(of: model.markdownPendingSaveTrigger) { _, _ in
+            guard model.markdownPendingSaveTrigger > 0 else { return }
+            handleSaveCommand()
+        }
+        .onChange(of: model.markdownPendingExportPDFTrigger) { _, _ in
+            guard model.markdownPendingExportPDFTrigger > 0 else { return }
+            exportAsPDF(annotateAfter: false)
+        }
+        .onChange(of: model.markdownPendingExportHTMLTrigger) { _, _ in
+            guard model.markdownPendingExportHTMLTrigger > 0 else { return }
+            exportAsHTML()
+        }
+        .onChange(of: model.markdownPendingExportMDTrigger) { _, _ in
+            guard model.markdownPendingExportMDTrigger > 0 else { return }
+            exportAsMarkdown(linkAfterSave: false)
+        }
+        .onChange(of: model.markdownPendingExportWBTrigger) { _, _ in
+            guard model.markdownPendingExportWBTrigger > 0 else { return }
+            exportAsWB()
+        }
+        .onChange(of: model.markdownPendingAnnotatePDFTrigger) { _, _ in
+            guard model.markdownPendingAnnotatePDFTrigger > 0 else { return }
+            exportAsPDF(annotateAfter: true)
+        }
+        .fileExporter(
+            isPresented: $showingFileExporter,
+            document: exportDoc,
+            contentType: exportContentType,
+            defaultFilename: exportFilename
+        ) { result in
+            switch result {
+            case .success(let savedURL):
+                if isLinkingExportedMD {
+                    isLinkingExportedMD = false
+                    model.linkMarkdownToURL(savedURL)
+                } else {
+                    model.showMarkdownToast("Exported \(savedURL.lastPathComponent)")
+                }
+            case .failure(let error):
+                isLinkingExportedMD = false
+                model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Main Workspace Panes (Read / Split / Edit)
+
+    @ViewBuilder
+    private var workspaceContentPane: some View {
+        switch doc.viewMode {
+        case .read:
+            MarkdownWebPreview(
+                html: renderedHTML,
+                baseURL: baseDirectoryURL,
+                controller: webController
+            )
+            .ignoresSafeArea(edges: .bottom)
+
+        case .edit:
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 62)
+                formattingBar
+                Divider().opacity(0.5)
+                editorView
+            }
+
+        case .split:
+            #if os(macOS)
+            HSplitView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 62)
+                    formattingBar
+                    Divider().opacity(0.5)
+                    editorView
+                }
+                .frame(minWidth: 260, idealWidth: 460)
+
+                MarkdownWebPreview(
+                    html: renderedHTML,
+                    baseURL: baseDirectoryURL,
+                    controller: webController
+                )
+                .frame(minWidth: 260, idealWidth: 480)
+            }
+            #else
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 62)
+                    formattingBar
+                    Divider().opacity(0.5)
+                    editorView
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider()
+
+                MarkdownWebPreview(
+                    html: renderedHTML,
+                    baseURL: baseDirectoryURL,
+                    controller: webController
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            #endif
+        }
+    }
+
+    private var editorView: some View {
+        let binding = Binding<String>(
+            get: { model.markdownDocument?.source ?? "" },
+            set: { newValue in
+                model.updateMarkdownDocument({ $0.source = newValue }, markDiskDirty: true)
+            }
+        )
+        return MarkdownCodeEditor(
+            text: binding,
+            isDarkMode: isDark,
+            warmPaper: doc.warmPaper,
+            fontSize: doc.fontSize,
+            controller: editorController,
+            onScrollRatio: { ratio in
+                if doc.viewMode == .split {
+                    webController.scrollToRatio(ratio)
+                }
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Formatting Toolbar (Split / Edit Modes)
+
+    private var formattingBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(MarkdownFormatSnippet.allCases) { snippet in
+                    Button {
+                        editorController.applySnippet(snippet)
+                    } label: {
+                        Image(systemName: snippet.systemImage)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 28, height: 26)
+                            .foregroundColor(.primary.opacity(0.85))
+                            .background(Color.primary.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(snippet.title)
+                    .pointingHand()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(isDark ? Color.white.opacity(0.03) : Color.black.opacity(0.02))
+    }
+
+    // MARK: - Floating Glass Capsule Toolbar
+
+    private var floatingToolbar: some View {
+        let isCompact = lastOuterWidth < 820
+
+        return HStack(spacing: isCompact ? 6 : 10) {
+            // Left group: Sidebar Toggle | Typography Popover | Search
+            HStack(spacing: 4) {
+                toolbarIconButton(
+                    systemName: "sidebar.left",
+                    isActive: model.showMarkdownSidebar,
+                    tooltip: "Toggle Sidebar (⌘\\)"
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        model.showMarkdownSidebar.toggle()
+                    }
+                }
+
+                Divider().frame(height: 18).opacity(0.5)
+
+                Button {
+                    showTypographyPopover.toggle()
+                } label: {
+                    Image(systemName: "textformat.size")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .frame(width: 30, height: 28)
+                        .background(showTypographyPopover ? Color.accentColor.opacity(0.18) : Color.clear)
+                        .foregroundColor(showTypographyPopover ? .accentColor : .primary)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Typography & Reading Theme")
+                .pointingHand()
+                .popover(isPresented: $showTypographyPopover, arrowEdge: .bottom) {
+                    typographyPopoverContent
+                }
+
+                toolbarIconButton(
+                    systemName: "magnifyingglass",
+                    isActive: model.showMarkdownSearch,
+                    tooltip: "Find in Document (⌘F)"
+                ) {
+                    toggleSearchBar()
+                }
+            }
+
+            Divider().frame(height: 18).opacity(0.5)
+
+            // Center group: Read | Split | Edit segmented control
+            HStack(spacing: 2) {
+                ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
+                    let selected = doc.viewMode == mode
+                    Button {
+                        model.updateMarkdownDocument { $0.viewMode = mode }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            if !isCompact {
+                                Text(mode.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                        }
+                        .padding(.horizontal, isCompact ? 8 : 10)
+                        .padding(.vertical, 5)
+                        .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                        .foregroundColor(selected ? .accentColor : .primary.opacity(0.75))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.title)
+                    .pointingHand()
+                }
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+
+            Divider().frame(height: 18).opacity(0.5)
+
+            // Right group: Heading Back/Forward | Bookmark | Live Reload / Save | Annotate as PDF | Print | Export | Close
+            HStack(spacing: 4) {
+                if !isCompact {
+                    toolbarIconButton(
+                        systemName: "chevron.backward",
+                        isActive: false,
+                        isEnabled: !model.markdownHeadingBackStack.isEmpty,
+                        tooltip: "Previous Heading"
+                    ) {
+                        navigateHeadingBack()
+                    }
+                    toolbarIconButton(
+                        systemName: "chevron.forward",
+                        isActive: false,
+                        isEnabled: !model.markdownHeadingForwardStack.isEmpty,
+                        tooltip: "Next Heading"
+                    ) {
+                        navigateHeadingForward()
+                    }
+                }
+
+                toolbarIconButton(
+                    systemName: isActiveHeadingBookmarked ? "bookmark.fill" : "bookmark",
+                    isActive: isActiveHeadingBookmarked,
+                    tooltip: isActiveHeadingBookmarked ? "Remove Heading Bookmark" : "Bookmark Current Section"
+                ) {
+                    toggleCurrentHeadingBookmark()
+                }
+
+                // Live Reload indicator / Save button
+                Button {
+                    handleSaveCommand()
+                } label: {
+                    HStack(spacing: 4) {
+                        if doc.isLinkedToDisk {
+                            Circle()
+                                .fill(model.markdownHasUnsavedDiskEdits ? Color.orange : Color.green)
+                                .frame(width: 6.5, height: 6.5)
+                        }
+                        Image(systemName: doc.isLinkedToDisk ? "arrow.down.doc" : "square.and.arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(model.markdownHasUnsavedDiskEdits ? Color.orange.opacity(0.16) : Color.clear)
+                    .foregroundColor(model.markdownHasUnsavedDiskEdits ? .orange : .primary)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(saveTooltip)
+                .pointingHand()
+
+                // Annotate as PDF (Primary bridge to Tissue Box PDF Canvas!)
+                Button {
+                    exportAsPDF(annotateAfter: true)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "pencil.tip.crop.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                        if !isCompact {
+                            Text("Annotate as PDF")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                    }
+                    .padding(.horizontal, isCompact ? 8 : 11)
+                    .frame(height: 28)
+                    .background(Color.accentColor.opacity(0.16))
+                    .foregroundColor(.accentColor)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isExportingPDF)
+                .help("Render & open as an annotatable PDF in Tissue Box")
+                .pointingHand()
+
+                if !isCompact {
+                    toolbarIconButton(
+                        systemName: "printer",
+                        isActive: false,
+                        tooltip: "Print (⌘P)"
+                    ) {
+                        printDocument()
+                    }
+                }
+
+                Menu {
+                    Button { exportAsPDF(annotateAfter: false) } label: {
+                        Label("Export PDF…", systemImage: "doc.richtext")
+                    }
+                    Button { exportAsHTML() } label: {
+                        Label("Export HTML…", systemImage: "globe")
+                    }
+                    Button { exportAsMarkdown(linkAfterSave: !doc.isLinkedToDisk) } label: {
+                        Label(doc.isLinkedToDisk ? "Save Copy as .md…" : "Save as .md File…", systemImage: "doc.text")
+                    }
+                    Button { exportAsWB() } label: {
+                        Label("Export Tissue File (.wb)…", systemImage: "square.and.arrow.down")
+                    }
+                    Divider()
+                    Button { printDocument() } label: {
+                        Label("Print…", systemImage: "printer")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .frame(width: 30, height: 28)
+                        .foregroundColor(.primary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Export Document")
+                .pointingHand()
+
+                Divider().frame(height: 18).opacity(0.5)
+
+                toolbarIconButton(
+                    systemName: "xmark",
+                    isActive: false,
+                    tooltip: "Close to Library (⌘W)"
+                ) {
+                    model.closeBoard()
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .liquidGlassCapsule()
+    }
+
+    private var saveTooltip: String {
+        if doc.isLinkedToDisk {
+            return model.markdownHasUnsavedDiskEdits
+                ? "Save changes back to linked file on disk (⌘S)"
+                : "Linked & live-reloading from disk (⌘S to save)"
+        }
+        return "Save as .md file on disk (⌘S)"
+    }
+
+    private func toolbarIconButton(
+        systemName: String,
+        isActive: Bool,
+        isEnabled: Bool = true,
+        tooltip: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13.5, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .background(isActive ? Color.accentColor.opacity(0.18) : Color.clear)
+                .foregroundColor(
+                    !isEnabled ? .secondary.opacity(0.4) : (isActive ? .accentColor : .primary)
+                )
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .help(tooltip)
+        .pointingHand()
+    }
+
+    // MARK: - Typography & View Options Popover
+
+    private var typographyPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reading Appearance")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(.secondary)
+
+            // Theme picker: Light / Warm Paper / Dark
+            HStack(spacing: 6) {
+                themeSwatchButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
+                    model.appSettings.isDarkMode = false
+                    model.updateMarkdownDocument { $0.warmPaper = false }
+                }
+                themeSwatchButton(title: "Warm", icon: "doc.plaintext", isSelected: !isDark && doc.warmPaper) {
+                    model.appSettings.isDarkMode = false
+                    model.updateMarkdownDocument { $0.warmPaper = true }
+                }
+                themeSwatchButton(title: "Dark", icon: "moon.fill", isSelected: isDark) {
+                    model.appSettings.isDarkMode = true
+                }
+            }
+
+            Divider()
+
+            // Font Family
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Font Family")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                Picker("Font Family", selection: Binding(
+                    get: { doc.fontFamily },
+                    set: { fam in model.updateMarkdownDocument { $0.fontFamily = fam } }
+                )) {
+                    ForEach(MarkdownFontFamily.allCases, id: \.self) { fam in
+                        Text(fam.title).tag(fam)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            // Font Size (12...26pt)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Font Size")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(Int(doc.fontSize)) pt")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.primary)
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        model.updateMarkdownDocument { $0.fontSize = max(12, $0.fontSize - 1) }
+                    } label: {
+                        Text("A−")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 34, height: 26)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Slider(
+                        value: Binding(
+                            get: { doc.fontSize },
+                            set: { val in model.updateMarkdownDocument { $0.fontSize = val } }
+                        ),
+                        in: 12...26,
+                        step: 1
+                    )
+
+                    Button {
+                        model.updateMarkdownDocument { $0.fontSize = min(26, $0.fontSize + 1) }
+                    } label: {
+                        Text("A+")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .frame(width: 34, height: 26)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Page Width
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Reading Width")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                Picker("Reading Width", selection: Binding(
+                    get: { doc.pageWidth },
+                    set: { w in model.updateMarkdownDocument { $0.pageWidth = w } }
+                )) {
+                    ForEach(MarkdownPageWidth.allCases, id: \.self) { w in
+                        Text(w.title).tag(w)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+        }
+        .padding(14)
+        .frame(width: 264)
+    }
+
+    private func themeSwatchButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+            .foregroundColor(isSelected ? .accentColor : .primary)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .pointingHand()
+    }
+
+    // MARK: - Floating Search Capsule (⌘F)
+
+    private var floatingSearchCapsule: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+
+            TextField("Find in document…", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .frame(width: 190)
+                .focused($isSearchFieldFocused)
+                .onChange(of: searchQuery) { _, newVal in
+                    webController.search(newVal)
+                }
+                .onSubmit {
+                    webController.searchNext()
+                }
+
+            if !searchQuery.isEmpty {
+                Text(searchTotal > 0 ? "\(searchCurrent) / \(searchTotal)" : "0 / 0")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .frame(minWidth: 38, alignment: .trailing)
+            }
+
+            Button { webController.searchPrev() } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(searchTotal == 0)
+            .pointingHand()
+
+            Button { webController.searchNext() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(searchTotal == 0)
+            .pointingHand()
+
+            Button { closeSearchBar() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 22)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .pointingHand()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .liquidGlassCapsule()
+    }
+
+    // MARK: - External Disk Conflict Banner
+
+    private var diskConflictBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .font(.system(size: 13))
+            Text("File changed on disk")
+                .font(.system(size: 12.5, weight: .semibold))
+            Button("Reload") {
+                model.resolveMarkdownConflictReload()
+            }
+            .liquidGlassProminentButton()
+            .controlSize(.small)
+            .pointingHand()
+
+            Button("Keep Mine") {
+                model.resolveMarkdownConflictKeepMine()
+            }
+            .liquidGlassButton()
+            .controlSize(.small)
+            .pointingHand()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .liquidGlassCapsule()
+    }
+
+    // MARK: - Collapsible Left Sidebar (Outline / Bookmarks / Info)
+
+    private var sidebarView: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(sidebarTab.rawValue)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            model.showMarkdownSidebar = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                            .background(Color.primary.opacity(0.08))
+                            .foregroundColor(.secondary)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hide Sidebar (⌘\\)")
+                    .pointingHand()
+                }
+
+                HStack(spacing: 2) {
+                    ForEach(SidebarTab.allCases, id: \.self) { tab in
+                        let selected = sidebarTab == tab
+                        Button { sidebarTab = tab } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(tab.rawValue)
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .foregroundColor(selected ? .accentColor : .primary.opacity(0.72))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+                    }
+                }
+                .padding(3)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+
+            Divider().opacity(0.45)
+
+            switch sidebarTab {
+            case .outline:
+                outlineTabBody
+            case .bookmarks:
+                bookmarksTabBody
+            case .info:
+                infoTabBody
+            }
+        }
+        .frame(width: 248)
+        .frame(maxHeight: .infinity)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                #if os(macOS)
+                Color(nsColor: .windowBackgroundColor)
+                    .opacity(isDark ? 0.52 : 0.64)
+                #else
+                Color(uiColor: .secondarySystemBackground)
+                    .opacity(isDark ? 0.62 : 0.72)
+                #endif
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private var outlineTabBody: some View {
+        let items = parseResult.outline
+        let filtered: [MarkdownOutlineItem] = outlineFilter.trimmingCharacters(in: .whitespaces).isEmpty
+            ? items
+            : items.filter { $0.text.localizedCaseInsensitiveContains(outlineFilter) }
+
+        return VStack(spacing: 0) {
+            if items.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "list.bullet.indent")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundColor(.secondary.opacity(0.6))
+                    Text("No Headings")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Add # headings to build an interactive outline.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                    Spacer()
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    TextField("Filter outline…", text: $outlineFilter)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !outlineFilter.isEmpty {
+                        Button { outlineFilter = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filtered) { item in
+                            let isActive = model.markdownActiveHeadingId == item.id
+                            Button {
+                                jumpToHeading(item.id)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(item.text)
+                                        .font(.system(size: item.level == 1 ? 12.5 : 12, weight: item.level <= 2 ? .semibold : .regular))
+                                        .foregroundColor(isActive ? .accentColor : .primary.opacity(item.level <= 2 ? 0.92 : 0.78))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.leading, CGFloat(max(0, item.level - 1)) * 12 + 8)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 6)
+                                .background(isActive ? Color.accentColor.opacity(0.14) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHand()
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+    }
+
+    private var bookmarksTabBody: some View {
+        let bookmarks = doc.bookmarks
+        return VStack(spacing: 0) {
+            Button {
+                toggleCurrentHeadingBookmark()
+            } label: {
+                Label(
+                    isActiveHeadingBookmarked ? "Remove Current Bookmark" : "Bookmark Current Section",
+                    systemImage: isActiveHeadingBookmarked ? "bookmark.slash" : "bookmark.fill"
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.14))
+                .foregroundColor(.accentColor)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(10)
+            .pointingHand()
+
+            if bookmarks.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "bookmark")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundColor(.secondary.opacity(0.6))
+                    Text("No Bookmarks")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Save key headings to jump back quickly.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                    Spacer()
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(bookmarks) { bm in
+                            HStack(spacing: 6) {
+                                Button {
+                                    jumpToHeading(bm.headingId)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "bookmark.fill")
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(.accentColor)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bm.title)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Text("Line \(bm.line)")
+                                                .font(.system(size: 10.5).monospacedDigit())
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .pointingHand()
+
+                                Button {
+                                    model.updateMarkdownDocument { d in
+                                        d.bookmarks.removeAll { $0.id == bm.id }
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 22, height: 22)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete Bookmark")
+                                .pointingHand()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+    }
+
+    private var infoTabBody: some View {
+        let stats = parseResult.stats
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Document stats grid
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Statistics")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        statCard(label: "Words", value: "\(stats.wordCount)")
+                        statCard(label: "Read Time", value: stats.readingTimeMinutes == 0 ? "<1 min" : "\(stats.readingTimeMinutes) min")
+                        statCard(label: "Lines", value: "\(stats.lineCount)")
+                        statCard(label: "Characters", value: "\(stats.characterCount)")
+                        statCard(label: "Headings", value: "\(stats.headingCount)")
+                        statCard(label: "Code / Tables", value: "\(stats.codeBlockCount) / \(stats.tableCount)")
+                    }
+                }
+
+                // Linked File & Live Reload Status
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("File & Live Sync")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(doc.isLinkedToDisk ? (model.markdownHasUnsavedDiskEdits ? Color.orange : Color.green) : Color.secondary.opacity(0.5))
+                                .frame(width: 7, height: 7)
+                            Text(
+                                doc.isLinkedToDisk
+                                    ? (model.markdownHasUnsavedDiskEdits ? "Unsaved changes (live-linked)" : "Live-reloading from disk")
+                                    : "Stored in Tissue Box library"
+                            )
+                            .font(.system(size: 11.5, weight: .medium))
+                        }
+
+                        if let path = doc.linkedFilePath, !path.isEmpty {
+                            Text(path)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(3)
+                                .textSelection(.enabled)
+                            #if os(macOS)
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            } label: {
+                                Label("Reveal in Finder", systemImage: "folder")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .liquidGlassButton()
+                            .controlSize(.small)
+                            .pointingHand()
+                            #endif
+                        } else {
+                            Button {
+                                exportAsMarkdown(linkAfterSave: true)
+                            } label: {
+                                Label("Save & Link .md on Disk…", systemImage: "link.badge.plus")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .liquidGlassButton()
+                            .controlSize(.small)
+                            .pointingHand()
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.045))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+
+                // YAML Frontmatter
+                if !parseResult.frontmatter.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Frontmatter")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(parseResult.frontmatter) { entry in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(entry.key)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                    Text(entry.value)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(.primary)
+                                        .textSelection(.enabled)
+                                }
+                                if entry.id != parseResult.frontmatter.last?.id {
+                                    Divider().opacity(0.4)
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.045))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func statCard(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 14, weight: .bold).monospacedDigit())
+                .foregroundColor(.primary)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.045))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    // MARK: - Actions & Bridge Callbacks
+
+    private var isActiveHeadingBookmarked: Bool {
+        guard let activeId = model.markdownActiveHeadingId ?? parseResult.outline.first?.id else { return false }
+        return doc.bookmarks.contains { $0.headingId == activeId }
+    }
+
+    private func wireWebControllerCallbacks() {
+        webController.onToggleTask = { line in
+            guard let current = model.markdownDocument?.source else { return }
+            let toggled = MarkdownDocumentEngine.toggleTaskCheckbox(in: current, atOneBasedLine: line)
+            if toggled != current {
+                model.updateMarkdownDocument({ $0.source = toggled }, markDiskDirty: true)
+            }
+        }
+        webController.onCopyCode = { index in
+            guard parseResult.codeBlocks.indices.contains(index) else { return }
+            let code = parseResult.codeBlocks[index]
+            #if os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            #else
+            UIPasteboard.general.string = code
+            #endif
+            model.showMarkdownToast("Copied code to clipboard")
+        }
+        webController.onActiveHeading = { id in
+            if model.markdownActiveHeadingId != id {
+                model.markdownActiveHeadingId = id
+            }
+        }
+        webController.onHeadingNavigated = { id in
+            if let prev = model.markdownActiveHeadingId, prev != id {
+                model.markdownHeadingBackStack.append(prev)
+                model.markdownHeadingForwardStack.removeAll()
+            }
+            model.markdownActiveHeadingId = id
+        }
+        webController.onScrollRatio = { ratio in
+            if doc.viewMode == .split {
+                editorController.scrollToRatio(ratio)
+            }
+        }
+        webController.onSearchResult = { current, total in
+            searchCurrent = current
+            searchTotal = total
+        }
+    }
+
+    private func rebuildRenderedHTML(immediate: Bool) {
+        renderDebounceWork?.cancel()
+        let execute = {
+            let options = MarkdownRenderOptions(
+                isDarkMode: isDark,
+                warmPaper: doc.warmPaper,
+                fontSize: doc.fontSize,
+                fontFamily: doc.fontFamily,
+                pageWidth: doc.pageWidth,
+                baseDirectoryURL: baseDirectoryURL,
+                embeddedAssets: doc.embeddedAssets,
+                interactive: true,
+                title: currentBoardName
+            )
+            let built = MarkdownDocumentEngine.buildHTMLDocument(source: doc.source, options: options)
+            renderedHTML = built.html
+            parseResult = built.parsed
+            if model.markdownActiveHeadingId == nil {
+                model.markdownActiveHeadingId = built.parsed.outline.first?.id
+            }
+        }
+        if immediate {
+            execute()
+        } else {
+            let work = DispatchWorkItem(block: execute)
+            renderDebounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+        }
+    }
+
+    private func jumpToHeading(_ id: String) {
+        if let prev = model.markdownActiveHeadingId, prev != id {
+            model.markdownHeadingBackStack.append(prev)
+            model.markdownHeadingForwardStack.removeAll()
+        }
+        model.markdownActiveHeadingId = id
+        if doc.viewMode == .edit {
+            model.updateMarkdownDocument { $0.viewMode = .split }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                webController.scrollToHeading(id)
+            }
+        } else {
+            webController.scrollToHeading(id)
+        }
+    }
+
+    private func navigateHeadingBack() {
+        guard let target = model.markdownHeadingBackStack.popLast() else { return }
+        if let cur = model.markdownActiveHeadingId {
+            model.markdownHeadingForwardStack.append(cur)
+        }
+        model.markdownActiveHeadingId = target
+        webController.scrollToHeading(target)
+    }
+
+    private func navigateHeadingForward() {
+        guard let target = model.markdownHeadingForwardStack.popLast() else { return }
+        if let cur = model.markdownActiveHeadingId {
+            model.markdownHeadingBackStack.append(cur)
+        }
+        model.markdownActiveHeadingId = target
+        webController.scrollToHeading(target)
+    }
+
+    private func toggleCurrentHeadingBookmark() {
+        let targetItem = parseResult.outline.first(where: { $0.id == model.markdownActiveHeadingId })
+            ?? parseResult.outline.first
+        guard let item = targetItem else {
+            model.showMarkdownToast("Add a heading to bookmark")
+            return
+        }
+        if let existingIdx = doc.bookmarks.firstIndex(where: { $0.headingId == item.id }) {
+            model.updateMarkdownDocument { $0.bookmarks.remove(at: existingIdx) }
+            model.showMarkdownToast("Removed bookmark")
+        } else {
+            let bm = MarkdownBookmark(headingId: item.id, title: item.text, line: item.line)
+            model.updateMarkdownDocument { $0.bookmarks.append(bm) }
+            model.showMarkdownToast("Bookmarked \"\(item.text)\"")
+        }
+    }
+
+    private func toggleSearchBar() {
+        if model.showMarkdownSearch {
+            closeSearchBar()
+        } else {
+            if doc.viewMode == .edit {
+                model.updateMarkdownDocument { $0.viewMode = .split }
+            }
+            model.showMarkdownSearch = true
+            isSearchFieldFocused = true
+        }
+    }
+
+    private func closeSearchBar() {
+        model.showMarkdownSearch = false
+        searchQuery = ""
+        searchCurrent = 0
+        searchTotal = 0
+        webController.clearSearch()
+    }
+
+    private func handleSaveCommand() {
+        if doc.isLinkedToDisk {
+            _ = model.saveMarkdownToDisk()
+        } else {
+            exportAsMarkdown(linkAfterSave: true)
+        }
+    }
+
+    private func printDocument() {
+        if doc.viewMode == .edit {
+            model.updateMarkdownDocument { $0.viewMode = .split }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                webController.printCurrentDocument(title: currentBoardName)
+            }
+        } else {
+            webController.printCurrentDocument(title: currentBoardName)
+        }
+    }
+
+    private func exportAsPDF(annotateAfter: Bool) {
+        guard !isExportingPDF else { return }
+        isExportingPDF = true
+        let safeBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        let printOptions = MarkdownRenderOptions(
+            isDarkMode: false,
+            warmPaper: doc.warmPaper && !annotateAfter,
+            fontSize: doc.fontSize,
+            fontFamily: doc.fontFamily,
+            pageWidth: .comfortable,
+            baseDirectoryURL: baseDirectoryURL,
+            embeddedAssets: doc.embeddedAssets,
+            interactive: false,
+            title: currentBoardName
+        )
+        let built = MarkdownDocumentEngine.buildHTMLDocument(source: doc.source, options: printOptions)
+
+        Task { @MainActor in
+            let pdfData = await webController.exportPaginatedPDF(html: built.html, baseURL: baseDirectoryURL)
+            isExportingPDF = false
+            guard let pdfData, !pdfData.isEmpty else {
+                model.lastErrorMessage = "Failed to generate PDF from Markdown document."
+                return
+            }
+            if annotateAfter {
+                model.openMarkdownAsAnnotatablePDF(pdfData: pdfData, title: currentBoardName)
+            } else {
+                isLinkingExportedMD = false
+                exportDoc = ExportDocument(data: pdfData)
+                exportContentType = .pdf
+                exportFilename = "\(safeBase).pdf"
+                showingFileExporter = true
+            }
+        }
+    }
+
+    private func exportAsHTML() {
+        let safeBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        let opts = MarkdownRenderOptions(
+            isDarkMode: isDark,
+            warmPaper: doc.warmPaper,
+            fontSize: doc.fontSize,
+            fontFamily: doc.fontFamily,
+            pageWidth: doc.pageWidth,
+            baseDirectoryURL: baseDirectoryURL,
+            embeddedAssets: doc.embeddedAssets,
+            interactive: false,
+            title: currentBoardName
+        )
+        let built = MarkdownDocumentEngine.buildHTMLDocument(source: doc.source, options: opts)
+        guard let data = built.html.data(using: .utf8) else { return }
+        isLinkingExportedMD = false
+        exportDoc = ExportDocument(data: data)
+        exportContentType = .html
+        exportFilename = "\(safeBase).html"
+        showingFileExporter = true
+    }
+
+    private func exportAsMarkdown(linkAfterSave: Bool) {
+        let safeBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        let data = Data(doc.source.utf8)
+        isLinkingExportedMD = linkAfterSave
+        exportDoc = ExportDocument(data: data)
+        exportContentType = ExportDocument.markdownType
+        exportFilename = safeBase.lowercased().hasSuffix(".md") ? safeBase : "\(safeBase).md"
+        showingFileExporter = true
+    }
+
+    private func exportAsWB() {
+        guard let data = model.saveData() else {
+            model.lastErrorMessage = "Failed to encode .wb document."
+            return
+        }
+        let safeBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        isLinkingExportedMD = false
+        exportDoc = ExportDocument(data: data)
+        exportContentType = ExportDocument.wbType
+        exportFilename = "\(safeBase).wb"
+        showingFileExporter = true
+    }
+}

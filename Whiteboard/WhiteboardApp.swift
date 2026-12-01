@@ -234,7 +234,11 @@ private struct AppMenuCommands: Commands {
 
     var body: some Commands {
         let isPDFMode = activeModel?.isPDFMode ?? false
+        let isMarkdownMode = activeModel?.isMarkdownMode ?? false
+        let isInWorkspace = !(activeModel?.showWelcome ?? true)
+        let isActiveMarkdown = isMarkdownMode && isInWorkspace
         let showPDFSidebar = activeModel?.showPDFSidebar ?? false
+        let showMarkdownSidebar = activeModel?.showMarkdownSidebar ?? false
         let isCurrentBookmarked = activeModel?.isCurrentPDFPageBookmarked ?? false
         let isZoomLocked = activeModel?.isPDFZoomLocked ?? false
         let isToolbarVisible = activeModel?.isToolbarVisible ?? true
@@ -251,7 +255,22 @@ private struct AppMenuCommands: Commands {
             Button("Settings…") { activeModel?.showSettingsSheet = true }
                 .keyboardShortcut(",", modifiers: .command)
         }
-        CommandGroup(after: .saveItem) {
+        CommandGroup(after: .newItem) {
+            Button("New Markdown") {
+                activeModel?.createNewMarkdownBoard()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") {
+                guard let model = activeModel else { return }
+                if model.isMarkdownMode && !model.showWelcome {
+                    model.markdownPendingSaveTrigger &+= 1
+                } else {
+                    model.save()
+                }
+            }
+            .keyboardShortcut("s", modifiers: .command)
             Button("Open…") { activeModel?.openCmd() }
                 .keyboardShortcut("o", modifiers: .command)
             Button("Close Tissue") {
@@ -267,25 +286,66 @@ private struct AppMenuCommands: Commands {
             .keyboardShortcut("w", modifiers: .command)
         }
         CommandGroup(after: .saveItem) {
-            Button("Export PNG") { activeModel?.exportPNG() }
-            Button("Export JPEG") { activeModel?.exportJPEG() }
-            Button("Export PDF") { activeModel?.exportPDF() }
-            if isPDFMode {
-                Button("Export PDF with Options…") { activeModel?.showPDFExportOptions = true }
+            if isActiveMarkdown {
+                Button("Export PDF…") { activeModel?.markdownPendingExportPDFTrigger &+= 1 }
+                Button("Export HTML…") { activeModel?.markdownPendingExportHTMLTrigger &+= 1 }
+                Button("Export Markdown (.md)…") { activeModel?.markdownPendingExportMDTrigger &+= 1 }
+                Button("Export Tissue File (.wb)…") { activeModel?.markdownPendingExportWBTrigger &+= 1 }
                 Divider()
-                Button("Print PDF…") { activeModel?.printCurrentPDF() }
+                Button("Print…") { activeModel?.markdownPendingPrintTrigger &+= 1 }
                     .keyboardShortcut("p", modifiers: .command)
+            } else {
+                Button("Export PNG") { activeModel?.exportPNG() }
+                Button("Export JPEG") { activeModel?.exportJPEG() }
+                Button("Export PDF") { activeModel?.exportPDF() }
+                if isPDFMode {
+                    Button("Export PDF with Options…") { activeModel?.showPDFExportOptions = true }
+                    Divider()
+                    Button("Print PDF…") { activeModel?.printCurrentPDF() }
+                        .keyboardShortcut("p", modifiers: .command)
+                }
             }
         }
+        CommandMenu("Markdown") {
+            Button("Read Mode") {
+                activeModel?.updateMarkdownDocument { $0.viewMode = .read }
+            }
+            .disabled(!isActiveMarkdown)
+            Button("Split Mode") {
+                activeModel?.updateMarkdownDocument { $0.viewMode = .split }
+            }
+            .disabled(!isActiveMarkdown)
+            Button("Edit Mode") {
+                activeModel?.updateMarkdownDocument { $0.viewMode = .edit }
+            }
+            .disabled(!isActiveMarkdown)
+            Divider()
+            Button("Annotate as PDF") {
+                activeModel?.markdownPendingAnnotatePDFTrigger &+= 1
+            }
+            .disabled(!isActiveMarkdown)
+        }
         CommandMenu("PDF") {
-            Button(showPDFSidebar ? "Hide Sidebar" : "Show Sidebar") {
-                activeModel?.showPDFSidebar.toggle()
+            Button((isActiveMarkdown ? showMarkdownSidebar : showPDFSidebar) ? "Hide Sidebar" : "Show Sidebar") {
+                guard let model = activeModel else { return }
+                if model.isMarkdownMode && !model.showWelcome {
+                    model.showMarkdownSidebar.toggle()
+                } else if model.isPDFMode {
+                    model.showPDFSidebar.toggle()
+                }
             }
                 .keyboardShortcut("\\", modifiers: .command)
-                .disabled(!isPDFMode)
-            Button("Find in PDF…") { activeModel?.openPDFSearch() }
+                .disabled(!isPDFMode && !isActiveMarkdown)
+            Button(isActiveMarkdown ? "Find in Document…" : "Find in PDF…") {
+                guard let model = activeModel else { return }
+                if model.isMarkdownMode && !model.showWelcome {
+                    model.openMarkdownSearch()
+                } else if model.isPDFMode {
+                    model.openPDFSearch()
+                }
+            }
                 .keyboardShortcut("f", modifiers: .command)
-                .disabled(!isPDFMode)
+                .disabled(!isPDFMode && !isActiveMarkdown)
             Button("Go to Page…") { activeModel?.focusPDFPageInput() }
                 .keyboardShortcut("g", modifiers: .command)
                 .disabled(!isPDFMode)
@@ -333,28 +393,37 @@ private struct AppMenuCommands: Commands {
         CommandMenu("Tools") {
             Button("Pen") { activeModel?.selectTool(.pen) }
                 .keyboardShortcut("p", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Sharpie") { activeModel?.selectTool(.sharpie) }
                 .keyboardShortcut("s", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Fill") { activeModel?.selectTool(.fill) }
                 .keyboardShortcut("f", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Shapes") { activeModel?.selectTool(.shape) }
                 .keyboardShortcut("r", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Text") { activeModel?.selectTool(.text) }
                 .keyboardShortcut("t", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Eraser") { activeModel?.selectTool(.eraser) }
                 .keyboardShortcut("e", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Pointer") { activeModel?.selectTool(.pointer) }
                 .keyboardShortcut("v", modifiers: [])
+                .disabled(isActiveMarkdown)
             Button("Lasso") { activeModel?.selectTool(.select) }
                 .keyboardShortcut("s", modifiers: [.shift])
+                .disabled(isActiveMarkdown)
             Divider()
             Button(isToolbarVisible ? "Hide Toolbar" : "Show Toolbar") {
                 guard let model = activeModel else { return }
-                if !model.isEditingText {
+                if !model.isEditingText && !model.isMarkdownMode {
                     model.isToolbarVisible.toggle()
                 }
             }
             .keyboardShortcut(.tab, modifiers: [])
+            .disabled(isActiveMarkdown)
         }
     }
 }

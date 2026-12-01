@@ -44,10 +44,12 @@ interface WelcomeScreenProps {
   themeMode: ThemeMode;
   onCycleThemeMode: () => void;
   onCreateBoard: (folderId?: string) => void;
+  onCreateMarkdown: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
   onOpenWBFile: () => void;
   onDropWBFile: (file: File) => void;
   onDropPDFFile: (file: File) => void;
+  onDropMarkdownFile: (file: File) => void;
   onRenameBoard: (id: string, name: string) => void;
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
@@ -55,6 +57,8 @@ interface WelcomeScreenProps {
   onExportBoardJPEG: (id: string) => void;
   onExportBoardPDF: (id: string) => void;
   onExportBoardScenesPDF: (id: string) => void;
+  onExportBoardMarkdown: (id: string) => void;
+  onExportBoardHTML: (id: string) => void;
   onExportBoardWB: (id: string) => void;
   onTrashBoard: (id: string) => void;
   onRestoreTrash: (trashId: string) => void;
@@ -121,6 +125,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     y: number;
   } | null>(null);
   const [trashContextMenu, setTrashContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<{
+    folder: BoardFolder;
+    x: number;
+    y: number;
+  } | null>(null);
   const [activeSubmenu, setActiveSubmenu] = useState<'folder' | 'export' | null>(null);
   const [draggedBoardId, setDraggedBoardId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
@@ -305,13 +314,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     }
   };
 
-  // Welcome keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+F, Esc)
+  // Welcome keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+Shift+N, Ctrl/Cmd+F, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        props.onCreateBoard(section.kind === 'folder' ? section.id : undefined);
+        if (e.shiftKey) {
+          props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined);
+        } else {
+          props.onCreateBoard(section.kind === 'folder' ? section.id : undefined);
+        }
       } else if (mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchRef.current?.focus();
@@ -319,9 +332,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         e.preventDefault();
         props.onOpenWBFile();
       } else if (e.key === 'Escape') {
-        if (contextMenu) {
-          setContextMenu(null);
-          setActiveSubmenu(null);
+        if (contextMenu || trashContextMenu || folderContextMenu) {
+          closeContextMenu();
         } else if (searchText) {
           setSearchText('');
         }
@@ -329,7 +341,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, contextMenu, searchText]);
+  }, [section, contextMenu, trashContextMenu, folderContextMenu, searchText]);
 
   const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
 
@@ -423,6 +435,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const closeContextMenu = () => {
     setContextMenu(null);
     setTrashContextMenu(null);
+    setFolderContextMenu(null);
     setActiveSubmenu(null);
   };
 
@@ -433,8 +446,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
     const x = Math.max(10, Math.min(clientX, vw - menuW - 10));
     const y = Math.max(10, Math.min(clientY, vh - menuH - 10));
+    setTrashContextMenu(null);
+    setFolderContextMenu(null);
     setActiveSubmenu(null);
     setContextMenu({ board, x, y });
+  };
+
+  const openFolderContextMenu = (folder: BoardFolder, clientX: number, clientY: number) => {
+    const menuW = 200;
+    const menuH = 92;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    setContextMenu(null);
+    setTrashContextMenu(null);
+    setActiveSubmenu(null);
+    setFolderContextMenu({
+      folder,
+      x: Math.max(10, Math.min(clientX, vw - menuW - 10)),
+      y: Math.max(10, Math.min(clientY, vh - menuH - 10)),
+    });
   };
 
   const handleTrashWithToast = (board: BoardMeta) => {
@@ -449,6 +479,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     <div
       className="welcome-shell"
       onClick={closeContextMenu}
+      onContextMenu={closeContextMenu}
       onDragOver={(e) => {
         if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
       }}
@@ -466,6 +497,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         if (pdf) {
           e.preventDefault();
           props.onDropPDFFile(pdf);
+          return;
+        }
+        const md = files.find(
+          (f) =>
+            f.type === 'text/markdown' ||
+            f.name.toLowerCase().endsWith('.md') ||
+            f.name.toLowerCase().endsWith('.markdown')
+        );
+        if (md) {
+          e.preventDefault();
+          props.onDropMarkdownFile(md);
         }
       }}
     >
@@ -533,6 +575,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               e.preventDefault();
               e.stopPropagation();
               setContextMenu(null);
+              setFolderContextMenu(null);
               setActiveSubmenu(null);
               const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
               const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
@@ -565,14 +608,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             props.folders.map((folder) => {
               const active = section.kind === 'folder' && section.id === folder.id;
               return (
-                <div
+                <button
                   key={folder.id}
+                  type="button"
                   className={`sidebar-row folder-row ${active ? 'active' : ''} ${
                     dropTargetKey === folder.id ? 'drop-target' : ''
                   }`}
                   onClick={() => {
                     setSection({ kind: 'folder', id: folder.id });
                     setSidebarOpen(false);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openFolderContextMenu(folder, e.clientX, e.clientY);
                   }}
                   onDragOver={(e) => {
                     if (draggedBoardId) {
@@ -590,28 +639,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   <Icon name="folder" size={15} className="folder-icon" />
                   <span className="sidebar-row-label">{folder.name}</span>
                   <span className="sidebar-count">{folder.boardIds.length}</span>
-                  <div className="folder-hover-actions" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className="row-icon-btn"
-                      title="Rename Folder"
-                      onClick={() => setRenameFolder(folder)}
-                    >
-                      <Icon name="rename" size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      className="row-icon-btn destructive"
-                      title="Delete Folder"
-                      onClick={() => {
-                        if (active) setSection({ kind: 'all' });
-                        props.onDeleteFolder(folder.id);
-                      }}
-                    >
-                      <Icon name="trash" size={12} />
-                    </button>
-                  </div>
-                </div>
+                </button>
               );
             })
           )}
@@ -709,8 +737,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 <button
                   type="button"
                   className="secondary-pill-btn"
-                  title="Open .wb or .pdf File (Ctrl/⌘O)"
-                  aria-label="Open .wb or .pdf File"
+                  title="New Markdown (Ctrl/⌘+Shift+N)"
+                  onClick={() => props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined)}
+                >
+                  <Icon name="markdown" size={15} />
+                  <span>New Markdown</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-pill-btn"
+                  title="Open .wb, .pdf, or .md File (Ctrl/⌘O)"
+                  aria-label="Open .wb, .pdf, or .md File"
                   onClick={props.onOpenWBFile}
                 >
                   <Icon name="openFile" size={15} />
@@ -872,7 +909,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <p>
                 {searchText
                   ? `No tissues match "${searchText}".`
-                  : 'Sketch ideas like on a café napkin, or drop any .wb or .pdf file here.'}
+                  : 'Sketch ideas like on a café napkin, write Markdown, or drop any .wb, .pdf, or .md file here.'}
               </p>
               <div className="empty-actions">
                 {searchText ? (
@@ -891,6 +928,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       <Icon name="plus" size={14} />
                       <span>New Tissue</span>
                     </button>
+                    <button
+                      type="button"
+                      className="secondary-pill-btn"
+                      onClick={() =>
+                        props.onCreateMarkdown(section.kind === 'folder' ? section.id : undefined)
+                      }
+                    >
+                      <Icon name="markdown" size={14} />
+                      <span>New Markdown</span>
+                    </button>
                     <button type="button" className="secondary-pill-btn" onClick={props.onOpenWBFile}>
                       <Icon name="openFile" size={14} />
                       <span>Open File</span>
@@ -904,7 +951,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               {filteredBoards.map((board) => (
                 <div
                   key={board.id}
-                  className={`board-card ${board.isPDF ? 'is-pdf' : ''}`}
+                  className={`board-card ${board.isPDF ? 'is-pdf' : board.isMarkdown ? 'is-markdown' : ''}`}
                   draggable
                   onDragStart={() => setDraggedBoardId(board.id)}
                   onDragEnd={() => {
@@ -942,6 +989,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                           })`}
                         >
                           PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
+                        </span>
+                      </div>
+                    )}
+                    {!board.isPDF && board.isMarkdown && (
+                      <div className="card-pdf-badges-row">
+                        <span
+                          className="card-pdf-badge card-md-badge"
+                          title="Markdown Document"
+                        >
+                          MD
                         </span>
                       </div>
                     )}
@@ -1154,10 +1211,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                             >
                               <div className="finder-cell col-name" role="cell">
                                 <span
-                                  className={`finder-doc-icon ${board.isPDF ? 'is-pdf' : 'is-tissue'}`}
+                                  className={`finder-doc-icon ${
+                                    board.isPDF
+                                      ? 'is-pdf'
+                                      : board.isMarkdown
+                                        ? 'is-markdown'
+                                        : 'is-tissue'
+                                  }`}
                                   aria-hidden="true"
                                 >
-                                  <Icon name={board.isPDF ? 'exportPDF' : 'pen'} size={12} />
+                                  <Icon
+                                    name={
+                                      board.isPDF
+                                        ? 'exportPDF'
+                                        : board.isMarkdown
+                                          ? 'markdown'
+                                          : 'pen'
+                                    }
+                                    size={12}
+                                  />
                                 </span>
                                 {board.isPinned && (
                                   <Icon name="pin" size={11} className="finder-row-pin" />
@@ -1205,7 +1277,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                               </div>
 
                               <div className="finder-cell col-kind" role="cell">
-                                <span className={`finder-kind-text ${board.isPDF ? 'is-pdf' : ''}`}>
+                                <span
+                                  className={`finder-kind-text ${
+                                    board.isPDF ? 'is-pdf' : board.isMarkdown ? 'is-markdown' : ''
+                                  }`}
+                                >
                                   {kindLabel}
                                 </span>
                               </div>
@@ -1217,53 +1293,96 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                                 onDoubleClick={(e) => e.stopPropagation()}
                               >
                                 <div className="finder-export-group">
-                                  <button
-                                    type="button"
-                                    className="finder-export-btn is-icon"
-                                    data-tooltip="Export PNG"
-                                    aria-label={`Export ${board.name} as PNG`}
-                                    onClick={() => props.onExportBoardPNG(board.id)}
-                                  >
-                                    <Icon name="exportPNG" size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="finder-export-btn is-icon"
-                                    data-tooltip="Export JPEG"
-                                    aria-label={`Export ${board.name} as JPEG`}
-                                    onClick={() => props.onExportBoardJPEG(board.id)}
-                                  >
-                                    <Icon name="exportJPEG" size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="finder-export-btn is-icon"
-                                    data-tooltip="Export PDF"
-                                    aria-label={`Export ${board.name} as PDF`}
-                                    onClick={() => props.onExportBoardPDF(board.id)}
-                                  >
-                                    <Icon name="exportPDF" size={14} />
-                                  </button>
-                                  {!board.isPDF && (
-                                    <button
-                                      type="button"
-                                      className="finder-export-btn is-icon"
-                                      data-tooltip="Export Scenes (PDF)"
-                                      aria-label={`Export ${board.name} scenes as PDF`}
-                                      onClick={() => props.onExportBoardScenesPDF(board.id)}
-                                    >
-                                      <Icon name="scenes" size={14} />
-                                    </button>
+                                  {board.isMarkdown ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export PDF"
+                                        aria-label={`Export ${board.name} as PDF`}
+                                        onClick={() => props.onExportBoardPDF(board.id)}
+                                      >
+                                        <Icon name="exportPDF" size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export HTML"
+                                        aria-label={`Export ${board.name} as HTML`}
+                                        onClick={() => props.onExportBoardHTML(board.id)}
+                                      >
+                                        <Icon name="htmlDoc" size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export Markdown (.md)"
+                                        aria-label={`Export ${board.name} as Markdown`}
+                                        onClick={() => props.onExportBoardMarkdown(board.id)}
+                                      >
+                                        <Icon name="markdown" size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Save Tissue File (.wb)"
+                                        aria-label={`Save ${board.name} as .wb`}
+                                        onClick={() => props.onExportBoardWB(board.id)}
+                                      >
+                                        <Icon name="saveWB" size={14} />
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export PNG"
+                                        aria-label={`Export ${board.name} as PNG`}
+                                        onClick={() => props.onExportBoardPNG(board.id)}
+                                      >
+                                        <Icon name="exportPNG" size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export JPEG"
+                                        aria-label={`Export ${board.name} as JPEG`}
+                                        onClick={() => props.onExportBoardJPEG(board.id)}
+                                      >
+                                        <Icon name="exportJPEG" size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Export PDF"
+                                        aria-label={`Export ${board.name} as PDF`}
+                                        onClick={() => props.onExportBoardPDF(board.id)}
+                                      >
+                                        <Icon name="exportPDF" size={14} />
+                                      </button>
+                                      {!board.isPDF && (
+                                        <button
+                                          type="button"
+                                          className="finder-export-btn is-icon"
+                                          data-tooltip="Export Scenes (PDF)"
+                                          aria-label={`Export ${board.name} scenes as PDF`}
+                                          onClick={() => props.onExportBoardScenesPDF(board.id)}
+                                        >
+                                          <Icon name="scenes" size={14} />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="finder-export-btn is-icon"
+                                        data-tooltip="Save Tissue File (.wb)"
+                                        aria-label={`Save ${board.name} as .wb`}
+                                        onClick={() => props.onExportBoardWB(board.id)}
+                                      >
+                                        <Icon name="saveWB" size={14} />
+                                      </button>
+                                    </>
                                   )}
-                                  <button
-                                    type="button"
-                                    className="finder-export-btn is-icon"
-                                    data-tooltip="Save Tissue File (.wb)"
-                                    aria-label={`Save ${board.name} as .wb`}
-                                    onClick={() => props.onExportBoardWB(board.id)}
-                                  >
-                                    <Icon name="saveWB" size={14} />
-                                  </button>
                                 </div>
                               </div>
                             </div>
@@ -1303,7 +1422,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             className="glass-surface card-dropdown board-context-menu"
             style={{ left: contextMenu.x, top: contextMenu.y }}
             onClick={(e) => e.stopPropagation()}
-            onContextMenu={(e) => e.preventDefault()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
           >
             <button
               type="button"
@@ -1405,56 +1527,103 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 <div
                   className={`glass-surface card-dropdown context-submenu ${openLeft ? 'open-left' : ''}`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      props.onExportBoardPNG(board.id);
-                      closeContextMenu();
-                    }}
-                  >
-                    <Icon name="exportPNG" size={14} />
-                    <span className="menu-item-label">PNG</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      props.onExportBoardJPEG(board.id);
-                      closeContextMenu();
-                    }}
-                  >
-                    <Icon name="exportJPEG" size={14} />
-                    <span className="menu-item-label">JPEG</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      props.onExportBoardPDF(board.id);
-                      closeContextMenu();
-                    }}
-                  >
-                    <Icon name="exportPDF" size={14} />
-                    <span className="menu-item-label">PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      props.onExportBoardScenesPDF(board.id);
-                      closeContextMenu();
-                    }}
-                  >
-                    <Icon name="scenes" size={14} />
-                    <span className="menu-item-label">Scenes (PDF)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      props.onExportBoardWB(board.id);
-                      closeContextMenu();
-                    }}
-                  >
-                    <Icon name="saveWB" size={14} />
-                    <span className="menu-item-label">Tissue File (.wb)</span>
-                  </button>
+                  {board.isMarkdown ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardPDF(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="exportPDF" size={14} />
+                        <span className="menu-item-label">PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardHTML(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="htmlDoc" size={14} />
+                        <span className="menu-item-label">HTML</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardMarkdown(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="markdown" size={14} />
+                        <span className="menu-item-label">Markdown (.md)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardWB(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="saveWB" size={14} />
+                        <span className="menu-item-label">Tissue File (.wb)</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardPNG(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="exportPNG" size={14} />
+                        <span className="menu-item-label">PNG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardJPEG(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="exportJPEG" size={14} />
+                        <span className="menu-item-label">JPEG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardPDF(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="exportPDF" size={14} />
+                        <span className="menu-item-label">PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardScenesPDF(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="scenes" size={14} />
+                        <span className="menu-item-label">Scenes (PDF)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onExportBoardWB(board.id);
+                          closeContextMenu();
+                        }}
+                      >
+                        <Icon name="saveWB" size={14} />
+                        <span className="menu-item-label">Tissue File (.wb)</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1479,6 +1648,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           className="glass-surface card-dropdown board-context-menu"
           style={{ left: trashContextMenu.x, top: trashContextMenu.y }}
           onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           <button
             type="button"
@@ -1491,6 +1664,46 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           >
             <Icon name="trash" size={14} />
             <span className="menu-item-label">Empty Recently Deleted</span>
+          </button>
+        </div>
+      )}
+
+      {folderContextMenu && (
+        <div
+          className="glass-surface card-dropdown board-context-menu"
+          style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = folderContextMenu.folder;
+              closeContextMenu();
+              setRenameFolder(target);
+            }}
+          >
+            <Icon name="rename" size={14} />
+            <span className="menu-item-label">Rename</span>
+          </button>
+          <div className="context-menu-divider" />
+          <button
+            type="button"
+            className="destructive"
+            onClick={() => {
+              const target = folderContextMenu.folder;
+              closeContextMenu();
+              if (section.kind === 'folder' && section.id === target.id) {
+                setSection({ kind: 'all' });
+              }
+              props.onDeleteFolder(target.id);
+            }}
+          >
+            <Icon name="trash" size={14} />
+            <span className="menu-item-label">Delete</span>
           </button>
         </div>
       )}

@@ -7,6 +7,11 @@ import type {
   ConnectorBinding,
   ConnectorStyle,
   FillShape,
+  MarkdownBookmark,
+  MarkdownDocument,
+  MarkdownFontFamily,
+  MarkdownPageWidth,
+  MarkdownViewMode,
   PDFCanvasDocument,
   PDFPageAppearance,
   PDFPageSize,
@@ -59,6 +64,82 @@ function decodeColor(raw: unknown): CodableColor {
     };
   }
   return { r: 0, g: 0, b: 0, a: 1 };
+}
+
+function toPortableMarkdownDocument(doc: MarkdownDocument): Omit<MarkdownDocument, 'linkedFilePath'> {
+  const portable: Omit<MarkdownDocument, 'linkedFilePath'> = {
+    source: doc.source ?? '',
+  };
+  if (doc.fileName !== undefined) portable.fileName = doc.fileName;
+  if (doc.viewMode !== undefined) portable.viewMode = doc.viewMode;
+  if (doc.fontSize !== undefined && Number.isFinite(doc.fontSize)) portable.fontSize = doc.fontSize;
+  if (doc.fontFamily !== undefined) portable.fontFamily = doc.fontFamily;
+  if (doc.pageWidth !== undefined) portable.pageWidth = doc.pageWidth;
+  if (doc.warmPaper !== undefined) portable.warmPaper = Boolean(doc.warmPaper);
+  if (doc.bookmarks && doc.bookmarks.length > 0) {
+    portable.bookmarks = doc.bookmarks.map((b) => ({
+      id: b.id,
+      headingId: b.headingId,
+      title: b.title,
+      line: b.line,
+      createdAt: b.createdAt,
+    }));
+  }
+  if (doc.embeddedAssets && Object.keys(doc.embeddedAssets).length > 0) {
+    portable.embeddedAssets = { ...doc.embeddedAssets };
+  }
+  return portable;
+}
+
+function decodeMarkdownDocument(raw: unknown): MarkdownDocument | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.source !== 'string') return undefined;
+
+  const doc: MarkdownDocument = {
+    source: o.source,
+  };
+  if (typeof o.fileName === 'string') doc.fileName = o.fileName;
+  if (o.viewMode === 'read' || o.viewMode === 'split' || o.viewMode === 'edit') {
+    doc.viewMode = o.viewMode as MarkdownViewMode;
+  }
+  if (typeof o.fontSize === 'number' && Number.isFinite(o.fontSize) && o.fontSize > 0) {
+    doc.fontSize = o.fontSize;
+  }
+  if (o.fontFamily === 'sans' || o.fontFamily === 'serif' || o.fontFamily === 'mono') {
+    doc.fontFamily = o.fontFamily as MarkdownFontFamily;
+  }
+  if (o.pageWidth === 'narrow' || o.pageWidth === 'comfortable' || o.pageWidth === 'wide') {
+    doc.pageWidth = o.pageWidth as MarkdownPageWidth;
+  }
+  if (typeof o.warmPaper === 'boolean') {
+    doc.warmPaper = o.warmPaper;
+  }
+  if (Array.isArray(o.bookmarks)) {
+    const bookmarks: MarkdownBookmark[] = [];
+    for (const item of o.bookmarks) {
+      if (!item || typeof item !== 'object') continue;
+      const b = item as Record<string, unknown>;
+      if (typeof b.headingId === 'string' && typeof b.title === 'string') {
+        bookmarks.push({
+          id: typeof b.id === 'string' ? b.id : generateId(),
+          headingId: b.headingId,
+          title: b.title,
+          line: typeof b.line === 'number' && Number.isFinite(b.line) ? b.line : 1,
+          createdAt: typeof b.createdAt === 'number' && Number.isFinite(b.createdAt) ? b.createdAt : Date.now(),
+        });
+      }
+    }
+    if (bookmarks.length > 0) doc.bookmarks = bookmarks;
+  }
+  if (o.embeddedAssets && typeof o.embeddedAssets === 'object' && !Array.isArray(o.embeddedAssets)) {
+    const assets: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o.embeddedAssets as Record<string, unknown>)) {
+      if (typeof v === 'string') assets[k] = v;
+    }
+    if (Object.keys(assets).length > 0) doc.embeddedAssets = assets;
+  }
+  return doc;
 }
 
 export function encodeWBJson(data: SaveData): string {
@@ -150,6 +231,11 @@ export function encodeWBJson(data: SaveData): string {
             ...(data.pdfDocument.formFields?.length ? { formFields: data.pdfDocument.formFields } : {}),
             ...(data.pdfDocument.metadata ? { metadata: data.pdfDocument.metadata } : {}),
           },
+        }
+      : {}),
+    ...(data.markdownDocument
+      ? {
+          markdownDocument: toPortableMarkdownDocument(data.markdownDocument),
         }
       : {}),
   };
@@ -376,6 +462,8 @@ export function decodeWBJson(jsonText: string): SaveData {
     };
   }
 
+  const markdownDocument = decodeMarkdownDocument(raw.markdownDocument);
+
   return {
     strokes,
     placedImages,
@@ -384,6 +472,7 @@ export function decodeWBJson(jsonText: string): SaveData {
     shapes,
     textLabels,
     ...(pdfDocument ? { pdfDocument } : {}),
+    ...(markdownDocument ? { markdownDocument } : {}),
   };
 }
 
@@ -415,6 +504,7 @@ const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
 const TBWB_FLAG_IMAGE_STYLES = 0x0002;
 const TBWB_FLAG_PDF_DOCUMENT = 0x0004;
 const TBWB_FLAG_PDF_EXTRAS = 0x0008;
+export const TBWB_FLAG_MARKDOWN_DOCUMENT = 0x0010;
 const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
 const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
@@ -1034,6 +1124,13 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     }
   }
 
+  // Optional trailing Markdown document section (immediately after PDF section)
+  const mdDoc = data.markdownDocument ?? null;
+  const hasMarkdownDocument = mdDoc !== null;
+  if (mdDoc) {
+    writer.writeString(JSON.stringify(toPortableMarkdownDocument(mdDoc)));
+  }
+
   const uncompressedVector = writer.finish();
   const uncompressedLen = uncompressedVector.length;
 
@@ -1041,7 +1138,8 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
   let headerFlags =
     (hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0) |
     (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0) |
-    (hasPDFExtras ? TBWB_FLAG_PDF_EXTRAS : 0);
+    (hasPDFExtras ? TBWB_FLAG_PDF_EXTRAS : 0) |
+    (hasMarkdownDocument ? TBWB_FLAG_MARKDOWN_DOCUMENT : 0);
   let vectorPayload = uncompressedVector;
   if (uncompressedLen > 0) {
     const compressed = await deflateRaw(uncompressedVector);
@@ -1373,6 +1471,16 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     }
   }
 
+  let markdownDocument: MarkdownDocument | undefined;
+  if ((headerFlags & TBWB_FLAG_MARKDOWN_DOCUMENT) !== 0) {
+    try {
+      const mdStr = reader.readString();
+      markdownDocument = decodeMarkdownDocument(JSON.parse(mdStr));
+    } catch {
+      // Ignore malformed optional Markdown document payload
+    }
+  }
+
   return {
     strokes,
     placedImages,
@@ -1381,6 +1489,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     shapes,
     textLabels,
     ...(pdfDocument ? { pdfDocument } : {}),
+    ...(markdownDocument ? { markdownDocument } : {}),
   };
 }
 

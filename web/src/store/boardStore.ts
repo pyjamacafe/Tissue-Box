@@ -290,6 +290,26 @@ export class BoardStore {
     return matched;
   }
 
+  async findExistingMarkdownBoard(
+    linkedFilePath?: string,
+    contentHash?: string
+  ): Promise<BoardMeta | null> {
+    const idx = await this.loadIndex();
+    if (linkedFilePath) {
+      const byPath = idx.boards.find(
+        (b) => b.isMarkdown && b.linkedMarkdownPath === linkedFilePath
+      );
+      if (byPath) return byPath;
+    }
+    if (contentHash && !linkedFilePath) {
+      const byHash = idx.boards.find(
+        (b) => b.isMarkdown && !b.linkedMarkdownPath && b.sourceMarkdownHash === contentHash
+      );
+      if (byHash) return byHash;
+    }
+    return null;
+  }
+
   // MARK: - Board Content (with deduplicated split PDF blob storage)
 
   async deletePDFHandle(boardId: string): Promise<void> {

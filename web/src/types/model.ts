@@ -290,6 +290,31 @@ export interface PDFReturnPillState {
   targetPageIndex: number;
 }
 
+export type MarkdownViewMode = 'read' | 'split' | 'edit';
+export type MarkdownFontFamily = 'sans' | 'serif' | 'mono';
+export type MarkdownPageWidth = 'narrow' | 'comfortable' | 'wide';
+
+export interface MarkdownBookmark {
+  id: string;
+  headingId: string;
+  title: string;
+  line: number;
+  createdAt: number;
+}
+
+export interface MarkdownDocument {
+  source: string;
+  fileName?: string;
+  viewMode?: MarkdownViewMode;
+  fontSize?: number;
+  fontFamily?: MarkdownFontFamily;
+  pageWidth?: MarkdownPageWidth;
+  warmPaper?: boolean;
+  bookmarks?: MarkdownBookmark[];
+  embeddedAssets?: Record<string, string>;
+  linkedFilePath?: string;
+}
+
 export interface SaveData {
   strokes: Stroke[];
   placedImages: PlacedImage[];
@@ -298,6 +323,7 @@ export interface SaveData {
   shapes?: CanvasShape[];
   textLabels?: TextLabel[];
   pdfDocument?: PDFCanvasDocument | null;
+  markdownDocument?: MarkdownDocument | null;
 }
 
 export interface BoardMeta {
@@ -311,6 +337,10 @@ export interface BoardMeta {
   pdfPageCount?: number;
   /** Deterministic SHA-256 content fingerprint of the source PDF bytes for deduplication. */
   sourcePDFHash?: string;
+  isMarkdown?: boolean;
+  markdownWordCount?: number;
+  sourceMarkdownHash?: string;
+  linkedMarkdownPath?: string;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   isUnimported?: boolean;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */

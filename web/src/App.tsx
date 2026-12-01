@@ -28,6 +28,21 @@ import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { MarkdownWorkspace } from './components/MarkdownWorkspace';
+import {
+  computeMarkdownStats,
+  renderMarkdownThumbnailDataUrl,
+} from './engine/markdownDocument';
+import {
+  exportMarkdownAsHTML,
+  exportMarkdownAsMD,
+  exportMarkdownAsPDF,
+} from './engine/markdownExport';
+import {
+  registerMarkdownWebHandle,
+  unregisterMarkdownWebHandle,
+  type WebFileSystemFileHandle,
+} from './utils/markdownFileHandles';
 import {
   downloadBlob,
   exportAnnotatedPDFBytes,
@@ -83,6 +98,7 @@ import {
   isSelectionTool,
   type BoardFolder,
   type BoardMeta,
+  type MarkdownDocument,
   type PDFCanvasDocument,
   type PDFExportFilter,
   type PDFNormalizedRect,
@@ -494,21 +510,26 @@ export const App: React.FC = () => {
         }
         const data = await boardStore.loadBoard(b.id);
         if (!data) continue;
-        const url = await renderBoardThumbnailDataUrl({
-          strokes: data.strokes,
-          placedImages: data.placedImages,
-          fills: data.fills,
-          shapes: data.shapes ?? [],
-          textLabels: data.textLabels ?? [],
-          pdfDocument: data.pdfDocument ?? null,
-          penPresets: drawingStore.penPresets,
-          sharpiePresets: drawingStore.sharpiePresets,
-          fillPresets: drawingStore.fillPresets,
-          shapePresets: drawingStore.shapePresets,
-          textPresets: drawingStore.textPresets,
-          isDarkMode: state.appSettings.isDarkMode,
-          isWarmPaper: state.appSettings.isWarmPaper,
-        });
+        const url = data.markdownDocument
+          ? renderMarkdownThumbnailDataUrl(data.markdownDocument.source, b.name, {
+              isDarkMode: state.appSettings.isDarkMode,
+              isWarmPaper: data.markdownDocument.warmPaper ?? state.appSettings.isWarmPaper,
+            })
+          : await renderBoardThumbnailDataUrl({
+              strokes: data.strokes,
+              placedImages: data.placedImages,
+              fills: data.fills,
+              shapes: data.shapes ?? [],
+              textLabels: data.textLabels ?? [],
+              pdfDocument: data.pdfDocument ?? null,
+              penPresets: drawingStore.penPresets,
+              sharpiePresets: drawingStore.sharpiePresets,
+              fillPresets: drawingStore.fillPresets,
+              shapePresets: drawingStore.shapePresets,
+              textPresets: drawingStore.textPresets,
+              isDarkMode: state.appSettings.isDarkMode,
+              isWarmPaper: state.appSettings.isWarmPaper,
+            });
         if (url) {
           await boardStore.saveThumbnail(b.id, state.appSettings.isDarkMode, url);
           next[b.id] = url;
@@ -623,6 +644,15 @@ export const App: React.FC = () => {
                 ...(data.pdfDocument
                   ? { isPDF: true, pdfPageCount: data.pdfDocument.pageSizes.length }
                   : {}),
+                ...(data.markdownDocument
+                  ? {
+                      isMarkdown: true,
+                      markdownWordCount: computeMarkdownStats(data.markdownDocument.source).words,
+                      ...(data.markdownDocument.linkedFilePath
+                        ? { linkedMarkdownPath: data.markdownDocument.linkedFilePath }
+                        : {}),
+                    }
+                  : {}),
               }
             : b
         )
@@ -664,6 +694,7 @@ export const App: React.FC = () => {
       customName?.trim() ||
       `Tissue ${boardsRef.current.length + 1}`;
     const pdfDoc = initialData?.pdfDocument ?? null;
+    const mdDoc = initialData?.markdownDocument ?? null;
     const meta: BoardMeta = {
       id,
       name: defaultName,
@@ -675,6 +706,13 @@ export const App: React.FC = () => {
         ? {
             isPDF: true,
             pdfPageCount: pdfDoc.pageSizes.length,
+          }
+        : {}),
+      ...(mdDoc
+        ? {
+            isMarkdown: true,
+            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            ...(mdDoc.linkedFilePath ? { linkedMarkdownPath: mdDoc.linkedFilePath } : {}),
           }
         : {}),
       ...(extraMeta ?? {}),
@@ -860,6 +898,7 @@ export const App: React.FC = () => {
   const trashBoard = async (id: string) => {
     const target = boardsRef.current.find((b) => b.id === id);
     if (!target) return;
+    unregisterMarkdownWebHandle(id);
     const updatedTrash = await boardStore.trashBoard(id, target.name);
     setTrashedBoards(updatedTrash);
     const nextBoards = boardsRef.current.filter((b) => b.id !== id);
@@ -882,6 +921,7 @@ export const App: React.FC = () => {
     setTrashedBoards(res.remaining);
     const now = Date.now();
     const pdfDoc = res.data.pdfDocument ?? null;
+    const mdDoc = res.data.markdownDocument ?? null;
     const restoredPDFHash =
       pdfDoc?.pdfDataBase64
         ? await computePDFContentHash(base64ToBytes(pdfDoc.pdfDataBase64))
@@ -898,6 +938,13 @@ export const App: React.FC = () => {
             isPDF: true,
             pdfPageCount: pdfDoc.pageSizes.length,
             ...(restoredPDFHash ? { sourcePDFHash: restoredPDFHash } : {}),
+          }
+        : {}),
+      ...(mdDoc
+        ? {
+            isMarkdown: true,
+            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            ...(mdDoc.linkedFilePath ? { linkedMarkdownPath: mdDoc.linkedFilePath } : {}),
           }
         : {}),
     };
@@ -1082,28 +1129,174 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCreateMarkdown = async (folderId?: string) => {
+    const appSettings = drawingStore.getSnapshot().appSettings;
+    const existingMdCount = boardsRef.current.filter((b) => b.isMarkdown).length;
+    const baseName = existingMdCount === 0 ? 'Untitled' : `Untitled ${existingMdCount + 1}`;
+    const starterSource = `# ${baseName}\n\n`;
+    const mdDoc: MarkdownDocument = {
+      source: starterSource,
+      fileName: `${baseName}.md`,
+      viewMode: 'split',
+      fontSize: 16,
+      fontFamily: 'sans',
+      pageWidth: 'comfortable',
+      warmPaper: appSettings.isWarmPaper,
+    };
+    await createBoard(
+      folderId,
+      {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        shapes: [],
+        textLabels: [],
+        scenes: [],
+        markdownDocument: mdDoc,
+      },
+      baseName
+    );
+  };
+
+  const handleImportMarkdownFile = async (
+    file: File,
+    linkedFilePath?: string,
+    webHandle?: WebFileSystemFileHandle
+  ) => {
+    try {
+      const text = await file.text();
+      const contentHash = await computePDFContentHash(new TextEncoder().encode(text));
+      const existing = await boardStore.findExistingMarkdownBoard(linkedFilePath, contentHash);
+      if (existing) {
+        if (linkedFilePath) {
+          const loaded = await boardStore.loadBoard(existing.id);
+          if (loaded?.markdownDocument && loaded.markdownDocument.source !== text) {
+            await boardStore.saveBoard(existing.id, {
+              ...loaded,
+              markdownDocument: { ...loaded.markdownDocument, source: text, linkedFilePath },
+            });
+          }
+        }
+        if (webHandle) registerMarkdownWebHandle(existing.id, webHandle);
+        await openBoard(existing.id);
+        return;
+      }
+
+      const appSettings = drawingStore.getSnapshot().appSettings;
+      const baseName = file.name.replace(/\.(md|markdown)$/i, '').trim() || 'Markdown';
+      const mdDoc: MarkdownDocument = {
+        source: text,
+        fileName: file.name,
+        viewMode: 'read',
+        fontSize: 16,
+        fontFamily: 'sans',
+        pageWidth: 'comfortable',
+        warmPaper: appSettings.isWarmPaper,
+        ...(linkedFilePath ? { linkedFilePath } : {}),
+      };
+      const newId = await createBoard(
+        undefined,
+        {
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          shapes: [],
+          textLabels: [],
+          scenes: [],
+          markdownDocument: mdDoc,
+        },
+        baseName,
+        {
+          isMarkdown: true,
+          markdownWordCount: computeMarkdownStats(text).words,
+          sourceMarkdownHash: contentHash,
+          ...(linkedFilePath ? { linkedMarkdownPath: linkedFilePath } : {}),
+        }
+      );
+      if (webHandle && newId) {
+        registerMarkdownWebHandle(newId, webHandle);
+      }
+    } catch {
+      drawingStore.setError('Could not read Markdown file.');
+    }
+  };
+
+  const handleOpenMarkdownAsAnnotatablePDF = async (pdfBytes: Uint8Array, suggestedName: string) => {
+    try {
+      const pageSizes = await extractPDFPageSizes(pdfBytes);
+      if (pageSizes.length === 0) {
+        drawingStore.setError('Generated PDF contains no pages.');
+        return;
+      }
+      const pdfDataBase64 = bytesToBase64(pdfBytes);
+      const pdfHash = await computePDFContentHash(pdfBytes);
+      const appSettings = drawingStore.getSnapshot().appSettings;
+      const pdfDocument: PDFCanvasDocument = {
+        pdfDataBase64,
+        pageSizes,
+        pageGap: PDF_DEFAULT_PAGE_GAP,
+        scrollMode: appSettings.defaultPDFScrollMode ?? 'continuous',
+        appearance: appSettings.defaultPDFAppearance ?? 'original',
+      };
+      await createBoard(
+        undefined,
+        {
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          shapes: [],
+          textLabels: [],
+          scenes: [],
+          pdfDocument,
+        },
+        suggestedName,
+        { sourcePDFHash: pdfHash }
+      );
+    } catch {
+      drawingStore.setError('Could not open converted Markdown as an annotatable PDF.');
+    }
+  };
+
   const handleImportWBFileRef = useRef(handleImportWBFile);
   handleImportWBFileRef.current = handleImportWBFile;
   const handleImportPDFFileRef = useRef(handleImportPDFFile);
   handleImportPDFFileRef.current = handleImportPDFFile;
+  const handleImportMarkdownFileRef = useRef(handleImportMarkdownFile);
+  handleImportMarkdownFileRef.current = handleImportMarkdownFile;
+  const handleCreateMarkdownRef = useRef(handleCreateMarkdown);
+  handleCreateMarkdownRef.current = handleCreateMarkdown;
 
-  // Desktop OS file-open integration (double-click / Open With / CLI args for .wb & .pdf)
+  // Desktop OS file-open integration (double-click / Open With / CLI args for .wb, .pdf, & .md)
   // and PWA Launch Handler (`window.launchQueue`) integration once IndexedDB library is ready.
   useEffect(() => {
     if (!libraryReady) return;
 
-    const openIncomingFile = async (file: File) => {
+    const isMarkdownFileName = (name: string, type?: string): boolean => {
+      const low = name.toLowerCase();
+      return low.endsWith('.md') || low.endsWith('.markdown') || type === 'text/markdown';
+    };
+
+    const openIncomingFile = async (
+      file: File,
+      linkedFilePath?: string,
+      webHandle?: WebFileSystemFileHandle
+    ) => {
       if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
         await handleImportPDFFileRef.current(file);
+      } else if (isMarkdownFileName(file.name, file.type)) {
+        await handleImportMarkdownFileRef.current(file, linkedFilePath, webHandle);
       } else if (file.name.toLowerCase().endsWith('.wb')) {
         await handleImportWBFileRef.current(file);
       }
     };
 
     const payloadToFile = (payload: DesktopOpenFilePayload): File => {
-      const mimeType = payload.name.toLowerCase().endsWith('.pdf')
+      const low = payload.name.toLowerCase();
+      const mimeType = low.endsWith('.pdf')
         ? 'application/pdf'
-        : 'application/octet-stream';
+        : low.endsWith('.md') || low.endsWith('.markdown')
+          ? 'text/markdown'
+          : 'application/octet-stream';
       const raw = ArrayBuffer.isView(payload.bytes)
         ? new Uint8Array(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength)
         : new Uint8Array(payload.bytes as ArrayBufferLike);
@@ -1116,11 +1309,11 @@ export const App: React.FC = () => {
     let unsubscribeOpenFile: (() => void) | undefined;
     if (desktop) {
       unsubscribeOpenFile = desktop.onOpenFile((payload) => {
-        void openIncomingFile(payloadToFile(payload));
+        void openIncomingFile(payloadToFile(payload), payload.filePath);
       });
       void desktop.consumePendingFiles().then(async (pending) => {
         for (const payload of pending) {
-          await openIncomingFile(payloadToFile(payload));
+          await openIncomingFile(payloadToFile(payload), payload.filePath);
         }
       });
     }
@@ -1129,7 +1322,7 @@ export const App: React.FC = () => {
       launchQueue?: {
         setConsumer: (
           consumer: (launchParams: {
-            files?: Array<{ getFile: () => Promise<File> }>;
+            files?: Array<WebFileSystemFileHandle>;
           }) => void | Promise<void>
         ) => void;
       };
@@ -1140,7 +1333,7 @@ export const App: React.FC = () => {
         for (const handle of launchParams.files) {
           try {
             const file = await handle.getFile();
-            await openIncomingFile(file);
+            await openIncomingFile(file, undefined, handle);
           } catch {
             // ignore unreadable handle
           }
@@ -1364,18 +1557,23 @@ export const App: React.FC = () => {
       try {
         const payloads = await desktop.openFileDialog();
         for (const payload of payloads) {
-          const mimeType = payload.name.toLowerCase().endsWith('.pdf')
+          const low = payload.name.toLowerCase();
+          const mimeType = low.endsWith('.pdf')
             ? 'application/pdf'
-            : 'application/octet-stream';
+            : low.endsWith('.md') || low.endsWith('.markdown')
+              ? 'text/markdown'
+              : 'application/octet-stream';
           const raw = ArrayBuffer.isView(payload.bytes)
             ? new Uint8Array(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength)
             : new Uint8Array(payload.bytes as ArrayBufferLike);
           const copy = new Uint8Array(raw.byteLength);
           copy.set(raw);
           const file = new File([copy.buffer], payload.name, { type: mimeType });
-          if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+          if (low.endsWith('.pdf') || file.type === 'application/pdf') {
             await handleImportPDFFile(file);
-          } else if (file.name.toLowerCase().endsWith('.wb')) {
+          } else if (low.endsWith('.md') || low.endsWith('.markdown')) {
+            await handleImportMarkdownFile(file, payload.filePath);
+          } else if (low.endsWith('.wb')) {
             await handleImportWBFile(file);
           }
         }
@@ -1386,7 +1584,7 @@ export const App: React.FC = () => {
     }
 
     const win = window as unknown as {
-      showOpenFilePicker?: (opts: unknown) => Promise<Array<{ getFile: () => Promise<File> }>>;
+      showOpenFilePicker?: (opts: unknown) => Promise<Array<WebFileSystemFileHandle>>;
     };
     const isStandardHttp =
       typeof window !== 'undefined' &&
@@ -1397,9 +1595,10 @@ export const App: React.FC = () => {
           multiple: false,
           types: [
             {
-              description: 'Tissue Box or PDF',
+              description: 'Tissue Box, PDF, or Markdown',
               accept: {
                 'application/pdf': ['.pdf'],
+                'text/markdown': ['.md', '.markdown'],
                 'application/octet-stream': ['.wb'],
               },
             },
@@ -1407,8 +1606,11 @@ export const App: React.FC = () => {
         });
         if (!handle) return;
         const file = await handle.getFile();
-        if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+        const low = file.name.toLowerCase();
+        if (low.endsWith('.pdf') || file.type === 'application/pdf') {
           await handleImportPDFFile(file);
+        } else if (low.endsWith('.md') || low.endsWith('.markdown') || file.type === 'text/markdown') {
+          await handleImportMarkdownFile(file, undefined, handle);
         } else {
           await handleImportWBFile(file);
         }
@@ -1560,6 +1762,19 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
+    if (data.markdownDocument) {
+      const md = data.markdownDocument;
+      await exportMarkdownAsPDF({
+        source: md.source,
+        title: name,
+        fontSize: md.fontSize,
+        fontFamily: md.fontFamily,
+        pageWidth: md.pageWidth,
+        theme: 'light',
+        embeddedAssets: md.embeddedAssets,
+      });
+      return;
+    }
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
       drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
       return;
@@ -1592,6 +1807,37 @@ export const App: React.FC = () => {
       return;
     }
     downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}.pdf`);
+  };
+
+  const handleExportBoardMarkdown = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? await boardStore.loadBoard(overrideBoardId)
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Document'
+      : currentBoardName;
+    if (!data?.markdownDocument) return;
+    exportMarkdownAsMD(data.markdownDocument.source, name);
+  };
+
+  const handleExportBoardHTML = async (overrideBoardId?: string) => {
+    const data = overrideBoardId
+      ? await boardStore.loadBoard(overrideBoardId)
+      : drawingStore.exportSaveData();
+    const name = overrideBoardId
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Document'
+      : currentBoardName;
+    if (!data?.markdownDocument) return;
+    const md = data.markdownDocument;
+    exportMarkdownAsHTML({
+      source: md.source,
+      title: name,
+      fontSize: md.fontSize,
+      fontFamily: md.fontFamily,
+      pageWidth: md.pageWidth,
+      theme: state.appSettings.isDarkMode ? 'dark' : md.warmPaper ? 'warmPaper' : 'light',
+      embeddedAssets: md.embeddedAssets,
+    });
   };
 
   const handleExportScenesPDF = async (overrideBoardId?: string) => {
@@ -1659,7 +1905,7 @@ export const App: React.FC = () => {
 
   // System clipboard image paste (canvas mode only)
   useEffect(() => {
-    if (showWelcome) return;
+    if (showWelcome || state.markdownDocument) return;
     const onPaste = async (e: ClipboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const items = Array.from(e.clipboardData?.items ?? []);
@@ -1678,14 +1924,19 @@ export const App: React.FC = () => {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [showWelcome]);
+  }, [showWelcome, state.markdownDocument]);
 
-  // Global Ctrl/⌘+, Settings shortcut (Welcome & Canvas) + Esc to close Settings
+  // Global Ctrl/⌘+, Settings shortcut & Ctrl/⌘+Shift+N New Markdown shortcut
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') {
         e.preventDefault();
         setShowSettings((prev) => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        if (!showWelcome) {
+          e.preventDefault();
+          void handleCreateMarkdownRef.current();
+        }
       } else if (e.key === 'Escape' && showSettings) {
         e.preventDefault();
         setShowSettings(false);
@@ -1693,13 +1944,14 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [showSettings]);
+  }, [showSettings, showWelcome]);
 
   // Dedicated capture-phase Tab listener to hide/show toolbar cleanly in Web & WebView
   // before browser focus traversal or button handlers consume the Tab keypress.
   useEffect(() => {
     if (
       showWelcome ||
+      state.markdownDocument !== null ||
       showHelp ||
       showAbout ||
       showSettings ||
@@ -1771,12 +2023,14 @@ export const App: React.FC = () => {
     pendingLockedPDF,
     state.editingShapeLabelId,
     state.showCanvasWalkthrough,
+    state.markdownDocument,
   ]);
 
   // Canvas keyboard shortcuts
   useEffect(() => {
     if (
       showWelcome ||
+      state.markdownDocument !== null ||
       showHelp ||
       showAbout ||
       showSettings ||
@@ -2197,6 +2451,7 @@ export const App: React.FC = () => {
     state.selectedImageIds,
     state.showQuickMenu,
     state.pdfDocument,
+    state.markdownDocument,
     state.isPDFZoomLocked,
     state.isPDFAnnotationMode,
     showScenes,
@@ -2231,13 +2486,16 @@ export const App: React.FC = () => {
       <input
         ref={wbInputRef}
         type="file"
-        accept=".wb,.pdf,application/pdf,application/octet-stream,application/json"
+        accept=".wb,.pdf,.md,.markdown,text/markdown,application/pdf,application/octet-stream,application/json"
         className="sr-only"
         onChange={async (e) => {
           const file = e.target.files?.[0];
           if (file) {
-            if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+            const low = file.name.toLowerCase();
+            if (low.endsWith('.pdf') || file.type === 'application/pdf') {
               await handleImportPDFFile(file);
+            } else if (low.endsWith('.md') || low.endsWith('.markdown') || file.type === 'text/markdown') {
+              await handleImportMarkdownFile(file);
             } else {
               await handleImportWBFile(file);
             }
@@ -2255,10 +2513,12 @@ export const App: React.FC = () => {
           themeMode={state.appSettings.themeMode}
           onCycleThemeMode={() => drawingStore.cycleThemeMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
+          onCreateMarkdown={(folderId) => void handleCreateMarkdown(folderId)}
           onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => void handleOpenFilePicker()}
           onDropWBFile={handleImportWBFile}
           onDropPDFFile={handleImportPDFFile}
+          onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
           onRenameBoard={renameBoard}
           onTogglePinBoard={togglePinBoard}
           onMoveBoardToFolder={moveBoardToFolder}
@@ -2266,6 +2526,8 @@ export const App: React.FC = () => {
           onExportBoardJPEG={(id) => handleExportJPEG(id)}
           onExportBoardPDF={(id) => handleExportPDF(id)}
           onExportBoardScenesPDF={(id) => handleExportScenesPDF(id)}
+          onExportBoardMarkdown={(id) => void handleExportBoardMarkdown(id)}
+          onExportBoardHTML={(id) => void handleExportBoardHTML(id)}
           onExportBoardWB={(id) => handleExportWB(id)}
           onTrashBoard={trashBoard}
           onRestoreTrash={restoreTrash}
@@ -2277,6 +2539,18 @@ export const App: React.FC = () => {
           onShowHelp={() => setShowHelp(true)}
           onShowAbout={() => setShowAbout(true)}
           onShowSettings={() => setShowSettings(true)}
+        />
+      ) : state.markdownDocument && currentBoardId ? (
+        <MarkdownWorkspace
+          boardId={currentBoardId}
+          boardName={currentBoardName}
+          document={state.markdownDocument}
+          isDarkMode={state.appSettings.isDarkMode}
+          onClose={() => closeBoard()}
+          onExportWB={() => void handleExportWB()}
+          onAnnotateAsPDF={handleOpenMarkdownAsAnnotatablePDF}
+          onOpenFilePicker={() => void handleOpenFilePicker()}
+          onRenameBoard={() => setShowRenameTissue(true)}
         />
       ) : (
         <>
@@ -2308,6 +2582,7 @@ export const App: React.FC = () => {
                 onEditImageCaption={() => setShowImageCaptionModal(true)}
                 onDropPDFFile={handleImportPDFFile}
                 onDropWBFile={handleImportWBFile}
+                onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
                 onOpenRadialPalette={(pos) => {
                   if (state.pdfDocument && !state.isPDFAnnotationMode) return;
                   setShowScenes(false);
@@ -2685,7 +2960,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!isResolvingInitialUrl && !showWelcome && state.showCanvasWalkthrough && (
+      {!isResolvingInitialUrl && !showWelcome && !state.markdownDocument && state.showCanvasWalkthrough && (
         <WalkthroughOverlay
           mode="canvas"
           stepIndex={state.canvasWalkthroughStep}
@@ -2714,8 +2989,8 @@ export const App: React.FC = () => {
 
       {showRenameTissue && currentBoardId && (
         <PromptModal
-          title="Rename Tissue"
-          placeholder="Tissue name"
+          title={state.markdownDocument ? 'Rename Markdown Document' : 'Rename Tissue'}
+          placeholder={state.markdownDocument ? 'Document name' : 'Tissue name'}
           initialValue={currentBoardName}
           submitLabel="Rename"
           onSubmit={(name) => {

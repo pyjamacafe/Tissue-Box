@@ -124,7 +124,19 @@ export type IconName =
   | 'printer'
   | 'bookmark'
   | 'bookmarkFilled'
-  | 'eye';
+  | 'eye'
+  | 'markdown'
+  | 'splitView'
+  | 'editDoc'
+  | 'typography'
+  | 'refresh'
+  | 'link'
+  | 'quote'
+  | 'table'
+  | 'taskList'
+  | 'mathSigma'
+  | 'diagram'
+  | 'htmlDoc';
 
 interface IconProps {
   name: IconName;
@@ -1059,6 +1071,99 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z" />
           <circle cx="12" cy="12" r="3" />
+        </svg>
+      );
+    case 'markdown':
+      return (
+        <svg {...common}>
+          <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+          <path d="M6 15V9L9 12.5L12 9V15" />
+          <path d="M16.5 9V15M14.2 12.8L16.5 15L18.8 12.8" />
+        </svg>
+      );
+    case 'splitView':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4.5" width="18" height="15" rx="2.2" />
+          <path d="M12 4.5V19.5" />
+        </svg>
+      );
+    case 'editDoc':
+      return (
+        <svg {...common}>
+          <path d="M12 20H20.5" />
+          <path d="M16.5 3.5C17.3 2.7 18.7 2.7 19.5 3.5L20.5 4.5C21.3 5.3 21.3 6.7 20.5 7.5L8.5 19.5L4 20.5L5 16L16.5 3.5Z" />
+        </svg>
+      );
+    case 'typography':
+      return (
+        <svg {...common}>
+          <path d="M3.5 18L8 6L12.5 18" />
+          <path d="M5 14H11" />
+          <path d="M15.5 12.2C16.2 11.4 17.2 11 18.3 11C19.8 11 20.5 11.8 20.5 13.2V18" />
+          <path d="M20.5 14.8H17.4C15.9 14.8 15 15.5 15 16.5C15 17.5 15.9 18.2 17.3 18.2C18.6 18.2 19.8 17.6 20.5 16.6" />
+        </svg>
+      );
+    case 'refresh':
+      return (
+        <svg {...common}>
+          <path d="M20 12A8 8 0 1 1 17.7 6.3" />
+          <path d="M20 4V9H15" />
+        </svg>
+      );
+    case 'link':
+      return (
+        <svg {...common}>
+          <path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.7 5.2" />
+          <path d="M14 11a5 5 0 0 0-7.07 0L4.8 13.1a5 5 0 0 0 7.07 7.07l1.4-1.4" />
+        </svg>
+      );
+    case 'quote':
+      return (
+        <svg {...common}>
+          <path d="M10 8H6a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v2a3 3 0 0 1-3 3" />
+          <path d="M20 8h-4a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v2a3 3 0 0 1-3 3" />
+        </svg>
+      );
+    case 'table':
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+          <path d="M3.5 9.5H20.5M3.5 14.5H20.5M10 9.5V19.5M15 9.5V19.5" />
+        </svg>
+      );
+    case 'taskList':
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4.5" width="5" height="5" rx="1" />
+          <path d="M4.8 7L6 8.2L7.7 5.8" />
+          <path d="M11.5 7H20.5" />
+          <rect x="3.5" y="14.5" width="5" height="5" rx="1" />
+          <path d="M11.5 17H20.5" />
+        </svg>
+      );
+    case 'mathSigma':
+      return (
+        <svg {...common}>
+          <path d="M18 5H6L13 12L6 19H18" />
+        </svg>
+      );
+    case 'diagram':
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4" width="6.5" height="5" rx="1.2" />
+          <rect x="14" y="4" width="6.5" height="5" rx="1.2" />
+          <rect x="8.75" y="15" width="6.5" height="5" rx="1.2" />
+          <path d="M6.75 9V12H17.25V9M12 12V15" />
+        </svg>
+      );
+    case 'htmlDoc':
+      return (
+        <svg {...common}>
+          <path d="M6 3.5H14.5L18.5 7.5V20.5H6V3.5Z" />
+          <path d="M14.5 3.5V7.5H18.5" />
+          <path d="M10.5 12L8.5 14L10.5 16" />
+          <path d="M14 12L16 14L14 16" />
         </svg>
       );
   }

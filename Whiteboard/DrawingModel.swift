@@ -2126,6 +2126,28 @@ final class DrawingModel {
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }
+
+    // First-Class Markdown Document Mode
+    var markdownDocument: MarkdownDocument? = nil
+    var isMarkdownMode: Bool { markdownDocument != nil }
+    var showMarkdownSidebar: Bool = true
+    var showMarkdownSearch: Bool = false
+    var markdownSearchFocusTrigger: Int = 0
+    var markdownHasUnsavedDiskEdits: Bool = false
+    var markdownDiskConflictContent: String? = nil
+    var markdownStatusToast: String? = nil
+    var markdownActiveHeadingId: String? = nil
+    var markdownHeadingBackStack: [String] = []
+    var markdownHeadingForwardStack: [String] = []
+    var markdownPendingPrintTrigger: Int = 0
+    var markdownPendingSaveTrigger: Int = 0
+    var markdownPendingExportPDFTrigger: Int = 0
+    var markdownPendingExportHTMLTrigger: Int = 0
+    var markdownPendingExportMDTrigger: Int = 0
+    var markdownPendingExportWBTrigger: Int = 0
+    var markdownPendingAnnotatePDFTrigger: Int = 0
+    @ObservationIgnored private var markdownWatcher = MarkdownFileWatcher()
+    @ObservationIgnored private var markdownToastWorkItem: DispatchWorkItem?
     var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
     var canGoForwardPDFHistory: Bool { !pdfForwardStack.isEmpty }
     var activePDFSearchMatchId: String? {
@@ -3308,10 +3330,12 @@ final class DrawingModel {
                 try? store.saveBoardSync(id: newId, saveData: saveData)
             }
             let pdf = saveData.pdfDocument
+            let md = saveData.markdownDocument
             let restoredPDFHash: String? = {
                 guard let pdf, !pdf.pdfData.isEmpty else { return nil }
                 return BoardStore.sha256Hex(pdf.pdfData)
             }()
+            let restoredMDHash: String? = md.map { MarkdownFileWatcher.contentHash($0.source) }
             let meta = BoardMeta(
                 id: newId,
                 name: restored.name,
@@ -3320,7 +3344,11 @@ final class DrawingModel {
                 pdfPageCount: pdf?.pageCount,
                 isUnimported: false,
                 linkedPDFPath: nil,
-                sourcePDFHash: restoredPDFHash
+                sourcePDFHash: restoredPDFHash,
+                isMarkdown: md != nil,
+                markdownWordCount: md.map { MarkdownDocumentEngine.quickWordCount($0.source) },
+                sourceMarkdownHash: restoredMDHash,
+                linkedMarkdownPath: md?.linkedFilePath
             )
             boards.insert(meta, at: 0)
             trashedBoards = restored.remainingTrash
@@ -3379,7 +3407,33 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
+            markdownDocument = save.markdownDocument
             rebuildPDFCache()
+            if let md = save.markdownDocument {
+                if let idx = boards.firstIndex(where: { $0.id == id }) {
+                    var changed = false
+                    if !boards[idx].isMarkdown {
+                        boards[idx].isMarkdown = true
+                        changed = true
+                    }
+                    let wc = MarkdownDocumentEngine.quickWordCount(md.source)
+                    if boards[idx].markdownWordCount != wc {
+                        boards[idx].markdownWordCount = wc
+                        changed = true
+                    }
+                    let hash = MarkdownFileWatcher.contentHash(md.source)
+                    if boards[idx].sourceMarkdownHash != hash {
+                        boards[idx].sourceMarkdownHash = hash
+                        changed = true
+                    }
+                    if boards[idx].linkedMarkdownPath != md.linkedFilePath {
+                        boards[idx].linkedMarkdownPath = md.linkedFilePath
+                        changed = true
+                    }
+                    if changed { saveBoards() }
+                }
+                startMarkdownFileWatcherIfLinked()
+            }
             if let pdf = save.pdfDocument {
                 currentPDFPageIndex = 0
                 applyUniversalPDFDefaultsOnOpen()
@@ -3449,12 +3503,19 @@ final class DrawingModel {
             scenes: scenes,
             shapes: shapes,
             textLabels: textLabels,
-            pdfDocument: pdfDocument
+            pdfDocument: pdfDocument,
+            markdownDocument: markdownDocument
         )
         invalidateThumbnail(for: boardId)
         if let idx = boards.firstIndex(where: { $0.id == boardId }) {
             boards[idx].modified = Date()
             boards[idx].pdfPageCount = pdfDocument?.pageCount
+            if let md = markdownDocument {
+                boards[idx].isMarkdown = true
+                boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(md.source)
+                boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(md.source)
+                boards[idx].linkedMarkdownPath = md.linkedFilePath
+            }
             saveBoards()
         }
 
@@ -3480,12 +3541,19 @@ final class DrawingModel {
                 scenes: scenes,
                 shapes: shapes,
                 textLabels: textLabels,
-                pdfDocument: pdfDocument
+                pdfDocument: pdfDocument,
+                markdownDocument: markdownDocument
             )
             invalidateThumbnail(for: boardId)
             if let idx = boards.firstIndex(where: { $0.id == boardId }) {
                 boards[idx].modified = Date()
                 boards[idx].pdfPageCount = pdfDocument?.pageCount
+                if let md = markdownDocument {
+                    boards[idx].isMarkdown = true
+                    boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(md.source)
+                    boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(md.source)
+                    boards[idx].linkedMarkdownPath = md.linkedFilePath
+                }
                 saveBoards()
             }
             do {
@@ -3979,6 +4047,14 @@ final class DrawingModel {
         activeSceneId = nil
         pendingSceneNavigation = nil
         pdfDocument = nil
+        markdownDocument = nil
+        stopMarkdownFileWatcher()
+        showMarkdownSearch = false
+        markdownHasUnsavedDiskEdits = false
+        markdownDiskConflictContent = nil
+        markdownActiveHeadingId = nil
+        markdownHeadingBackStack.removeAll()
+        markdownHeadingForwardStack.removeAll()
         pdfCache?.clearCaches()
         pdfCache = nil
         currentPDFPageIndex = 0
@@ -8294,6 +8370,378 @@ final class DrawingModel {
         }
     }
 
+    // MARK: - First-Class Markdown Document Lifecycle
+
+    /// Creates a brand-new Markdown document board in-app and opens it in Split view.
+    @discardableResult
+    func createNewMarkdownBoard(folderId: String? = nil) -> String {
+        if isEditingText { commitTextEditing() }
+        flushAutoSave()
+
+        let base = "Untitled Markdown"
+        let existingNames = Set(boards.map(\.name))
+        var candidate = base
+        var n = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(base) \(n)"
+            n += 1
+        }
+
+        let starter = MarkdownDocumentEngine.defaultStarterTemplate
+            .replacingOccurrences(of: "# Untitled Document", with: "# \(candidate)")
+        let mdDoc = MarkdownDocument(
+            source: starter,
+            fileName: "\(candidate).md",
+            viewMode: .split,
+            fontSize: 16.0,
+            fontFamily: .sans,
+            pageWidth: .comfortable,
+            warmPaper: appSettings.isWarmPaper,
+            bookmarks: []
+        )
+
+        let id = String(UUID().uuidString.prefix(8).lowercased())
+        let now = Date()
+        let meta = BoardMeta(
+            id: id,
+            name: candidate,
+            created: now,
+            modified: now,
+            isMarkdown: true,
+            markdownWordCount: MarkdownDocumentEngine.quickWordCount(starter),
+            sourceMarkdownHash: MarkdownFileWatcher.contentHash(starter),
+            linkedMarkdownPath: nil
+        )
+        boards.insert(meta, at: 0)
+        if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+            folders[idx].boardIds.insert(id, at: 0)
+        }
+        saveBoards()
+
+        currentBoardId = id
+        openFileURL = store.boardURL(for: id)
+        resetCanvasState()
+        markdownDocument = mdDoc
+        showMarkdownSidebar = true
+
+        let persisted = SaveData(
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            scenes: [],
+            shapes: [],
+            textLabels: [],
+            pdfDocument: nil,
+            markdownDocument: mdDoc
+        )
+        do {
+            try store.saveBoardSync(id: id, saveData: persisted)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+        invalidateThumbnail(for: id)
+        addRecent(store.boardURL(for: id))
+        showWelcome = false
+        return id
+    }
+
+    /// Imports an external `.md` / `.markdown` file URL, links it for live disk reload & save-back,
+    /// and opens it inside the Markdown Workspace.
+    @discardableResult
+    func importMarkdownFile(url: URL, folderId: String? = nil) -> Bool {
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+
+        guard let source = MarkdownFileWatcher.readText(at: url) else {
+            reportError("Could not read Markdown file: \(url.lastPathComponent)")
+            return false
+        }
+        let bookmark = MarkdownFileWatcher.createBookmark(for: url)
+        let normalizedPath = url.standardizedFileURL.path
+
+        // Deduplicate by linked file path if already in library
+        if let existingIdx = boards.firstIndex(where: { $0.isMarkdown && $0.linkedMarkdownPath == normalizedPath }) {
+            let existingId = boards[existingIdx].id
+            boards[existingIdx].modified = Date()
+            if let fid = folderId,
+               let fIdx = folders.firstIndex(where: { $0.id == fid }),
+               !folders[fIdx].boardIds.contains(existingId) {
+                folders[fIdx].boardIds.insert(existingId, at: 0)
+            }
+            saveBoards()
+            loadBoard(id: existingId)
+            if var md = markdownDocument {
+                md.linkedFilePath = normalizedPath
+                if let bookmark { md.linkedBookmarkData = bookmark }
+                if md.source != source {
+                    md.source = source
+                }
+                markdownDocument = md
+                markdownHasUnsavedDiskEdits = false
+                markdownDiskConflictContent = nil
+                scheduleAutoSave()
+                startMarkdownFileWatcherIfLinked()
+            }
+            showWelcome = false
+            return true
+        }
+
+        let suggestedName = url.deletingPathExtension().lastPathComponent
+        return importMarkdownContent(
+            source,
+            suggestedName: suggestedName,
+            linkedURL: url,
+            bookmarkData: bookmark,
+            folderId: folderId
+        )
+    }
+
+    /// Imports raw Markdown content (optionally linked to an external file URL) into a new library board.
+    @discardableResult
+    func importMarkdownContent(
+        _ source: String,
+        suggestedName: String,
+        linkedURL: URL? = nil,
+        bookmarkData: Data? = nil,
+        folderId: String? = nil
+    ) -> Bool {
+        if isEditingText { commitTextEditing() }
+        flushAutoSave()
+
+        let rawBase = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = rawBase.isEmpty ? "Markdown Document" : rawBase
+        let existingNames = Set(boards.map(\.name))
+        var candidate = base
+        var n = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(base) \(n)"
+            n += 1
+        }
+
+        let linkedPath = linkedURL?.standardizedFileURL.path
+        let fileName = linkedURL?.lastPathComponent ?? "\(candidate).md"
+        let mdDoc = MarkdownDocument(
+            source: source,
+            fileName: fileName,
+            viewMode: .read,
+            fontSize: 16.0,
+            fontFamily: .sans,
+            pageWidth: .comfortable,
+            warmPaper: appSettings.isWarmPaper,
+            bookmarks: [],
+            embeddedAssets: nil,
+            linkedFilePath: linkedPath,
+            linkedBookmarkData: bookmarkData
+        )
+
+        let id = String(UUID().uuidString.prefix(8).lowercased())
+        let now = Date()
+        let meta = BoardMeta(
+            id: id,
+            name: candidate,
+            created: now,
+            modified: now,
+            isMarkdown: true,
+            markdownWordCount: MarkdownDocumentEngine.quickWordCount(source),
+            sourceMarkdownHash: MarkdownFileWatcher.contentHash(source),
+            linkedMarkdownPath: linkedPath
+        )
+        boards.insert(meta, at: 0)
+        if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
+            folders[idx].boardIds.insert(id, at: 0)
+        }
+        saveBoards()
+
+        currentBoardId = id
+        openFileURL = store.boardURL(for: id)
+        resetCanvasState()
+        markdownDocument = mdDoc
+        showMarkdownSidebar = true
+
+        let persisted = SaveData(
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            scenes: [],
+            shapes: [],
+            textLabels: [],
+            pdfDocument: nil,
+            markdownDocument: mdDoc
+        )
+        do {
+            try store.saveBoardSync(id: id, saveData: persisted)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+        invalidateThumbnail(for: id)
+        addRecent(store.boardURL(for: id))
+        startMarkdownFileWatcherIfLinked()
+        showWelcome = false
+        return true
+    }
+
+    func updateMarkdownDocument(_ transform: (inout MarkdownDocument) -> Void, markDiskDirty: Bool = false) {
+        guard var doc = markdownDocument else { return }
+        transform(&doc)
+        markdownDocument = doc
+        if markDiskDirty && doc.isLinkedToDisk {
+            markdownHasUnsavedDiskEdits = true
+        }
+        if let id = currentBoardId, let idx = boards.firstIndex(where: { $0.id == id }) {
+            boards[idx].isMarkdown = true
+            boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(doc.source)
+            boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(doc.source)
+            boards[idx].linkedMarkdownPath = doc.linkedFilePath
+            boards[idx].modified = Date()
+        }
+        scheduleAutoSave()
+    }
+
+    func startMarkdownFileWatcherIfLinked() {
+        markdownWatcher.stop()
+        guard let doc = markdownDocument, doc.isLinkedToDisk else { return }
+
+        // If the external file changed while Tissue Box was closed and we have no local unsaved edits, sync immediately
+        if !markdownHasUnsavedDiskEdits,
+           let diskText = MarkdownFileWatcher.readLinkedText(
+               bookmarkData: doc.linkedBookmarkData,
+               filePath: doc.linkedFilePath
+           ),
+           diskText != doc.source {
+            var updated = doc
+            updated.source = diskText
+            markdownDocument = updated
+            scheduleAutoSave()
+        }
+
+        let baseline = markdownDocument?.source ?? doc.source
+        markdownWatcher.startWatching(
+            bookmarkData: doc.linkedBookmarkData,
+            filePath: doc.linkedFilePath,
+            initialContent: baseline
+        ) { [weak self] newDiskText in
+            guard let self, var current = self.markdownDocument else { return }
+            guard newDiskText != current.source else { return }
+            if self.markdownHasUnsavedDiskEdits {
+                self.markdownDiskConflictContent = newDiskText
+            } else {
+                current.source = newDiskText
+                self.markdownDocument = current
+                self.markdownDiskConflictContent = nil
+                self.scheduleAutoSave()
+                self.showMarkdownToast("Reloaded from disk")
+            }
+        }
+    }
+
+    func stopMarkdownFileWatcher() {
+        markdownWatcher.stop()
+    }
+
+    @discardableResult
+    func saveMarkdownToDisk() -> Bool {
+        guard let doc = markdownDocument, doc.isLinkedToDisk else { return false }
+        do {
+            _ = try MarkdownFileWatcher.writeLinkedText(
+                doc.source,
+                bookmarkData: doc.linkedBookmarkData,
+                filePath: doc.linkedFilePath
+            )
+            markdownWatcher.recordSelfWrite(content: doc.source)
+            markdownHasUnsavedDiskEdits = false
+            markdownDiskConflictContent = nil
+            flushAutoSave()
+            showMarkdownToast("Saved to disk")
+            return true
+        } catch {
+            reportError(error.localizedDescription)
+            return false
+        }
+    }
+
+    func linkMarkdownToURL(_ url: URL) {
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        let bookmark = MarkdownFileWatcher.createBookmark(for: url)
+        if shouldStop { url.stopAccessingSecurityScopedResource() }
+        let path = url.standardizedFileURL.path
+        updateMarkdownDocument({ doc in
+            doc.linkedFilePath = path
+            doc.linkedBookmarkData = bookmark
+            doc.fileName = url.lastPathComponent
+        }, markDiskDirty: false)
+        markdownHasUnsavedDiskEdits = false
+        markdownDiskConflictContent = nil
+        flushAutoSave()
+        startMarkdownFileWatcherIfLinked()
+        showMarkdownToast("Saved & linked to \(url.lastPathComponent)")
+    }
+
+    func resolveMarkdownConflictReload() {
+        guard let incoming = markdownDiskConflictContent else { return }
+        markdownDiskConflictContent = nil
+        markdownHasUnsavedDiskEdits = false
+        updateMarkdownDocument({ $0.source = incoming }, markDiskDirty: false)
+        markdownWatcher.acknowledgeDiskState(content: incoming)
+        showMarkdownToast("Reloaded from disk")
+    }
+
+    func resolveMarkdownConflictKeepMine() {
+        if let incoming = markdownDiskConflictContent {
+            markdownWatcher.acknowledgeDiskState(content: incoming)
+        }
+        markdownDiskConflictContent = nil
+    }
+
+    func openMarkdownAsAnnotatablePDF(pdfData: Data, title: String) {
+        let annotatedTitle = "\(title) (Annotated)"
+        _ = importPDFFile(data: pdfData, suggestedName: annotatedTitle)
+    }
+
+    func showMarkdownToast(_ message: String) {
+        markdownToastWorkItem?.cancel()
+        markdownStatusToast = message
+        let work = DispatchWorkItem { [weak self] in
+            self?.markdownStatusToast = nil
+        }
+        markdownToastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
+    }
+
+    func openMarkdownSearch() {
+        guard isMarkdownMode else { return }
+        showMarkdownSearch = true
+        markdownSearchFocusTrigger &+= 1
+    }
+
+    func markdownSourceData(forBoardId id: String) -> Data? {
+        guard let save = saveData(forBoardId: id), let md = save.markdownDocument else { return nil }
+        return Data(md.source.utf8)
+    }
+
+    func markdownExportHTMLAndBaseURL(forBoardId id: String, forPrint: Bool = false) -> (html: String, baseURL: URL?)? {
+        guard let save = saveData(forBoardId: id), let md = save.markdownDocument else { return nil }
+        let title = boards.first(where: { $0.id == id })?.name ?? "Markdown Document"
+        let baseURL = md.linkedFilePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).deletingLastPathComponent() }
+        let options = MarkdownRenderOptions(
+            isDarkMode: forPrint ? false : appSettings.isDarkMode,
+            warmPaper: forPrint ? false : md.warmPaper,
+            fontSize: md.fontSize,
+            fontFamily: md.fontFamily,
+            pageWidth: forPrint ? .comfortable : md.pageWidth,
+            baseDirectoryURL: baseURL,
+            embeddedAssets: md.embeddedAssets,
+            interactive: false,
+            title: title
+        )
+        let built = MarkdownDocumentEngine.buildHTMLDocument(source: md.source, options: options)
+        return (built.html, baseURL)
+    }
+
+    func markdownHTMLData(forBoardId id: String) -> Data? {
+        guard let (html, _) = markdownExportHTMLAndBaseURL(forBoardId: id, forPrint: false) else { return nil }
+        return html.data(using: .utf8)
+    }
+
     // MARK: - Save / Load / Export
 
     /// Normalizes a `PDFCanvasDocument` for portable `.wb` export so the complete PDF bytes are
@@ -8323,7 +8771,8 @@ final class DrawingModel {
             scenes: scenes,
             shapes: shapes,
             textLabels: textLabels,
-            pdfDocument: Self.portablePDFDocument(pdfDocument)
+            pdfDocument: Self.portablePDFDocument(pdfDocument),
+            markdownDocument: markdownDocument
         )
         return try? WBBinaryCodec.encode(data)
     }
@@ -8355,7 +8804,13 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
+            markdownDocument = save.markdownDocument
             rebuildPDFCache()
+            if markdownDocument != nil {
+                startMarkdownFileWatcherIfLinked()
+            } else {
+                stopMarkdownFileWatcher()
+            }
             currentPDFPageIndex = 0
             activeSceneId = nil
             imageCache.removeAll()
@@ -8399,13 +8854,18 @@ final class DrawingModel {
                 guard let pdf = save.pdfDocument, !pdf.pdfData.isEmpty else { return nil }
                 return BoardStore.sha256Hex(pdf.pdfData)
             }()
+            let importedMD = save.markdownDocument
             let meta = BoardMeta(
                 id: id,
                 name: candidate,
                 created: Date(),
                 modified: Date(),
                 pdfPageCount: save.pdfDocument?.pageCount,
-                sourcePDFHash: importedPDFHash
+                sourcePDFHash: importedPDFHash,
+                isMarkdown: importedMD != nil,
+                markdownWordCount: importedMD.map { MarkdownDocumentEngine.quickWordCount($0.source) },
+                sourceMarkdownHash: importedMD.map { MarkdownFileWatcher.contentHash($0.source) },
+                linkedMarkdownPath: importedMD?.linkedFilePath
             )
             boards.insert(meta, at: 0)
             if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
@@ -8423,7 +8883,14 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
+            markdownDocument = save.markdownDocument
             rebuildPDFCache()
+            if markdownDocument != nil {
+                showMarkdownSidebar = true
+                startMarkdownFileWatcherIfLinked()
+            } else {
+                stopMarkdownFileWatcher()
+            }
             currentPDFPageIndex = 0
             activeSceneId = save.scenes.first?.id
             migratePresetIndices()
@@ -8436,7 +8903,8 @@ final class DrawingModel {
                 scenes: scenes,
                 shapes: shapes,
                 textLabels: textLabels,
-                pdfDocument: pdfDocument
+                pdfDocument: pdfDocument,
+                markdownDocument: markdownDocument
             )
             try store.saveBoardSync(id: meta.id, saveData: persisted)
             invalidateThumbnail(for: meta.id)
@@ -8455,11 +8923,15 @@ final class DrawingModel {
         }
     }
 
-    /// Opens a `.wb` file, `.pdf` file, or image from an external file URL (Finder, Open dialog, drag & drop).
+    /// Opens a `.wb` file, `.pdf` file, `.md`/`.markdown` file, or image from an external file URL (Finder, Open dialog, drag & drop).
     func openExternalFile(url: URL) {
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" || UTType(filenameExtension: ext)?.conforms(to: .pdf) == true {
             _ = importPDFFile(url: url)
+            return
+        }
+        if ext == "md" || ext == "markdown" {
+            _ = importMarkdownFile(url: url)
             return
         }
 
@@ -8541,6 +9013,7 @@ final class DrawingModel {
     func openCmd() { pendingAction = .open }
     func closeBoard() {
         flushAutoSave()
+        stopMarkdownFileWatcher()
         showPencilSqueezePalette = false
         showWelcome = true
     }
@@ -8663,7 +9136,8 @@ final class DrawingModel {
                 scenes: scenes,
                 shapes: shapes,
                 textLabels: textLabels,
-                pdfDocument: pdfDocument
+                pdfDocument: pdfDocument,
+                markdownDocument: markdownDocument
             )
         }
         return store.loadBoardData(id: id)
@@ -8948,11 +9422,13 @@ final class DrawingModel {
         let lightShapeP = shapeSettings.lightPresets
         let lightTextP = textSettings.lightPresets
         let inMemorySave: SaveData? = (boardId == currentBoardId)
-            ? SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels, pdfDocument: pdfDocument)
+            ? SaveData(strokes: strokes, placedImages: placedImages, fills: fills, shapes: shapes, textLabels: textLabels, pdfDocument: pdfDocument, markdownDocument: markdownDocument)
             : nil
         let boardStore = self.store
-        let isPDFBoard = boards.first(where: { $0.id == boardId })?.pdfPageCount != nil
-        let renderSize = isPDFBoard
+        let boardMeta = boards.first(where: { $0.id == boardId })
+        let isPortraitDoc = (boardMeta?.pdfPageCount != nil) || (boardMeta?.isMarkdown == true)
+        let boardTitle = boardMeta?.name ?? "Markdown"
+        let renderSize = isPortraitDoc
             ? CGSize(width: 276, height: 372)
             : CGSize(width: 372, height: 372)
         let expectedAspect = renderSize.width / renderSize.height
@@ -8970,7 +9446,19 @@ final class DrawingModel {
             } else {
                 // 2. Render from board data and persist PNG thumbnail to disk
                 let save = inMemorySave ?? boardStore.loadBoardData(id: boardId)
-                if let save, let pdf = save.pdfDocument {
+                if let save, let md = save.markdownDocument {
+                    let mdRenderSize = CGSize(width: 276, height: 372)
+                    rendered = MarkdownDocumentEngine.renderThumbnail(
+                        source: md.source,
+                        title: boardTitle,
+                        isDarkMode: isDark,
+                        warmPaper: md.warmPaper,
+                        size: mdRenderSize
+                    )
+                    if let rendered, let png = StrokeRenderer.encodeThumbnailPNG(rendered) {
+                        boardStore.saveDiskThumbnail(for: boardId, isDark: isDark, pngData: png)
+                    }
+                } else if let save, let pdf = save.pdfDocument {
                     let pdfRenderSize = CGSize(width: 276, height: 372)
                     rendered = StrokeRenderer.renderPDFThumbnail(
                         pdfDocument: pdf,

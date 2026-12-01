@@ -24,6 +24,9 @@ export function boardKindLabel(board: BoardMeta): string {
     }
     return 'PDF';
   }
+  if (board.isMarkdown) {
+    return 'Markdown';
+  }
   return 'Tissue';
 }
 
@@ -76,12 +79,15 @@ function compareBoardsByColumn(
       break;
     }
     case 'kind': {
-      const aIsPdf = a.isPDF ? 1 : 0;
-      const bIsPdf = b.isPDF ? 1 : 0;
-      if (aIsPdf !== bIsPdf) {
-        cmp = aIsPdf - bIsPdf;
+      const kindRank = (m: BoardMeta): number => (m.isPDF ? 2 : m.isMarkdown ? 1 : 0);
+      const aRank = kindRank(a);
+      const bRank = kindRank(b);
+      if (aRank !== bRank) {
+        cmp = aRank - bRank;
       } else if (a.isPDF && b.isPDF) {
         cmp = (a.pdfPageCount ?? 0) - (b.pdfPageCount ?? 0);
+      } else if (a.isMarkdown && b.isMarkdown) {
+        cmp = (a.markdownWordCount ?? 0) - (b.markdownWordCount ?? 0);
       }
       break;
     }

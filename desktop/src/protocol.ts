@@ -224,6 +224,14 @@ export function installRendererOfflineFirewall(isDev: boolean): void {
       return;
     }
 
+    if (
+      details.resourceType === 'image' &&
+      (url.startsWith('https://') || url.startsWith('http://'))
+    ) {
+      callback({ cancel: false });
+      return;
+    }
+
     if (isDev && (url.startsWith('http://localhost:') || url.startsWith('http://127.0.0.1:') || url.startsWith('ws://localhost:') || url.startsWith('ws://127.0.0.1:'))) {
       callback({ cancel: false });
       return;

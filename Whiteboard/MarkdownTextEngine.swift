@@ -65,7 +65,7 @@ struct MarkdownFormatResult: Equatable, Sendable {
     let selectionLength: Int
 }
 
-enum SyntaxTokenKind: Equatable, Sendable {
+nonisolated enum SyntaxTokenKind: Equatable, Sendable {
     case plain
     case keyword
     case string
@@ -75,7 +75,7 @@ enum SyntaxTokenKind: Equatable, Sendable {
     case annotation
 }
 
-struct SyntaxToken: Equatable, Sendable {
+nonisolated struct SyntaxToken: Equatable, Sendable {
     let text: String
     let kind: SyntaxTokenKind
 }
@@ -93,7 +93,7 @@ enum MarkdownTextEngine {
 
     // MARK: - Lightweight Syntax Highlighter
 
-    private static let sharedKeywords: Set<String> = [
+    private nonisolated static let sharedKeywords: Set<String> = [
         // Swift / C / Java / JS / TS / Go / Rust / Python / Shell
         "func", "let", "var", "const", "return", "if", "else", "elif", "for", "while", "do", "in", "of",
         "switch", "case", "default", "break", "continue", "guard", "defer", "where", "repeat", "fallthrough",
@@ -109,21 +109,21 @@ enum MarkdownTextEngine {
         "then", "fi", "esac", "done", "function", "local", "readonly", "echo",
     ]
 
-    private static let sqlKeywords: Set<String> = [
+    private nonisolated static let sqlKeywords: Set<String> = [
         "select", "from", "where", "join", "left", "right", "inner", "outer", "on", "group", "by", "order",
         "having", "limit", "offset", "insert", "into", "values", "update", "set", "delete", "create", "table",
         "alter", "drop", "index", "as", "and", "or", "not", "null", "is", "in", "like", "between", "distinct",
         "union", "all", "asc", "desc", "case", "when", "then", "else", "end", "count", "sum", "avg", "min", "max",
     ]
 
-    private static let primitiveTypes: Set<String> = [
+    private nonisolated static let primitiveTypes: Set<String> = [
         "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "f32", "f64",
         "float", "double", "bool", "boolean", "char", "byte", "short", "long", "str", "string",
         "number", "object", "symbol", "bigint", "never", "unknown", "dict", "list", "tuple", "set",
     ]
 
-    static func tokenizeCodeBlock(_ lines: [String], language: String?) -> [[SyntaxToken]] {
+    nonisolated static func tokenizeCodeBlock(_ lines: [String], language: String?) -> [[SyntaxToken]] {
         let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let usesHashComment = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "rb", "ruby", "toml", "r", "perl"].contains(lang)
         let usesDashComment = ["sql", "lua", "haskell", "hs"].contains(lang)

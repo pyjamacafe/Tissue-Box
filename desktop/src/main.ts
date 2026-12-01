@@ -1,5 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
 import {
@@ -10,6 +19,8 @@ import {
 } from './protocol';
 import type {
   DesktopDiagnosticLogEntry,
+  DesktopMarkdownChangedPayload,
+  DesktopMarkdownWriteResult,
   DesktopMeta,
   DesktopOpenFilePayload,
   DesktopSaveFileRequest,
@@ -33,7 +44,168 @@ import type {
   DesktopWindowsSignRequest,
 } from './types';
 
-const SUPPORTED_EXTENSIONS = new Set(['.wb', '.pdf']);
+const SUPPORTED_EXTENSIONS = new Set(['.wb', '.pdf', '.md', '.markdown']);
+const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
+const LOCAL_ASSET_MIMES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+};
+const MAX_LOCAL_ASSET_BYTES = 20 * 1024 * 1024;
+const SELF_WRITE_SUPPRESS_MS = 2000;
+
+interface MarkdownWatchEntry {
+  filePath: string;
+  watcher: FSWatcher | null;
+  pollTimer: ReturnType<typeof setInterval>;
+  debounceTimer: ReturnType<typeof setTimeout> | null;
+  lastMtimeMs: number;
+  lastSize: number;
+  lastContent: string;
+}
+
+const markdownWatchersByWindow = new WeakMap<BrowserWindow, Map<string, MarkdownWatchEntry>>();
+const recentSelfWrites = new Map<string, { content: string; at: number }>();
+
+function disposeMarkdownWatchEntry(entry: MarkdownWatchEntry): void {
+  if (entry.debounceTimer !== null) {
+    clearTimeout(entry.debounceTimer);
+    entry.debounceTimer = null;
+  }
+  clearInterval(entry.pollTimer);
+  try {
+    entry.watcher?.close();
+  } catch {
+    // ignore watcher close errors
+  }
+  entry.watcher = null;
+}
+
+function unwatchMarkdownForWindow(win: BrowserWindow, filePath?: string): void {
+  const map = markdownWatchersByWindow.get(win);
+  if (!map) return;
+  if (filePath) {
+    const abs = resolve(filePath);
+    const entry = map.get(abs);
+    if (entry) {
+      disposeMarkdownWatchEntry(entry);
+      map.delete(abs);
+    }
+    return;
+  }
+  for (const entry of map.values()) {
+    disposeMarkdownWatchEntry(entry);
+  }
+  map.clear();
+}
+
+function startWatchingMarkdownForWindow(win: BrowserWindow, rawPath: string): boolean {
+  const absPath = resolve(rawPath);
+  const ext = extname(absPath).toLowerCase();
+  if (!MARKDOWN_EXTENSIONS.has(ext)) return false;
+
+  let map = markdownWatchersByWindow.get(win);
+  if (!map) {
+    map = new Map();
+    markdownWatchersByWindow.set(win, map);
+  }
+  if (map.has(absPath)) {
+    return true;
+  }
+
+  let initialMtime = 0;
+  let initialSize = 0;
+  let initialContent = '';
+  try {
+    const st = statSync(absPath);
+    if (!st.isFile()) return false;
+    initialMtime = st.mtimeMs;
+    initialSize = st.size;
+    initialContent = readFileSync(absPath, 'utf8');
+  } catch {
+    return false;
+  }
+
+  const checkDiskChange = () => {
+    if (win.isDestroyed()) {
+      unwatchMarkdownForWindow(win, absPath);
+      return;
+    }
+    try {
+      if (!existsSync(absPath)) return;
+      const st = statSync(absPath);
+      if (!st.isFile()) return;
+      if (st.mtimeMs === entry.lastMtimeMs && st.size === entry.lastSize) {
+        return;
+      }
+      const nextContent = readFileSync(absPath, 'utf8');
+      entry.lastMtimeMs = st.mtimeMs;
+      entry.lastSize = st.size;
+
+      const selfWrite = recentSelfWrites.get(absPath);
+      if (selfWrite && Date.now() - selfWrite.at < SELF_WRITE_SUPPRESS_MS && selfWrite.content === nextContent) {
+        entry.lastContent = nextContent;
+        return;
+      }
+      if (nextContent === entry.lastContent) {
+        return;
+      }
+      entry.lastContent = nextContent;
+      const payload: DesktopMarkdownChangedPayload = {
+        filePath: rawPath,
+        content: nextContent,
+        mtimeMs: st.mtimeMs,
+      };
+      win.webContents.send('desktop:markdown-file-changed', payload);
+    } catch {
+      // Transient atomic-save window (file temporarily absent during rename)
+    }
+  };
+
+  const scheduleCheck = () => {
+    if (entry.debounceTimer !== null) clearTimeout(entry.debounceTimer);
+    entry.debounceTimer = setTimeout(() => {
+      entry.debounceTimer = null;
+      checkDiskChange();
+    }, 180);
+  };
+
+  const targetName = basename(absPath);
+  const parentDir = dirname(absPath);
+  let watcher: FSWatcher | null = null;
+  try {
+    // Watch parent directory so atomic editors (VSCode, vim, Sublime) that replace files via rename keep triggering!
+    watcher = watch(parentDir, (_eventType, changedName) => {
+      if (!changedName || changedName === targetName) {
+        scheduleCheck();
+      }
+    });
+    watcher.on('error', () => {
+      // Polling fallback stays active
+    });
+  } catch {
+    watcher = null;
+  }
+
+  const pollTimer = setInterval(checkDiskChange, 1500);
+  const entry: MarkdownWatchEntry = {
+    filePath: absPath,
+    watcher,
+    pollTimer,
+    debounceTimer: null,
+    lastMtimeMs: initialMtime,
+    lastSize: initialSize,
+    lastContent: initialContent,
+  };
+  map.set(absPath, entry);
+  return true;
+}
 const MIN_WIDTH = 520;
 const MIN_HEIGHT = 480;
 const DEFAULT_WIDTH = 1280;
@@ -259,6 +431,12 @@ function buildSaveFilters(defaultName: string, mimeType?: string): Electron.File
   if (ext === '.jpg' || ext === '.jpeg' || mimeType === 'image/jpeg') {
     return [{ name: 'JPEG Image', extensions: ['jpg', 'jpeg'] }];
   }
+  if (ext === '.md' || ext === '.markdown' || mimeType === 'text/markdown') {
+    return [{ name: 'Markdown Document', extensions: ['md', 'markdown'] }];
+  }
+  if (ext === '.html' || ext === '.htm' || mimeType === 'text/html') {
+    return [{ name: 'HTML Document', extensions: ['html', 'htm'] }];
+  }
   if (ext === '.json' || mimeType === 'application/json') {
     return [{ name: 'JSON File', extensions: ['json'] }];
   }
@@ -314,10 +492,11 @@ function registerIpcHandlers(): void {
         BrowserWindow.getFocusedWindow() ??
         getAnchorWindow();
       const dialogOptions: Electron.OpenDialogOptions = {
-        title: 'Open Tissue or PDF',
+        title: 'Open Tissue, PDF, or Markdown',
         properties: ['openFile'],
         filters: [
-          { name: 'Tissue Box & PDF Files', extensions: ['pdf', 'wb'] },
+          { name: 'Tissue Box, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
+          { name: 'Markdown Documents', extensions: ['md', 'markdown'] },
           { name: 'PDF Documents', extensions: ['pdf'] },
           { name: 'Tissue Box Documents', extensions: ['wb'] },
           { name: 'All Files', extensions: ['*'] },
@@ -540,6 +719,174 @@ function registerIpcHandlers(): void {
   ipcMain.handle('desktop:dsc-request-tsa', (_event, req: DesktopTSARequest) =>
     requestRFC3161TimestampMain(req)
   );
+
+  // Markdown Live Reload, Disk Write, Local Asset Resolution, & HTML Print/PDF
+  ipcMain.handle('desktop:watch-markdown', (event, filePath: string): boolean => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || typeof filePath !== 'string' || !filePath.trim()) {
+      return false;
+    }
+    return startWatchingMarkdownForWindow(win, filePath);
+  });
+
+  ipcMain.handle('desktop:unwatch-markdown', (event, filePath: string): void => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    unwatchMarkdownForWindow(win, typeof filePath === 'string' && filePath.trim() ? filePath : undefined);
+  });
+
+  ipcMain.handle(
+    'desktop:write-markdown',
+    (event, req: { filePath: string; content: string }): DesktopMarkdownWriteResult => {
+      try {
+        if (!req || typeof req.filePath !== 'string' || typeof req.content !== 'string') {
+          return { ok: false, error: 'Invalid write request.' };
+        }
+        const absPath = resolve(req.filePath);
+        if (!isAbsolute(absPath) || !MARKDOWN_EXTENSIONS.has(extname(absPath).toLowerCase())) {
+          return { ok: false, error: 'Only .md and .markdown files can be written directly.' };
+        }
+        recentSelfWrites.set(absPath, { content: req.content, at: Date.now() });
+        writeFileSync(absPath, req.content, 'utf8');
+        const st = statSync(absPath);
+        const win = BrowserWindow.fromWebContents(event.sender);
+        const map = win ? markdownWatchersByWindow.get(win) : undefined;
+        const entry = map?.get(absPath);
+        if (entry) {
+          entry.lastContent = req.content;
+          entry.lastMtimeMs = st.mtimeMs;
+          entry.lastSize = st.size;
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to write Markdown file.',
+        };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'desktop:resolve-local-asset',
+    (_event, req: { markdownFilePath: string; relativeSrc: string }): string | null => {
+      try {
+        if (!req || typeof req.markdownFilePath !== 'string' || typeof req.relativeSrc !== 'string') {
+          return null;
+        }
+        const cleanSrc = decodeURIComponent(req.relativeSrc.split(/[?#]/)[0]).trim();
+        if (!cleanSrc) return null;
+        const baseDir = dirname(resolve(req.markdownFilePath));
+        const candidate = resolve(baseDir, cleanSrc);
+        const ext = extname(candidate).toLowerCase();
+        const mime = LOCAL_ASSET_MIMES[ext];
+        if (!mime || !existsSync(candidate)) return null;
+        const st = statSync(candidate);
+        if (!st.isFile() || st.size > MAX_LOCAL_ASSET_BYTES) return null;
+        const buf = readFileSync(candidate);
+        return `data:${mime};base64,${buf.toString('base64')}`;
+      } catch {
+        return null;
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'desktop:print-html-to-pdf',
+    async (_event, req: { html: string; title?: string }): Promise<Uint8Array | null> => {
+      if (!req || typeof req.html !== 'string' || req.html.length === 0) return null;
+      const tmpName = `tissue-box-md-pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
+      const tmpPath = join(app.getPath('temp'), tmpName);
+      writeFileSync(tmpPath, req.html, 'utf8');
+
+      const printWin = new BrowserWindow({
+        show: false,
+        title: req.title || 'Tissue Box',
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+
+      const cleanup = () => {
+        if (!printWin.isDestroyed()) printWin.destroy();
+        try {
+          if (existsSync(tmpPath)) unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup errors
+        }
+      };
+
+      try {
+        await printWin.loadFile(tmpPath);
+        await new Promise((r) => setTimeout(r, 320));
+        const pdfBuf = await printWin.webContents.printToPDF({
+          printBackground: true,
+          pageSize: 'Letter',
+          margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 },
+        });
+        const out = new Uint8Array(
+          pdfBuf.buffer.slice(pdfBuf.byteOffset, pdfBuf.byteOffset + pdfBuf.byteLength)
+        );
+        cleanup();
+        return out;
+      } catch {
+        cleanup();
+        return null;
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'desktop:print-html',
+    async (_event, req: { html: string; title?: string }): Promise<boolean> => {
+      if (!req || typeof req.html !== 'string' || req.html.length === 0) return false;
+      const tmpName = `tissue-box-md-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
+      const tmpPath = join(app.getPath('temp'), tmpName);
+      writeFileSync(tmpPath, req.html, 'utf8');
+
+      const printWin = new BrowserWindow({
+        show: false,
+        title: req.title || 'Tissue Box',
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+
+      const cleanup = () => {
+        if (!printWin.isDestroyed()) printWin.destroy();
+        try {
+          if (existsSync(tmpPath)) unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup errors
+        }
+      };
+
+      try {
+        await printWin.loadFile(tmpPath);
+        await new Promise((r) => setTimeout(r, 300));
+        return await new Promise<boolean>((resolvePrint) => {
+          printWin.webContents.print(
+            { silent: false, printBackground: true },
+            (success, failureReason) => {
+              cleanup();
+              if (!success && failureReason && failureReason !== 'cancelled') {
+                resolvePrint(false);
+              } else {
+                resolvePrint(true);
+              }
+            }
+          );
+        });
+      } catch {
+        cleanup();
+        return false;
+      }
+    }
+  );
 }
 
 function createMainWindow(
@@ -671,6 +1018,7 @@ function createMainWindow(
   });
 
   win.on('closed', () => {
+    unwatchMarkdownForWindow(win);
     openWindows.delete(win);
     readyWindows.delete(win);
     pendingFilesByWindow.delete(win);
@@ -756,6 +1104,9 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    for (const win of openWindows) {
+      unwatchMarkdownForWindow(win);
+    }
     updaterController.dispose();
   });
 }

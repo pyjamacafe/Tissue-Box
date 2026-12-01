@@ -159,7 +159,7 @@ struct WelcomeView: View {
     @State private var welcomeExportType: UTType = .png
     @State private var welcomeExportName = "Tissue.png"
 
-    private enum BoardExportKind { case png, jpeg, pdf, scenesPDF, wb }
+    private enum BoardExportKind { case png, jpeg, pdf, scenesPDF, html, markdown, wb }
 
     @FocusState private var renameFocused: Bool
     @FocusState private var contentFocused: Bool
@@ -260,6 +260,10 @@ struct WelcomeView: View {
                         Task { @MainActor in
                             _ = model.importPDFFile(url: url, folderId: targetFolderId)
                         }
+                    } else if ext == "md" || ext == "markdown" {
+                        Task { @MainActor in
+                            _ = model.importMarkdownFile(url: url, folderId: targetFolderId)
+                        }
                     } else if ext == "wb" {
                         Task { @MainActor in
                             model.openExternalFile(url: url)
@@ -329,6 +333,8 @@ struct WelcomeView: View {
         Group {
             Button("") { createNewBoard() }
                 .keyboardShortcut("n", modifiers: .command)
+            Button("") { createNewMarkdownBoard() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("") { isSearchPresented = true }
                 .keyboardShortcut("f", modifiers: .command)
             Button("") { handleEscape() }
@@ -443,15 +449,19 @@ struct WelcomeView: View {
                                 }
                             )
                             .contextMenu {
-                                Button("Rename") {
+                                Button {
                                     renameFolderId = folder.id
                                     renameFolderText = folder.name
                                     showRenameFolder = true
+                                } label: {
+                                    Label("Rename", systemImage: "pencil")
                                 }
                                 Divider()
-                                Button("Delete", role: .destructive) {
+                                Button(role: .destructive) {
                                     if selection == .folder(folder.id) { selection = .all }
                                     model.deleteFolder(id: folder.id)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
                                 }
                             }
                         }
@@ -761,7 +771,7 @@ struct WelcomeView: View {
                 .pointingHand()
             }
         } else {
-            // Order: New (+), Open, Search, Theme toggle, then Sort & View
+            // Order: New Tissue (+), New Markdown, Open, Search, Theme toggle, then Sort & View
             ToolbarItem(placement: .automatic) {
                 Button(action: createNewBoard) {
                     Image(systemName: "plus")
@@ -771,10 +781,18 @@ struct WelcomeView: View {
             }
 
             ToolbarItem(placement: .automatic) {
+                Button(action: createNewMarkdownBoard) {
+                    Image(systemName: "doc.text")
+                }
+                .help("New Markdown Document (⌘⇧N)")
+                .pointingHand()
+            }
+
+            ToolbarItem(placement: .automatic) {
                 Button(action: { model.pendingAction = .open }) {
                     Image(systemName: "folder")
                 }
-                .help("Open .wb or .pdf File…")
+                .help("Open .wb, .pdf, or .md File…")
                 .pointingHand()
             }
 
@@ -874,9 +892,11 @@ struct WelcomeView: View {
     private func thumbnailCell(_ board: BoardMeta) -> some View {
         let _ = model.thumbnailRevision
         let isPDF = board.pdfPageCount != nil
-        let cardWidth = isPDF ? Self.pdfCardWidth : Self.canvasCardWidth
+        let isMD = board.isMarkdown
+        let isPortraitDoc = isPDF || isMD
+        let cardWidth = isPortraitDoc ? Self.pdfCardWidth : Self.canvasCardWidth
         let thumbHeight = Self.cardThumbHeight
-        let thumbRequestSize = isPDF ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372)
+        let thumbRequestSize = isPortraitDoc ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372)
         let img = model.thumbnail(for: board.id, size: thumbRequestSize)
         let isHovered = hoveredBoard == board.id
         let folderBadge = (selection == .all || selection == .recents) ? model.folderName(forBoardId: board.id) : nil
@@ -924,6 +944,10 @@ struct WelcomeView: View {
 
                 if let pages = board.pdfPageCount {
                     pdfBadgePill(pageCount: pages)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                } else if board.isMarkdown {
+                    markdownBadgePill(wordCount: board.markdownWordCount)
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
@@ -1302,6 +1326,7 @@ struct WelcomeView: View {
         kindWidth: CGFloat
     ) -> some View {
         let isPDF = board.pdfPageCount != nil
+        let isMD = board.isMarkdown
         let isHovered = hoveredBoard == board.id
         let kindLabel = Self.boardKindLabel(board)
         let rowFill: Color = {
@@ -1322,15 +1347,19 @@ struct WelcomeView: View {
                         .fill(
                             isPDF
                                 ? Color.red.opacity(isDark ? 0.22 : 0.12)
-                                : Color.accentColor.opacity(isDark ? 0.20 : 0.12)
+                                : (isMD
+                                    ? Color.indigo.opacity(isDark ? 0.26 : 0.13)
+                                    : Color.accentColor.opacity(isDark ? 0.20 : 0.12))
                         )
                         .frame(width: 19, height: 19)
-                    Image(systemName: isPDF ? "doc.richtext" : "pencil.tip")
+                    Image(systemName: isPDF ? "doc.richtext" : (isMD ? "doc.text" : "pencil.tip"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(
                             isPDF
                                 ? (isDark ? Color(red: 1.0, green: 0.45, blue: 0.42) : Color(red: 0.80, green: 0.17, blue: 0.15))
-                                : .accentColor
+                                : (isMD
+                                    ? (isDark ? Color(red: 0.62, green: 0.66, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
+                                    : .accentColor)
                         )
                 }
 
@@ -1382,11 +1411,13 @@ struct WelcomeView: View {
 
             // Kind column
             Text(kindLabel)
-                .font(.system(size: 11.5, weight: isPDF ? .semibold : .regular).monospacedDigit())
+                .font(.system(size: 11.5, weight: (isPDF || isMD) ? .semibold : .regular).monospacedDigit())
                 .foregroundColor(
                     isPDF
                         ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
-                        : .secondary
+                        : (isMD
+                            ? (isDark ? Color(red: 0.65, green: 0.69, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
+                            : .secondary)
                 )
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1397,22 +1428,37 @@ struct WelcomeView: View {
             // Compact icon-only export actions
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
-                FinderExportIconButton(systemName: "photo", tooltip: "Export PNG", isDark: isDark) {
-                    exportBoard(board, kind: .png)
-                }
-                FinderExportIconButton(systemName: "photo.fill", tooltip: "Export JPEG", isDark: isDark) {
-                    exportBoard(board, kind: .jpeg)
-                }
-                FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
-                    exportBoard(board, kind: .pdf)
-                }
-                if !isPDF {
-                    FinderExportIconButton(systemName: "rectangle.stack", tooltip: "Export Scenes (PDF)", isDark: isDark) {
-                        exportBoard(board, kind: .scenesPDF)
+                if isMD {
+                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
+                        exportBoard(board, kind: .pdf)
                     }
-                }
-                FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
-                    exportBoard(board, kind: .wb)
+                    FinderExportIconButton(systemName: "globe", tooltip: "Export HTML", isDark: isDark) {
+                        exportBoard(board, kind: .html)
+                    }
+                    FinderExportIconButton(systemName: "doc.text", tooltip: "Export Markdown (.md)", isDark: isDark) {
+                        exportBoard(board, kind: .markdown)
+                    }
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                        exportBoard(board, kind: .wb)
+                    }
+                } else {
+                    FinderExportIconButton(systemName: "photo", tooltip: "Export PNG", isDark: isDark) {
+                        exportBoard(board, kind: .png)
+                    }
+                    FinderExportIconButton(systemName: "photo.fill", tooltip: "Export JPEG", isDark: isDark) {
+                        exportBoard(board, kind: .jpeg)
+                    }
+                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
+                        exportBoard(board, kind: .pdf)
+                    }
+                    if !isPDF {
+                        FinderExportIconButton(systemName: "rectangle.stack", tooltip: "Export Scenes (PDF)", isDark: isDark) {
+                            exportBoard(board, kind: .scenesPDF)
+                        }
+                    }
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                        exportBoard(board, kind: .wb)
+                    }
                 }
             }
             .frame(width: Self.finderActionsColWidth, alignment: .trailing)
@@ -1454,6 +1500,27 @@ struct WelcomeView: View {
         .overlay(
             Capsule()
                 .stroke(Color.red.opacity(isDark ? 0.35 : 0.25), lineWidth: 0.5)
+        )
+    }
+
+    private func markdownBadgePill(wordCount: Int?) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 9, weight: .semibold))
+            Text(wordCount.map { $0 > 0 ? "MD · \($0)w" : "MD" } ?? "MD")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundColor(isDark ? .white : Color(red: 0.26, green: 0.30, blue: 0.78))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(isDark ? Color(red: 0.34, green: 0.38, blue: 0.86).opacity(0.88) : Color.white.opacity(0.92))
+        )
+        .overlay(
+            Capsule()
+                .stroke(Color.indigo.opacity(isDark ? 0.40 : 0.28), lineWidth: 0.5)
         )
     }
 
@@ -1585,22 +1652,37 @@ struct WelcomeView: View {
             Label("Move to Folder", systemImage: "folder")
         }
         Menu {
-            Button { exportBoard(board, kind: .png) } label: {
-                Label("PNG", systemImage: "photo")
-            }
-            Button { exportBoard(board, kind: .jpeg) } label: {
-                Label("JPEG", systemImage: "photo.fill")
-            }
-            Button { exportBoard(board, kind: .pdf) } label: {
-                Label("PDF", systemImage: "doc.richtext")
-            }
-            if board.pdfPageCount == nil {
-                Button { exportBoard(board, kind: .scenesPDF) } label: {
-                    Label("Scenes (PDF)", systemImage: "rectangle.stack")
+            if board.isMarkdown {
+                Button { exportBoard(board, kind: .pdf) } label: {
+                    Label("PDF", systemImage: "doc.richtext")
                 }
-            }
-            Button { exportBoard(board, kind: .wb) } label: {
-                Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+                Button { exportBoard(board, kind: .html) } label: {
+                    Label("HTML", systemImage: "globe")
+                }
+                Button { exportBoard(board, kind: .markdown) } label: {
+                    Label("Markdown (.md)", systemImage: "doc.text")
+                }
+                Button { exportBoard(board, kind: .wb) } label: {
+                    Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+                }
+            } else {
+                Button { exportBoard(board, kind: .png) } label: {
+                    Label("PNG", systemImage: "photo")
+                }
+                Button { exportBoard(board, kind: .jpeg) } label: {
+                    Label("JPEG", systemImage: "photo.fill")
+                }
+                Button { exportBoard(board, kind: .pdf) } label: {
+                    Label("PDF", systemImage: "doc.richtext")
+                }
+                if board.pdfPageCount == nil {
+                    Button { exportBoard(board, kind: .scenesPDF) } label: {
+                        Label("Scenes (PDF)", systemImage: "rectangle.stack")
+                    }
+                }
+                Button { exportBoard(board, kind: .wb) } label: {
+                    Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+                }
             }
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
@@ -1675,9 +1757,9 @@ struct WelcomeView: View {
         case .folder:
             return "Create a new tissue here, or drag existing tissues from All Tissues onto \"\(sectionTitle)\" in the sidebar."
         case .recents:
-            return "Tissues and PDFs you open or sketch on will show up here for quick access."
+            return "Tissues, PDFs, and Markdown documents you open or edit will show up here for quick access."
         case .all, .trash:
-            return "Sketch ideas quickly like on a café napkin, or open an existing .wb or .pdf file."
+            return "Sketch ideas quickly like on a café napkin, write Markdown notes, or open an existing .wb, .pdf, or .md file."
         }
     }
 
@@ -1735,6 +1817,15 @@ struct WelcomeView: View {
                     .liquidGlassProminentButton()
                     .pointingHand()
 
+                    Button(action: createNewMarkdownBoard) {
+                        Label("New Markdown", systemImage: "doc.text")
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                    }
+                    .liquidGlassButton()
+                    .pointingHand()
+
                     if selection == .all || (selection == .recents && model.boards.isEmpty) {
                         Button(action: { model.pendingAction = .open }) {
                             Label("Open File…", systemImage: "folder")
@@ -1767,6 +1858,11 @@ struct WelcomeView: View {
 
     private func createNewBoard() {
         model.createQuickBoard(folderId: activeFolderId)
+        onStart()
+    }
+
+    private func createNewMarkdownBoard() {
+        model.createNewMarkdownBoard(folderId: activeFolderId)
         onStart()
     }
 
@@ -1830,6 +1926,24 @@ struct WelcomeView: View {
             welcomeExportType = .jpeg
             welcomeExportName = "\(safeBase).jpg"
         case .pdf:
+            if board.isMarkdown {
+                guard let (html, baseURL) = model.markdownExportHTMLAndBaseURL(forBoardId: board.id, forPrint: true) else {
+                    model.lastErrorMessage = "Nothing in \"\(board.name)\" to export."
+                    return
+                }
+                Task { @MainActor in
+                    guard let data = await MarkdownWebViewController.exportHTMLToPaginatedPDF(html: html, baseURL: baseURL),
+                          !data.isEmpty else {
+                        model.lastErrorMessage = "Failed to export \"\(board.name)\" as PDF."
+                        return
+                    }
+                    welcomeExportDocument = ExportDocument(data: data)
+                    welcomeExportType = .pdf
+                    welcomeExportName = "\(safeBase).pdf"
+                    showingWelcomeExporter = true
+                }
+                return
+            }
             guard let data = model.pdfData(forBoardId: board.id) else {
                 model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
                 return
@@ -1837,6 +1951,22 @@ struct WelcomeView: View {
             welcomeExportDocument = ExportDocument(data: data)
             welcomeExportType = .pdf
             welcomeExportName = "\(safeBase).pdf"
+        case .html:
+            guard let data = model.markdownHTMLData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Failed to export \"\(board.name)\" as HTML."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = .html
+            welcomeExportName = "\(safeBase).html"
+        case .markdown:
+            guard let data = model.markdownSourceData(forBoardId: board.id) else {
+                model.lastErrorMessage = "Failed to export \"\(board.name)\" as .md."
+                return
+            }
+            welcomeExportDocument = ExportDocument(data: data)
+            welcomeExportType = ExportDocument.markdownType
+            welcomeExportName = safeBase.lowercased().hasSuffix(".md") ? safeBase : "\(safeBase).md"
         case .scenesPDF:
             guard let data = model.scenesPDFData(forBoardId: board.id) else {
                 model.lastErrorMessage = "Add at least one scene to \"\(board.name)\" to export scenes as PDF."
@@ -1895,6 +2025,9 @@ struct WelcomeView: View {
         if let pages = board.pdfPageCount {
             return pages > 0 ? "PDF · \(pages)p" : "PDF"
         }
+        if board.isMarkdown {
+            return "Markdown"
+        }
         return "Tissue"
     }
 
@@ -1926,10 +2059,10 @@ struct WelcomeView: View {
             else if lhs.modified > rhs.modified { comparison = .orderedDescending }
             else { comparison = .orderedSame }
         case .kind:
-            let lIsPDF = lhs.pdfPageCount != nil ? 1 : 0
-            let rIsPDF = rhs.pdfPageCount != nil ? 1 : 0
-            if lIsPDF != rIsPDF {
-                comparison = lIsPDF < rIsPDF ? .orderedAscending : .orderedDescending
+            let lRank = lhs.pdfPageCount != nil ? 2 : (lhs.isMarkdown ? 1 : 0)
+            let rRank = rhs.pdfPageCount != nil ? 2 : (rhs.isMarkdown ? 1 : 0)
+            if lRank != rRank {
+                comparison = lRank < rRank ? .orderedAscending : .orderedDescending
             } else if let lp = lhs.pdfPageCount, let rp = rhs.pdfPageCount, lp != rp {
                 comparison = lp < rp ? .orderedAscending : .orderedDescending
             } else {

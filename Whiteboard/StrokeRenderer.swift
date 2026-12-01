@@ -1404,8 +1404,11 @@ struct ExportDocument: FileDocument {
     static var wbType: UTType {
         UTType("com.tissuebox.wb") ?? UTType(filenameExtension: "wb") ?? .data
     }
-    static var readableContentTypes: [UTType] { [wbType, .json, .data] }
-    static var writableContentTypes: [UTType] { [wbType, .data, .png, .jpeg, .pdf, .json] }
+    static var markdownType: UTType {
+        UTType("net.daringfireball.markdown") ?? UTType(filenameExtension: "md") ?? .plainText
+    }
+    static var readableContentTypes: [UTType] { [wbType, markdownType, .json, .plainText, .data] }
+    static var writableContentTypes: [UTType] { [wbType, markdownType, .html, .plainText, .data, .png, .jpeg, .pdf, .json] }
 
     init(data: Data) { self.data = data }
 

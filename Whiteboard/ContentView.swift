@@ -71,6 +71,25 @@ struct ContentView: View {
         let content = Group {
             if model.showWelcome {
                 WelcomeView(model: model, onStart: { model.showWelcome = false })
+            } else if model.isMarkdownMode {
+                MarkdownWorkspaceView(model: model)
+                    .navigationTitle(canvasWindowTitle)
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        var handled = false
+                        for provider in providers where provider.canLoadObject(ofClass: URL.self) {
+                            handled = true
+                            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                                guard let url else { return }
+                                let ext = url.pathExtension.lowercased()
+                                if ext == "md" || ext == "markdown" || ext == "pdf" || ext == "wb" {
+                                    Task { @MainActor in
+                                        model.openExternalFile(url: url)
+                                    }
+                                }
+                            }
+                        }
+                        return handled
+                    }
             } else {
                 ZStack {
                     // Track outer window width separately from the canvas pane so toggling the sidebar never triggers auto-collapse.
@@ -427,7 +446,31 @@ struct ContentView: View {
                 model.pendingAction = nil
             }
             #if os(iOS)
-            .background(shortcutButtons)
+            .background(Group {
+                if model.isMarkdownMode && !model.showWelcome {
+                    Group {
+                        Button("") { model.markdownPendingSaveTrigger &+= 1 }
+                            .keyboardShortcut("s", modifiers: .command)
+                        Button("") { model.openMarkdownSearch() }
+                            .keyboardShortcut("f", modifiers: .command)
+                        Button("") {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                model.showMarkdownSidebar.toggle()
+                            }
+                        }
+                            .keyboardShortcut("\\", modifiers: .command)
+                        Button("") { model.markdownPendingPrintTrigger &+= 1 }
+                            .keyboardShortcut("p", modifiers: .command)
+                        Button("") { model.closeBoard() }
+                            .keyboardShortcut("w", modifiers: .command)
+                        Button("") { showImporter = true }
+                            .keyboardShortcut("o", modifiers: .command)
+                    }
+                    .hidden()
+                } else {
+                    shortcutButtons
+                }
+            })
             #endif
             .fileExporter(isPresented: $showingExporter, document: ExportDocument(data: exportData ?? Data()), contentType: exportType, defaultFilename: exportName) { result in
                 if case .failure(let error) = result {
@@ -436,7 +479,12 @@ struct ContentView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [ExportDocument.wbType, .pdf, .json, .data, .item]
+                allowedContentTypes: {
+                    var types: [UTType] = [ExportDocument.wbType, ExportDocument.markdownType, .pdf, .json, .plainText, .data, .item]
+                    if let md = UTType(filenameExtension: "md") { types.append(md) }
+                    if let markdown = UTType(filenameExtension: "markdown") { types.append(markdown) }
+                    return types
+                }()
             ) { result in
                 switch result {
                 case .success(let url):
@@ -715,20 +763,26 @@ struct ContentView: View {
                 .keyboardShortcut("c", modifiers: .command)
             Button("") { model.paste() }
                 .keyboardShortcut("v", modifiers: .command)
-            Button("") { model.save() }
+            Button("") {
+                if model.isMarkdownMode && !model.showWelcome {
+                    model.markdownPendingSaveTrigger &+= 1
+                } else {
+                    model.save()
+                }
+            }
                 .keyboardShortcut("s", modifiers: .command)
             Button("") { showImporter = true }
                 .keyboardShortcut("o", modifiers: .command)
             Button("") { model.closeBoard() }
                 .keyboardShortcut("w", modifiers: .command)
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isMarkdownMode && !model.isEditingText && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.closeBoard()
                 }
             }
             .keyboardShortcut("h", modifiers: [])
             Button("") {
-                if !model.showWelcome && !model.isEditingText && !model.isPDFMode && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
+                if !model.showWelcome && !model.isMarkdownMode && !model.isEditingText && !model.isPDFMode && !showRenameTissue && !showImageCaptionPrompt && !showShapeLabelPrompt && !model.showHelp && !model.showAbout && !model.showSettingsSheet {
                     model.cycleCanvasBackground()
                 }
             }
@@ -774,11 +828,19 @@ struct ContentView: View {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         model.showPDFSidebar.toggle()
                     }
+                } else if model.isMarkdownMode && !model.showWelcome {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        model.showMarkdownSidebar.toggle()
+                    }
                 }
             }
                 .keyboardShortcut("\\", modifiers: .command)
             Button("") {
-                if model.isPDFMode && !model.showWelcome { model.openPDFSearch() }
+                if model.isPDFMode && !model.showWelcome {
+                    model.openPDFSearch()
+                } else if model.isMarkdownMode && !model.showWelcome {
+                    model.openMarkdownSearch()
+                }
             }
                 .keyboardShortcut("f", modifiers: .command)
             Button("") {
@@ -790,7 +852,11 @@ struct ContentView: View {
             }
                 .keyboardShortcut("r", modifiers: .command)
             Button("") {
-                if model.isPDFMode && !model.showWelcome { model.printCurrentPDF() }
+                if model.isPDFMode && !model.showWelcome {
+                    model.printCurrentPDF()
+                } else if model.isMarkdownMode && !model.showWelcome {
+                    model.markdownPendingPrintTrigger &+= 1
+                }
             }
                 .keyboardShortcut("p", modifiers: .command)
             Button("") {
@@ -3696,6 +3762,19 @@ struct ContentView: View {
     }
 
     private func exportAction() {
+        if model.isMarkdownMode {
+            switch exportFormat {
+            case .pdf:
+                model.markdownPendingExportPDFTrigger &+= 1
+                return
+            case .wb:
+                model.markdownPendingExportWBTrigger &+= 1
+                return
+            default:
+                model.markdownPendingExportPDFTrigger &+= 1
+                return
+            }
+        }
         let (size, offset) = model.canvasBoundingRect()
         let baseName = model.currentBoardId.flatMap { id in model.boards.first(where: { $0.id == id })?.name } ?? "Untitled"
         switch exportFormat {

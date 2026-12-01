@@ -38,6 +38,7 @@ nonisolated enum WBBinaryCodec {
     static let flagImageStyles: UInt16 = 0x0002
     static let flagPDFDocument: UInt16 = 0x0004
     static let flagPDFExtras: UInt16 = 0x0008
+    static let flagMarkdownDocument: UInt16 = 0x0010
     static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
     private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
 
@@ -256,6 +257,15 @@ nonisolated enum WBBinaryCodec {
             }
         }
 
+        // Optional trailing Markdown document section (when flagMarkdownDocument is set)
+        var hasMarkdownDocument = false
+        if let md = saveData.markdownDocument,
+           let mdData = try? JSONEncoder().encode(md.portablePayload),
+           let mdStr = String(data: mdData, encoding: .utf8) {
+            writer.writeString(mdStr)
+            hasMarkdownDocument = true
+        }
+
         let uncompressedVector = writer.data
         let uncompressedLen = uncompressedVector.count
 
@@ -266,6 +276,9 @@ nonisolated enum WBBinaryCodec {
         }
         if hasPDFExtras {
             headerFlags |= flagPDFExtras
+        }
+        if hasMarkdownDocument {
+            headerFlags |= flagMarkdownDocument
         }
         let vectorPayload: Data
         if !uncompressedVector.isEmpty,
@@ -632,6 +645,16 @@ nonisolated enum WBBinaryCodec {
             pdfDocument = doc
         }
 
+        // Optional trailing Markdown document section (when flagMarkdownDocument is set)
+        var markdownDocument: MarkdownDocument? = nil
+        if (headerFlags & flagMarkdownDocument) != 0 {
+            let mdStr = try reader.readString()
+            if let mdData = mdStr.data(using: .utf8),
+               let payload = try? JSONDecoder().decode(PortableMarkdownPayload.self, from: mdData) {
+                markdownDocument = MarkdownDocument(portable: payload)
+            }
+        }
+
         return SaveData(
             strokes: strokes,
             placedImages: placedImages,
@@ -639,7 +662,8 @@ nonisolated enum WBBinaryCodec {
             scenes: scenes,
             shapes: shapes,
             textLabels: textLabels,
-            pdfDocument: pdfDocument
+            pdfDocument: pdfDocument,
+            markdownDocument: markdownDocument
         )
     }
 
