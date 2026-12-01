@@ -1888,6 +1888,8 @@ kbd {
 }
 
 .welcome-titlebar {
+  position: relative;
+  z-index: 35;
   display: flex;
   align-items: center;
   justify-content: space-between;
