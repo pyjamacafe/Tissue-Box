@@ -4172,4 +4172,41 @@ final class WhiteboardTests: XCTestCase {
         let body = try XCTUnwrap(comps.queryItems?.first(where: { $0.name == "body" })?.value)
         XCTAssertTrue(body.contains("tissue-box-diagnostics.log"))
     }
+
+    func testFinderListViewColumnSorting() {
+        let b1 = BoardMeta(id: "t10", name: "Tissue 10", created: Date(timeIntervalSince1970: 100), modified: Date(timeIntervalSince1970: 500), isPinned: false)
+        let b2 = BoardMeta(id: "t2", name: "Tissue 2", created: Date(timeIntervalSince1970: 300), modified: Date(timeIntervalSince1970: 200), isPinned: false)
+        let b3 = BoardMeta(id: "pdf1", name: "Architecture Spec", created: Date(timeIntervalSince1970: 200), modified: Date(timeIntervalSince1970: 400), isPinned: false, pdfPageCount: 8)
+        let b4 = BoardMeta(id: "pin", name: "Zeta Pinned", created: Date(timeIntervalSince1970: 50), modified: Date(timeIntervalSince1970: 50), isPinned: true)
+        let all = [b1, b2, b3, b4]
+        let folders: [String: String] = ["t10": "Work", "pdf1": "Design"]
+
+        XCTAssertEqual(WelcomeView.boardKindLabel(b1), "Tissue")
+        XCTAssertEqual(WelcomeView.boardKindLabel(b3), "PDF · 8p")
+
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .name, ascending: true).map(\.id),
+            ["pin", "pdf1", "t2", "t10"]
+        )
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .name, ascending: false).map(\.id),
+            ["pin", "t10", "t2", "pdf1"]
+        )
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .modified, ascending: false).map(\.id),
+            ["pin", "t10", "pdf1", "t2"]
+        )
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .created, ascending: false).map(\.id),
+            ["pin", "t2", "pdf1", "t10"]
+        )
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .kind, ascending: false).map(\.id),
+            ["pin", "pdf1", "t2", "t10"]
+        )
+        XCTAssertEqual(
+            WelcomeView.sortBoards(all, folderName: { folders[$0] }, by: .folder, ascending: true).map(\.id),
+            ["pin", "pdf1", "t10", "t2"]
+        )
+    }
 }

@@ -98,6 +98,11 @@ import {
   GITHUB_ISSUES_NEW_URL,
 } from '../utils/diagnosticsLogger';
 import {
+  boardKindLabel,
+  defaultSortDirection,
+  sortBoardsForLibrary,
+} from '../utils/boardListSort';
+import {
   DEFAULT_LIGHT_PRESETS,
   generateId,
   type CanvasShape,
@@ -3165,5 +3170,81 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(issueUrl.startsWith(`${GITHUB_ISSUES_NEW_URL}?`)).toBe(true);
     const parsedUrl = new URL(issueUrl);
     expect(parsedUrl.searchParams.get('body')).toContain('tissue-box-diagnostics.log');
+  });
+
+  it('sorts Finder list view columns (Name, Date Modified, Date Created, Kind, Folder) ascending and descending while keeping pinned items first', () => {
+    const boards = [
+      { id: 't10', name: 'Tissue 10', created: 100, modified: 500, isPinned: false },
+      { id: 't2', name: 'Tissue 2', created: 300, modified: 200, isPinned: false },
+      { id: 'pdf1', name: 'Architecture Spec', created: 200, modified: 400, isPinned: false, isPDF: true, pdfPageCount: 12 },
+      { id: 'pin', name: 'Zeta Pinned', created: 50, modified: 50, isPinned: true },
+    ];
+    const folders = new Map<string, string>([
+      ['t10', 'Work'],
+      ['pdf1', 'Design'],
+    ]);
+
+    expect(defaultSortDirection('modified')).toBe('desc');
+    expect(defaultSortDirection('created')).toBe('desc');
+    expect(defaultSortDirection('name')).toBe('asc');
+    expect(defaultSortDirection('kind')).toBe('asc');
+    expect(defaultSortDirection('folder')).toBe('asc');
+    expect(boardKindLabel(boards[0])).toBe('Tissue');
+    expect(boardKindLabel(boards[2])).toBe('PDF · 12p');
+
+    // Name ascending (natural sort: Tissue 2 before Tissue 10; pinned stays first)
+    expect(sortBoardsForLibrary(boards, folders, 'name', 'asc').map((b) => b.id)).toEqual([
+      'pin',
+      'pdf1',
+      't2',
+      't10',
+    ]);
+    // Name descending
+    expect(sortBoardsForLibrary(boards, folders, 'name', 'desc').map((b) => b.id)).toEqual([
+      'pin',
+      't10',
+      't2',
+      'pdf1',
+    ]);
+    // Date Modified descending vs ascending
+    expect(sortBoardsForLibrary(boards, folders, 'modified', 'desc').map((b) => b.id)).toEqual([
+      'pin',
+      't10',
+      'pdf1',
+      't2',
+    ]);
+    expect(sortBoardsForLibrary(boards, folders, 'modified', 'asc').map((b) => b.id)).toEqual([
+      'pin',
+      't2',
+      'pdf1',
+      't10',
+    ]);
+    // Date Created descending
+    expect(sortBoardsForLibrary(boards, folders, 'created', 'desc').map((b) => b.id)).toEqual([
+      'pin',
+      't2',
+      'pdf1',
+      't10',
+    ]);
+    // Kind ascending (Tissues first, then PDFs) vs descending (PDFs first)
+    expect(sortBoardsForLibrary(boards, folders, 'kind', 'asc').map((b) => b.id)).toEqual([
+      'pin',
+      't2',
+      't10',
+      'pdf1',
+    ]);
+    expect(sortBoardsForLibrary(boards, folders, 'kind', 'desc').map((b) => b.id)).toEqual([
+      'pin',
+      'pdf1',
+      't2',
+      't10',
+    ]);
+    // Folder ascending (Design -> Work -> unfiled)
+    expect(sortBoardsForLibrary(boards, folders, 'folder', 'asc').map((b) => b.id)).toEqual([
+      'pin',
+      'pdf1',
+      't10',
+      't2',
+    ]);
   });
 });

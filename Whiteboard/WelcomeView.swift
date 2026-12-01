@@ -21,15 +21,18 @@ struct WelcomeView: View {
 
     enum ViewMode: String, CaseIterable { case list, thumbnails }
     enum SortMode: String, CaseIterable {
+        case name = "Name"
         case modified = "Date Modified"
         case created = "Date Created"
-        case name = "Name"
-    }
+        case kind = "Kind"
+        case folder = "Folder"
 
-    private struct TimeGroup: Identifiable {
-        let id: String
-        let title: String
-        let boards: [BoardMeta]
+        var defaultAscending: Bool {
+            switch self {
+            case .modified, .created: return false
+            case .name, .kind, .folder: return true
+            }
+        }
     }
 
     private struct UndoTrashToast: Equatable {
@@ -39,6 +42,7 @@ struct WelcomeView: View {
 
     @AppStorage("viewMode") private var viewMode: ViewMode = .thumbnails
     @AppStorage("boardSort") private var sortRaw: String = SortMode.modified.rawValue
+    @AppStorage("boardSortAscending") private var sortAscending: Bool = false
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selection: SidebarSelection = .recents
@@ -708,18 +712,20 @@ struct WelcomeView: View {
                 Menu {
                     ForEach(SortMode.allCases, id: \.self) { mode in
                         Button {
-                            sortRaw = mode.rawValue
+                            toggleSortColumn(mode)
                         } label: {
                             HStack {
                                 Text(mode.rawValue)
-                                if sortMode == mode { Image(systemName: "checkmark") }
+                                if sortMode == mode {
+                                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                                }
                             }
                         }
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
                 }
-                .help("Sort: \(sortMode.rawValue)")
+                .help("Sort: \(sortMode.rawValue) (\(sortAscending ? "Ascending" : "Descending"))")
                 .pointingHand()
             }
 
@@ -754,11 +760,13 @@ struct WelcomeView: View {
     private static let cardTotalHeight: CGFloat = cardThumbHeight + 1 + cardFooterHeight
 
     private var boardsContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if displayedBoards.isEmpty {
+        Group {
+            if displayedBoards.isEmpty {
+                ScrollView {
                     emptyState
-                } else if viewMode == .thumbnails {
+                }
+            } else if viewMode == .thumbnails {
+                ScrollView {
                     WrappingCardFlowLayout(horizontalSpacing: 18, verticalSpacing: 18) {
                         ForEach(displayedBoards) { board in
                             thumbnailCell(board)
@@ -767,32 +775,9 @@ struct WelcomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 20)
-                } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if sortMode == .name || selection == .all {
-                            VStack(spacing: 4) {
-                                ForEach(displayedBoards) { board in
-                                    boardRow(board)
-                                }
-                            }
-                        } else {
-                            ForEach(groupedBoards) { group in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(group.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.bottom, 2)
-                                    ForEach(group.boards) { board in
-                                        boardRow(board)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 16)
                 }
+            } else {
+                finderListView
             }
         }
         .focusable()
@@ -969,128 +954,283 @@ struct WelcomeView: View {
         .contextMenu { boardContextMenu(board) }
     }
 
-    // MARK: - List Row (with Mini Thumbnail & Folder Pill)
+    // MARK: - Finder-Style List View
 
-    private func boardRow(_ board: BoardMeta) -> some View {
-        let _ = model.thumbnailRevision
-        let isPDF = board.pdfPageCount != nil
-        let img = model.thumbnail(for: board.id, size: isPDF ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372))
-        let isHovered = hoveredBoard == board.id
-        let folderBadge = (selection == .all || selection == .recents) ? model.folderName(forBoardId: board.id) : nil
+    private static let finderModifiedColWidth: CGFloat = 142
+    private static let finderCreatedColWidth: CGFloat = 142
+    private static let finderKindColWidth: CGFloat = 80
+    private static let finderFolderColWidth: CGFloat = 108
+    private static let finderActionsColWidth: CGFloat = 228
 
-        return HStack(spacing: 12) {
-            // Mini thumbnail (fixed 52×39 container)
-            Color.clear
-                .frame(width: 52, height: 39)
-                .overlay {
-                    if let img {
-                        #if os(macOS)
-                        Image(nsImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 52, height: 39, alignment: .top)
-                            .clipped()
-                        #else
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 52, height: 39, alignment: .top)
-                            .clipped()
-                        #endif
-                    } else {
-                        BlankCanvasPreview(
-                            background: model.appSettings.canvasBackground,
-                            isDarkMode: isDark,
-                            compact: true
-                        )
+    private var finderListView: some View {
+        GeometryReader { geo in
+            let showCreated = geo.size.width >= 860
+            let showKindAndFolder = geo.size.width >= 680
+
+            VStack(spacing: 0) {
+                // Sticky Finder-style sortable column header bar
+                HStack(spacing: 10) {
+                    finderColumnHeader(.name, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    finderColumnHeader(.modified, alignment: .leading)
+                        .frame(width: Self.finderModifiedColWidth, alignment: .leading)
+
+                    if showCreated {
+                        finderColumnHeader(.created, alignment: .leading)
+                            .frame(width: Self.finderCreatedColWidth, alignment: .leading)
                     }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
-            )
 
-            if renamingId == board.id {
-                TextField("Name", text: $renameText)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($renameFocused)
-                    .onSubmit { finishRename(board.id) }
-                Button("Save") { finishRename(board.id) }
-                    .liquidGlassProminentButton()
-                    .controlSize(.small)
-                Button("Cancel") { renamingId = nil; renameFocused = false }
-                    .liquidGlassButton()
-                    .controlSize(.small)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        if board.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 10))
-                                .foregroundColor(.orange)
-                        }
-                        Text(board.name)
-                            .font(.system(size: 14, weight: .medium))
-                            .lineLimit(1)
+                    if showKindAndFolder {
+                        finderColumnHeader(.kind, alignment: .leading)
+                            .frame(width: Self.finderKindColWidth, alignment: .leading)
+
+                        finderColumnHeader(.folder, alignment: .leading)
+                            .frame(width: Self.finderFolderColWidth, alignment: .leading)
                     }
-                    Text(relativeDate(board.modified))
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let pages = board.pdfPageCount {
-                    pdfBadgePill(pageCount: pages)
-                }
-
-                if let folderBadge {
-                    folderPill(folderBadge)
-                }
-
-                #if os(macOS)
-                let showRowMenu = isHovered
-                #else
-                let showRowMenu = true
-                #endif
-
-                if showRowMenu {
-                    Menu {
-                        boardContextMenu(board)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13))
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text("Export")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(.trailing, 34)
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .pointingHand()
+                    .frame(width: Self.finderActionsColWidth)
                 }
+                .padding(.horizontal, 18)
+                .frame(height: 29)
+                .background(
+                    isDark
+                        ? Color(red: 22/255, green: 22/255, blue: 25/255)
+                        : Color.primary.opacity(0.025)
+                )
+
+                Divider().opacity(0.6)
+
+                // Zebra-striped thin rows
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(displayedBoards.enumerated()), id: \.element.id) { index, board in
+                            finderBoardRow(
+                                board,
+                                rowIndex: index,
+                                showCreated: showCreated,
+                                showKindAndFolder: showKindAndFolder
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+    }
+
+    private func finderColumnHeader(_ column: SortMode, alignment: Alignment) -> some View {
+        let isActive = sortMode == column
+        return Button {
+            toggleSortColumn(column)
+        } label: {
+            HStack(spacing: 4) {
+                Text(column.rawValue)
+                    .font(.system(size: 11, weight: isActive ? .bold : .semibold))
+                    .foregroundColor(isActive ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if isActive {
+                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(.accentColor)
+                }
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.12 : 0.09))
+                    .frame(width: 0.75, height: 14)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Sort by \(column.rawValue)")
+        .pointingHand()
+    }
+
+    private func toggleSortColumn(_ column: SortMode) {
+        if sortMode == column {
+            sortAscending.toggle()
+        } else {
+            sortRaw = column.rawValue
+            sortAscending = column.defaultAscending
+        }
+    }
+
+    private func finderBoardRow(
+        _ board: BoardMeta,
+        rowIndex: Int,
+        showCreated: Bool,
+        showKindAndFolder: Bool
+    ) -> some View {
+        let isPDF = board.pdfPageCount != nil
+        let isHovered = hoveredBoard == board.id
+        let folderName = model.folderName(forBoardId: board.id)
+        let kindLabel = Self.boardKindLabel(board)
+        let rowFill: Color = {
+            if isHovered {
+                return Color.accentColor.opacity(isDark ? 0.16 : 0.11)
+            }
+            if rowIndex % 2 == 1 {
+                return isDark ? Color.white.opacity(0.038) : Color.black.opacity(0.034)
+            }
+            return .clear
+        }()
+
+        return HStack(spacing: 10) {
+            // Name column (thin icon + pin + full name or inline rename)
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(
+                            isPDF
+                                ? Color.red.opacity(isDark ? 0.22 : 0.12)
+                                : Color.accentColor.opacity(isDark ? 0.20 : 0.12)
+                        )
+                        .frame(width: 19, height: 19)
+                    Image(systemName: isPDF ? "doc.richtext" : "pencil.tip")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(
+                            isPDF
+                                ? (isDark ? Color(red: 1.0, green: 0.45, blue: 0.42) : Color(red: 0.80, green: 0.17, blue: 0.15))
+                                : .accentColor
+                        )
+                }
+
+                if board.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.orange)
+                }
+
+                if renamingId == board.id {
+                    TextField("Name", text: $renameText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .focused($renameFocused)
+                        .onSubmit { finishRename(board.id) }
+                    Button("Save") { finishRename(board.id) }
+                        .liquidGlassProminentButton()
+                        .controlSize(.mini)
+                    Button("Cancel") { renamingId = nil; renameFocused = false }
+                        .liquidGlassButton()
+                        .controlSize(.mini)
+                } else {
+                    Text(board.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(board.name)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Date Modified column
+            Text(relativeDate(board.modified))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .frame(width: Self.finderModifiedColWidth, alignment: .leading)
+
+            // Date Created column
+            if showCreated {
+                Text(relativeDate(board.created))
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .frame(width: Self.finderCreatedColWidth, alignment: .leading)
+            }
+
+            if showKindAndFolder {
+                // Kind column
+                Text(kindLabel)
+                    .font(.system(size: 11.5, weight: isPDF ? .semibold : .regular).monospacedDigit())
+                    .foregroundColor(
+                        isPDF
+                            ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
+                            : .secondary
+                    )
+                    .lineLimit(1)
+                    .frame(width: Self.finderKindColWidth, alignment: .leading)
+
+                // Folder column
+                HStack(spacing: 4) {
+                    if let folderName {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary.opacity(0.75))
+                        Text(folderName)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary.opacity(0.45))
+                    }
+                }
+                .frame(width: Self.finderFolderColWidth, alignment: .leading)
+            }
+
+            // All export options directly to the left of the Trash button
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                HStack(spacing: 3) {
+                    FinderExportChipButton(title: "PNG", tooltip: "Export PNG", isDark: isDark) {
+                        exportBoard(board, kind: .png)
+                    }
+                    FinderExportChipButton(title: "JPG", tooltip: "Export JPEG", isDark: isDark) {
+                        exportBoard(board, kind: .jpeg)
+                    }
+                    FinderExportChipButton(title: "PDF", tooltip: "Export PDF", isDark: isDark) {
+                        exportBoard(board, kind: .pdf)
+                    }
+                    if !isPDF {
+                        FinderExportChipButton(title: "Scenes", tooltip: "Export Scenes (PDF)", isDark: isDark) {
+                            exportBoard(board, kind: .scenesPDF)
+                        }
+                    }
+                    FinderExportChipButton(title: ".wb", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                        exportBoard(board, kind: .wb)
+                    }
+                }
+
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.14 : 0.10))
+                    .frame(width: 0.75, height: 14)
 
                 Button {
                     trashBoards([board])
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
-                        .frame(width: 28, height: 28)
-                        .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.red.opacity(isHovered ? 0.92 : 0.62))
+                        .frame(width: 24, height: 22)
+                        .background(isHovered ? Color.red.opacity(0.11) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Move to Trash")
                 .pointingHand()
             }
+            .frame(width: Self.finderActionsColWidth, alignment: .trailing)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(minHeight: 30)
         .background(
-            RoundedRectangle(cornerRadius: 9)
-                .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            RoundedRectangle(cornerRadius: 6)
+                .fill(rowFill)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1559,6 +1699,63 @@ struct WelcomeView: View {
         return result
     }
 
+    static func boardKindLabel(_ board: BoardMeta) -> String {
+        if let pages = board.pdfPageCount {
+            return pages > 0 ? "PDF · \(pages)p" : "PDF"
+        }
+        return "Tissue"
+    }
+
+    static func sortBoards(
+        _ boards: [BoardMeta],
+        folderName: (String) -> String?,
+        by mode: SortMode,
+        ascending: Bool
+    ) -> [BoardMeta] {
+        boards.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+
+            let comparison: ComparisonResult
+            switch mode {
+            case .name:
+                comparison = lhs.name.localizedStandardCompare(rhs.name)
+            case .created:
+                if lhs.created < rhs.created { comparison = .orderedAscending }
+                else if lhs.created > rhs.created { comparison = .orderedDescending }
+                else { comparison = .orderedSame }
+            case .modified:
+                if lhs.modified < rhs.modified { comparison = .orderedAscending }
+                else if lhs.modified > rhs.modified { comparison = .orderedDescending }
+                else { comparison = .orderedSame }
+            case .kind:
+                let lIsPDF = lhs.pdfPageCount != nil ? 1 : 0
+                let rIsPDF = rhs.pdfPageCount != nil ? 1 : 0
+                if lIsPDF != rIsPDF {
+                    comparison = lIsPDF < rIsPDF ? .orderedAscending : .orderedDescending
+                } else if let lp = lhs.pdfPageCount, let rp = rhs.pdfPageCount, lp != rp {
+                    comparison = lp < rp ? .orderedAscending : .orderedDescending
+                } else {
+                    comparison = .orderedSame
+                }
+            case .folder:
+                let lf = folderName(lhs.id) ?? ""
+                let rf = folderName(rhs.id) ?? ""
+                if !lf.isEmpty && rf.isEmpty {
+                    comparison = .orderedAscending
+                } else if lf.isEmpty && !rf.isEmpty {
+                    comparison = .orderedDescending
+                } else {
+                    comparison = lf.localizedStandardCompare(rf)
+                }
+            }
+
+            if comparison != .orderedSame {
+                return ascending ? (comparison == .orderedAscending) : (comparison == .orderedDescending)
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
     private var displayedBoards: [BoardMeta] {
         let base: [BoardMeta]
         switch selection {
@@ -1575,54 +1772,12 @@ struct WelcomeView: View {
 
         let q = searchText.trimmingCharacters(in: .whitespaces)
         let filtered = q.isEmpty ? base : base.filter { $0.name.localizedCaseInsensitiveContains(q) }
-        switch sortMode {
-        case .name:
-            return filtered.sorted {
-                if $0.isPinned != $1.isPinned { return $0.isPinned }
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            }
-        case .created:
-            return filtered.sorted {
-                if $0.isPinned != $1.isPinned { return $0.isPinned }
-                return $0.created > $1.created
-            }
-        case .modified:
-            return filtered.sorted {
-                if $0.isPinned != $1.isPinned { return $0.isPinned }
-                return $0.modified > $1.modified
-            }
-        }
-    }
-
-    private var groupedBoards: [TimeGroup] {
-        let cal = Calendar.current
-        let now = Date()
-        let weekAgo = cal.date(byAdding: .day, value: -7, to: now) ?? now
-
-        var today: [BoardMeta] = []
-        var yesterday: [BoardMeta] = []
-        var thisWeek: [BoardMeta] = []
-        var earlier: [BoardMeta] = []
-
-        for board in displayedBoards {
-            let date = sortMode == .created ? board.created : board.modified
-            if cal.isDateInToday(date) {
-                today.append(board)
-            } else if cal.isDateInYesterday(date) {
-                yesterday.append(board)
-            } else if date >= weekAgo {
-                thisWeek.append(board)
-            } else {
-                earlier.append(board)
-            }
-        }
-
-        var groups: [TimeGroup] = []
-        if !today.isEmpty { groups.append(TimeGroup(id: "today", title: "Today", boards: today)) }
-        if !yesterday.isEmpty { groups.append(TimeGroup(id: "yesterday", title: "Yesterday", boards: yesterday)) }
-        if !thisWeek.isEmpty { groups.append(TimeGroup(id: "week", title: "Previous 7 Days", boards: thisWeek)) }
-        if !earlier.isEmpty { groups.append(TimeGroup(id: "earlier", title: "Earlier", boards: earlier)) }
-        return groups
+        return Self.sortBoards(
+            filtered,
+            folderName: { model.folderName(forBoardId: $0) },
+            by: sortMode,
+            ascending: sortAscending
+        )
     }
 
     // MARK: - Helpers
@@ -1649,6 +1804,40 @@ struct WelcomeView: View {
         if !name.isEmpty { model.renameBoard(id: id, to: name) }
         renamingId = nil
         renameFocused = false
+    }
+}
+
+// MARK: - Finder Inline Export Chip Button
+
+private struct FinderExportChipButton: View {
+    let title: String
+    let tooltip: String
+    let isDark: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(isHovered ? .white : .secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(
+                            isHovered
+                                ? Color.accentColor
+                                : (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+        .onHover { isHovered = $0 }
+        .pointingHand()
     }
 }
 

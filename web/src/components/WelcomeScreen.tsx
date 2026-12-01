@@ -3,6 +3,14 @@ import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/mod
 import { Icon } from './Icons';
 import { ConfirmModal, PromptModal } from './Modals';
 import { isDesktopApp } from '../utils/desktopBridge';
+import {
+  boardKindLabel,
+  defaultSortDirection,
+  isValidBoardSortColumn,
+  sortBoardsForLibrary,
+  type BoardSortColumn,
+  type BoardSortDirection,
+} from '../utils/boardListSort';
 
 type SidebarSection =
   | { kind: 'all' }
@@ -11,7 +19,6 @@ type SidebarSection =
   | { kind: 'folder'; id: string };
 
 type ViewMode = 'thumbnails' | 'list';
-type SortMode = 'modified' | 'created' | 'name';
 
 interface WelcomeScreenProps {
   boards: BoardMeta[];
@@ -53,16 +60,15 @@ function formatRelativeDate(ts: number): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function timeGroupLabel(b: BoardMeta): string {
-  if (b.isPinned) return 'Pinned';
+function formatFinderDate(ts: number): string {
+  const d = new Date(ts);
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startYesterday = startToday - 86_400_000;
-  const startWeek = startToday - 7 * 86_400_000;
-  if (b.modified >= startToday) return 'Today';
-  if (b.modified >= startYesterday) return 'Yesterday';
-  if (b.modified >= startWeek) return 'This Week';
-  return 'Earlier';
+  const timeStr = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (ts >= startToday) return `Today, ${timeStr}`;
+  if (ts >= startYesterday) return `Yesterday, ${timeStr}`;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + `, ${timeStr}`;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
@@ -70,9 +76,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [viewMode, setViewMode] = useState<ViewMode>(
     () => (localStorage.getItem('tissuebox.viewMode') as ViewMode) || 'thumbnails'
   );
-  const [sortMode, setSortMode] = useState<SortMode>(
-    () => (localStorage.getItem('tissuebox.sortMode') as SortMode) || 'modified'
-  );
+  const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
+    const saved = localStorage.getItem('tissuebox.sortMode');
+    return isValidBoardSortColumn(saved) ? saved : 'modified';
+  });
+  const [sortDirection, setSortDirection] = useState<BoardSortDirection>(() => {
+    const savedDir = localStorage.getItem('tissuebox.sortDir');
+    if (savedDir === 'asc' || savedDir === 'desc') return savedDir;
+    const savedCol = localStorage.getItem('tissuebox.sortMode');
+    return defaultSortDirection(isValidBoardSortColumn(savedCol) ? savedCol : 'modified');
+  });
   const [searchText, setSearchText] = useState('');
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [renameFolder, setRenameFolder] = useState<BoardFolder | null>(null);
@@ -135,8 +148,21 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   }, [viewMode]);
 
   useEffect(() => {
-    localStorage.setItem('tissuebox.sortMode', sortMode);
-  }, [sortMode]);
+    localStorage.setItem('tissuebox.sortMode', sortColumn);
+  }, [sortColumn]);
+
+  useEffect(() => {
+    localStorage.setItem('tissuebox.sortDir', sortDirection);
+  }, [sortDirection]);
+
+  const handleSortColumnClick = (column: BoardSortColumn) => {
+    if (sortColumn === column) {
+      setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortColumn(column);
+      setSortDirection(defaultSortDirection(column));
+    }
+  };
 
   // Welcome keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+F, Esc)
   useEffect(() => {
@@ -184,6 +210,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     return (withinWindow.length > 0 ? withinWindow : sorted).slice(0, 24);
   }, [uniqueBoards]);
 
+  const folderNameByBoardId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const folder of props.folders) {
+      for (const bid of folder.boardIds) {
+        if (!map.has(bid)) map.set(bid, folder.name);
+      }
+    }
+    return map;
+  }, [props.folders]);
+
   const filteredBoards = useMemo(() => {
     let list = uniqueBoards;
     if (section.kind === 'recents') {
@@ -199,26 +235,23 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       list = list.filter((b) => b.name.toLowerCase().includes(q));
     }
 
-    return [...list].sort((a, b) => {
-      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-      if (sortMode === 'name') return a.name.localeCompare(b.name);
-      if (sortMode === 'created') return b.created - a.created;
-      if (section.kind === 'recents') return boardRecency(b) - boardRecency(a);
-      return b.modified - a.modified;
-    });
-  }, [uniqueBoards, props.folders, recentBoards, section, searchText, sortMode]);
-
-  const timeGroups = useMemo(() => {
-    const order = ['Pinned', 'Today', 'Yesterday', 'This Week', 'Earlier'];
-    const map = new Map<string, BoardMeta[]>();
-    for (const b of filteredBoards) {
-      const g = timeGroupLabel(b);
-      const arr = map.get(g) ?? [];
-      arr.push(b);
-      map.set(g, arr);
-    }
-    return order.filter((k) => map.has(k)).map((k) => ({ title: k, boards: map.get(k)! }));
-  }, [filteredBoards]);
+    return sortBoardsForLibrary(
+      list,
+      folderNameByBoardId,
+      sortColumn,
+      sortDirection,
+      section.kind === 'recents'
+    );
+  }, [
+    uniqueBoards,
+    props.folders,
+    folderNameByBoardId,
+    recentBoards,
+    section,
+    searchText,
+    sortColumn,
+    sortDirection,
+  ]);
 
   const sectionTitle =
     section.kind === 'all'
@@ -515,13 +548,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 </button>
                 <select
                   className="sort-select"
-                  value={sortMode}
+                  value={sortColumn}
                   aria-label="Sort tissues"
-                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                  onChange={(e) => {
+                    const col = e.target.value as BoardSortColumn;
+                    setSortColumn(col);
+                    setSortDirection(defaultSortDirection(col));
+                  }}
                 >
                   <option value="modified">Date Modified</option>
                   <option value="created">Date Created</option>
                   <option value="name">Name</option>
+                  <option value="kind">Kind</option>
+                  <option value="folder">Folder</option>
                 </select>
                 <button
                   type="button"
@@ -602,7 +641,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           )}
         </div>
 
-        <div className="welcome-content">
+        <div
+          className={`welcome-content${
+            section.kind !== 'trash' && viewMode === 'list' && filteredBoards.length > 0
+              ? ' is-finder-list'
+              : ''
+          }`}
+        >
           {section.kind === 'trash' ? (
             props.trashedBoards.length === 0 ? (
               <div className="welcome-empty">
@@ -799,14 +844,52 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               ))}
             </div>
           ) : (
-            <div className="boards-list-groups">
-              {timeGroups.map((group) => (
-                <div key={group.title} className="time-group">
-                  <div className="time-group-header">{group.title}</div>
-                  {group.boards.map((board) => (
+            <div className="finder-list-table" role="table" aria-label="Tissues list">
+              <div className="finder-list-header" role="row">
+                {(
+                  [
+                    { key: 'name' as const, label: 'Name', cls: 'col-name' },
+                    { key: 'modified' as const, label: 'Date Modified', cls: 'col-modified' },
+                    { key: 'created' as const, label: 'Date Created', cls: 'col-created' },
+                    { key: 'kind' as const, label: 'Kind', cls: 'col-kind' },
+                    { key: 'folder' as const, label: 'Folder', cls: 'col-folder' },
+                  ] as const
+                ).map((col) => {
+                  const isActive = sortColumn === col.key;
+                  return (
+                    <button
+                      key={col.key}
+                      type="button"
+                      role="columnheader"
+                      aria-sort={
+                        isActive ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'
+                      }
+                      className={`finder-col-header ${col.cls}${isActive ? ' active' : ''}`}
+                      onClick={() => handleSortColumnClick(col.key)}
+                    >
+                      <span className="finder-col-label">{col.label}</span>
+                      {isActive && (
+                        <span className="finder-sort-chevron" aria-hidden="true">
+                          {sortDirection === 'asc' ? '▲' : '▼'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                <div className="finder-col-header col-actions static" role="columnheader">
+                  <span className="finder-col-label">Export</span>
+                </div>
+              </div>
+
+              <div className="finder-list-body" role="rowgroup">
+                {filteredBoards.map((board, rowIdx) => {
+                  const folderName = folderNameByBoardId.get(board.id) ?? null;
+                  const kindLabel = boardKindLabel(board);
+                  return (
                     <div
                       key={board.id}
-                      className="board-list-row"
+                      role="row"
+                      className={`finder-list-row ${rowIdx % 2 === 1 ? 'is-alt' : ''}`}
                       draggable
                       onDragStart={() => setDraggedBoardId(board.id)}
                       onDragEnd={() => {
@@ -824,18 +907,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         openBoardContextMenu(board, e.clientX, e.clientY);
                       }}
                     >
-                      <div className="list-mini-thumb">
-                        {props.thumbnails[board.id] ? (
-                          <img src={props.thumbnails[board.id]} alt="" />
-                        ) : (
-                          <div className="blank-napkin-preview" />
+                      <div className="finder-cell col-name" role="cell">
+                        <span
+                          className={`finder-doc-icon ${board.isPDF ? 'is-pdf' : 'is-tissue'}`}
+                          aria-hidden="true"
+                        >
+                          <Icon name={board.isPDF ? 'exportPDF' : 'pen'} size={12} />
+                        </span>
+                        {board.isPinned && (
+                          <Icon name="pin" size={11} className="finder-row-pin" />
                         )}
-                      </div>
-                      <div className="list-board-info">
                         {inlineRenameId === board.id ? (
                           <input
                             autoFocus
-                            className="inline-rename-input"
+                            className="inline-rename-input finder-inline-rename"
                             value={inlineRenameText}
                             onClick={(e) => e.stopPropagation()}
                             onDoubleClick={(e) => e.stopPropagation()}
@@ -852,65 +937,107 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                             }}
                           />
                         ) : (
-                          <>
-                            <div className="board-card-name">
-                              {board.isPinned && <Icon name="pin" size={12} className="inline-pin" />}
-                              <span>{board.name}</span>
-                              {board.isPDF && (
-                                <span className="list-pdf-badge">
-                                  PDF{board.pdfPageCount ? ` · ${board.pdfPageCount}p` : ''}
-                                </span>
-                              )}
-                            </div>
-                            <div className="board-card-date">{formatRelativeDate(board.modified)}</div>
-                          </>
+                          <span className="finder-name-text" title={board.name}>
+                            {board.name}
+                          </span>
                         )}
                       </div>
-                      <div className="list-board-actions" onClick={(e) => e.stopPropagation()}>
+
+                      <div className="finder-cell col-modified" role="cell" title={new Date(board.modified).toLocaleString()}>
+                        {formatFinderDate(board.modified)}
+                      </div>
+
+                      <div className="finder-cell col-created" role="cell" title={new Date(board.created).toLocaleString()}>
+                        {formatFinderDate(board.created)}
+                      </div>
+
+                      <div className="finder-cell col-kind" role="cell">
+                        <span className={`finder-kind-text ${board.isPDF ? 'is-pdf' : ''}`}>
+                          {kindLabel}
+                        </span>
+                      </div>
+
+                      <div className="finder-cell col-folder" role="cell" title={folderName ?? undefined}>
+                        {folderName ? (
+                          <span className="finder-folder-text">
+                            <Icon name="folder" size={11} className="finder-folder-icon" />
+                            <span>{folderName}</span>
+                          </span>
+                        ) : (
+                          <span className="finder-muted-dash">—</span>
+                        )}
+                      </div>
+
+                      <div
+                        className="finder-cell col-actions"
+                        role="cell"
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="finder-export-group">
+                          <button
+                            type="button"
+                            className="finder-export-btn"
+                            data-tooltip="Export PNG"
+                            aria-label={`Export ${board.name} as PNG`}
+                            onClick={() => props.onExportBoardPNG(board.id)}
+                          >
+                            PNG
+                          </button>
+                          <button
+                            type="button"
+                            className="finder-export-btn"
+                            data-tooltip="Export JPEG"
+                            aria-label={`Export ${board.name} as JPEG`}
+                            onClick={() => props.onExportBoardJPEG(board.id)}
+                          >
+                            JPG
+                          </button>
+                          <button
+                            type="button"
+                            className="finder-export-btn"
+                            data-tooltip="Export PDF"
+                            aria-label={`Export ${board.name} as PDF`}
+                            onClick={() => props.onExportBoardPDF(board.id)}
+                          >
+                            PDF
+                          </button>
+                          {!board.isPDF && (
+                            <button
+                              type="button"
+                              className="finder-export-btn"
+                              data-tooltip="Export Scenes (PDF)"
+                              aria-label={`Export ${board.name} scenes as PDF`}
+                              onClick={() => props.onExportBoardScenesPDF(board.id)}
+                            >
+                              Scenes
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="finder-export-btn"
+                            data-tooltip="Save Tissue File (.wb)"
+                            aria-label={`Save ${board.name} as .wb`}
+                            onClick={() => props.onExportBoardWB(board.id)}
+                          >
+                            .wb
+                          </button>
+                        </div>
+                        <span className="finder-actions-divider" aria-hidden="true" />
                         <button
                           type="button"
-                          className="row-icon-btn"
-                          title={board.isPinned ? 'Unpin' : 'Pin'}
-                          onClick={() => props.onTogglePinBoard(board.id)}
-                        >
-                          <Icon name={board.isPinned ? 'pinSlash' : 'pin'} size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="row-icon-btn"
-                          title="Rename"
-                          onClick={() => setRenameBoard(board)}
-                        >
-                          <Icon name="rename" size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="row-icon-btn"
-                          title="More Actions"
-                          onClick={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            if (contextMenu?.board.id === board.id) {
-                              closeContextMenu();
-                            } else {
-                              openBoardContextMenu(board, rect.left - 140, rect.bottom + 6);
-                            }
-                          }}
-                        >
-                          <Icon name="more" size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="row-icon-btn destructive"
-                          title="Move to Trash"
+                          className="finder-trash-btn"
+                          data-tooltip="Move to Trash"
+                          aria-label={`Move ${board.name} to Trash`}
                           onClick={() => handleTrashWithToast(board)}
                         >
-                          <Icon name="trash" size={14} />
+                          <Icon name="trash" size={13} />
                         </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              ))}
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
