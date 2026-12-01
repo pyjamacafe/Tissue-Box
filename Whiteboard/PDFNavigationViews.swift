@@ -128,6 +128,19 @@ struct PDFSidebarView: View {
             HStack(spacing: 6) {
                 // Back / Forward Jump History
                 HStack(spacing: 3) {
+                    let backHelp: String = {
+                        if let target = model.pdfBackStack.last {
+                            return "Back to p. \(target.pageIndex + 1) (⌘[)"
+                        }
+                        return "Back to Previous Jump (⌘[)"
+                    }()
+                    let forwardHelp: String = {
+                        if let target = model.pdfForwardStack.last {
+                            return "Forward to p. \(target.pageIndex + 1) (⌘])"
+                        }
+                        return "Forward Jump (⌘])"
+                    }()
+
                     Button(action: { model.goBackPDFHistory() }) {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -138,7 +151,7 @@ struct PDFSidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.canGoBackPDFHistory)
-                    .help("Back to Previous Jump (⌘[)")
+                    .help(backHelp)
                     .pointingHand()
 
                     Button(action: { model.goForwardPDFHistory() }) {
@@ -151,7 +164,7 @@ struct PDFSidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.canGoForwardPDFHistory)
-                    .help("Forward Jump (⌘])")
+                    .help(forwardHelp)
                     .pointingHand()
                 }
 
@@ -436,13 +449,18 @@ struct PDFSidebarView: View {
 
     private var pagesTabBody: some View {
         let bookmarked = bookmarkedPageIndices
+        let scrollMode = model.pdfDocument?.scrollMode ?? .continuous
+        let activeSpreadLeft = (model.currentPDFPageIndex / 2) * 2
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .center, spacing: 16) {
                     ForEach(0..<pageCount, id: \.self) { idx in
+                        let isTileActive: Bool = (scrollMode == .twoPage)
+                            ? (idx == activeSpreadLeft || idx == activeSpreadLeft + 1)
+                            : (idx == model.currentPDFPageIndex)
                         sidebarThumbnailTile(
                             index: idx,
-                            isActive: idx == model.currentPDFPageIndex,
+                            isActive: isTileActive,
                             isBookmarked: bookmarked.contains(idx)
                         )
                         .id(idx)
@@ -458,8 +476,19 @@ struct PDFSidebarView: View {
                 }
             }
             .onChange(of: model.currentPDFPageIndex) { _, newIdx in
-                withAnimation(.easeOut(duration: 0.2)) {
+                if model.isPDFScrollingFast {
                     proxy.scrollTo(newIdx, anchor: .center)
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo(newIdx, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: model.isPDFScrollingFast) { _, isFast in
+                if !isFast && pageCount > 0 {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
+                    }
                 }
             }
         }
@@ -803,36 +832,84 @@ struct PDFGoToPageOverlay: View {
     }
 }
 
-// MARK: - Floating Return Pill ("↩ Back to p. 14" / "↪ Forward to p. 92")
+// MARK: - Floating Dual Back & Forward Jump History Pill ("↩ p. 14 | p. 92 ↪ ×")
 
 struct PDFReturnPillView: View {
     var model: DrawingModel
-    let pill: DrawingModel.PDFReturnPillState
+
+    private var backTargetPage: Int? {
+        model.pdfBackStack.last?.pageIndex
+    }
+
+    private var forwardTargetPage: Int? {
+        model.pdfForwardStack.last?.pageIndex
+    }
 
     var body: some View {
+        let canBack = model.canGoBackPDFHistory
+        let canForward = model.canGoForwardPDFHistory
+        let backCount = model.pdfBackStack.count
+        let forwardCount = model.pdfForwardStack.count
+
         HStack(spacing: 4) {
-            Button(action: {
-                switch pill.direction {
-                case .back:
-                    model.goBackPDFHistory()
-                case .forward:
-                    model.goForwardPDFHistory()
-                }
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: pill.direction == .back ? "arrow.uturn.backward" : "arrow.uturn.forward")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(pill.direction == .back ? "Back to p. \(pill.targetPageIndex + 1)" : "Forward to p. \(pill.targetPageIndex + 1)")
+            // Back jump button
+            Button(action: { model.goBackPDFHistory() }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(backTargetPage.map { "p. \($0 + 1)" } ?? "Back")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    if backCount > 1 {
+                        Text("\(backCount)")
+                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
                 }
-                .foregroundColor(.primary)
-                .padding(.leading, 12)
+                .foregroundColor(canBack ? .primary : .secondary.opacity(0.42))
+                .padding(.leading, 11)
+                .padding(.trailing, 7)
+                .padding(.vertical, 7)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canBack)
+            .help(backTargetPage.map { "Back to p. \($0 + 1) (⌘[)" } ?? "No Back History (⌘[)")
+            .pointingHand()
+
+            Divider()
+                .frame(height: 16)
+                .opacity(0.45)
+
+            // Forward jump button
+            Button(action: { model.goForwardPDFHistory() }) {
+                HStack(spacing: 5) {
+                    if forwardCount > 1 {
+                        Text("\(forwardCount)")
+                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
+                    Text(forwardTargetPage.map { "p. \($0 + 1)" } ?? "Forward")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(canForward ? .primary : .secondary.opacity(0.42))
+                .padding(.leading, 7)
                 .padding(.trailing, 6)
                 .padding(.vertical, 7)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(pill.direction == .back ? "Return to previous page (⌘[)" : "Go forward to jumped page (⌘])")
+            .disabled(!canForward)
+            .help(forwardTargetPage.map { "Forward to p. \($0 + 1) (⌘])" } ?? "No Forward History (⌘])")
             .pointingHand()
 
             Button(action: {

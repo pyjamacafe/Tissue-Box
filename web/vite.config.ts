@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, createReadStream, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, createReadStream, statSync } from 'node:fs';
+import { extname, normalize, resolve, sep } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -19,7 +19,7 @@ const appVersion = process.env.VITE_APP_VERSION || pkg.version;
 function productionCspPlugin(): Plugin {
   const cspContent = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
@@ -76,6 +76,73 @@ function sharedRootMediaPlugin(): Plugin {
 }
 
 /**
+ * Serves and copies offline `pdfjs-dist` runtime assets (`wasm/`, `cmaps/`, `standard_fonts/`,
+ * and `iccs/`) so JPEG2000/JBIG2/ICC image decoding and CJK/non-embedded fonts render 100% locally
+ * in both Web/PWA and Electron builds with zero external CDN requests.
+ */
+function pdfJsAssetsPlugin(): Plugin {
+  const pdfJsRoot = resolve(__dirname, 'node_modules/pdfjs-dist');
+  const assetDirs = ['wasm', 'cmaps', 'standard_fonts', 'iccs'] as const;
+  const mimeByExt: Record<string, string> = {
+    '.wasm': 'application/wasm',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.bcmap': 'application/octet-stream',
+    '.pfb': 'application/octet-stream',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.icc': 'application/octet-stream',
+  };
+
+  return {
+    name: 'pdfjs-offline-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url?.split('?')[0];
+        if (!rawUrl) {
+          next();
+          return;
+        }
+        const match = /\/pdfjs\/(wasm|cmaps|standard_fonts|iccs)\/(.+)$/.exec(rawUrl);
+        if (!match) {
+          next();
+          return;
+        }
+        const subDir = match[1];
+        const relFile = decodeURIComponent(match[2]).replace(/^\/+/, '');
+        const baseDir = resolve(pdfJsRoot, subDir);
+        const candidate = resolve(baseDir, normalize(relFile));
+        if (candidate !== baseDir && !candidate.startsWith(baseDir + sep)) {
+          next();
+          return;
+        }
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+          const stat = statSync(candidate);
+          const ext = extname(candidate).toLowerCase();
+          res.setHeader('Content-Type', mimeByExt[ext] ?? 'application/octet-stream');
+          res.setHeader('Content-Length', String(stat.size));
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          createReadStream(candidate).pipe(res);
+          return;
+        }
+        next();
+      });
+    },
+    writeBundle() {
+      const outRoot = resolve(__dirname, 'dist/pdfjs');
+      for (const dir of assetDirs) {
+        const src = resolve(pdfJsRoot, dir);
+        if (existsSync(src)) {
+          const dst = resolve(outRoot, dir);
+          mkdirSync(dst, { recursive: true });
+          cpSync(src, dst, { recursive: true });
+        }
+      }
+    },
+  };
+}
+
+/**
  * Replaces `virtual:pwa-register` with a no-op stub during desktop builds so Electron
  * never registers a browser service worker that could cache stale bundled assets.
  */
@@ -106,6 +173,7 @@ export default defineConfig({
   plugins: [
     react(),
     sharedRootMediaPlugin(),
+    pdfJsAssetsPlugin(),
     productionCspPlugin(),
     ...(isDesktopBuild
       ? [desktopNoPwaStubPlugin()]
@@ -160,7 +228,7 @@ export default defineConfig({
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
+              globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest,wasm}'],
               maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
             },
           }),

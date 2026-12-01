@@ -26,43 +26,170 @@ type PDFDocumentProxy = import('pdfjs-dist/types/src/display/api').PDFDocumentPr
 type RenderTask = import('pdfjs-dist/types/src/display/api').RenderTask;
 
 let pdfJsPromise: Promise<PdfJsModule> | null = null;
+let pdfJsBlobWorkerUrl: string | null = null;
 
-async function loadPdfJs(): Promise<PdfJsModule> {
+/**
+ * Resolves offline local URLs for `pdfjs-dist` v6 runtime assets (`cmaps/`, `standard_fonts/`,
+ * `wasm/`, and `iccs/`) against `import.meta.env.BASE_URL` and `window.location.href` so the
+ * pdf.js Web Worker always fetches bundled local assets in Web, subpath PWA, and Electron builds.
+ */
+export function getPdfJsAssetOptions(): {
+  cMapUrl?: string;
+  cMapPacked?: boolean;
+  standardFontDataUrl?: string;
+  wasmUrl?: string;
+  iccUrl?: string;
+} {
+  if (typeof window === 'undefined' || !window.location?.href || window.location.href === 'about:blank') {
+    return {};
+  }
+  const rawBase =
+    (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || './';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  try {
+    return {
+      cMapUrl: new URL(`${base}pdfjs/cmaps/`, window.location.href).href,
+      cMapPacked: true,
+      standardFontDataUrl: new URL(`${base}pdfjs/standard_fonts/`, window.location.href).href,
+      wasmUrl: new URL(`${base}pdfjs/wasm/`, window.location.href).href,
+      iccUrl: new URL(`${base}pdfjs/iccs/`, window.location.href).href,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Shared `pdfjs-dist` loader across renderer, text index, and forms/security modules.
+ * On Electron custom protocols (`app://tissuebox/`), wraps the bundled worker script into a
+ * same-origin `blob:` URL so Chromium's sandboxed module Worker loader always initializes cleanly
+ * on Windows and Linux without hitting custom-scheme Worker restrictions.
+ */
+export async function loadPdfJs(): Promise<PdfJsModule> {
   if (!pdfJsPromise) {
     pdfJsPromise = (async () => {
-      const [pdfjs, workerUrlMod] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-      ]);
-      const workerSrc = workerUrlMod.default;
-      if (pdfjs.GlobalWorkerOptions && workerSrc) {
-        pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+      try {
+        const [pdfjs, workerUrlMod] = await Promise.all([
+          import('pdfjs-dist'),
+          import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+        ]);
+        let workerSrc = workerUrlMod.default;
+        if (
+          workerSrc &&
+          typeof window !== 'undefined' &&
+          typeof fetch === 'function' &&
+          typeof Blob !== 'undefined' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function' &&
+          window.location?.protocol &&
+          window.location.protocol !== 'http:' &&
+          window.location.protocol !== 'https:'
+        ) {
+          if (pdfJsBlobWorkerUrl) {
+            workerSrc = pdfJsBlobWorkerUrl;
+          } else {
+            try {
+              const absUrl = new URL(workerSrc, window.location.href).href;
+              const resp = await fetch(absUrl);
+              if (resp.ok) {
+                const code = await resp.text();
+                pdfJsBlobWorkerUrl = URL.createObjectURL(
+                  new Blob([code], { type: 'text/javascript' })
+                );
+                workerSrc = pdfJsBlobWorkerUrl;
+              }
+            } catch {
+              // Fall back to resolved URL if blob wrap is unavailable
+            }
+          }
+        }
+        if (pdfjs.GlobalWorkerOptions && workerSrc) {
+          pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+        }
+        return pdfjs;
+      } catch (err) {
+        pdfJsPromise = null;
+        throw err;
       }
-      return pdfjs;
     })();
   }
   return pdfJsPromise;
 }
 
+function isRenderCancellationError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  return name === 'RenderingCancelledException' || name === 'AbortException';
+}
+
 /**
- * Fast, workerless extraction of PDF page dimensions (in PDF points) via `pdf-lib`.
+ * Fast, workerless extraction of PDF page dimensions (in PDF points) via `pdf-lib`,
+ * with automatic fallback to `pdfjs-dist` when `pdf-lib` throws (e.g. encrypted or xref-stream
+ * edge cases) or yields zero/invalid dimensions.
  * Respects CropBox (falling back to MediaBox) and 90°/270° page rotation.
  * Works identically in browser and headless Node/Vitest environments.
  */
-export async function extractPDFPageSizes(bytes: Uint8Array): Promise<PDFPageSize[]> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  const pages = doc.getPages();
-  return pages.map((page) => {
-    const crop = page.getCropBox();
-    const media = page.getMediaBox();
-    const rawW = crop && crop.width > 0 ? crop.width : media.width;
-    const rawH = crop && crop.height > 0 ? crop.height : media.height;
-    const rot = (((page.getRotation()?.angle ?? 0) % 360) + 360) % 360;
-    if (rot === 90 || rot === 270) {
-      return { width: rawH, height: rawW };
+export async function extractPDFPageSizes(
+  bytes: Uint8Array,
+  password?: string
+): Promise<PDFPageSize[]> {
+  try {
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const pages = doc.getPages();
+    if (pages.length > 0) {
+      const sizes = pages.map((page) => {
+        const crop = page.getCropBox();
+        const media = page.getMediaBox();
+        const rawW = crop && crop.width > 0 ? crop.width : media.width;
+        const rawH = crop && crop.height > 0 ? crop.height : media.height;
+        const rot = (((page.getRotation()?.angle ?? 0) % 360) + 360) % 360;
+        if (rot === 90 || rot === 270) {
+          return { width: rawH, height: rawW };
+        }
+        return { width: rawW, height: rawH };
+      });
+      if (
+        sizes.every(
+          (s) =>
+            Number.isFinite(s.width) &&
+            Number.isFinite(s.height) &&
+            s.width > 0 &&
+            s.height > 0
+        )
+      ) {
+        return sizes;
+      }
     }
-    return { width: rawW, height: rawH };
+  } catch {
+    // Fall through to pdfjs-dist fallback below
+  }
+
+  const pdfjs = await loadPdfJs();
+  const dataCopy = new Uint8Array(bytes.byteLength);
+  dataCopy.set(bytes);
+  const loadingTask = pdfjs.getDocument({
+    data: dataCopy,
+    ...getPdfJsAssetOptions(),
+    ...(password ? { password } : {}),
   });
+  let proxy: PDFDocumentProxy | null = null;
+  try {
+    proxy = await loadingTask.promise;
+    const sizes: PDFPageSize[] = [];
+    for (let i = 1; i <= proxy.numPages; i++) {
+      const page = await proxy.getPage(i);
+      const vp = page.getViewport({ scale: 1 });
+      const w = Number.isFinite(vp.width) && vp.width > 0 ? vp.width : 612;
+      const h = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : 792;
+      sizes.push({ width: w, height: h });
+    }
+    return sizes;
+  } finally {
+    if (proxy) {
+      await proxy.cleanup().catch(() => {});
+    }
+    await loadingTask.destroy().catch(() => {});
+  }
 }
 
 export function quantizePDFZoomBucket(targetScale: number): number {
@@ -121,6 +248,7 @@ export class PDFPageTileCache {
         const password = getPDFSessionPassword(this.pdfKey);
         const loadingTask = pdfjs.getDocument({
           data: dataCopy,
+          ...getPdfJsAssetOptions(),
           ...(password ? { password } : {}),
         });
         this.loadingTask = loadingTask;
@@ -135,7 +263,13 @@ export class PDFPageTileCache {
     }
     try {
       return await this.docPromise;
-    } catch {
+    } catch (err) {
+      // Reset failed promise so subsequent render requests can retry instead of staying blank
+      this.docPromise = null;
+      this.loadingTask = null;
+      if (!this.disposed) {
+        console.warn('[PDFPageTileCache] Failed to load PDF document:', err);
+      }
       return null;
     }
   }
@@ -235,7 +369,7 @@ export class PDFPageTileCache {
 
     void (async () => {
       try {
-        const doc = await this.ensureDocument();
+        const [pdfjs, doc] = await Promise.all([loadPdfJs(), this.ensureDocument()]);
         if (!doc || cancelled || this.disposed) return;
         if (pageIndex < 0 || pageIndex >= doc.numPages) return;
 
@@ -254,7 +388,21 @@ export class PDFPageTileCache {
         canvas.width = Math.max(1, Math.round(viewport.width));
         canvas.height = Math.max(1, Math.round(viewport.height));
 
-        renderTask = page.render({ canvas, viewport });
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          canvas.width = 0;
+          canvas.height = 0;
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        renderTask = page.render({
+          canvasContext: ctx,
+          canvas,
+          viewport,
+          annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+        });
         await renderTask.promise;
         if (cancelled || this.disposed) {
           canvas.width = 0;
@@ -265,8 +413,10 @@ export class PDFPageTileCache {
         this.putTile(key, pageIndex, bucket, canvas);
         const cbs = Array.from(callbacks);
         for (const cb of cbs) cb();
-      } catch {
-        // Cancelled or transient render error
+      } catch (err) {
+        if (!cancelled && !this.disposed && !isRenderCancellationError(err)) {
+          console.warn(`[PDFPageTileCache] Failed to render page ${pageIndex + 1}:`, err);
+        }
       } finally {
         if (this.inFlightTiles.get(key) === taskRecord) {
           this.inFlightTiles.delete(key);
@@ -335,28 +485,49 @@ export class PDFPageTileCache {
 
   async renderPageCanvas(pageIndex: number, targetWidth: number): Promise<HTMLCanvasElement | null> {
     if (this.disposed || typeof document === 'undefined') return null;
-    const doc = await this.ensureDocument();
-    if (!doc || this.disposed) return null;
-    if (pageIndex < 0 || pageIndex >= doc.numPages) return null;
+    try {
+      const [pdfjs, doc] = await Promise.all([loadPdfJs(), this.ensureDocument()]);
+      if (!doc || this.disposed) return null;
+      if (pageIndex < 0 || pageIndex >= doc.numPages) return null;
 
-    const page = await doc.getPage(pageIndex + 1);
-    if (this.disposed) return null;
+      const page = await doc.getPage(pageIndex + 1);
+      if (this.disposed) return null;
 
-    const baseVp = page.getViewport({ scale: 1 });
-    const scale = Math.max(0.05, Math.min(targetWidth / Math.max(baseVp.width, 1), 4));
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.max(0.05, Math.min(targetWidth / Math.max(baseVp.width, 1), 4));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
 
-    const task = page.render({ canvas, viewport });
-    await task.promise;
-    if (this.disposed) {
-      canvas.width = 0;
-      canvas.height = 0;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        canvas.width = 0;
+        canvas.height = 0;
+        return null;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const task = page.render({
+        canvasContext: ctx,
+        canvas,
+        viewport,
+        annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+      });
+      await task.promise;
+      if (this.disposed) {
+        canvas.width = 0;
+        canvas.height = 0;
+        return null;
+      }
+      return canvas;
+    } catch (err) {
+      if (!this.disposed && !isRenderCancellationError(err)) {
+        console.warn(`[PDFPageTileCache] Failed to render snapshot for page ${pageIndex + 1}:`, err);
+      }
       return null;
     }
-    return canvas;
   }
 
   /**

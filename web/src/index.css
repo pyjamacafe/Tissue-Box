@@ -4348,20 +4348,51 @@ kbd {
 .pdf-return-pill-action {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border: none;
   background: transparent;
   color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  padding: 6px 8px 6px 12px;
+  padding: 6px 10px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s ease, background-color 0.12s ease, opacity 0.12s ease;
 }
 
-.pdf-return-pill-action:hover {
+.pdf-return-pill-action:hover:not(:disabled) {
   color: var(--accent);
+  background: var(--hover);
+}
+
+.pdf-return-pill-action:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.pdf-return-pill-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.pdf-return-pill-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .pdf-return-pill-dismiss {
@@ -4375,7 +4406,7 @@ kbd {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  margin-right: 3px;
+  margin: 0 3px 0 1px;
 }
 
 .pdf-return-pill-dismiss:hover {

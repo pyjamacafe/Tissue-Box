@@ -95,6 +95,43 @@ struct SettingsView: View {
                     }
                 }
 
+                // MARK: PDF Reader
+                Section {
+                    Picker("Default Page Layout", selection: $model.appSettings.defaultPDFScrollMode) {
+                        Text("Continuous").tag(PDFScrollMode.continuous)
+                        Text("Two Page").tag(PDFScrollMode.twoPage)
+                        Text("Single Page").tag(PDFScrollMode.singlePage)
+                    }
+
+                    Picker("Default Page Fitment", selection: $model.appSettings.defaultPDFZoomMode) {
+                        Text("Fit Width").tag(PDFZoomMode.fitWidth)
+                        Text("Fit Height").tag(PDFZoomMode.fitHeight)
+                        Text("Free Zoom (100%)").tag(PDFZoomMode.free)
+                    }
+
+                    Picker("Default Page Appearance", selection: $model.appSettings.defaultPDFAppearance) {
+                        Text("Original").tag(PDFPageAppearance.original)
+                        Text("Dim").tag(PDFPageAppearance.dim)
+                        Text("Smart Invert").tag(PDFPageAppearance.smartInvert)
+                    }
+
+                    Picker("Page Edge Style", selection: Binding(
+                        get: { model.appSettings.showPDFPageShadow },
+                        set: { model.setPDFPageShadow($0) }
+                    )) {
+                        Text("Drop Shadow").tag(true)
+                        Text("Crisp Border").tag(false)
+                    }
+
+                    Toggle("Lock Zoom by Default", isOn: $model.appSettings.defaultPDFZoomLocked)
+
+                    Toggle("Show Sidebar When Opening PDFs", isOn: $model.appSettings.defaultShowPDFSidebar)
+                } header: {
+                    Text("PDF Reader")
+                } footer: {
+                    Text("Applied automatically whenever you open a PDF document. You can still override view options per document from the PDF toolbar.")
+                }
+
                 // MARK: Tools & Input
                 Section("Tools & Input") {
                     Picker("Default Tool", selection: $model.currentTool) {

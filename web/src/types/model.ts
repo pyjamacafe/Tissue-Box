@@ -309,6 +309,8 @@ export interface BoardMeta {
   isPinned: boolean;
   isPDF?: boolean;
   pdfPageCount?: number;
+  /** Deterministic SHA-256 content fingerprint of the source PDF bytes for deduplication. */
+  sourcePDFHash?: string;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   isUnimported?: boolean;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
@@ -458,6 +460,11 @@ export interface AppSettings {
   themeMode: ThemeMode;
   exportThemeMode: ExportThemeMode;
   showPDFPageShadow?: boolean;
+  defaultPDFScrollMode?: PDFScrollMode;
+  defaultPDFZoomMode?: PDFZoomMode;
+  defaultPDFAppearance?: PDFPageAppearance;
+  defaultPDFZoomLocked?: boolean;
+  defaultShowPDFSidebar?: boolean;
 }
 
 export interface PenSettings {
@@ -679,5 +686,13 @@ export function defaultAppSettings(): AppSettings {
     isDarkMode: false,
     themeMode: 'light',
     exportThemeMode: 'matchTheme',
+    showPDFPageShadow: true,
+    defaultPDFScrollMode: 'continuous',
+    defaultPDFZoomMode: 'fitWidth',
+    defaultPDFAppearance: 'original',
+    defaultPDFZoomLocked: false,
+    defaultShowPDFSidebar: false,
   };
 }
+
+export const DEFAULT_APP_SETTINGS: AppSettings = defaultAppSettings();

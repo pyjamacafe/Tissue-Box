@@ -1588,7 +1588,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     }
 }
 
-enum CanvasBackground: String, CaseIterable {
+enum CanvasBackground: String, CaseIterable, Codable {
     case none, grid, dots, ruled
 }
 
@@ -1636,7 +1636,7 @@ enum ExportThemeMode: String, CaseIterable, Codable {
     }
 }
 
-struct AppSettings {
+struct AppSettings: Codable, Equatable {
     var canvasBackground: CanvasBackground = .grid
     var revealSettingsOnSingleTap: Bool = false
     #if os(macOS)
@@ -1647,16 +1647,82 @@ struct AppSettings {
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
     var exportThemeMode: ExportThemeMode = .matchTheme
-    var showPDFPageShadow: Bool = UserDefaults.standard.object(forKey: "pdfShowPageShadow") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(showPDFPageShadow, forKey: "pdfShowPageShadow")
-        }
-    }
+    var showPDFPageShadow: Bool = true
+    var defaultPDFScrollMode: PDFScrollMode = .continuous
+    var defaultPDFZoomMode: PDFZoomMode = .fitWidth
+    var defaultPDFAppearance: PDFPageAppearance = .original
+    var defaultPDFZoomLocked: Bool = false
+    var defaultShowPDFSidebar: Bool = false
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
         didSet {
             applyAppearance()
         }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
+             toolbarDockEdge, exportThemeMode, showPDFPageShadow,
+             defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
+             defaultPDFZoomLocked, defaultShowPDFSidebar, themeMode
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        canvasBackground = try c.decodeIfPresent(CanvasBackground.self, forKey: .canvasBackground) ?? .grid
+        revealSettingsOnSingleTap = try c.decodeIfPresent(Bool.self, forKey: .revealSettingsOnSingleTap) ?? false
+        #if os(macOS)
+        let defaultPencilOnly = false
+        #else
+        let defaultPencilOnly = true
+        #endif
+        pencilOnly = try c.decodeIfPresent(Bool.self, forKey: .pencilOnly) ?? defaultPencilOnly
+        isWarmPaper = try c.decodeIfPresent(Bool.self, forKey: .isWarmPaper) ?? false
+        toolbarDockEdge = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDockEdge) ?? .top
+        exportThemeMode = try c.decodeIfPresent(ExportThemeMode.self, forKey: .exportThemeMode) ?? .matchTheme
+        showPDFPageShadow = try c.decodeIfPresent(Bool.self, forKey: .showPDFPageShadow) ?? true
+        defaultPDFScrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .defaultPDFScrollMode) ?? .continuous
+        defaultPDFZoomMode = try c.decodeIfPresent(PDFZoomMode.self, forKey: .defaultPDFZoomMode) ?? .fitWidth
+        defaultPDFAppearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .defaultPDFAppearance) ?? .original
+        defaultPDFZoomLocked = try c.decodeIfPresent(Bool.self, forKey: .defaultPDFZoomLocked) ?? false
+        defaultShowPDFSidebar = try c.decodeIfPresent(Bool.self, forKey: .defaultShowPDFSidebar) ?? false
+        themeMode = try c.decodeIfPresent(ThemeMode.self, forKey: .themeMode) ?? .light
+        systemIsDark = AppSettings.detectSystemIsDark()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(canvasBackground, forKey: .canvasBackground)
+        try c.encode(revealSettingsOnSingleTap, forKey: .revealSettingsOnSingleTap)
+        try c.encode(pencilOnly, forKey: .pencilOnly)
+        try c.encode(isWarmPaper, forKey: .isWarmPaper)
+        try c.encode(toolbarDockEdge, forKey: .toolbarDockEdge)
+        try c.encode(exportThemeMode, forKey: .exportThemeMode)
+        try c.encode(showPDFPageShadow, forKey: .showPDFPageShadow)
+        try c.encode(defaultPDFScrollMode, forKey: .defaultPDFScrollMode)
+        try c.encode(defaultPDFZoomMode, forKey: .defaultPDFZoomMode)
+        try c.encode(defaultPDFAppearance, forKey: .defaultPDFAppearance)
+        try c.encode(defaultPDFZoomLocked, forKey: .defaultPDFZoomLocked)
+        try c.encode(defaultShowPDFSidebar, forKey: .defaultShowPDFSidebar)
+        try c.encode(themeMode, forKey: .themeMode)
+    }
+
+    static func == (lhs: AppSettings, rhs: AppSettings) -> Bool {
+        lhs.canvasBackground == rhs.canvasBackground
+            && lhs.revealSettingsOnSingleTap == rhs.revealSettingsOnSingleTap
+            && lhs.pencilOnly == rhs.pencilOnly
+            && lhs.isWarmPaper == rhs.isWarmPaper
+            && lhs.toolbarDockEdge == rhs.toolbarDockEdge
+            && lhs.exportThemeMode == rhs.exportThemeMode
+            && lhs.showPDFPageShadow == rhs.showPDFPageShadow
+            && lhs.defaultPDFScrollMode == rhs.defaultPDFScrollMode
+            && lhs.defaultPDFZoomMode == rhs.defaultPDFZoomMode
+            && lhs.defaultPDFAppearance == rhs.defaultPDFAppearance
+            && lhs.defaultPDFZoomLocked == rhs.defaultPDFZoomLocked
+            && lhs.defaultShowPDFSidebar == rhs.defaultShowPDFSidebar
+            && lhs.themeMode == rhs.themeMode
     }
 
     var isDarkMode: Bool {
@@ -1981,15 +2047,17 @@ final class DrawingModel {
     var activeDrawingPDFPageIndex: Int? = nil
     var pendingPDFNavigation: PDFPendingNavigation? = nil
     var pendingPDFZoomStep: PDFPendingZoomStep? = nil
-    var pdfZoomMode: PDFZoomMode = .fitHeight
+    var pdfZoomMode: PDFZoomMode = .fitWidth
     var pendingPDFZoomModeApply: PDFZoomMode? = nil
     var pdfZoomModeRevision: Int = 0
     var needsPDFFit: Bool = false
+    var needsInitialPDFFitOverrideLock: Bool = false
     private(set) var pdfRenderRevision: Int = 0
     var pdfOutlineItems: [PDFOutlineItem] = []
     var pdfBackStack: [PDFJumpLocation] = []
     var pdfForwardStack: [PDFJumpLocation] = []
     var pdfReturnPill: PDFReturnPillState? = nil
+    var showPDFJumpHistoryPill: Bool = false
     var showPDFSidebar: Bool = false
     var showPDFGoToPage: Bool = false
     var pdfPageInputFocusTrigger: Int = 0
@@ -2038,7 +2106,7 @@ final class DrawingModel {
     @ObservationIgnored private var pdfSearchToken: UUID = UUID()
 
     @ObservationIgnored var pdfCache: PDFCanvasCache? = nil
-    @ObservationIgnored var isPDFScrollingFast: Bool = false
+    var isPDFScrollingFast: Bool = false
     @ObservationIgnored private var pdfOutlineLoadToken: UUID = UUID()
 
     var isPDFMode: Bool { pdfDocument != nil }
@@ -2158,9 +2226,14 @@ final class DrawingModel {
     @ObservationIgnored private var settingsSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var pendingAutoSaveBoardId: String?
+    @ObservationIgnored private var crossWindowObservers: [NSObjectProtocol] = []
     #if os(macOS)
     @ObservationIgnored private var systemThemeObserver: NSObjectProtocol?
     #endif
+
+    static let libraryDidChangeNotification = Notification.Name("com.tissuebox.libraryDidChange")
+    static let recentsDidChangeNotification = Notification.Name("com.tissuebox.recentsDidChange")
+    static let appSettingsDidChangeNotification = Notification.Name("com.tissuebox.appSettingsDidChange")
 
     // Async thumbnail cache + in-flight deduplication
     @ObservationIgnored private let thumbnailCache = NSCache<NSString, PlatformImage>()
@@ -2225,15 +2298,53 @@ final class DrawingModel {
             self.updateSystemDarkMode(AppSettings.detectSystemIsDark())
         }
         #endif
+
+        let baseDirPath = store.baseDirectory.path
+        let defaultsId = ObjectIdentifier(userDefaults)
+        let nc = NotificationCenter.default
+
+        crossWindowObservers.append(
+            nc.addObserver(forName: Self.libraryDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                if let sender = note.object as AnyObject?, sender === self { return }
+                guard (note.userInfo?["baseDir"] as? String) == baseDirPath else { return }
+                self.loadBoards()
+                self.trashedBoards = self.store.loadTrash()
+            }
+        )
+        crossWindowObservers.append(
+            nc.addObserver(forName: Self.recentsDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                if let sender = note.object as AnyObject?, sender === self { return }
+                guard (note.userInfo?["defaultsId"] as? ObjectIdentifier) == defaultsId else { return }
+                self.loadRecents()
+            }
+        )
+        crossWindowObservers.append(
+            nc.addObserver(forName: Self.appSettingsDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                if let sender = note.object as AnyObject?, sender === self { return }
+                guard (note.userInfo?["defaultsId"] as? ObjectIdentifier) == defaultsId else { return }
+                let prevInit = self.isInitializing
+                self.isInitializing = true
+                defer { self.isInitializing = prevInit }
+                self.loadDefaults()
+                self.loadToolbarLayout()
+                self.appSettings.applyAppearance()
+            }
+        )
     }
 
-    #if os(macOS)
     deinit {
+        for observer in crossWindowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #if os(macOS)
         if let observer = systemThemeObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
         }
+        #endif
     }
-    #endif
 
     func setThemeMode(_ mode: ThemeMode) {
         appSettings.themeMode = mode
@@ -2349,11 +2460,27 @@ final class DrawingModel {
         if let data = try? JSONEncoder().encode(paths) {
             userDefaults.set(data, forKey: recentKey)
         }
+        NotificationCenter.default.post(
+            name: Self.recentsDidChangeNotification,
+            object: self,
+            userInfo: ["defaultsId": ObjectIdentifier(userDefaults)]
+        )
     }
 
     private func addRecent(_ url: URL) {
+        let normalizedPath = url.standardizedFileURL.path
+        let targetId = url.deletingPathExtension().lastPathComponent
+        let isManaged = url.deletingLastPathComponent().standardizedFileURL.path == store.baseDirectory.standardizedFileURL.path
         var files = recentFiles
-        files.removeAll { $0.path == url.path }
+        files.removeAll { existing in
+            if existing.standardizedFileURL.path == normalizedPath || existing.path == url.path {
+                return true
+            }
+            if isManaged && existing.deletingPathExtension().lastPathComponent == targetId {
+                return true
+            }
+            return false
+        }
         files.insert(url, at: 0)
         if files.count > maxRecent { files = Array(files.prefix(maxRecent)) }
         recentFiles = files
@@ -2394,6 +2521,12 @@ final class DrawingModel {
         var revealSettingsOnSingleTap: Bool?
         var pencilOnly: Bool?
         var exportThemeMode: String?
+        var showPDFPageShadow: Bool?
+        var defaultPDFScrollMode: String?
+        var defaultPDFZoomMode: String?
+        var defaultPDFAppearance: String?
+        var defaultPDFZoomLocked: Bool?
+        var defaultShowPDFSidebar: Bool?
     }
 
     struct PortablePenSettings: Codable, Equatable {
@@ -2547,7 +2680,13 @@ final class DrawingModel {
                 toolbarDockEdge: dockStr,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
                 pencilOnly: appSettings.pencilOnly,
-                exportThemeMode: appSettings.exportThemeMode.rawValue
+                exportThemeMode: appSettings.exportThemeMode.rawValue,
+                showPDFPageShadow: appSettings.showPDFPageShadow,
+                defaultPDFScrollMode: appSettings.defaultPDFScrollMode.rawValue,
+                defaultPDFZoomMode: appSettings.defaultPDFZoomMode.rawValue,
+                defaultPDFAppearance: appSettings.defaultPDFAppearance.rawValue,
+                defaultPDFZoomLocked: appSettings.defaultPDFZoomLocked,
+                defaultShowPDFSidebar: appSettings.defaultShowPDFSidebar
             ),
             currentTool: currentTool.rawValue,
             pen: PortablePenSettings(
@@ -2673,6 +2812,24 @@ final class DrawingModel {
             }
             if let po = app.pencilOnly {
                 appSettings.pencilOnly = po
+            }
+            if let shadow = app.showPDFPageShadow {
+                appSettings.showPDFPageShadow = shadow
+            }
+            if let scrollRaw = app.defaultPDFScrollMode, let scrollMode = PDFScrollMode(rawValue: scrollRaw) {
+                appSettings.defaultPDFScrollMode = scrollMode
+            }
+            if let zoomRaw = app.defaultPDFZoomMode, let zoomMode = PDFZoomMode(rawValue: zoomRaw) {
+                appSettings.defaultPDFZoomMode = zoomMode
+            }
+            if let appearanceRaw = app.defaultPDFAppearance, let appearance = PDFPageAppearance(rawValue: appearanceRaw) {
+                appSettings.defaultPDFAppearance = appearance
+            }
+            if let zoomLocked = app.defaultPDFZoomLocked {
+                appSettings.defaultPDFZoomLocked = zoomLocked
+            }
+            if let showSidebar = app.defaultShowPDFSidebar {
+                appSettings.defaultShowPDFSidebar = showSidebar
             }
         }
 
@@ -2875,9 +3032,18 @@ final class DrawingModel {
         if let data = try? JSONEncoder().encode(portable) {
             userDefaults.set(data, forKey: defaultsKey)
         }
+        userDefaults.set(appSettings.showPDFPageShadow, forKey: "pdfShowPageShadow")
+        NotificationCenter.default.post(
+            name: Self.appSettingsDidChangeNotification,
+            object: self,
+            userInfo: ["defaultsId": ObjectIdentifier(userDefaults)]
+        )
     }
 
     func loadDefaults() {
+        if let legacyShadow = userDefaults.object(forKey: "pdfShowPageShadow") as? Bool {
+            appSettings.showPDFPageShadow = legacyShadow
+        }
         guard let data = userDefaults.data(forKey: defaultsKey) else { return }
         // Modern full portable format
         if let portable = try? JSONDecoder().decode(PortableSettingsFile.self, from: data),
@@ -2929,6 +3095,7 @@ final class DrawingModel {
         let prevInitializing = isInitializing
         isInitializing = true
         userDefaults.removeObject(forKey: defaultsKey)
+        userDefaults.removeObject(forKey: "pdfShowPageShadow")
         penSettings = PenSettings()
         sharpieSettings = SharpieSettings()
         fillSettings = FillSettings()
@@ -2946,6 +3113,11 @@ final class DrawingModel {
         pinnedToolbarItems = ToolbarItemID.defaultPinned
         saveToolbarLayout()
         isInitializing = prevInitializing
+        NotificationCenter.default.post(
+            name: Self.appSettingsDidChangeNotification,
+            object: self,
+            userInfo: ["defaultsId": ObjectIdentifier(userDefaults)]
+        )
     }
 
     var hasDefaults: Bool {
@@ -2966,9 +3138,18 @@ final class DrawingModel {
         }
     }
 
+    private func notifyLibraryDidChange() {
+        NotificationCenter.default.post(
+            name: Self.libraryDidChangeNotification,
+            object: self,
+            userInfo: ["baseDir": store.baseDirectory.path]
+        )
+    }
+
     private func saveBoards() {
         do {
             try store.saveIndex(BoardIndex(boards: boards, folders: folders))
+            notifyLibraryDidChange()
         } catch {
             reportError(error.localizedDescription)
         }
@@ -3097,6 +3278,10 @@ final class DrawingModel {
                 try? store.saveBoardSync(id: newId, saveData: saveData)
             }
             let pdf = saveData.pdfDocument
+            let restoredPDFHash: String? = {
+                guard let pdf, !pdf.pdfData.isEmpty else { return nil }
+                return BoardStore.sha256Hex(pdf.pdfData)
+            }()
             let meta = BoardMeta(
                 id: newId,
                 name: restored.name,
@@ -3104,11 +3289,12 @@ final class DrawingModel {
                 modified: now,
                 pdfPageCount: pdf?.pageCount,
                 isUnimported: false,
-                linkedPDFPath: nil
+                linkedPDFPath: nil,
+                sourcePDFHash: restoredPDFHash
             )
             boards.insert(meta, at: 0)
-            saveBoards()
             trashedBoards = restored.remainingTrash
+            saveBoards()
             invalidateThumbnail(for: newId)
             return true
         } catch {
@@ -3119,10 +3305,20 @@ final class DrawingModel {
 
     func permanentlyDeleteTrashedBoard(id: String) {
         trashedBoards = store.permanentlyDeleteTrash(id: id)
+        notifyLibraryDidChange()
     }
 
     func emptyTrash() {
         trashedBoards = store.emptyTrash()
+        notifyLibraryDidChange()
+    }
+
+    private func applyUniversalPDFDefaultsOnOpen() {
+        pdfZoomMode = appSettings.defaultPDFZoomMode
+        isPDFZoomLocked = appSettings.defaultPDFZoomLocked
+        showPDFSidebar = appSettings.defaultShowPDFSidebar
+        needsPDFFit = true
+        needsInitialPDFFitOverrideLock = true
     }
 
     func loadBoard(id: String) {
@@ -3156,7 +3352,7 @@ final class DrawingModel {
             rebuildPDFCache()
             if let pdf = save.pdfDocument {
                 currentPDFPageIndex = 0
-                needsPDFFit = true
+                applyUniversalPDFDefaultsOnOpen()
                 if let idx = boards.firstIndex(where: { $0.id == id }) {
                     var changed = false
                     if boards[idx].pdfPageCount != pdf.pageCount {
@@ -3166,6 +3362,10 @@ final class DrawingModel {
                     if boards[idx].isUnimported || boards[idx].linkedPDFPath != nil {
                         boards[idx].isUnimported = false
                         boards[idx].linkedPDFPath = nil
+                        changed = true
+                    }
+                    if boards[idx].sourcePDFHash == nil && !pdf.pdfData.isEmpty {
+                        boards[idx].sourcePDFHash = BoardStore.sha256Hex(pdf.pdfData)
                         changed = true
                     }
                     if changed { saveBoards() }
@@ -3756,11 +3956,13 @@ final class DrawingModel {
         pendingPDFNavigation = nil
         pendingPDFZoomStep = nil
         needsPDFFit = false
+        needsInitialPDFFitOverrideLock = false
         isPDFScrollingFast = false
         pdfOutlineItems = []
         pdfBackStack.removeAll()
         pdfForwardStack.removeAll()
         pdfReturnPill = nil
+        showPDFJumpHistoryPill = false
         showPDFSidebar = false
         showPDFGoToPage = false
         isPDFZoomLocked = false
@@ -6843,6 +7045,7 @@ final class DrawingModel {
         pdfBackStack.removeAll()
         pdfForwardStack.removeAll()
         pdfReturnPill = nil
+        showPDFJumpHistoryPill = false
         let token = UUID()
         pdfOutlineLoadToken = token
         if let pdf = pdfDocument {
@@ -6897,6 +7100,7 @@ final class DrawingModel {
                 }
             }
             pdfForwardStack.removeAll()
+            showPDFJumpHistoryPill = true
             pdfReturnPill = PDFReturnPillState(direction: .back, targetPageIndex: originPage)
         }
         currentPDFPageIndex = clamped
@@ -6925,6 +7129,7 @@ final class DrawingModel {
                 viewportScale: target.viewportScale
             )
         )
+        showPDFJumpHistoryPill = true
         pdfReturnPill = PDFReturnPillState(direction: .forward, targetPageIndex: originPage)
     }
 
@@ -6950,11 +7155,13 @@ final class DrawingModel {
                 viewportScale: target.viewportScale
             )
         )
+        showPDFJumpHistoryPill = true
         pdfReturnPill = PDFReturnPillState(direction: .back, targetPageIndex: originPage)
     }
 
     func dismissPDFReturnPill() {
         pdfReturnPill = nil
+        showPDFJumpHistoryPill = false
     }
 
     func togglePDFZoomLock() {
@@ -7246,7 +7453,7 @@ final class DrawingModel {
                 self.pdfActiveSearchMatchIndex = 0
                 self.isPDFSearching = false
                 if let first = hits.first {
-                    self.goToPDFPage(first.pageIndex, recordHistory: false)
+                    self.goToPDFPage(first.pageIndex, recordHistory: first.pageIndex != self.currentPDFPageIndex)
                 }
             }
         }
@@ -7255,13 +7462,15 @@ final class DrawingModel {
     func nextPDFSearchMatch() {
         guard !pdfSearchMatches.isEmpty else { return }
         pdfActiveSearchMatchIndex = (pdfActiveSearchMatchIndex + 1) % pdfSearchMatches.count
-        goToPDFPage(pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex, recordHistory: false)
+        let targetPage = pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex
+        goToPDFPage(targetPage, recordHistory: targetPage != currentPDFPageIndex)
     }
 
     func prevPDFSearchMatch() {
         guard !pdfSearchMatches.isEmpty else { return }
         pdfActiveSearchMatchIndex = (pdfActiveSearchMatchIndex - 1 + pdfSearchMatches.count) % pdfSearchMatches.count
-        goToPDFPage(pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex, recordHistory: false)
+        let targetPage = pdfSearchMatches[pdfActiveSearchMatchIndex].pageIndex
+        goToPDFPage(targetPage, recordHistory: targetPage != currentPDFPageIndex)
     }
 
     func jumpToPDFSearchMatch(_ match: PDFSearchMatch) {
@@ -7612,8 +7821,9 @@ final class DrawingModel {
         pendingLockedPDFName = nil
         pendingLockedPDFFolderId = nil
         pdfUnlockError = nil
-        // Open unlocked copy directly as a normal local PDF Tissue
-        _ = importPDFFile(data: unlocked, suggestedName: name, folderId: folderId)
+        let lockedHash = BoardStore.sha256Hex(locked)
+        // Open unlocked copy directly as a normal local PDF Tissue (deduplicating against original locked hash)
+        _ = importPDFFile(data: unlocked, suggestedName: name, folderId: folderId, sourceContentHash: lockedHash)
     }
 
     func cancelPendingPDFUnlock() {
@@ -7682,13 +7892,43 @@ final class DrawingModel {
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
     }
 
+    private func findExistingPDFBoardIndex(matchingHash primaryHash: String, fallbackDataHash: String) -> Int? {
+        if let direct = boards.firstIndex(where: { meta in
+            guard let existing = meta.sourcePDFHash else { return false }
+            return existing == primaryHash || existing == fallbackDataHash
+        }) {
+            return direct
+        }
+
+        // Lazily backfill legacy PDF boards created before `sourcePDFHash` was stored in boards.json
+        var backfilledAny = false
+        var matchedIdx: Int? = nil
+        for i in boards.indices where boards[i].sourcePDFHash == nil && (boards[i].pdfPageCount ?? 0) > 0 {
+            if let storedHash = store.storedPDFHash(forBoardId: boards[i].id) {
+                boards[i].sourcePDFHash = storedHash
+                backfilledAny = true
+                if storedHash == primaryHash || storedHash == fallbackDataHash {
+                    matchedIdx = i
+                    break
+                }
+            }
+        }
+        if backfilledAny {
+            saveBoards()
+        }
+        return matchedIdx
+    }
+
     /// Opens a PDF file (fast metadata-only page size extraction) and saves it directly into the
     /// local board store as a normal Tissue in **All Tissues** and **Recents**.
+    /// Deduplicates by SHA-256 content hash so opening the same PDF repeatedly reuses its existing Tissue
+    /// (preserving all annotations, bookmarks, and notes) instead of creating duplicates.
     @discardableResult
     func importPDFFile(
         data: Data,
         suggestedName: String? = nil,
-        folderId: String? = nil
+        folderId: String? = nil,
+        sourceContentHash: String? = nil
     ) -> Bool {
         if isEditingText { commitTextEditing() }
         if PDFFormAndSecurityEngine.isPasswordProtected(data) {
@@ -7705,6 +7945,30 @@ final class DrawingModel {
 
         flushAutoSave()
 
+        let dataHash = BoardStore.sha256Hex(data)
+        let contentHash = sourceContentHash ?? dataHash
+
+        if let existingIdx = findExistingPDFBoardIndex(matchingHash: contentHash, fallbackDataHash: dataHash) {
+            let existingId = boards[existingIdx].id
+            boards[existingIdx].modified = Date()
+            if boards[existingIdx].sourcePDFHash == nil {
+                boards[existingIdx].sourcePDFHash = contentHash
+            }
+            if let fid = folderId,
+               let fIdx = folders.firstIndex(where: { $0.id == fid }),
+               !folders[fIdx].boardIds.contains(existingId) {
+                folders[fIdx].boardIds.insert(existingId, at: 0)
+            }
+            saveBoards()
+            if currentBoardId != existingId || pdfDocument == nil {
+                loadBoard(id: existingId)
+            } else {
+                addRecent(store.boardURL(for: existingId))
+            }
+            showWelcome = false
+            return true
+        }
+
         let rawBase = (suggestedName ?? "Imported PDF")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = rawBase.isEmpty ? "Imported PDF" : rawBase
@@ -7720,8 +7984,8 @@ final class DrawingModel {
             pdfData: data,
             pageSizes: pageSizes,
             pageGap: 24.0,
-            scrollMode: .continuous,
-            appearance: .original
+            scrollMode: appSettings.defaultPDFScrollMode,
+            appearance: appSettings.defaultPDFAppearance
         )
 
         let id = String(UUID().uuidString.prefix(8).lowercased())
@@ -7732,7 +7996,8 @@ final class DrawingModel {
             modified: Date(),
             pdfPageCount: pdfDoc.pageCount,
             isUnimported: false,
-            linkedPDFPath: nil
+            linkedPDFPath: nil,
+            sourcePDFHash: contentHash
         )
         boards.insert(meta, at: 0)
         if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
@@ -7746,7 +8011,7 @@ final class DrawingModel {
         pdfDocument = pdfDoc
         rebuildPDFCache()
         currentPDFPageIndex = 0
-        needsPDFFit = true
+        applyUniversalPDFDefaultsOnOpen()
 
         let persisted = SaveData(
             strokes: [],
@@ -7858,7 +8123,7 @@ final class DrawingModel {
             migratePresetIndices()
             spatialGrid.rebuild(with: strokes)
             if pdfDocument != nil {
-                needsPDFFit = true
+                applyUniversalPDFDefaultsOnOpen()
             } else {
                 needsRecenter = true
             }
@@ -7891,12 +8156,17 @@ final class DrawingModel {
             }
 
             let id = String(UUID().uuidString.prefix(8).lowercased())
+            let importedPDFHash: String? = {
+                guard let pdf = save.pdfDocument, !pdf.pdfData.isEmpty else { return nil }
+                return BoardStore.sha256Hex(pdf.pdfData)
+            }()
             let meta = BoardMeta(
                 id: id,
                 name: candidate,
                 created: Date(),
                 modified: Date(),
-                pdfPageCount: save.pdfDocument?.pageCount
+                pdfPageCount: save.pdfDocument?.pageCount,
+                sourcePDFHash: importedPDFHash
             )
             boards.insert(meta, at: 0)
             if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
@@ -7934,7 +8204,7 @@ final class DrawingModel {
 
             showWelcome = false
             if pdfDocument != nil {
-                needsPDFFit = true
+                applyUniversalPDFDefaultsOnOpen()
             } else {
                 needsRecenter = true
             }
@@ -7948,14 +8218,14 @@ final class DrawingModel {
 
     /// Opens a `.wb` file, `.pdf` file, or image from an external file URL (Finder, Open dialog, drag & drop).
     func openExternalFile(url: URL) {
-        let shouldStop = url.startAccessingSecurityScopedResource()
-        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
-
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" || UTType(filenameExtension: ext)?.conforms(to: .pdf) == true {
             _ = importPDFFile(url: url)
             return
         }
+
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
 
         if ext != "wb",
            let utType = UTType(filenameExtension: ext),

@@ -212,6 +212,7 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   }, [pdfKey, pageCount]);
 
   // Lazy thumbnail rendering via IntersectionObserver when Thumbnails tab is visible
+  // (decoupled from activePage so fast scrolling never tears down/rebuilds the observer)
   useEffect(() => {
     if (tab !== 'pages') return;
     const root = thumbListRef.current;
@@ -229,9 +230,6 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
 
     const immediateEnd = Math.min(pageCount, 8);
     for (let i = 0; i < immediateEnd; i++) requestPageThumb(i);
-    if (activePage >= immediateEnd && activePage < pageCount) {
-      requestPageThumb(activePage);
-    }
 
     if (typeof IntersectionObserver === 'undefined') {
       for (let i = immediateEnd; i < pageCount; i++) requestPageThumb(i);
@@ -263,17 +261,74 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
       cancelled = true;
       observer.disconnect();
     };
+  }, [tab, pdfKey, pageCount]);
+
+  // Eagerly render thumbnail for the active page & its immediate neighbors during jumps/fast scroll
+  useEffect(() => {
+    if (tab !== 'pages') return;
+    const cache = cacheRef.current;
+    if (!cache || pageCount === 0) return;
+    let cancelled = false;
+    const start = Math.max(0, activePage - 2);
+    const end = Math.min(pageCount - 1, activePage + 2);
+    for (let idx = start; idx <= end; idx++) {
+      cache.requestThumbnail(idx, (url) => {
+        if (!cancelled) {
+          setThumbs((prev) => (prev[idx] === url ? prev : { ...prev, [idx]: url }));
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [tab, pdfKey, pageCount, activePage]);
 
-  // Keep active page thumbnail visible as user navigates
+  // Keep active page thumbnail synced and centered during fast scroll without smooth-scroll stalling
   useEffect(() => {
     if (tab !== 'pages') return;
     const root = thumbListRef.current;
     if (!root) return;
-    const activeEl = root.querySelector<HTMLElement>(`[data-page-index="${activePage}"]`);
-    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
-      activeEl.scrollIntoView({ block: 'nearest' });
-    }
+
+    const scrollToActive = (behavior: ScrollBehavior, forceCenter: boolean) => {
+      const activeEl = root.querySelector<HTMLElement>(`[data-page-index="${activePage}"]`);
+      if (!activeEl) return;
+      const rootRect = root.getBoundingClientRect();
+      const elRect = activeEl.getBoundingClientRect();
+      if (rootRect.height > 0 && elRect.height > 0) {
+        const margin = Math.min(28, rootRect.height * 0.14);
+        const isComfortablyVisible =
+          elRect.top >= rootRect.top + margin && elRect.bottom <= rootRect.bottom - margin;
+        if (!isComfortablyVisible || forceCenter) {
+          const elTopInScroll = elRect.top - rootRect.top + root.scrollTop;
+          const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+          const targetTop = Math.max(
+            0,
+            Math.min(elTopInScroll - (rootRect.height - elRect.height) / 2, maxScrollTop)
+          );
+          if (Math.abs(root.scrollTop - targetTop) > 1) {
+            if (typeof root.scrollTo === 'function') {
+              root.scrollTo({ top: targetTop, behavior });
+            } else {
+              root.scrollTop = targetTop;
+            }
+          }
+        }
+      } else if (typeof activeEl.scrollIntoView === 'function') {
+        activeEl.scrollIntoView({ behavior, block: 'center' });
+      }
+    };
+
+    // Instant sync while actively scrolling so rapid updates never fall behind
+    scrollToActive('auto', false);
+
+    // Smoothly center once fast scrolling settles (also covers async thumbnail image layout shifts)
+    const settleTimer = window.setTimeout(() => {
+      scrollToActive('smooth', true);
+    }, 110);
+
+    return () => {
+      window.clearTimeout(settleTimer);
+    };
   }, [tab, activePage]);
 
   const bookmarkedPages = useMemo(() => {
@@ -326,6 +381,15 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
 
   const canGoBack = state.pdfBackStack.length > 0;
   const canGoForward = state.pdfForwardStack.length > 0;
+  const backTargetPage = canGoBack
+    ? state.pdfBackStack[state.pdfBackStack.length - 1].pageIndex
+    : null;
+  const forwardTargetPage = canGoForward
+    ? state.pdfForwardStack[state.pdfForwardStack.length - 1].pageIndex
+    : null;
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
   const bookmarkCount = pdfDoc.bookmarks?.length ?? 0;
   const searchCount = state.pdfSearchMatches.length;
 
@@ -365,9 +429,17 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
                 type="button"
                 className="mini-icon-btn"
                 disabled={!canGoBack}
-                aria-label="Back to previous jump"
-                data-tooltip="Back to Previous Jump"
-                data-shortcut="⌘["
+                aria-label={
+                  backTargetPage !== null
+                    ? `Back to p. ${backTargetPage + 1}`
+                    : 'Back to previous jump'
+                }
+                data-tooltip={
+                  backTargetPage !== null
+                    ? `Back to p. ${backTargetPage + 1}`
+                    : 'Back to Previous Jump'
+                }
+                data-shortcut={`${modKey}[`}
                 onClick={() => drawingStore.goBackPDFHistory()}
               >
                 <Icon name="chevronLeft" size={14} />
@@ -376,9 +448,17 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
                 type="button"
                 className="mini-icon-btn"
                 disabled={!canGoForward}
-                aria-label="Forward jump"
-                data-tooltip="Forward Jump"
-                data-shortcut="⌘]"
+                aria-label={
+                  forwardTargetPage !== null
+                    ? `Forward to p. ${forwardTargetPage + 1}`
+                    : 'Forward jump'
+                }
+                data-tooltip={
+                  forwardTargetPage !== null
+                    ? `Forward to p. ${forwardTargetPage + 1}`
+                    : 'Forward Jump'
+                }
+                data-shortcut={`${modKey}]`}
                 onClick={() => drawingStore.goForwardPDFHistory()}
               >
                 <Icon name="chevronRight" size={14} />
@@ -1009,44 +1089,80 @@ export const PDFGoToPageModal: React.FC<PDFGoToPageModalProps> = ({
   );
 };
 
-// MARK: - Floating Return Pill ("↩ Back to p. 14" / "↪ Forward to p. 92")
+// MARK: - Floating Dual Back / Forward Jump History Pill ("↩ p. 14 | p. 92 ↪")
 
 interface PDFReturnPillProps {
-  pill: PDFReturnPillState;
+  /** @deprecated Pill now reads full `pdfBackStack` & `pdfForwardStack` from store directly. */
+  pill?: PDFReturnPillState | null;
 }
 
-export const PDFReturnPill: React.FC<PDFReturnPillProps> = ({ pill }) => {
+export const PDFReturnPill: React.FC<PDFReturnPillProps> = () => {
   const state = useDrawingState();
   const dock = state.appSettings.toolbarDockEdge;
-  const isBack = pill.direction === 'back';
+  const backCount = state.pdfBackStack.length;
+  const fwdCount = state.pdfForwardStack.length;
+  if (backCount === 0 && fwdCount === 0) return null;
+
+  const backTarget = backCount > 0 ? state.pdfBackStack[backCount - 1].pageIndex : null;
+  const fwdTarget = fwdCount > 0 ? state.pdfForwardStack[fwdCount - 1].pageIndex : null;
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
 
   return (
     <div
       className={`glass-surface pdf-return-pill dock-${dock}`}
       role="status"
+      aria-label="PDF Jump History"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <button
         type="button"
-        className="pdf-return-pill-action"
-        data-tooltip={isBack ? 'Return to Previous Page' : 'Go Forward to Jumped Page'}
-        data-shortcut={isBack ? '⌘[' : '⌘]'}
-        onClick={() => {
-          if (isBack) drawingStore.goBackPDFHistory();
-          else drawingStore.goForwardPDFHistory();
-        }}
+        className="pdf-return-pill-action pdf-return-pill-back"
+        disabled={backTarget === null}
+        aria-label={backTarget !== null ? `Back to page ${backTarget + 1}` : 'No back history'}
+        title={backTarget !== null ? `Back to p. ${backTarget + 1} (${modKey}[)` : 'No back history'}
+        data-tooltip={backTarget !== null ? `Back to p. ${backTarget + 1}` : undefined}
+        data-shortcut={backTarget !== null ? `${modKey}[` : undefined}
+        onClick={() => drawingStore.goBackPDFHistory()}
       >
-        <Icon name={isBack ? 'returnBack' : 'returnForward'} size={13} />
-        <span>
-          {isBack
-            ? `Back to p. ${pill.targetPageIndex + 1}`
-            : `Forward to p. ${pill.targetPageIndex + 1}`}
-        </span>
+        <Icon name="returnBack" size={13} />
+        <span>{backTarget !== null ? `p. ${backTarget + 1}` : 'Back'}</span>
+        {backCount > 1 && (
+          <span className="pdf-return-pill-count" aria-label={`${backCount} back steps`}>
+            {backCount}
+          </span>
+        )}
       </button>
+
+      <div className="pdf-return-pill-divider" aria-hidden="true" />
+
+      <button
+        type="button"
+        className="pdf-return-pill-action pdf-return-pill-forward"
+        disabled={fwdTarget === null}
+        aria-label={fwdTarget !== null ? `Forward to page ${fwdTarget + 1}` : 'No forward history'}
+        title={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1} (${modKey}])` : 'No forward history'}
+        data-tooltip={fwdTarget !== null ? `Forward to p. ${fwdTarget + 1}` : undefined}
+        data-shortcut={fwdTarget !== null ? `${modKey}]` : undefined}
+        onClick={() => drawingStore.goForwardPDFHistory()}
+      >
+        {fwdCount > 1 && (
+          <span className="pdf-return-pill-count" aria-label={`${fwdCount} forward steps`}>
+            {fwdCount}
+          </span>
+        )}
+        <span>{fwdTarget !== null ? `p. ${fwdTarget + 1}` : 'Forward'}</span>
+        <Icon name="returnForward" size={13} />
+      </button>
+
+      <div className="pdf-return-pill-divider" aria-hidden="true" />
+
       <button
         type="button"
         className="pdf-return-pill-dismiss"
-        aria-label="Dismiss"
+        aria-label="Dismiss jump history bar"
+        data-tooltip="Dismiss"
         onClick={() => drawingStore.dismissPDFReturnPill()}
       >
         <Icon name="close" size={11} />

@@ -757,6 +757,68 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         return bestIdx
     }
 
+    /// Returns the page index (or spread's left page index in `.twoPage` mode) with the largest
+    /// vertical overlap inside `visibleRect`, breaking ties by proximity to `visibleRect.midY`
+    /// and falling back to `closestPageIndex(toCenterY: visibleRect.midY)` when no page intersects.
+    func activePageIndex(inVisibleRect visibleRect: CGRect) -> Int {
+        guard !pageSizes.isEmpty else { return 0 }
+        let visMinY = Double(visibleRect.minY)
+        let visMaxY = Double(visibleRect.maxY)
+        let visMidY = Double(visibleRect.midY)
+        guard visMaxY > visMinY else {
+            return closestPageIndex(toCenterY: visibleRect.midY)
+        }
+
+        if scrollMode == .twoPage {
+            let rowCount = (pageSizes.count + 1) / 2
+            var bestRow = -1
+            var bestOverlap: Double = 0
+            var bestCenterDist = Double.greatestFiniteMagnitude
+            var y: Double = 0
+            for r in 0..<rowCount {
+                let l = r * 2
+                let rt = l + 1
+                let h = max(pageSizes[l].y, rt < pageSizes.count ? pageSizes[rt].y : 0)
+                let overlap = max(0, min(y + h, visMaxY) - max(y, visMinY))
+                if overlap > 0 {
+                    let centerDist = abs(visMidY - (y + h / 2.0))
+                    if overlap > bestOverlap + 1.0 || (abs(overlap - bestOverlap) <= 1.0 && centerDist < bestCenterDist) {
+                        bestOverlap = overlap
+                        bestCenterDist = centerDist
+                        bestRow = r
+                    }
+                }
+                y += h + pageGap
+            }
+            if bestRow >= 0 {
+                return bestRow * 2
+            }
+            return closestPageIndex(toCenterY: visibleRect.midY)
+        }
+
+        var bestIdx = -1
+        var bestOverlap: Double = 0
+        var bestCenterDist = Double.greatestFiniteMagnitude
+        var y: Double = 0
+        for i in 0..<pageSizes.count {
+            let h = pageSizes[i].y
+            let overlap = max(0, min(y + h, visMaxY) - max(y, visMinY))
+            if overlap > 0 {
+                let centerDist = abs(visMidY - (y + h / 2.0))
+                if overlap > bestOverlap + 1.0 || (abs(overlap - bestOverlap) <= 1.0 && centerDist < bestCenterDist) {
+                    bestOverlap = overlap
+                    bestCenterDist = centerDist
+                    bestIdx = i
+                }
+            }
+            y += h + pageGap
+        }
+        if bestIdx >= 0 {
+            return bestIdx
+        }
+        return closestPageIndex(toCenterY: visibleRect.midY)
+    }
+
     /// Scale that fits one complete page (or spread in `.twoPage` mode) inside `viewportSize` with comfortable margins.
     func pageFitScale(for viewportSize: CGSize, pageIndex: Int) -> CGFloat {
         guard !pageSizes.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else { return 1.0 }
@@ -1212,9 +1274,10 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
     var pdfPageCount: Int?
     var isUnimported: Bool
     var linkedPDFPath: String?
+    var sourcePDFHash: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, created, modified, isPinned, pdfPageCount, isUnimported, linkedPDFPath
+        case id, name, created, modified, isPinned, pdfPageCount, isUnimported, linkedPDFPath, sourcePDFHash
     }
 
     init(
@@ -1225,7 +1288,8 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         isPinned: Bool = false,
         pdfPageCount: Int? = nil,
         isUnimported: Bool = false,
-        linkedPDFPath: String? = nil
+        linkedPDFPath: String? = nil,
+        sourcePDFHash: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1235,6 +1299,7 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         self.pdfPageCount = pdfPageCount
         self.isUnimported = isUnimported
         self.linkedPDFPath = linkedPDFPath
+        self.sourcePDFHash = sourcePDFHash
     }
 
     init(from decoder: Decoder) throws {
@@ -1247,6 +1312,7 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         pdfPageCount = try c.decodeIfPresent(Int.self, forKey: .pdfPageCount)
         isUnimported = try c.decodeIfPresent(Bool.self, forKey: .isUnimported) ?? false
         linkedPDFPath = try c.decodeIfPresent(String.self, forKey: .linkedPDFPath)
+        sourcePDFHash = try c.decodeIfPresent(String.self, forKey: .sourcePDFHash)
     }
 }
 
@@ -1331,6 +1397,11 @@ nonisolated final class BoardStore: @unchecked Sendable {
         let tail: Data
     }
 
+    static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     private func cachedPDFAssetName(for data: Data) -> String {
         let headLen = min(data.count, 64)
         let tailLen = min(data.count, 64)
@@ -1346,8 +1417,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         hashCacheLock.unlock()
 
-        let digest = SHA256.hash(data: data)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let hex = Self.sha256Hex(data)
         let name = "pdf_\(hex).pdf"
 
         hashCacheLock.lock()
@@ -1355,6 +1425,45 @@ nonisolated final class BoardStore: @unchecked Sendable {
         pdfHashCache[key] = name
         hashCacheLock.unlock()
         return name
+    }
+
+    /// Lazily inspects a stored board's PDF content SHA-256 hash without reading full PDF bytes
+    /// when stored via `StoredPDFRef.assetName` (`pdf_<sha256>.pdf`), supporting deduplication for
+    /// boards created before `BoardMeta.sourcePDFHash` existed.
+    func storedPDFHash(forBoardId id: String) -> String? {
+        let url = boardURL(for: id)
+        guard fileManager.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        if data.starts(with: Self.binaryPlistMagic),
+           let binary = try? PropertyListDecoder().decode(BinaryBoardData.self, from: data),
+           let pdfRef = binary.pdfRef {
+            if pdfRef.assetName.hasPrefix("pdf_"), pdfRef.assetName.hasSuffix(".pdf") {
+                let start = pdfRef.assetName.index(pdfRef.assetName.startIndex, offsetBy: 4)
+                let end = pdfRef.assetName.index(pdfRef.assetName.endIndex, offsetBy: -4)
+                let hex = String(pdfRef.assetName[start..<end])
+                if hex.count == 64 {
+                    return hex
+                }
+            }
+            if !pdfRef.assetName.isEmpty,
+               let raw = try? Data(contentsOf: pdfAssetURL(named: pdfRef.assetName)),
+               !raw.isEmpty {
+                return Self.sha256Hex(raw)
+            }
+            if let raw = Self.readLinkedPDFData(bookmarkData: pdfRef.linkedBookmarkData, filePath: pdfRef.linkedFilePath),
+               !raw.isEmpty {
+                return Self.sha256Hex(raw)
+            }
+            return nil
+        }
+        if let save = try? decodeBoardData(data),
+           let pdf = save.pdfDocument,
+           !pdf.pdfData.isEmpty {
+            return Self.sha256Hex(pdf.pdfData)
+        }
+        return nil
     }
 
     init(baseDirectory: URL? = nil, fileManager: FileManager = .default) {

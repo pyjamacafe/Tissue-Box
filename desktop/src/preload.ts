@@ -17,6 +17,10 @@ const desktopApi = {
   version: meta.version,
   packageType: meta.packageType,
 
+  openFileDialog(): Promise<DesktopOpenFilePayload[]> {
+    return ipcRenderer.invoke('desktop:open-file-dialog');
+  },
+
   saveFile(req: DesktopSaveFileRequest): Promise<DesktopSaveFileResult> {
     return ipcRenderer.invoke('desktop:save-file', req);
   },

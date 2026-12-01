@@ -165,13 +165,15 @@ struct ContentView: View {
                                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                             }
 
-                            // Floating PDF Return Pill ("↩ Back to p. X" / "↪ Forward to p. Y")
-                            if model.isPDFMode, let returnPill = model.pdfReturnPill {
+                            // Floating PDF Jump History Pill ("↩ p. X | p. Y ↪ ×")
+                            if model.isPDFMode,
+                               model.showPDFJumpHistoryPill,
+                               model.canGoBackPDFHistory || model.canGoForwardPDFHistory {
                                 VStack {
                                     Spacer()
                                     HStack {
                                         Spacer()
-                                        PDFReturnPillView(model: model, pill: returnPill)
+                                        PDFReturnPillView(model: model)
                                             .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 80 : 20)
                                         Spacer()
                                     }

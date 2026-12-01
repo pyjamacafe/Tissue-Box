@@ -15,6 +15,9 @@ import {
   type EraserMode,
   type EraseTarget,
   type FillOverlapMode,
+  type PDFPageAppearance,
+  type PDFScrollMode,
+  type PDFZoomMode,
   type ShapeKind,
   type ThemeMode,
   type Tool,
@@ -231,6 +234,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   <option value="matchTheme">Match Theme</option>
                   <option value="alwaysLight">Always Light</option>
                 </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>PDF Reader</h3>
+            <div className="help-card settings-card">
+              <label className="settings-row">
+                <span>Default Page Layout</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.defaultPDFScrollMode ?? 'continuous'}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      defaultPDFScrollMode: e.target.value as PDFScrollMode,
+                    })
+                  }
+                >
+                  <option value="continuous">Continuous</option>
+                  <option value="twoPage">Two Page</option>
+                  <option value="singlePage">Single Page</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Default Page Fitment</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.defaultPDFZoomMode ?? 'fitWidth'}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      defaultPDFZoomMode: e.target.value as PDFZoomMode,
+                    })
+                  }
+                >
+                  <option value="fitWidth">Fit Width</option>
+                  <option value="fitHeight">Fit Height</option>
+                  <option value="free">Free Zoom (100%)</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Default Page Appearance</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.defaultPDFAppearance ?? 'original'}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      defaultPDFAppearance: e.target.value as PDFPageAppearance,
+                    })
+                  }
+                >
+                  <option value="original">Original</option>
+                  <option value="dim">Dim</option>
+                  <option value="smartInvert">Smart Invert</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Page Edge Style</span>
+                <select
+                  className="settings-select"
+                  value={state.appSettings.showPDFPageShadow !== false ? 'shadow' : 'border'}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({
+                      showPDFPageShadow: e.target.value === 'shadow',
+                    })
+                  }
+                >
+                  <option value="shadow">Drop Shadow</option>
+                  <option value="border">Crisp Border</option>
+                </select>
+              </label>
+
+              <label className="settings-row">
+                <span>Lock Zoom by Default</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={Boolean(state.appSettings.defaultPDFZoomLocked)}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({ defaultPDFZoomLocked: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>Show Sidebar When Opening PDFs</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={Boolean(state.appSettings.defaultShowPDFSidebar)}
+                  onChange={(e) =>
+                    drawingStore.setAppSettings({ defaultShowPDFSidebar: e.target.checked })
+                  }
+                />
               </label>
             </div>
           </section>

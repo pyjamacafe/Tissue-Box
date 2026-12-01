@@ -14,6 +14,7 @@ import type {
   PDFStoredFormField,
 } from '../types/model';
 import { base64ToBytes, bytesToBase64 } from './wbCodec';
+import { getPdfJsAssetOptions, loadPdfJs } from './pdfRenderer';
 
 // MARK: - Exported Types
 
@@ -56,30 +57,10 @@ export interface PDFEncryptResult {
   note?: string;
 }
 
-// MARK: - Lazily Loaded pdf.js Runtime (matches pdfRenderer.ts worker setup)
+// MARK: - Lazily Loaded pdf.js Runtime (shared via pdfRenderer.ts)
 
-type PdfJsModule = typeof import('pdfjs-dist');
 type PDFDocumentLoadingTask = import('pdfjs-dist/types/src/display/api').PDFDocumentLoadingTask;
 type PDFDocumentProxy = import('pdfjs-dist/types/src/display/api').PDFDocumentProxy;
-
-let pdfJsPromise: Promise<PdfJsModule> | null = null;
-
-async function loadPdfJs(): Promise<PdfJsModule> {
-  if (!pdfJsPromise) {
-    pdfJsPromise = (async () => {
-      const [pdfjs, workerUrlMod] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-      ]);
-      const workerSrc = workerUrlMod.default;
-      if (pdfjs.GlobalWorkerOptions && workerSrc) {
-        pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-      }
-      return pdfjs;
-    })();
-  }
-  return pdfJsPromise;
-}
 
 function cloneBytes(bytes: Uint8Array): Uint8Array {
   const copy = new Uint8Array(bytes.byteLength);
@@ -126,6 +107,7 @@ export async function checkAndUnlockPDF(
     const dataCopy = cloneBytes(bytes);
     loadingTask = pdfjs.getDocument({
       data: dataCopy,
+      ...getPdfJsAssetOptions(),
       ...(password !== undefined ? { password } : {}),
     });
     docProxy = await loadingTask.promise;
@@ -222,6 +204,7 @@ export async function extractPDFFormWidgets(
     const pdfjs = await loadPdfJs();
     loadingTask = pdfjs.getDocument({
       data: cloneBytes(bytes),
+      ...getPdfJsAssetOptions(),
       ...(password ? { password } : {}),
     });
     docProxy = await loadingTask.promise;

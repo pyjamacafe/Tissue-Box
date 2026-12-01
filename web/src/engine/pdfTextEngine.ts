@@ -7,9 +7,8 @@ import type {
 } from '../types/model';
 import { colorToCss } from '../types/model';
 import { base64ToBytes } from './wbCodec';
-import { getPDFSessionPassword } from './pdfRenderer';
+import { getPdfJsAssetOptions, getPDFSessionPassword, loadPdfJs } from './pdfRenderer';
 
-type PdfJsModule = typeof import('pdfjs-dist');
 type PDFDocumentLoadingTask = import('pdfjs-dist/types/src/display/api').PDFDocumentLoadingTask;
 type PDFDocumentProxy = import('pdfjs-dist/types/src/display/api').PDFDocumentProxy;
 type TextItem = import('pdfjs-dist/types/src/display/api').TextItem;
@@ -52,25 +51,6 @@ interface RawLinkAnnotation {
   url?: string;
   unsafeUrl?: string;
   dest?: string | unknown[] | null;
-}
-
-let pdfJsPromise: Promise<PdfJsModule> | null = null;
-
-async function loadPdfJs(): Promise<PdfJsModule> {
-  if (!pdfJsPromise) {
-    pdfJsPromise = (async () => {
-      const [pdfjs, workerUrlMod] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-      ]);
-      const workerSrc = workerUrlMod.default;
-      if (pdfjs.GlobalWorkerOptions && workerSrc && !pdfjs.GlobalWorkerOptions.workerSrc) {
-        pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-      }
-      return pdfjs;
-    })();
-  }
-  return pdfJsPromise;
 }
 
 function clamp01(value: number): number {
@@ -162,6 +142,7 @@ export class PDFTextIndex {
         const password = getPDFSessionPassword(this.pdfKey);
         const loadingTask = pdfjs.getDocument({
           data: dataCopy,
+          ...getPdfJsAssetOptions(),
           ...(password ? { password } : {}),
         });
         this.loadingTask = loadingTask;
@@ -177,6 +158,8 @@ export class PDFTextIndex {
     try {
       return await this.docPromise;
     } catch {
+      this.docPromise = null;
+      this.loadingTask = null;
       return null;
     }
   }

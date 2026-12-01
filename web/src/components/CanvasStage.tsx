@@ -330,6 +330,8 @@ interface CanvasStageProps {
   onBeginDraw?: () => void;
   onEditImageCaption?: () => void;
   onOpenRadialPalette?: (pos: { x: number; y: number }) => void;
+  onDropPDFFile?: (file: File) => void;
+  onDropWBFile?: (file: File) => void;
 }
 
 function resizeCssCursor(corner: number, rotation: number): string {
@@ -363,6 +365,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onBeginDraw,
   onEditImageCaption,
   onOpenRadialPalette,
+  onDropPDFFile,
+  onDropWBFile,
 }) => {
   const state = useDrawingState();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -412,14 +416,39 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     | null
   >(null);
 
+  const syncCurrentPDFPageFromViewport = (
+    vpOverride?: { offsetX: number; offsetY: number; scale: number }
+  ) => {
+    const doc = pdfDocRef.current;
+    if (!doc || doc.scrollMode === 'singlePage' || isAnimatingJumpRef.current) return;
+    const vp = vpOverride ?? viewportRef.current;
+    const sz = canvasSizeRef.current;
+    if (sz.width <= 0 || sz.height <= 0) return;
+    const safeScale = Math.max(vp.scale, 0.01);
+    const viewTop = -vp.offsetY / safeScale;
+    const viewBottom = (sz.height - vp.offsetY) / safeScale;
+    const centerY = (sz.height / 2 - vp.offsetY) / safeScale;
+    const closest = pdfClosestPageIndex(doc, centerY, { top: viewTop, bottom: viewBottom });
+    if (closest !== currentPDFPageRef.current) {
+      currentPDFPageRef.current = closest;
+      drawingStore.setCurrentPDFPageIndex(closest);
+    }
+  };
+
   const stopScrollInertia = () => {
     if (inertiaRafRef.current !== null) {
       cancelAnimationFrame(inertiaRafRef.current);
       inertiaRafRef.current = null;
     }
+    if (animRafRef.current !== null) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+      isAnimatingJumpRef.current = false;
+    }
     if (isPDFScrollingFastRef.current) {
       isPDFScrollingFastRef.current = false;
     }
+    syncCurrentPDFPageFromViewport();
   };
 
   const applyInteractivePDFPan = (dx: number, dy: number) => {
@@ -502,12 +531,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const wasFast = isPDFScrollingFastRef.current;
         isPDFScrollingFastRef.current = nextSpeed > 900;
 
-        setViewport({ offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale });
+        const nextVp = { offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale };
+        viewportRef.current = nextVp;
+        setViewport(nextVp);
+        syncCurrentPDFPageFromViewport(nextVp);
 
         if (nextSpeed < 22 && Math.abs(nextY - clamped.offsetY) < 0.8) {
           inertiaRafRef.current = null;
           isPDFScrollingFastRef.current = false;
-          setClampedViewport((v) => v);
+          const settled = clampPDFViewport(activeDoc, nextVp, canvasSizeRef.current, currentPDFPageRef.current);
+          viewportRef.current = settled;
+          setViewport(settled);
+          syncCurrentPDFPageFromViewport(settled);
           setPdfTileRevision((r) => r + 1);
           return;
         }
@@ -673,8 +708,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   // Spacebar panning support
   useEffect(() => {
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+        return true;
+      }
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
+    };
     const onDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      if (
+        e.code === 'Space' &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !isInteractiveTarget(e.target)
+      ) {
         spaceHeld.current = true;
         applyCursor('grab');
       }
@@ -686,19 +736,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     };
     const onBlur = () => {
+      spaceHeld.current = false;
       isPenActiveRef.current = false;
       touchPoints.current.clear();
       ignoredTouchIdsRef.current.clear();
       lastPinchDist.current = null;
       lastPinchCenter.current = null;
+      if (activePointerId.current !== null || isPanning.current) {
+        abortActiveGesture(false);
+      }
+      applyCursor(defaultToolCursorRef.current);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) onBlur();
     };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onDown);
       window.removeEventListener('keyup', onUp);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
@@ -711,14 +771,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       y: (canvasSize.height / 2 - viewport.offsetY) / safeScale,
     };
     drawingStore.reportViewport(center, safeScale);
-
-    const doc = pdfDocRef.current;
-    if (doc && doc.scrollMode !== 'singlePage' && !isAnimatingJumpRef.current) {
-      const closest = pdfClosestPageIndex(doc, center.y);
-      if (closest !== currentPDFPageRef.current) {
-        drawingStore.setCurrentPDFPageIndex(closest);
-      }
-    }
+    syncCurrentPDFPageFromViewport(viewport);
   }, [viewport, canvasSize, hasMeasuredSize]);
 
   // Re-clamp viewport when container resizes in PDF mode
@@ -879,7 +932,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         );
         animateToViewport(clamped, isFirstInit || doc.scrollMode === 'singlePage');
       } else if ((jump.fit || doc.scrollMode === 'singlePage') && (isFirstInit || !pdfZoomLockedRef.current)) {
-        const fitted = pdfFitPageViewport(doc, jump.pageIndex, canvasSizeRef.current);
+        const fitted = isFirstInit
+          ? pdfViewportForZoomMode(doc, state.pdfZoomMode, jump.pageIndex, canvasSizeRef.current)
+          : pdfFitPageViewport(doc, jump.pageIndex, canvasSizeRef.current);
         animateToViewport(fitted, isFirstInit);
       } else {
         const pr = pdfSpreadRect(doc, jump.pageIndex);
@@ -904,7 +959,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     } else if (isFirstInit) {
       pdfInitializedKeyRef.current = doc.pdfDataBase64;
-      const fitted = pdfFitPageViewport(doc, state.currentPDFPageIndex, canvasSizeRef.current);
+      const fitted = pdfViewportForZoomMode(
+        doc,
+        state.pdfZoomMode,
+        state.currentPDFPageIndex,
+        canvasSizeRef.current
+      );
       animateToViewport(fitted, true);
     }
   }, [hasMeasuredSize, state.pdfDocument, state.pendingPDFPageJump]);
@@ -1853,6 +1913,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               isPDFScrollingFastRef.current = false;
               setPdfTileRevision((r) => r + 1);
             }
+            syncCurrentPDFPageFromViewport();
           }, 70);
         }
         if (wheelRafRef.current === null) {
@@ -1882,6 +1943,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     el.addEventListener('gesturechange', onGesture, { passive: false });
     el.addEventListener('gestureend', onGesture, { passive: false });
     return () => {
+      if (scrollSettleTimerRef.current !== null) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = null;
+      }
+      if (wheelRafRef.current !== null) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', onGesture);
       el.removeEventListener('gesturechange', onGesture);
@@ -2037,8 +2106,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const PRE_PEN_ROLLBACK_MS = 280;
   const FINGER_PAN_DEADZONE_PX = 8;
 
-  const isLargePalmContact = (e: React.PointerEvent<HTMLDivElement>): boolean =>
-    e.pointerType === 'touch' && (e.width > PALM_CONTACT_THRESHOLD || e.height > PALM_CONTACT_THRESHOLD);
+  // Only treat large touch contacts as palm rejection when a stylus is active or was recently used,
+  // because some Linux libinput / Windows touchscreen drivers report raw hardware width/height > 100
+  // for ordinary fingertips.
+  const isLargePalmContact = (
+    e: React.PointerEvent<HTMLDivElement>,
+    stylusPresent: boolean
+  ): boolean =>
+    stylusPresent &&
+    e.pointerType === 'touch' &&
+    (e.width > PALM_CONTACT_THRESHOLD || e.height > PALM_CONTACT_THRESHOLD);
 
   const abortActiveGesture = (revertPan = false) => {
     clearShapeHold();
@@ -2070,6 +2147,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     const nowMs = performance.now();
     const stylusModeActive = state.appSettings.pencilOnly || state.sessionStylusMode;
+    const stylusPresent =
+      stylusModeActive ||
+      isPenActiveRef.current ||
+      (lastPenEndTimeRef.current > 0 && nowMs - lastPenEndTimeRef.current < 30_000);
+
+    // Recover cleanly if a previous non-touch gesture lost its pointerup/pointercancel
+    // (common on Windows/Linux Wayland/X11 when releasing outside the window or during focus shifts).
+    if (
+      e.pointerType !== 'touch' &&
+      ((activePointerId.current !== null && activePointerId.current !== e.pointerId) ||
+        isPanning.current)
+    ) {
+      abortActiveGesture(false);
+    }
 
     if (e.pointerType === 'pen') {
       drawingStore.activateSessionStylusMode();
@@ -2091,7 +2182,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     } else if (e.pointerType === 'touch') {
       // Ignore stray palm touches while stylus is actively down or with huge palm contact area
-      if (isPenActiveRef.current || isLargePalmContact(e)) {
+      if (isPenActiveRef.current || isLargePalmContact(e, stylusPresent)) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         return;
       }
@@ -2148,13 +2239,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const isMiddleClick = e.button === 1;
+    // Some Windows Ink / Linux Wacom drivers emit button === -1 with primary contact bit (buttons & 1)
+    const isPrimaryContact =
+      e.button === 0 || (e.pointerType === 'pen' && e.button === -1 && (e.buttons & 1) !== 0);
 
     // Phase 2: Active PDF overlay tool (Sticky Note / Redaction drag / Loupe)
     if (
       state.pdfDocument &&
       state.activePDFOverlayTool !== 'none' &&
       !isMiddleClick &&
-      e.button === 0
+      isPrimaryContact
     ) {
       const cpClick = toCanvas(e.clientX, e.clientY);
       const hitPage = pdfPageIndexAtPoint(
@@ -2185,7 +2279,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       state.currentTool === 'pointer' &&
       state.activePDFOverlayTool === 'none' &&
       !isMiddleClick &&
-      e.button === 0
+      isPrimaryContact
     ) {
       const cpClick = toCanvas(e.clientX, e.clientY);
       const hitPage = pdfPageIndexAtPoint(
@@ -2245,6 +2339,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
     if (pdfReadingModeRef.current && e.pointerType === 'pen') {
       drawingStore.setPDFAnnotationMode(true);
+      pdfReadingModeRef.current = false;
     }
     const isPDFReadingPan =
       pdfReadingModeRef.current &&
@@ -2557,8 +2652,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (isPenActiveRef.current) {
         return;
       }
+      const stylusPresent =
+        state.appSettings.pencilOnly ||
+        state.sessionStylusMode ||
+        (lastPenEndTimeRef.current > 0 && performance.now() - lastPenEndTimeRef.current < 30_000);
       // If a touch flattens into a giant palm slab mid-gesture, discard it immediately
-      if (isLargePalmContact(e)) {
+      if (isLargePalmContact(e, stylusPresent)) {
         ignoredTouchIdsRef.current.add(e.pointerId);
         touchPoints.current.delete(e.pointerId);
         if (activePointerId.current === e.pointerId) {
@@ -2620,6 +2719,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     updateDynamicCursor(e.clientX, e.clientY);
 
     if (activePointerId.current !== e.pointerId) return;
+
+    // Recover cleanly if a mouse button was released outside the Electron/browser window
+    // and Chromium on Windows/Linux (X11/Wayland) did not deliver `pointerup`.
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      handlePointerUp(e);
+      return;
+    }
 
     if (isPanning.current) {
       if (!panMovedPastDeadzoneRef.current) {
@@ -2760,14 +2866,30 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const nativeEvt = e.nativeEvent;
-    const coalesced =
-      typeof nativeEvt.getCoalescedEvents === 'function'
-        ? nativeEvt.getCoalescedEvents()
-        : [nativeEvt];
-    const eventsToProcess = coalesced.length > 0 ? coalesced : [nativeEvt];
+    let eventsToProcess: PointerEvent[] = [nativeEvt];
+    if (typeof nativeEvt.getCoalescedEvents === 'function') {
+      try {
+        const coalesced = nativeEvt.getCoalescedEvents();
+        if (coalesced && coalesced.length > 0) {
+          const nativeFarFromOrigin = Math.hypot(nativeEvt.clientX, nativeEvt.clientY) > 10;
+          const valid = coalesced.filter(
+            (ev) =>
+              Number.isFinite(ev.clientX) &&
+              Number.isFinite(ev.clientY) &&
+              !(nativeFarFromOrigin && ev.clientX === 0 && ev.clientY === 0)
+          );
+          if (valid.length > 0) {
+            eventsToProcess = valid;
+          }
+        }
+      } catch {
+        eventsToProcess = [nativeEvt];
+      }
+    }
 
     for (const ev of eventsToProcess) {
       const pt = toCanvas(ev.clientX, ev.clientY);
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
       if (state.currentTool === 'pen' || state.currentTool === 'sharpie') {
         if (Math.hypot(pt.x - shapeHoldAnchor.current.x, pt.y - shapeHoldAnchor.current.y) > 6 / Math.max(scale, 0.1)) {
           scheduleShapeHold(pt);
@@ -2900,12 +3022,31 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
-    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
-    if (files.length === 0) return;
+    const allFiles = Array.from(e.dataTransfer.files);
+    if (allFiles.length === 0) return;
+
+    const wbFile = allFiles.find((f) => f.name.toLowerCase().endsWith('.wb'));
+    if (wbFile && onDropWBFile) {
+      e.preventDefault();
+      onDropWBFile(wbFile);
+      return;
+    }
+
+    const pdfFile = allFiles.find(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    if (pdfFile && onDropPDFFile) {
+      e.preventDefault();
+      onDropPDFFile(pdfFile);
+      return;
+    }
+
+    const imageFiles = allFiles.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) return;
     e.preventDefault();
     const dropPt = toCanvas(e.clientX, e.clientY);
-    for (let i = 0; i < files.length; i++) {
-      await drawingStore.addImageFromBlob(files[i], i, dropPt);
+    for (let i = 0; i < imageFiles.length; i++) {
+      await drawingStore.addImageFromBlob(imageFiles[i], i, dropPt);
     }
   };
 
@@ -2937,9 +3078,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           if (activePointerId.current === e.pointerId) {
             abortActiveGesture(false);
           }
+        } else if (activePointerId.current === e.pointerId && e.buttons === 0) {
+          handlePointerUp(e);
         }
       }}
-      onPointerLeave={() => {
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'pen') {
+          isPenActiveRef.current = false;
+        }
         applyCursor(defaultToolCursorRef.current);
       }}
       onDragOver={handleDragOver}

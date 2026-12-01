@@ -825,7 +825,9 @@ class DrawingCanvasView: UIView {
             lastPDFLayoutSize = bounds.size
             if model.needsPDFFit {
                 model.needsPDFFit = false
-                if model.isPDFZoomLocked {
+                let overrideLock = model.needsInitialPDFFitOverrideLock
+                model.needsInitialPDFFitOverrideLock = false
+                if model.isPDFZoomLocked && !overrideLock {
                     let target = pdf.viewportForPage(
                         model.currentPDFPageIndex,
                         scale: scale,
@@ -834,7 +836,11 @@ class DrawingCanvasView: UIView {
                     )
                     offset = target.offset
                 } else {
-                    let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+                    let target = pdf.viewport(
+                        for: model.pdfZoomMode,
+                        pageIndex: model.currentPDFPageIndex,
+                        viewportSize: bounds.size
+                    )
                     scale = target.scale
                     offset = target.offset
                 }
@@ -861,6 +867,24 @@ class DrawingCanvasView: UIView {
         reportViewport()
     }
 
+    private func syncCurrentPDFPageImmediately() {
+        guard let model, let pdf = model.pdfDocument,
+              pdf.scrollMode != .singlePage,
+              bounds.width > 0, bounds.height > 0 else { return }
+        let safeScale = max(scale, 0.01)
+        let visibleRect = CGRect(
+            x: -offset.width / safeScale,
+            y: -offset.height / safeScale,
+            width: bounds.width / safeScale,
+            height: bounds.height / safeScale
+        )
+        let active = pdf.activePageIndex(inVisibleRect: visibleRect)
+        if model.currentPDFPageIndex != active {
+            model.currentPDFPageIndex = active
+        }
+        lastPDFPageSyncTime = CACurrentMediaTime()
+    }
+
     private func applyPDFClampIfNeeded(updateCurrentPage: Bool = true) {
         guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else { return }
         let locked = model.isPDFZoomLocked
@@ -878,12 +902,7 @@ class DrawingCanvasView: UIView {
             offset = clamped.offset
         }
         if updateCurrentPage && pdf.scrollMode != .singlePage && sceneAnimLink == nil {
-            let safeScale = max(scale, 0.01)
-            let centerY = (bounds.height / 2 - offset.height) / safeScale
-            let nearest = pdf.closestPageIndex(toCenterY: centerY)
-            if nearest != model.currentPDFPageIndex {
-                model.currentPDFPageIndex = nearest
-            }
+            syncCurrentPDFPageImmediately()
         }
     }
 
@@ -964,6 +983,7 @@ class DrawingCanvasView: UIView {
     private var inertiaVelocity: CGPoint = .zero
     private var inertiaLastTime: CFTimeInterval = 0
     private var lastPDFPageSyncTime: CFTimeInterval = 0
+    private var pdfPageSyncSettleWork: DispatchWorkItem?
     private var shapeHoldWorkItem: DispatchWorkItem?
     private var shapeHoldAnchor: CGPoint = .zero
 
@@ -1139,8 +1159,10 @@ class DrawingCanvasView: UIView {
             let zoomLocked = model.isPDFZoomLocked
             if model.needsPDFFit {
                 model.needsPDFFit = false
+                let overrideLock = model.needsInitialPDFFitOverrideLock
+                model.needsInitialPDFFitOverrideLock = false
                 stopSceneAnimation()
-                if zoomLocked {
+                if zoomLocked && !overrideLock {
                     let target = pdf.viewportForPage(
                         model.currentPDFPageIndex,
                         scale: scale,
@@ -1149,7 +1171,11 @@ class DrawingCanvasView: UIView {
                     )
                     offset = target.offset
                 } else {
-                    let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
+                    let target = pdf.viewport(
+                        for: model.pdfZoomMode,
+                        pageIndex: model.currentPDFPageIndex,
+                        viewportSize: bounds.size
+                    )
                     scale = target.scale
                     offset = target.offset
                 }
@@ -1481,15 +1507,20 @@ class DrawingCanvasView: UIView {
     private func stopSceneAnimation() {
         sceneAnimLink?.invalidate()
         sceneAnimLink = nil
-        stopScrollInertia()
+        stopScrollInertia(syncPage: false)
     }
 
-    private func stopScrollInertia() {
+    private func stopScrollInertia(syncPage: Bool = true) {
         inertiaLink?.invalidate()
         inertiaLink = nil
         inertiaVelocity = .zero
+        pdfPageSyncSettleWork?.cancel()
+        pdfPageSyncSettleWork = nil
         if model?.isPDFScrollingFast == true {
             model?.isPDFScrollingFast = false
+        }
+        if syncPage {
+            syncCurrentPDFPageImmediately()
         }
     }
 
@@ -1526,20 +1557,32 @@ class DrawingCanvasView: UIView {
         } else {
             offset.height = clamped.offset.height
         }
-        // Throttle currentPDFPageIndex updates to ~12 Hz during active scroll so toolbar stays silky smooth
+        // Throttle live currentPDFPageIndex updates to ~15 Hz during active scroll, with a trailing
+        // 90ms settle timer so lifting the finger always snaps to the exact visible page.
         let now = CACurrentMediaTime()
-        if pdf.scrollMode != .singlePage && (now - lastPDFPageSyncTime) >= 0.08 {
-            lastPDFPageSyncTime = now
-            let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
-            let closest = pdf.closestPageIndex(toCenterY: centerY)
-            if model.currentPDFPageIndex != closest {
-                model.currentPDFPageIndex = closest
+        if pdf.scrollMode != .singlePage {
+            if (now - lastPDFPageSyncTime) >= 0.065 {
+                pdfPageSyncSettleWork?.cancel()
+                pdfPageSyncSettleWork = nil
+                syncCurrentPDFPageImmediately()
+            } else {
+                pdfPageSyncSettleWork?.cancel()
+                let settle = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pdfPageSyncSettleWork = nil
+                    if self.inertiaLink == nil, self.model?.isPDFScrollingFast == true {
+                        self.model?.isPDFScrollingFast = false
+                    }
+                    self.syncCurrentPDFPageImmediately()
+                }
+                pdfPageSyncSettleWork = settle
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: settle)
             }
         }
     }
 
     private func startScrollInertia(velocity: CGPoint) {
-        stopScrollInertia()
+        stopScrollInertia(syncPage: false)
         let speed = hypot(velocity.x, velocity.y)
         let needsSpringBack: Bool = {
             guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else { return false }
@@ -1552,12 +1595,19 @@ class DrawingCanvasView: UIView {
             return abs(offset.height - clamped.offset.height) > 0.5 || abs(offset.width - clamped.offset.width) > 0.5
         }()
         guard speed > 55 || needsSpringBack else {
+            if model?.isPDFScrollingFast == true {
+                model?.isPDFScrollingFast = false
+            }
             applyPDFClampIfNeeded()
+            syncCurrentPDFPageImmediately()
             return
         }
         inertiaVelocity = velocity
         inertiaLastTime = CACurrentMediaTime()
-        model?.isPDFScrollingFast = speed > 900
+        let nextFast = speed > 900
+        if model?.isPDFScrollingFast != nextFast {
+            model?.isPDFScrollingFast = nextFast
+        }
         let link = CADisplayLink(target: self, selector: #selector(stepScrollInertia(_:)))
         link.add(to: .main, forMode: .common)
         inertiaLink = link
@@ -1605,15 +1655,13 @@ class DrawingCanvasView: UIView {
 
             let speed = hypot(inertiaVelocity.x, inertiaVelocity.y)
             let wasFast = model.isPDFScrollingFast
-            model.isPDFScrollingFast = speed > 900
+            let nextFast = speed > 900
+            if model.isPDFScrollingFast != nextFast {
+                model.isPDFScrollingFast = nextFast
+            }
 
-            if pdf.scrollMode != .singlePage && (now - lastPDFPageSyncTime) >= 0.08 {
-                lastPDFPageSyncTime = now
-                let centerY = (bounds.height / 2 - offset.height) / max(scale, 0.01)
-                let closest = pdf.closestPageIndex(toCenterY: centerY)
-                if model.currentPDFPageIndex != closest {
-                    model.currentPDFPageIndex = closest
-                }
+            if pdf.scrollMode != .singlePage && (now - lastPDFPageSyncTime) >= 0.065 {
+                syncCurrentPDFPageImmediately()
             }
 
             gridView.setNeedsDisplay()
@@ -1622,7 +1670,7 @@ class DrawingCanvasView: UIView {
 
             let settled = speed < 22 && abs(offset.height - clamped.offset.height) < 0.8
             if settled {
-                stopScrollInertia()
+                stopScrollInertia(syncPage: true)
                 applyPDFClampIfNeeded()
                 gridView.setNeedsDisplay()
                 committedLayer.setNeedsDisplay()
@@ -1640,7 +1688,7 @@ class DrawingCanvasView: UIView {
             committedLayer.setNeedsDisplay()
             liveOverlay.setNeedsDisplay()
             if hypot(inertiaVelocity.x, inertiaVelocity.y) < 22 {
-                stopScrollInertia()
+                stopScrollInertia(syncPage: false)
             }
         }
     }
@@ -2405,6 +2453,11 @@ class DrawingCanvasView: UIView {
             if gesture.state == .ended || gesture.state == .cancelled {
                 if fingerPanMovedPastDeadzone {
                     startScrollInertia(velocity: gesture.velocity(in: self))
+                } else {
+                    if model?.isPDFScrollingFast == true {
+                        model?.isPDFScrollingFast = false
+                    }
+                    syncCurrentPDFPageImmediately()
                 }
                 return
             }
@@ -2424,7 +2477,10 @@ class DrawingCanvasView: UIView {
             }
             stopSceneAnimation()
             let vel = gesture.velocity(in: self)
-            model?.isPDFScrollingFast = hypot(vel.x, vel.y) > 900
+            let nextFast = hypot(vel.x, vel.y) > 900
+            if model?.isPDFScrollingFast != nextFast {
+                model?.isPDFScrollingFast = nextFast
+            }
             applyInteractivePDFPan(dx: t.x, dy: t.y)
             gesture.setTranslation(.zero, in: self)
             gridView.setNeedsDisplay()
@@ -2445,7 +2501,10 @@ class DrawingCanvasView: UIView {
         stopSceneAnimation()
         let t = gesture.translation(in: self)
         let vel = gesture.velocity(in: self)
-        model?.isPDFScrollingFast = hypot(vel.x, vel.y) > 900
+        let nextFast = hypot(vel.x, vel.y) > 900
+        if model?.isPDFScrollingFast != nextFast {
+            model?.isPDFScrollingFast = nextFast
+        }
         applyInteractivePDFPan(dx: t.x, dy: t.y)
         gesture.setTranslation(.zero, in: self)
         gridView.setNeedsDisplay()
@@ -3285,6 +3344,9 @@ struct CanvasView: View {
     @State private var scrollMonitor: Any?
     @State private var magnifyMonitor: Any?
     @State private var changeModeMonitor: Any?
+    @State private var hostingWindow: NSWindow?
+    @State private var hostingCanvasView: NSView?
+    @State private var lastMacPDFPageSyncTime: CFTimeInterval = 0
     @State private var sceneAnimTimer: Timer?
     @State private var scrollSettleWork: DispatchWorkItem?
     @State private var shapeHoldWorkItem: DispatchWorkItem?
@@ -3373,6 +3435,16 @@ struct CanvasView: View {
                 scale: scale
             )
         }
+        .background(
+            HostingWindowObserver { view, window in
+                if hostingCanvasView !== view {
+                    hostingCanvasView = view
+                }
+                if hostingWindow !== window {
+                    hostingWindow = window
+                }
+            }
+        )
         .overlay(DrawingInputOverlay(handler: pointerHandler, cursorSignature: macCursorSignature))
         .overlay(alignment: .topLeading) {
             if model.isEditingText {
@@ -3520,7 +3592,11 @@ struct CanvasView: View {
                     if !zoomLocked { scale = clamped.scale }
                     offset = clamped.offset
                 } else {
-                    animateMacToViewport(offset: clamped.offset, scale: zoomLocked ? scale : clamped.scale)
+                    animateMacToViewport(
+                        offset: clamped.offset,
+                        scale: zoomLocked ? scale : clamped.scale,
+                        syncPageOnFinish: false
+                    )
                 }
             } else {
                 let targetScale: CGFloat? = zoomLocked ? scale : (pdf.scrollMode == .singlePage ? nil : scale)
@@ -3536,7 +3612,11 @@ struct CanvasView: View {
                     if !zoomLocked { scale = target.scale }
                     offset = target.offset
                 } else {
-                    animateMacToViewport(offset: target.offset, scale: zoomLocked ? scale : target.scale)
+                    animateMacToViewport(
+                        offset: target.offset,
+                        scale: zoomLocked ? scale : target.scale,
+                        syncPageOnFinish: false
+                    )
                 }
             }
         }
@@ -3585,6 +3665,8 @@ struct CanvasView: View {
         .onDisappear {
             sceneAnimTimer?.invalidate()
             sceneAnimTimer = nil
+            scrollSettleWork?.cancel()
+            scrollSettleWork = nil
             shapeHoldWorkItem?.cancel()
             shapeHoldWorkItem = nil
             removeMonitors()
@@ -3594,10 +3676,10 @@ struct CanvasView: View {
     private func installMonitors() {
         removeMonitors()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if let keyWindow = NSApp.keyWindow {
-                if keyWindow.attachedSheet != nil { return event }
-                if keyWindow.firstResponder is NSTextView { return event }
-            }
+            guard let hostWin = hostingWindow, hostWin.isKeyWindow else { return event }
+            if let evWin = event.window, evWin !== hostWin { return event }
+            if hostWin.attachedSheet != nil { return event }
+            if hostWin.firstResponder is NSTextView { return event }
 
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let hasCmd = flags.contains(.command)
@@ -3944,14 +4026,25 @@ struct CanvasView: View {
         }
 
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            // Only pan/zoom the canvas when scrolling on the main canvas window itself —
-            // ignore sheets (sheetParent != nil), popovers (parent != nil), and windows with an active sheet.
-            guard let win = event.window,
-                  win === NSApp.keyWindow,
+            // Only pan/zoom the canvas when scrolling on THIS window's canvas area itself —
+            // ignore other windows, sheets (sheetParent != nil), popovers (parent != nil),
+            // windows with an active sheet, and events over the docked PDF sidebar.
+            guard let hostWin = hostingWindow,
+                  let win = event.window,
+                  win === hostWin,
+                  hostWin.isKeyWindow,
                   win.attachedSheet == nil,
                   win.sheetParent == nil,
                   win.parent == nil,
                   !model.showAbout else {
+                return event
+            }
+            if let canvasView = hostingCanvasView {
+                let localPt = canvasView.convert(event.locationInWindow, from: nil)
+                if !canvasView.bounds.contains(localPt) {
+                    return event
+                }
+            } else if model.showPDFSidebar && event.locationInWindow.x < 252 {
                 return event
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -3961,11 +4054,7 @@ struct CanvasView: View {
                     return nil
                 }
                 let factor = max(0.5, min(2.0, 1.0 + event.scrollingDeltaY * 0.01))
-                let contentH = win.contentView?.bounds.height ?? (viewSize?.height ?? 700)
-                let cursorInView = CGPoint(
-                    x: event.locationInWindow.x,
-                    y: contentH - event.locationInWindow.y
-                )
+                let cursorInView = macCanvasCursorPoint(from: event, in: win)
                 applyMacZoom(factor: factor, anchorInView: cursorInView)
                 return nil
             }
@@ -3974,58 +4063,92 @@ struct CanvasView: View {
             let dx = event.scrollingDeltaX
             let dy = event.scrollingDeltaY
             let isFast = hypot(dx, dy) > 28
+            let isScrollEnd = event.phase == .ended || event.phase == .cancelled
+                || event.momentumPhase == .ended || event.momentumPhase == .cancelled
             if model.isPDFMode {
-                model.isPDFScrollingFast = isFast
-                scrollSettleWork?.cancel()
-                let settle = DispatchWorkItem {
-                    if model.isPDFScrollingFast {
-                        model.isPDFScrollingFast = false
-                        model.notifyPDFTileRendered()
-                    }
+                let nextFast = isFast && !isScrollEnd
+                if model.isPDFScrollingFast != nextFast {
+                    model.isPDFScrollingFast = nextFast
                 }
-                scrollSettleWork = settle
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: settle)
+                scrollSettleWork?.cancel()
+                if isScrollEnd {
+                    scrollSettleWork = nil
+                    model.notifyPDFTileRendered()
+                } else {
+                    let settle = DispatchWorkItem {
+                        if model.isPDFScrollingFast {
+                            model.isPDFScrollingFast = false
+                            model.notifyPDFTileRendered()
+                        }
+                        clampMacPDFViewportIfNeeded(updateCurrentPage: true)
+                    }
+                    scrollSettleWork = settle
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: settle)
+                }
             }
             offset.width += dx
             offset.height += dy
-            clampMacPDFViewportIfNeeded(updateCurrentPage: !isFast)
+            let now = CACurrentMediaTime()
+            let shouldSyncNow = !isFast || isScrollEnd || (now - lastMacPDFPageSyncTime) >= 0.065
+            clampMacPDFViewportIfNeeded(updateCurrentPage: shouldSyncNow)
             return event
         }
 
         magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { event in
-            guard let win = event.window,
-                  win === NSApp.keyWindow,
+            guard let hostWin = hostingWindow,
+                  let win = event.window,
+                  win === hostWin,
+                  hostWin.isKeyWindow,
                   win.attachedSheet == nil,
                   win.sheetParent == nil,
                   win.parent == nil,
                   !model.showAbout else {
                 return event
             }
+            if let canvasView = hostingCanvasView {
+                let localPt = canvasView.convert(event.locationInWindow, from: nil)
+                if !canvasView.bounds.contains(localPt) {
+                    return event
+                }
+            } else if model.showPDFSidebar && event.locationInWindow.x < 252 {
+                return event
+            }
             if model.isPDFMode && model.isPDFZoomLocked {
                 return nil
             }
             let factor = max(0.5, min(2.0, 1.0 + event.magnification))
-            let contentH = win.contentView?.bounds.height ?? (viewSize?.height ?? 700)
-            let cursorInView = CGPoint(
-                x: event.locationInWindow.x,
-                y: contentH - event.locationInWindow.y
-            )
+            let cursorInView = macCanvasCursorPoint(from: event, in: win)
             applyMacZoom(factor: factor, anchorInView: cursorInView)
             return event
         }
 
         // Apple Pencil (2nd gen / Pro) double-tap over Sidecar arrives as `.changeMode`.
         // Don't require `NSApp.keyWindow != nil` since Sidecar focus sync can leave keyWindow
-        // momentarily nil while the canvas is still the active window.
+        // momentarily nil while the canvas is still the active window, but still verify it matches this window.
         changeModeMonitor = NSEvent.addLocalMonitorForEvents(matching: .changeMode) { event in
+            guard let hostWin = hostingWindow else { return event }
             let activeWindow = event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-            if activeWindow?.attachedSheet == nil,
+            guard activeWindow === hostWin else { return event }
+            if hostWin.attachedSheet == nil,
                !model.showWelcome,
                !model.showAbout {
                 model.toggleEraserFromPencil()
             }
             return nil
         }
+    }
+
+    private func macCanvasCursorPoint(from event: NSEvent, in window: NSWindow) -> CGPoint {
+        if let canvasView = hostingCanvasView {
+            let localPt = canvasView.convert(event.locationInWindow, from: nil)
+            let y = canvasView.isFlipped ? localPt.y : (canvasView.bounds.height - localPt.y)
+            return CGPoint(x: localPt.x, y: y)
+        }
+        let contentH = window.contentView?.bounds.height ?? (viewSize?.height ?? 700)
+        return CGPoint(
+            x: event.locationInWindow.x,
+            y: contentH - event.locationInWindow.y
+        )
     }
 
     private func removeMonitors() {
@@ -4075,9 +4198,11 @@ struct CanvasView: View {
     private func applyInitialMacPDFFit(size: CGSize) {
         guard let pdf = model.pdfDocument, size.width > 0, size.height > 0 else { return }
         model.needsPDFFit = false
+        let overrideLock = model.needsInitialPDFFitOverrideLock
+        model.needsInitialPDFFitOverrideLock = false
         sceneAnimTimer?.invalidate()
         sceneAnimTimer = nil
-        if model.isPDFZoomLocked {
+        if model.isPDFZoomLocked && !overrideLock {
             let target = pdf.viewportForPage(
                 model.currentPDFPageIndex,
                 scale: scale,
@@ -4086,10 +4211,33 @@ struct CanvasView: View {
             )
             offset = target.offset
         } else {
-            let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: size)
+            let target = pdf.viewport(
+                for: model.pdfZoomMode,
+                pageIndex: model.currentPDFPageIndex,
+                viewportSize: size
+            )
             scale = target.scale
             offset = target.offset
         }
+    }
+
+    private func syncMacCurrentPDFPage(size: CGSize? = nil) {
+        guard let pdf = model.pdfDocument,
+              pdf.scrollMode != .singlePage,
+              let sz = size ?? viewSize,
+              sz.width > 0, sz.height > 0 else { return }
+        let safeScale = max(scale, 0.01)
+        let visibleRect = CGRect(
+            x: -offset.width / safeScale,
+            y: -offset.height / safeScale,
+            width: sz.width / safeScale,
+            height: sz.height / safeScale
+        )
+        let active = pdf.activePageIndex(inVisibleRect: visibleRect)
+        if model.currentPDFPageIndex != active {
+            model.currentPDFPageIndex = active
+        }
+        lastMacPDFPageSyncTime = CACurrentMediaTime()
     }
 
     private func clampMacPDFViewportIfNeeded(size: CGSize? = nil, updateCurrentPage: Bool = true) {
@@ -4111,16 +4259,15 @@ struct CanvasView: View {
             offset = clamped.offset
         }
         if updateCurrentPage && pdf.scrollMode != .singlePage && sceneAnimTimer == nil {
-            let safeScale = max(scale, 0.01)
-            let centerY = (sz.height / 2 - offset.height) / safeScale
-            let nearest = pdf.closestPageIndex(toCenterY: centerY)
-            if nearest != model.currentPDFPageIndex {
-                model.currentPDFPageIndex = nearest
-            }
+            syncMacCurrentPDFPage(size: sz)
         }
     }
 
-    private func animateMacToViewport(offset toOffset: CGSize, scale toScale: CGFloat) {
+    private func animateMacToViewport(
+        offset toOffset: CGSize,
+        scale toScale: CGFloat,
+        syncPageOnFinish: Bool = true
+    ) {
         sceneAnimTimer?.invalidate()
         sceneAnimTimer = nil
         let fromOffset = offset
@@ -4140,6 +4287,9 @@ struct CanvasView: View {
                 if rawT >= 1 {
                     timer.invalidate()
                     sceneAnimTimer = nil
+                    if syncPageOnFinish {
+                        syncMacCurrentPDFPage()
+                    }
                 }
             }
         }
@@ -5437,6 +5587,43 @@ private struct MacInlineTextEditor: NSViewRepresentable {
                 return
             }
             super.keyDown(with: event)
+        }
+    }
+}
+
+private struct HostingWindowObserver: NSViewRepresentable {
+    let onResolve: (NSView, NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ObserverNSView()
+        view.onResolve = { [weak view] window in
+            guard let view else { return }
+            DispatchQueue.main.async {
+                onResolve(view, window)
+            }
+        }
+        DispatchQueue.main.async {
+            onResolve(view, view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let obs = nsView as? ObserverNSView {
+            obs.onResolve = { [weak nsView] window in
+                guard let nsView else { return }
+                DispatchQueue.main.async {
+                    onResolve(nsView, window)
+                }
+            }
+        }
+    }
+
+    private final class ObserverNSView: NSView {
+        var onResolve: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onResolve?(window)
         }
     }
 }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import PDFKit
 
@@ -88,12 +89,54 @@ nonisolated struct PDFDocumentInfo: Equatable, Sendable {
 /// password unlocking, encrypted export, and Document Inspector metadata.
 nonisolated enum PDFFormAndSecurityEngine {
 
-    // MARK: - Password Detection & Unlocking
+    // MARK: - Session Password Cache & Password Detection / Unlocking
 
-    /// Returns `true` when `pdfData` parses as a valid PDF that is currently password-locked.
+    private final class SessionPasswordStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var passwordsByHash: [String: String] = [:]
+
+        func set(_ password: String, forHash hash: String) {
+            lock.lock()
+            passwordsByHash[hash] = password
+            lock.unlock()
+        }
+
+        func get(forHash hash: String) -> String? {
+            lock.lock()
+            let pw = passwordsByHash[hash]
+            lock.unlock()
+            return pw
+        }
+    }
+
+    private static let sessionPasswordStore = SessionPasswordStore()
+
+    private static func pdfContentHash(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func recordSessionPassword(_ password: String, for pdfData: Data) {
+        guard !pdfData.isEmpty else { return }
+        sessionPasswordStore.set(password, forHash: pdfContentHash(pdfData))
+    }
+
+    static func sessionPassword(for pdfData: Data) -> String? {
+        guard !pdfData.isEmpty else { return nil }
+        return sessionPasswordStore.get(forHash: pdfContentHash(pdfData))
+    }
+
+    /// Returns `true` when `pdfData` parses as a valid PDF that requires a non-empty user password.
+    /// Owner-password-only PDFs with an empty user password unlock silently without prompting.
     static func isPasswordProtected(_ pdfData: Data) -> Bool {
         guard !pdfData.isEmpty, let doc = PDFKit.PDFDocument(data: pdfData) else {
             return false
+        }
+        if doc.isLocked {
+            _ = doc.unlock(withPassword: "")
+        }
+        if doc.isLocked, let pw = sessionPassword(for: pdfData) {
+            _ = doc.unlock(withPassword: pw)
         }
         return doc.isLocked
     }
@@ -111,6 +154,7 @@ nonisolated enum PDFFormAndSecurityEngine {
         guard doc.unlock(withPassword: password), !doc.isLocked else {
             return nil
         }
+        recordSessionPassword(password, for: pdfData)
 
         // Note: calling `doc.dataRepresentation()` directly on a previously locked PDFDocument
         // preserves its encryption dictionary in PDFKit. Rebuilding into a fresh PDFDocument

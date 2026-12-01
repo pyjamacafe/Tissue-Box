@@ -160,44 +160,91 @@ export function pdfVisiblePageIndices(
 }
 
 /**
- * Finds the page index whose vertical center is closest to `canvasY` (for continuous scroll tracking).
+ * Finds the active page index for continuous or two-page scroll tracking:
+ * - When `visibleRange` (`{ top, bottom }` in canvas Y) is provided, selects the page (or spread
+ *   row in `'twoPage'` mode) covering the largest visible vertical height of the viewport,
+ *   breaking ties by whether the row contains `canvasY` and proximity to `canvasY`.
+ * - When `visibleRange` is omitted, selects the page/row strictly containing `canvasY`, falling
+ *   back to the closest page/row interval to `canvasY`.
  */
-export function pdfClosestPageIndex(doc: PDFCanvasDocument, canvasY: number): number {
+export function pdfClosestPageIndex(
+  doc: PDFCanvasDocument,
+  canvasY: number,
+  visibleRange?: { top: number; bottom: number }
+): number {
   const count = doc.pageSizes.length;
   if (count === 0) return 0;
-  if (doc.scrollMode === 'twoPage') {
-    const rowCount = Math.ceil(count / 2);
-    let bestRow = 0;
-    let bestDist = Infinity;
-    let y = 0;
-    for (let r = 0; r < rowCount; r++) {
-      const l = r * 2;
-      const rt = l + 1;
-      const h = Math.max(doc.pageSizes[l].height, rt < count ? doc.pageSizes[rt].height : 0);
-      const centerY = y + h / 2;
-      const dist = Math.abs(canvasY - centerY);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestRow = r;
-      }
-      y += h + doc.pageGap;
-    }
-    return bestRow * 2;
-  }
-  let bestIdx = 0;
-  let bestDist = Infinity;
+
+  const isTwoPage = doc.scrollMode === 'twoPage';
+  const rowCount = isTwoPage ? Math.ceil(count / 2) : count;
+
+  let bestRow = 0;
+  let bestOverlap = -1;
+  let bestContainsCenter = false;
+  let bestEdgeDist = Infinity;
+  let bestCenterDist = Infinity;
+
+  const hasRange =
+    visibleRange !== undefined &&
+    Number.isFinite(visibleRange.top) &&
+    Number.isFinite(visibleRange.bottom) &&
+    visibleRange.bottom > visibleRange.top;
+
   let y = 0;
-  for (let i = 0; i < count; i++) {
-    const h = doc.pageSizes[i].height;
+  for (let r = 0; r < rowCount; r++) {
+    const h = isTwoPage
+      ? Math.max(
+          doc.pageSizes[r * 2].height,
+          r * 2 + 1 < count ? doc.pageSizes[r * 2 + 1].height : 0
+        )
+      : doc.pageSizes[r].height;
+    const rowTop = y;
+    const rowBottom = y + h;
     const centerY = y + h / 2;
-    const dist = Math.abs(canvasY - centerY);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
+    const containsCenter = canvasY >= rowTop && canvasY <= rowBottom;
+    const edgeDist =
+      canvasY < rowTop ? rowTop - canvasY : canvasY > rowBottom ? canvasY - rowBottom : 0;
+    const centerDist = Math.abs(canvasY - centerY);
+
+    if (hasRange) {
+      const overlap = Math.max(
+        0,
+        Math.min(rowBottom, visibleRange.bottom) - Math.max(rowTop, visibleRange.top)
+      );
+      if (overlap > 0 || bestOverlap > 0) {
+        const significantlyMoreVisible = overlap > bestOverlap + 1;
+        const tiedVisible = Math.abs(overlap - bestOverlap) <= 1;
+        if (
+          significantlyMoreVisible ||
+          (tiedVisible &&
+            ((containsCenter && !bestContainsCenter) ||
+              (containsCenter === bestContainsCenter && centerDist < bestCenterDist)))
+        ) {
+          bestOverlap = overlap;
+          bestContainsCenter = containsCenter;
+          bestEdgeDist = edgeDist;
+          bestCenterDist = centerDist;
+          bestRow = r;
+        }
+        y += h + doc.pageGap;
+        continue;
+      }
     }
+
+    if (
+      edgeDist < bestEdgeDist - 0.5 ||
+      (Math.abs(edgeDist - bestEdgeDist) <= 0.5 && centerDist < bestCenterDist)
+    ) {
+      bestEdgeDist = edgeDist;
+      bestCenterDist = centerDist;
+      bestContainsCenter = containsCenter;
+      bestRow = r;
+    }
+
     y += h + doc.pageGap;
   }
-  return bestIdx;
+
+  return isTwoPage ? bestRow * 2 : bestRow;
 }
 
 /**

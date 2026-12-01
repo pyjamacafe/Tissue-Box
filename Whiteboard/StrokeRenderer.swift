@@ -827,9 +827,10 @@ enum StrokeRenderer {
         shapePresets: [Color] = [],
         textPresets: [Color] = []
     ) -> Data? {
-        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
-              let sourceDoc = CGPDFDocument(provider),
-              sourceDoc.numberOfPages > 0 else {
+        let kitDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData)
+        let cgDoc = PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfDocument.pdfData)
+        let totalPages = kitDoc?.pageCount ?? cgDoc?.numberOfPages ?? 0
+        guard totalPages > 0 else {
             return nil
         }
 
@@ -845,17 +846,38 @@ enum StrokeRenderer {
             return copy
         }
 
+        func naturalSize(forPageIndex pageIndex: Int) -> CGSize? {
+            if let kitPage = kitDoc?.page(at: pageIndex) {
+                return PDFCanvasCache.effectivePageSize(for: kitPage)
+            }
+            if let cgPage = cgDoc?.page(at: pageIndex + 1) {
+                return PDFCanvasCache.effectivePageSize(for: cgPage)
+            }
+            return nil
+        }
+
+        func drawBasePage(at pageIndex: Int, into targetRect: CGRect, in ctx: CGContext) -> Bool {
+            if let kitPage = kitDoc?.page(at: pageIndex) {
+                PDFCanvasCache.drawPDFPage(kitPage, into: targetRect, in: ctx)
+                return true
+            }
+            if let cgPage = cgDoc?.page(at: pageIndex + 1) {
+                PDFCanvasCache.drawPDFPage(cgPage, into: targetRect, in: ctx)
+                return true
+            }
+            return false
+        }
+
         func renderSingleAnnotatedPage(
-            pdfPage: CGPDFPage,
+            pageIndex: Int,
+            outSize: CGSize,
             pageRect: CGRect,
             pageImages: [PlacedImage],
             pageFills: [FillShape],
             pageShapes: [CanvasShape],
             pageStrokes: [Stroke],
-            pageTexts: [TextLabel],
-            pageIndex: Int
+            pageTexts: [TextLabel]
         ) -> Data? {
-            let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
             var mediaBox = CGRect(origin: .zero, size: outSize)
             guard let cfData = CFDataCreateMutable(nil, 0),
                   let consumer = CGDataConsumer(data: cfData),
@@ -866,7 +888,11 @@ enum StrokeRenderer {
             let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
             ctx.beginPDFPage(pageInfo)
 
-            PDFCanvasCache.drawPDFPage(pdfPage, into: mediaBox, in: ctx)
+            guard drawBasePage(at: pageIndex, into: mediaBox, in: ctx) else {
+                ctx.endPDFPage()
+                ctx.closePDF()
+                return nil
+            }
 
             if pageRect.width > 0, pageRect.height > 0 {
                 ctx.saveGState()
@@ -934,12 +960,11 @@ enum StrokeRenderer {
             return cfData as Data
         }
 
-        if let outDoc = PDFKit.PDFDocument(data: pdfDocument.pdfData),
-           outDoc.pageCount == sourceDoc.numberOfPages {
+        if let outDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData),
+           outDoc.pageCount == totalPages {
             var anyModified = false
-            for pageIndex in 0..<sourceDoc.numberOfPages {
-                guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
-                let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
+            for pageIndex in 0..<totalPages {
+                guard let outSize = naturalSize(forPageIndex: pageIndex) else { continue }
                 let pageRect = pageIndex < pdfDocument.pageCount
                     ? pdfDocument.pageRect(at: pageIndex)
                     : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
@@ -961,14 +986,14 @@ enum StrokeRenderer {
                 }
 
                 if let singleData = renderSingleAnnotatedPage(
-                    pdfPage: pdfPage,
+                    pageIndex: pageIndex,
+                    outSize: outSize,
                     pageRect: pageRect,
                     pageImages: pageImages,
                     pageFills: pageFills,
                     pageShapes: pageShapes,
                     pageStrokes: pageStrokes,
-                    pageTexts: pageTexts,
-                    pageIndex: pageIndex
+                    pageTexts: pageTexts
                 ),
                    let stampedPage = PDFKit.PDFDocument(data: singleData)?.page(at: 0) {
                     outDoc.removePage(at: pageIndex)
@@ -986,8 +1011,8 @@ enum StrokeRenderer {
 
         // Fallback: full CoreGraphics vector re-export
         let firstPageSize: CGSize = {
-            if let p1 = sourceDoc.page(at: 1) {
-                return PDFCanvasCache.effectivePageSize(for: p1)
+            if let p1 = naturalSize(forPageIndex: 0) {
+                return p1
             }
             if let s0 = pdfDocument.pageSizes.first {
                 return CGSize(width: max(1, s0.x), height: max(1, s0.y))
@@ -1001,15 +1026,14 @@ enum StrokeRenderer {
             return nil
         }
 
-        for pageIndex in 0..<sourceDoc.numberOfPages {
-            guard let pdfPage = sourceDoc.page(at: pageIndex + 1) else { continue }
-            let outSize = PDFCanvasCache.effectivePageSize(for: pdfPage)
+        for pageIndex in 0..<totalPages {
+            guard let outSize = naturalSize(forPageIndex: pageIndex) else { continue }
             var mediaBox = CGRect(origin: .zero, size: outSize)
             let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
             let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
 
             pdf.beginPDFPage(pageInfo)
-            PDFCanvasCache.drawPDFPage(pdfPage, into: mediaBox, in: pdf)
+            _ = drawBasePage(at: pageIndex, into: mediaBox, in: pdf)
 
             let pageRect = pageIndex < pdfDocument.pageCount
                 ? pdfDocument.pageRect(at: pageIndex)
@@ -1077,10 +1101,12 @@ enum StrokeRenderer {
         asJPEG: Bool = false,
         quality: CGFloat = 0.92
     ) -> Data? {
-        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
-              let sourceDoc = CGPDFDocument(provider) else { return nil }
         let safeIdx = pdfDocument.clampedPageIndex(pageIndex)
-        guard let pdfPage = sourceDoc.page(at: safeIdx + 1) else { return nil }
+        let kitPage = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData)?.page(at: safeIdx)
+        let cgPage: CGPDFPage? = kitPage == nil
+            ? PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfDocument.pdfData)?.page(at: safeIdx + 1)
+            : nil
+        guard kitPage != nil || cgPage != nil else { return nil }
         let pageRect = pdfDocument.pageRect(at: safeIdx)
         guard pageRect.width > 0, pageRect.height > 0 else { return nil }
 
@@ -1101,8 +1127,12 @@ enum StrokeRenderer {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         ctx.fill(fullRect)
 
-        // Draw PDF page (scales cleanly at any Retina / export multiplier)
-        PDFCanvasCache.drawPDFPage(pdfPage, into: fullRect, in: ctx)
+        // Draw PDF page via PDFKit (matching Preview incl. annotations) with CGPDFPage fallback
+        if let kitPage {
+            PDFCanvasCache.drawPDFPage(kitPage, into: fullRect, in: ctx)
+        } else if let cgPage {
+            PDFCanvasCache.drawPDFPage(cgPage, into: fullRect, in: ctx)
+        }
 
         // Draw page annotations
         ctx.saveGState()
@@ -1168,15 +1198,22 @@ enum StrokeRenderer {
     ) -> PlatformImage? {
         let w = Int(size.width.rounded()), h = Int(size.height.rounded())
         guard w > 0, h > 0 else { return nil }
-        guard let provider = CGDataProvider(data: pdfDocument.pdfData as CFData),
-              let doc = CGPDFDocument(provider),
-              let page1 = doc.page(at: 1) else {
+        let kitPage1 = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData)?.page(at: 0)
+        let cgPage1: CGPDFPage? = kitPage1 == nil
+            ? PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfDocument.pdfData)?.page(at: 1)
+            : nil
+        guard kitPage1 != nil || cgPage1 != nil else {
             return nil
         }
 
+        let fallbackSize: CGSize = {
+            if let kitPage1 { return PDFCanvasCache.effectivePageSize(for: kitPage1) }
+            if let cgPage1 { return PDFCanvasCache.effectivePageSize(for: cgPage1) }
+            return CGSize(width: 612, height: 792)
+        }()
         let pageRect = pdfDocument.pageCount > 0
             ? pdfDocument.pageRect(at: 0)
-            : CGRect(origin: .zero, size: PDFCanvasCache.effectivePageSize(for: page1))
+            : CGRect(origin: .zero, size: fallbackSize)
         guard pageRect.width > 0, pageRect.height > 0 else { return nil }
 
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
@@ -1230,8 +1267,12 @@ enum StrokeRenderer {
             ctx.restoreGState()
         }
 
-        // Draw Page 1 content
-        PDFCanvasCache.drawPDFPage(page1, into: targetRect, in: ctx)
+        // Draw Page 1 content via PDFKit (including annotations/forms) with CGPDFPage fallback
+        if let kitPage1 {
+            PDFCanvasCache.drawPDFPage(kitPage1, into: targetRect, in: ctx)
+        } else if let cgPage1 {
+            PDFCanvasCache.drawPDFPage(cgPage1, into: targetRect, in: ctx)
+        }
 
         // Overlay Page 1 annotations (canvas y-down -> CGImage y-up)
         ctx.saveGState()

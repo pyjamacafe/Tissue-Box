@@ -1,4 +1,5 @@
 import CoreGraphics
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -1000,9 +1001,22 @@ struct PDFCropView: View {
         pageIndex: Int,
         smartInvert: Bool
     ) -> CGImage? {
-        guard !pdfData.isEmpty,
-              let provider = CGDataProvider(data: pdfData as CFData),
-              let doc = CGPDFDocument(provider),
+        guard !pdfData.isEmpty else { return nil }
+        if let kitDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfData),
+           let kitPage = kitDoc.page(at: pageIndex) {
+            let sz = PDFCanvasCache.effectivePageSize(for: kitPage)
+            let maxDim: CGFloat = 1200
+            let scale = min(maxDim / max(sz.width, sz.height, 1), 2.5)
+            let pxW = max(2, Int((sz.width * scale).rounded()))
+            let pxH = max(2, Int((sz.height * scale).rounded()))
+            return PDFCanvasCache.renderPageCGImage(
+                page: kitPage,
+                pixelWidth: pxW,
+                pixelHeight: pxH,
+                smartInvert: smartInvert
+            )
+        }
+        guard let doc = PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfData),
               let page = doc.page(at: pageIndex + 1) else {
             return nil
         }

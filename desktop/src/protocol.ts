@@ -1,6 +1,6 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { open as fsOpen, readFile } from 'node:fs/promises';
 import { extname, normalize, resolve, sep } from 'node:path';
-import { Readable } from 'node:stream';
 import { protocol, session } from 'electron';
 
 export const APP_SCHEME = 'app';
@@ -20,6 +20,9 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
+  '.bcmap': 'application/octet-stream',
+  '.pfb': 'application/octet-stream',
+  '.icc': 'application/octet-stream',
   '.mp4': 'video/mp4',
   '.webmanifest': 'application/manifest+json',
   '.woff': 'font/woff',
@@ -83,50 +86,107 @@ function resolveDistFile(webDistDir: string, requestUrl: string): string | null 
 }
 
 export function registerAppProtocolHandler(webDistDir: string): void {
-  protocol.handle(APP_SCHEME, (request) => {
+  protocol.handle(APP_SCHEME, async (request) => {
+    const baseHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Cache-Control': 'no-cache',
+    };
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...baseHeaders,
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Range, Content-Type',
+        },
+      });
+    }
+
     const filePath = resolveDistFile(webDistDir, request.url);
     if (!filePath) {
-      return new Response('Not Found', { status: 404 });
+      return new Response('Not Found', { status: 404, headers: baseHeaders });
     }
 
-    const stat = statSync(filePath);
-    const mimeType = getMimeType(filePath);
-    const rangeHeader = request.headers.get('range');
+    try {
+      const stat = statSync(filePath);
+      const mimeType = getMimeType(filePath);
 
-    if (rangeHeader) {
-      const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-      if (match) {
-        const start = match[1] ? Number.parseInt(match[1], 10) : 0;
-        const end = match[2] ? Math.min(Number.parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
-        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < stat.size) {
-          const chunkSize = end - start + 1;
-          const nodeStream = createReadStream(filePath, { start, end });
-          const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-          return new Response(webStream, {
-            status: 206,
-            headers: {
-              'Content-Type': mimeType,
-              'Content-Length': String(chunkSize),
-              'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-              'Accept-Ranges': 'bytes',
-              'Cache-Control': 'no-cache',
-            },
-          });
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            ...baseHeaders,
+            'Content-Type': mimeType,
+            'Content-Length': String(stat.size),
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
+
+      const rangeHeader = request.headers.get('range');
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (match) {
+          let start = match[1] ? Number.parseInt(match[1], 10) : 0;
+          let end = match[2] ? Math.min(Number.parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
+          // Handle suffix range `bytes=-N`
+          if (!match[1] && match[2]) {
+            const suffix = Number.parseInt(match[2], 10);
+            if (!Number.isNaN(suffix) && suffix > 0) {
+              start = Math.max(0, stat.size - suffix);
+              end = stat.size - 1;
+            }
+          }
+          if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < stat.size) {
+            const chunkSize = end - start + 1;
+            let slice: Uint8Array;
+            try {
+              const fh = await fsOpen(filePath, 'r');
+              try {
+                const buf = Buffer.allocUnsafe(chunkSize);
+                const { bytesRead } = await fh.read(buf, 0, chunkSize, start);
+                slice = new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+              } finally {
+                await fh.close();
+              }
+            } catch {
+              // ASAR-safe fallback when random-access open isn't supported
+              const full = await readFile(filePath);
+              const sub = full.subarray(start, end + 1);
+              slice = new Uint8Array(sub.buffer, sub.byteOffset, sub.byteLength);
+            }
+            return new Response(slice, {
+              status: 206,
+              headers: {
+                ...baseHeaders,
+                'Content-Type': mimeType,
+                'Content-Length': String(slice.byteLength),
+                'Content-Range': `bytes ${start}-${start + slice.byteLength - 1}/${stat.size}`,
+                'Accept-Ranges': 'bytes',
+              },
+            });
+          }
         }
       }
-    }
 
-    const nodeStream = createReadStream(filePath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-    return new Response(webStream, {
-      status: 200,
-      headers: {
-        'Content-Type': mimeType,
-        'Content-Length': String(stat.size),
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
-      },
-    });
+      // Direct buffer read avoids Electron ASAR fs.ReadStream <-> Readable.toWeb() bugs on Windows & Linux.
+      const buf = await readFile(filePath);
+      const body = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': mimeType,
+          'Content-Length': String(body.byteLength),
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    } catch (err) {
+      console.error('[protocol] Failed to serve', request.url, err);
+      return new Response('Internal Error', { status: 500, headers: baseHeaders });
+    }
   });
 }
 

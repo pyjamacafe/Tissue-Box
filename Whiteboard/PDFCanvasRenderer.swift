@@ -17,11 +17,13 @@ struct PDFOutlineItem: Identifiable, Hashable, Sendable {
     let children: [PDFOutlineItem]
 }
 
-/// Thread-safe, lazy LRU zoom-aware `CGPDFDocument` tile & thumbnail renderer.
-/// - Parses `CGPDFDocument` once from raw PDF bytes.
+/// Thread-safe, lazy LRU zoom-aware `PDFKit` (with `CGPDFDocument` fallback) tile & thumbnail renderer.
+/// - Parses `PDFKit.PDFDocument` lazily on its dedicated serial `renderQueue` (never across threads)
+///   so annotations (`/Annots` — PencilKit/Freeform ink, Preview markup, stamps, form widgets,
+///   appearance streams `/AP`) and owner-encrypted PDFs render identically to macOS Preview.
 /// - Quantizes zoom into discrete buckets `[1.0, 1.5, 2.0, 3.0, 4.0, 6.0]` × display scale,
 ///   capped at `4096px` max dimension per tile so memory stays tightly bounded.
-/// - Maintains an 8-tile LRU cache (`CGImage`) plus a lightweight ~120pt thumbnail cache
+/// - Maintains an LRU cache (`CGImage`) plus a lightweight ~120pt thumbnail cache
 ///   for the Pages navigator and instant low-res fallback during fast scrolling/zooming.
 nonisolated final class PDFCanvasCache: @unchecked Sendable {
     static let zoomBuckets: [CGFloat] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
@@ -45,6 +47,9 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     private let pdfData: Data
     private let pageSizes: [CodablePoint]
     private let pdfDocument: CGPDFDocument?
+    /// Accessed strictly on the serial `renderQueue` to preserve PDFKit thread-safety.
+    private var pdfKitDocument: PDFKit.PDFDocument?
+    private var pdfKitDocumentLoaded: Bool = false
     private let renderQueue = DispatchQueue(label: "com.whiteboard.pdfcanvas.render", qos: .userInitiated)
     private let lock = NSLock()
 
@@ -60,11 +65,16 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     init(pdfData: Data, pageSizes: [CodablePoint]) {
         self.pdfData = pdfData
         self.pageSizes = pageSizes
-        if let provider = CGDataProvider(data: pdfData as CFData) {
-            self.pdfDocument = CGPDFDocument(provider)
-        } else {
-            self.pdfDocument = nil
+        self.pdfDocument = Self.openUnlockedCGPDFDocument(from: pdfData)
+    }
+
+    /// Must ONLY be called on `renderQueue`.
+    private func resolvedPDFKitDocumentOnRenderQueue() -> PDFKit.PDFDocument? {
+        if !pdfKitDocumentLoaded {
+            pdfKitDocumentLoaded = true
+            pdfKitDocument = Self.openUnlockedPDFKitDocument(from: pdfData)
         }
+        return pdfKitDocument
     }
 
     var pageCount: Int {
@@ -72,14 +82,53 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         return pdfDocument?.numberOfPages ?? 0
     }
 
+    // MARK: - Unlocked PDF Document Loaders
+
+    static func openUnlockedPDFKitDocument(from data: Data) -> PDFKit.PDFDocument? {
+        guard !data.isEmpty, let doc = PDFKit.PDFDocument(data: data) else {
+            return nil
+        }
+        if doc.isLocked {
+            _ = doc.unlock(withPassword: "")
+        }
+        if doc.isLocked, let pw = PDFFormAndSecurityEngine.sessionPassword(for: data) {
+            _ = doc.unlock(withPassword: pw)
+        }
+        return doc.isLocked ? nil : doc
+    }
+
+    static func openUnlockedCGPDFDocument(from data: Data) -> CGPDFDocument? {
+        guard !data.isEmpty,
+              let provider = CGDataProvider(data: data as CFData),
+              let doc = CGPDFDocument(provider) else {
+            return nil
+        }
+        if doc.isEncrypted && !doc.isUnlocked {
+            _ = doc.unlockWithPassword("")
+            if !doc.isUnlocked, let pw = PDFFormAndSecurityEngine.sessionPassword(for: data) {
+                _ = pw.withCString { doc.unlockWithPassword($0) }
+            }
+        }
+        return doc
+    }
+
     // MARK: - Fast Metadata-Only Page Size Extraction (< 50ms)
 
     /// Extracts true PDF page sizes (in PDF points) using `cropBox` (falling back to `mediaBox`)
-    /// and respecting each page's `rotationAngle`. Never rasterizes any page content.
+    /// and respecting each page's rotation. Never rasterizes any page content.
     static func extractPageSizes(from data: Data) -> [CodablePoint]? {
-        guard !data.isEmpty,
-              let provider = CGDataProvider(data: data as CFData),
-              let doc = CGPDFDocument(provider),
+        guard !data.isEmpty else { return nil }
+        if let kitDoc = openUnlockedPDFKitDocument(from: data), kitDoc.pageCount > 0 {
+            var sizes: [CodablePoint] = []
+            sizes.reserveCapacity(kitDoc.pageCount)
+            for idx in 0..<kitDoc.pageCount {
+                guard let page = kitDoc.page(at: idx) else { continue }
+                let sz = effectivePageSize(for: page)
+                sizes.append(CodablePoint(CGPoint(x: sz.width, y: sz.height)))
+            }
+            if !sizes.isEmpty { return sizes }
+        }
+        guard let doc = openUnlockedCGPDFDocument(from: data),
               doc.numberOfPages > 0 else {
             return nil
         }
@@ -91,6 +140,23 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             sizes.append(CodablePoint(CGPoint(x: sz.width, y: sz.height)))
         }
         return sizes.isEmpty ? nil : sizes
+    }
+
+    static func effectiveBoxType(for page: PDFPage) -> PDFDisplayBox {
+        let crop = page.bounds(for: .cropBox)
+        if !crop.isNull && !crop.isEmpty && crop.width > 0 && crop.height > 0 {
+            return .cropBox
+        }
+        return .mediaBox
+    }
+
+    static func effectivePageSize(for page: PDFPage) -> CGSize {
+        let box = page.bounds(for: effectiveBoxType(for: page))
+        let rot = ((page.rotation % 360) + 360) % 360
+        if rot == 90 || rot == 270 {
+            return CGSize(width: max(1, box.height), height: max(1, box.width))
+        }
+        return CGSize(width: max(1, box.width), height: max(1, box.height))
     }
 
     static func effectiveBoxType(for page: CGPDFPage) -> CGPDFBox {
@@ -116,7 +182,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     /// Runs safely off the main thread and returns an empty array if the PDF has no outline.
     static func extractOutline(from data: Data) -> [PDFOutlineItem] {
         guard !data.isEmpty,
-              let pdfDoc = PDFKit.PDFDocument(data: data),
+              let pdfDoc = openUnlockedPDFKitDocument(from: data),
               let root = pdfDoc.outlineRoot,
               root.numberOfChildren > 0 else {
             return []
@@ -249,28 +315,48 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 self.lock.unlock()
             }
 
-            guard let doc = self.pdfDocument,
-                  let page = doc.page(at: pageIndex + 1) else {
-                return
-            }
-
-            let ptSize: CGSize
-            if self.pageSizes.indices.contains(pageIndex) {
-                ptSize = CGSize(width: self.pageSizes[pageIndex].x, height: self.pageSizes[pageIndex].y)
+            let rendered: CGImage?
+            if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
+               let kitPage = kitDoc.page(at: pageIndex) {
+                let ptSize: CGSize
+                if self.pageSizes.indices.contains(pageIndex) {
+                    ptSize = CGSize(width: self.pageSizes[pageIndex].x, height: self.pageSizes[pageIndex].y)
+                } else {
+                    ptSize = Self.effectivePageSize(for: kitPage)
+                }
+                let maxPt = max(ptSize.width, ptSize.height, 1)
+                let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
+                let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
+                let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
+                rendered = Self.renderPageCGImage(
+                    page: kitPage,
+                    pixelWidth: pxW,
+                    pixelHeight: pxH,
+                    smartInvert: wantInvert
+                )
+            } else if let doc = self.pdfDocument,
+                      let page = doc.page(at: pageIndex + 1) {
+                let ptSize: CGSize
+                if self.pageSizes.indices.contains(pageIndex) {
+                    ptSize = CGSize(width: self.pageSizes[pageIndex].x, height: self.pageSizes[pageIndex].y)
+                } else {
+                    ptSize = Self.effectivePageSize(for: page)
+                }
+                let maxPt = max(ptSize.width, ptSize.height, 1)
+                let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
+                let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
+                let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
+                rendered = Self.renderPageCGImage(
+                    page: page,
+                    pixelWidth: pxW,
+                    pixelHeight: pxH,
+                    smartInvert: wantInvert
+                )
             } else {
-                ptSize = Self.effectivePageSize(for: page)
+                rendered = nil
             }
-            let maxPt = max(ptSize.width, ptSize.height, 1)
-            let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
-            let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
-            let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
 
-            guard let cgImg = Self.renderPageCGImage(
-                page: page,
-                pixelWidth: pxW,
-                pixelHeight: pxH,
-                smartInvert: wantInvert
-            ) else {
+            guard let cgImg = rendered else {
                 return
             }
 
@@ -373,22 +459,39 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 self.inFlightThumbs.remove(key)
                 self.lock.unlock()
             }
-            guard let doc = self.pdfDocument,
-                  let page = doc.page(at: pageIndex + 1) else {
-                return
-            }
-            let ptSize = Self.effectivePageSize(for: page)
-            let aspect = ptSize.height / max(ptSize.width, 1)
-            // Render at 2x for crisp Retina thumbnails (~240px wide)
-            let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
-            let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
 
-            guard let cgImg = Self.renderPageCGImage(
-                page: page,
-                pixelWidth: pxW,
-                pixelHeight: pxH,
-                smartInvert: wantInvert
-            ) else {
+            let rendered: CGImage?
+            if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
+               let kitPage = kitDoc.page(at: pageIndex) {
+                let ptSize = Self.effectivePageSize(for: kitPage)
+                let aspect = ptSize.height / max(ptSize.width, 1)
+                // Render at 2x for crisp Retina thumbnails (~240px wide)
+                let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
+                let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
+                rendered = Self.renderPageCGImage(
+                    page: kitPage,
+                    pixelWidth: pxW,
+                    pixelHeight: pxH,
+                    smartInvert: wantInvert
+                )
+            } else if let doc = self.pdfDocument,
+                      let page = doc.page(at: pageIndex + 1) {
+                let ptSize = Self.effectivePageSize(for: page)
+                let aspect = ptSize.height / max(ptSize.width, 1)
+                // Render at 2x for crisp Retina thumbnails (~240px wide)
+                let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
+                let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
+                rendered = Self.renderPageCGImage(
+                    page: page,
+                    pixelWidth: pxW,
+                    pixelHeight: pxH,
+                    smartInvert: wantInvert
+                )
+            } else {
+                rendered = nil
+            }
+
+            guard let cgImg = rendered else {
                 return
             }
 
@@ -431,7 +534,98 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         }
     }
 
-    // MARK: - Low-Level CoreGraphics PDF Page Rasterizer
+    // MARK: - PDFKit & CoreGraphics PDF Page Rasterizers
+
+    /// Draws `PDFKit.PDFPage` scaled to fill `targetRect` identically to macOS Preview, including
+    /// all PDF annotations (`/Annots` — PencilKit/Freeform ink, markup, stamps, form widgets,
+    /// appearance streams `/AP`), OCG layers, and rotation/cropBox handling.
+    static func drawPDFPage(_ page: PDFPage, into targetRect: CGRect, in ctx: CGContext) {
+        let box = effectiveBoxType(for: page)
+        let natSize = effectivePageSize(for: page)
+        guard natSize.width > 0, natSize.height > 0,
+              targetRect.width > 0, targetRect.height > 0 else { return }
+
+        page.displaysAnnotations = true
+
+        let scale = min(targetRect.width / natSize.width, targetRect.height / natSize.height)
+        let fittedW = natSize.width * scale
+        let fittedH = natSize.height * scale
+        let dx = targetRect.minX + (targetRect.width - fittedW) / 2
+        let dy = targetRect.minY + (targetRect.height - fittedH) / 2
+
+        ctx.saveGState()
+        ctx.clip(to: targetRect)
+        ctx.translateBy(x: dx, y: dy)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.interpolationQuality = .high
+        // Do NOT also concatenate `page.transform(for: box)` — `PDFPage.draw(with: box, to: ctx)`
+        // already applies box origin translation and page rotation internally.
+        page.draw(with: box, to: ctx)
+        ctx.restoreGState()
+    }
+
+    static func renderPageCGImage(
+        page: PDFPage,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        smartInvert: Bool
+    ) -> CGImage? {
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let targetRect = CGRect(x: 0, y: 0, width: CGFloat(pixelWidth), height: CGFloat(pixelHeight))
+        ctx.setFillColor(CGColor(gray: 1.0, alpha: 1.0))
+        ctx.fill(targetRect)
+
+        drawPDFPage(page, into: targetRect, in: ctx)
+
+        guard let baseImage = ctx.makeImage() else { return nil }
+        if !smartInvert {
+            return baseImage
+        }
+        return applySmartInvert(to: baseImage) ?? baseImage
+    }
+
+    /// Convenience helper to rasterize page `pageIndex` from raw PDF bytes via `PDFKit` (with
+    /// `CGPDFDocument` fallback), unlocking owner-encrypted / session-password PDFs automatically.
+    static func renderPageCGImage(
+        pdfData: Data,
+        pageIndex: Int,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        smartInvert: Bool
+    ) -> CGImage? {
+        if let kitDoc = openUnlockedPDFKitDocument(from: pdfData),
+           let kitPage = kitDoc.page(at: pageIndex) {
+            return renderPageCGImage(
+                page: kitPage,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight,
+                smartInvert: smartInvert
+            )
+        }
+        if let cgDoc = openUnlockedCGPDFDocument(from: pdfData),
+           let cgPage = cgDoc.page(at: pageIndex + 1) {
+            return renderPageCGImage(
+                page: cgPage,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight,
+                smartInvert: smartInvert
+            )
+        }
+        return nil
+    }
 
     /// Draws `page` scaled to fill `targetRect` (preserving aspect ratio, centered if aspect differs).
     /// Unlike `CGPDFPage.getDrawingTransform` alone—which Apple's CoreGraphics clamps to scale ≤ 1.0

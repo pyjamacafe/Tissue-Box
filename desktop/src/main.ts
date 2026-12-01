@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
 import {
   APP_ORIGIN,
   installRendererOfflineFirewall,
@@ -21,6 +22,8 @@ const MIN_WIDTH = 800;
 const MIN_HEIGHT = 560;
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 820;
+const WINDOW_CASCADE_OFFSET = 28;
+const COLD_LAUNCH_REUSE_WINDOW_MS = 1200;
 
 interface WindowState {
   width: number;
@@ -38,9 +41,13 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 
-let mainWindow: BrowserWindow | null = null;
-let rendererReady = false;
-const pendingFilePaths: string[] = [];
+const openWindows = new Set<BrowserWindow>();
+const pendingFilesByWindow = new WeakMap<BrowserWindow, string[]>();
+const readyWindows = new WeakSet<BrowserWindow>();
+const windowLaunchTime = new WeakMap<BrowserWindow, number>();
+const windowHasAssignedFile = new WeakSet<BrowserWindow>();
+const startupFilePaths: string[] = [];
+let appIsReady = false;
 const updaterController = new DesktopUpdaterController();
 
 function getWindowStatePath(): string {
@@ -93,16 +100,30 @@ function saveWindowState(win: BrowserWindow): void {
   }
 }
 
-function extractSupportedFilesFromArgv(argv: string[]): string[] {
+function extractSupportedFilesFromArgv(argv: string[], workingDirectory?: string): string[] {
   const results: string[] = [];
   // Skip electron binary (and script path when unpackaged)
   const startIndex = app.isPackaged ? 1 : 2;
   for (let i = startIndex; i < argv.length; i++) {
-    const arg = argv[i];
+    let arg = argv[i]?.trim();
     if (!arg || arg.startsWith('-')) continue;
+    // Strip surrounding quotes if passed by shell/registry handlers
+    if (
+      (arg.startsWith('"') && arg.endsWith('"')) ||
+      (arg.startsWith("'") && arg.endsWith("'"))
+    ) {
+      arg = arg.slice(1, -1);
+    }
+    if (arg.startsWith('file://')) {
+      try {
+        arg = fileURLToPath(arg);
+      } catch {
+        continue;
+      }
+    }
     const ext = extname(arg).toLowerCase();
     if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
-    const abs = resolve(arg);
+    const abs = workingDirectory ? resolve(workingDirectory, arg) : resolve(arg);
     try {
       if (existsSync(abs) && statSync(abs).isFile()) {
         results.push(abs);
@@ -118,31 +139,74 @@ function readOpenFilePayload(filePath: string): DesktopOpenFilePayload | null {
   try {
     if (!existsSync(filePath) || !statSync(filePath).isFile()) return null;
     const buf = readFileSync(filePath);
+    // Standalone slice avoids sharing Node's internal Buffer slab across IPC structured clone
+    const bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
     return {
       name: basename(filePath),
       filePath,
-      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      bytes,
     };
   } catch {
     return null;
   }
 }
 
+function getAnchorWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed() && openWindows.has(focused)) {
+    return focused;
+  }
+  let latest: BrowserWindow | null = null;
+  for (const win of openWindows) {
+    if (!win.isDestroyed()) {
+      latest = win;
+    }
+  }
+  return latest;
+}
+
 function dispatchOrQueueFile(filePath: string): void {
   const ext = extname(filePath).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) return;
 
-  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
-    const payload = readOpenFilePayload(filePath);
-    if (payload) {
-      mainWindow.webContents.send('desktop:open-file', payload);
+  if (!appIsReady) {
+    if (!startupFilePaths.includes(filePath)) {
+      startupFilePaths.push(filePath);
     }
     return;
   }
 
-  if (!pendingFilePaths.includes(filePath)) {
-    pendingFilePaths.push(filePath);
+  // On cold launch (e.g. macOS open-file arriving right after initial window creation),
+  // reuse that single brand-new empty window if it has no assigned/pending files yet.
+  if (openWindows.size === 1) {
+    const onlyWin = Array.from(openWindows)[0];
+    const launchedAt = windowLaunchTime.get(onlyWin) ?? 0;
+    const pending = pendingFilesByWindow.get(onlyWin) ?? [];
+    if (
+      onlyWin &&
+      !onlyWin.isDestroyed() &&
+      Date.now() - launchedAt <= COLD_LAUNCH_REUSE_WINDOW_MS &&
+      !windowHasAssignedFile.has(onlyWin) &&
+      pending.length === 0
+    ) {
+      windowHasAssignedFile.add(onlyWin);
+      if (readyWindows.has(onlyWin)) {
+        const payload = readOpenFilePayload(filePath);
+        if (payload) {
+          onlyWin.webContents.send('desktop:open-file', payload);
+        }
+        if (onlyWin.isMinimized()) onlyWin.restore();
+        onlyWin.focus();
+      } else {
+        pendingFilesByWindow.set(onlyWin, [filePath]);
+      }
+      return;
+    }
   }
+
+  // Otherwise spawn a dedicated new cascaded window for this file so open documents are never replaced.
+  const anchor = getAnchorWindow();
+  createMainWindow([filePath], anchor);
 }
 
 function buildSaveFilters(defaultName: string, mimeType?: string): Electron.FileFilter[] {
@@ -191,9 +255,13 @@ function registerIpcHandlers(): void {
     event.returnValue = meta;
   });
 
-  ipcMain.handle('desktop:consume-pending-files', (): DesktopOpenFilePayload[] => {
-    rendererReady = true;
-    const files = pendingFilePaths.splice(0, pendingFilePaths.length);
+  ipcMain.handle('desktop:consume-pending-files', (event): DesktopOpenFilePayload[] => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return [];
+    readyWindows.add(win);
+    const queue = pendingFilesByWindow.get(win);
+    if (!queue || queue.length === 0) return [];
+    const files = queue.splice(0, queue.length);
     const payloads: DesktopOpenFilePayload[] = [];
     for (const filePath of files) {
       const payload = readOpenFilePayload(filePath);
@@ -202,9 +270,48 @@ function registerIpcHandlers(): void {
     return payloads;
   });
 
-  ipcMain.handle('desktop:save-file', async (_event, req: DesktopSaveFileRequest): Promise<DesktopSaveFileResult> => {
+  ipcMain.handle('desktop:open-file-dialog', async (event): Promise<DesktopOpenFilePayload[]> => {
     try {
-      const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+      const senderWin = BrowserWindow.fromWebContents(event.sender);
+      const win =
+        (senderWin && !senderWin.isDestroyed() ? senderWin : null) ??
+        BrowserWindow.getFocusedWindow() ??
+        getAnchorWindow();
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: 'Open Tissue or PDF',
+        properties: ['openFile'],
+        filters: [
+          { name: 'Tissue Box & PDF Files', extensions: ['pdf', 'wb'] },
+          { name: 'PDF Documents', extensions: ['pdf'] },
+          { name: 'Tissue Box Documents', extensions: ['wb'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      };
+      const result = win
+        ? await dialog.showOpenDialog(win, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+        return [];
+      }
+      const payloads: DesktopOpenFilePayload[] = [];
+      for (const filePath of result.filePaths) {
+        const payload = readOpenFilePayload(filePath);
+        if (payload) payloads.push(payload);
+      }
+      return payloads;
+    } catch (err) {
+      console.error('[desktop] open-file-dialog failed:', err);
+      return [];
+    }
+  });
+
+  ipcMain.handle('desktop:save-file', async (event, req: DesktopSaveFileRequest): Promise<DesktopSaveFileResult> => {
+    try {
+      const senderWin = BrowserWindow.fromWebContents(event.sender);
+      const win =
+        (senderWin && !senderWin.isDestroyed() ? senderWin : null) ??
+        BrowserWindow.getFocusedWindow() ??
+        getAnchorWindow();
       const dialogOptions: Electron.SaveDialogOptions = {
         defaultPath: req.defaultName || 'Tissue',
         filters: buildSaveFilters(req.defaultName || '', req.mimeType),
@@ -217,7 +324,9 @@ function registerIpcHandlers(): void {
         return { saved: false, canceled: true };
       }
 
-      const bytes = req.bytes instanceof Uint8Array ? req.bytes : new Uint8Array(req.bytes);
+      const bytes = ArrayBuffer.isView(req.bytes)
+        ? new Uint8Array(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
+        : new Uint8Array(req.bytes);
       writeFileSync(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
       return { saved: true, filePath: result.filePath };
     } catch (err) {
@@ -231,7 +340,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'desktop:print-pdf',
     async (_event, req: { bytes: Uint8Array; title?: string }): Promise<boolean> => {
-      const bytes = req.bytes instanceof Uint8Array ? req.bytes : new Uint8Array(req.bytes);
+      const bytes = ArrayBuffer.isView(req.bytes)
+        ? new Uint8Array(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
+        : new Uint8Array(req.bytes);
       if (bytes.byteLength === 0) return false;
 
       const tmpName = `tissue-box-print-${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`;
@@ -307,15 +418,42 @@ function registerIpcHandlers(): void {
   });
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(
+  initialFiles: string[] = [],
+  cascadeFrom?: BrowserWindow | null
+): BrowserWindow {
   const saved = loadWindowState();
   const isDev = Boolean(process.env.TISSUEBOX_DEV_URL);
 
+  let width = saved.width;
+  let height = saved.height;
+  let x = saved.x;
+  let y = saved.y;
+  let shouldMaximize = Boolean(saved.isMaximized);
+
+  if (cascadeFrom && !cascadeFrom.isDestroyed()) {
+    const baseBounds = cascadeFrom.isMaximized()
+      ? cascadeFrom.getNormalBounds()
+      : cascadeFrom.getBounds();
+    width = Math.max(MIN_WIDTH, baseBounds.width);
+    height = Math.max(MIN_HEIGHT, baseBounds.height);
+    const workArea = screen.getDisplayMatching(baseBounds).workArea;
+    let nextX = baseBounds.x + WINDOW_CASCADE_OFFSET;
+    let nextY = baseBounds.y + WINDOW_CASCADE_OFFSET;
+    const maxX = workArea.x + Math.max(0, workArea.width - width);
+    const maxY = workArea.y + Math.max(0, workArea.height - height);
+    if (nextX > maxX) nextX = workArea.x + WINDOW_CASCADE_OFFSET;
+    if (nextY > maxY) nextY = workArea.y + WINDOW_CASCADE_OFFSET;
+    x = nextX;
+    y = nextY;
+    shouldMaximize = false;
+  }
+
   const win = new BrowserWindow({
-    width: saved.width,
-    height: saved.height,
-    x: saved.x,
-    y: saved.y,
+    width,
+    height,
+    x,
+    y,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     title: 'Tissue Box',
@@ -333,12 +471,22 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  if (saved.isMaximized) {
+  openWindows.add(win);
+  windowLaunchTime.set(win, Date.now());
+  if (initialFiles.length > 0) {
+    pendingFilesByWindow.set(win, [...initialFiles]);
+    windowHasAssignedFile.add(win);
+  } else {
+    pendingFilesByWindow.set(win, []);
+  }
+
+  if (shouldMaximize) {
     win.maximize();
   }
 
   win.once('ready-to-show', () => {
     win.show();
+    win.focus();
   });
 
   // Never allow popups or external navigation inside the app window; open https links in OS browser
@@ -359,15 +507,28 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    console.error('[desktop] Renderer failed to load:', {
+      errorCode,
+      errorDescription,
+      validatedURL,
+    });
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[desktop] Renderer process gone:', details);
+  });
+
   win.on('close', () => {
     saveWindowState(win);
   });
 
   win.on('closed', () => {
-    if (mainWindow === win) {
-      mainWindow = null;
-      rendererReady = false;
-    }
+    openWindows.delete(win);
+    readyWindows.delete(win);
+    pendingFilesByWindow.delete(win);
+    windowLaunchTime.delete(win);
+    windowHasAssignedFile.delete(win);
   });
 
   if (process.env.TISSUEBOX_DEV_URL) {
@@ -388,13 +549,20 @@ app.on('open-file', (event, filePath) => {
   dispatchOrQueueFile(filePath);
 });
 
-app.on('second-instance', (_event, commandLine) => {
-  for (const filePath of extractSupportedFilesFromArgv(commandLine)) {
-    dispatchOrQueueFile(filePath);
+app.on('second-instance', (_event, commandLine, workingDirectory) => {
+  const incomingFiles = extractSupportedFilesFromArgv(commandLine, workingDirectory);
+  if (incomingFiles.length > 0) {
+    for (const filePath of incomingFiles) {
+      dispatchOrQueueFile(filePath);
+    }
+    return;
   }
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+  const existing = getAnchorWindow();
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+  } else if (appIsReady) {
+    createMainWindow();
   }
 });
 
@@ -412,12 +580,21 @@ if (gotSingleInstanceLock) {
     installRendererOfflineFirewall(isDev);
     registerIpcHandlers();
 
-    mainWindow = createMainWindow();
+    appIsReady = true;
+    const initialFiles = startupFilePaths.splice(0, startupFilePaths.length);
+    if (initialFiles.length === 0) {
+      createMainWindow();
+    } else {
+      let prevWin: BrowserWindow | null = null;
+      for (const filePath of initialFiles) {
+        prevWin = createMainWindow([filePath], prevWin);
+      }
+    }
     updaterController.initialize();
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        mainWindow = createMainWindow();
+      if (openWindows.size === 0) {
+        createMainWindow();
       }
     });
   });

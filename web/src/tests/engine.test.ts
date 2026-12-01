@@ -52,6 +52,7 @@ import {
 } from '../engine/pdfExport';
 import {
   clampPDFViewport,
+  pdfClosestPageIndex,
   pdfFitHeightViewport,
   pdfFitWidthViewport,
   pdfPageIndexAtPoint,
@@ -82,7 +83,7 @@ import {
 import { parsePDFPageQuery } from '../components/PDFNavigation';
 import { signatureToCanvasStrokes } from '../engine/signatureStore';
 import { createStarterTissueSaveData } from '../engine/starterTissue';
-import { BoardStore } from '../store/boardStore';
+import { BoardStore, computePDFContentHash } from '../store/boardStore';
 import { DrawingStore } from '../store/drawingStore';
 import { buildBoardUrl, parseBoardIdFromLocation } from '../utils/boardUrl';
 import {
@@ -2826,5 +2827,302 @@ describe('Desktop Bridge helpers', () => {
     expect(formatDesktopPlatformLabel(mk('win32', 'arm64'))).toBe('Windows ARM64');
     expect(formatDesktopPlatformLabel(mk('linux', 'x64'))).toBe('Linux x64');
     expect(formatDesktopPlatformLabel(mk('linux', 'arm64'))).toBe('Linux ARM64');
+  });
+});
+
+describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Settings', () => {
+  it('maintains full multi-step Back and Forward jump history stacks with exact viewport restoration', () => {
+    const store = new DrawingStore(false);
+    const doc: PDFCanvasDocument = {
+      pdfDataBase64: '',
+      pageSizes: Array.from({ length: 25 }, () => ({ width: 612, height: 792 })),
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+    store.loadPDFDocument(doc);
+    expect(store.getSnapshot().showPDFJumpHistoryPill).toBe(false);
+
+    // 0 -> 5 -> 12 -> 20 with distinct viewport positions
+    store.updateCurrentViewport({ offsetX: 10, offsetY: -100, scale: 1.0 });
+    store.goToPDFPage(5, undefined, true);
+    store.updateCurrentViewport({ offsetX: 20, offsetY: -4200, scale: 1.25 });
+    store.goToPDFPage(12, undefined, true);
+    store.updateCurrentViewport({ offsetX: 30, offsetY: -9800, scale: 1.5 });
+    store.goToPDFPage(20, undefined, true);
+    store.updateCurrentViewport({ offsetX: 40, offsetY: -16200, scale: 1.75 });
+
+    let snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(20);
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5, 12]);
+    expect(snap.pdfForwardStack).toEqual([]);
+    expect(snap.showPDFJumpHistoryPill).toBe(true);
+
+    // Back #1: 20 -> 12 (retaining 0, 5 in backStack and pushing 20 to forwardStack)
+    store.goBackPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(12);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 30, offsetY: -9800, scale: 1.5 });
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5]);
+    expect(snap.pdfForwardStack.map((x) => x.pageIndex)).toEqual([20]);
+    expect(snap.showPDFJumpHistoryPill).toBe(true);
+    store.updateCurrentViewport({ offsetX: 30, offsetY: -9800, scale: 1.5 });
+
+    // Back #2: 12 -> 5
+    store.goBackPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(5);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 20, offsetY: -4200, scale: 1.25 });
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0]);
+    expect(snap.pdfForwardStack.map((x) => x.pageIndex)).toEqual([20, 12]);
+    expect(snap.showPDFJumpHistoryPill).toBe(true);
+    store.updateCurrentViewport({ offsetX: 20, offsetY: -4200, scale: 1.25 });
+
+    // Back #3: 5 -> 0
+    store.goBackPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(0);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 10, offsetY: -100, scale: 1.0 });
+    expect(snap.pdfBackStack).toEqual([]);
+    expect(snap.pdfForwardStack.map((x) => x.pageIndex)).toEqual([20, 12, 5]);
+    expect(snap.showPDFJumpHistoryPill).toBe(true);
+    store.updateCurrentViewport({ offsetX: 10, offsetY: -100, scale: 1.0 });
+
+    // Forward #1: 0 -> 5
+    store.goForwardPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(5);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 20, offsetY: -4200, scale: 1.25 });
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0]);
+    expect(snap.pdfForwardStack.map((x) => x.pageIndex)).toEqual([20, 12]);
+    expect(snap.showPDFJumpHistoryPill).toBe(true);
+    store.updateCurrentViewport({ offsetX: 20, offsetY: -4200, scale: 1.25 });
+
+    // Forward #2: 5 -> 12
+    store.goForwardPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(12);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 30, offsetY: -9800, scale: 1.5 });
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5]);
+    expect(snap.pdfForwardStack.map((x) => x.pageIndex)).toEqual([20]);
+    store.updateCurrentViewport({ offsetX: 30, offsetY: -9800, scale: 1.5 });
+
+    // Forward #3: 12 -> 20
+    store.goForwardPDFHistory();
+    snap = store.getSnapshot();
+    expect(snap.currentPDFPageIndex).toBe(20);
+    expect(snap.pendingPDFPageJump?.restoreViewport).toEqual({ offsetX: 40, offsetY: -16200, scale: 1.75 });
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5, 12]);
+    expect(snap.pdfForwardStack).toEqual([]);
+
+    // Dismissing pill hides it without clearing history stacks
+    store.dismissPDFReturnPill();
+    snap = store.getSnapshot();
+    expect(snap.showPDFJumpHistoryPill).toBe(false);
+    expect(snap.pdfReturnPill).toBeNull();
+    expect(snap.pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5, 12]);
+
+    // Search match stepping across pages records onto pdfBackStack
+    store.setPDFSearchState(
+      [
+        { id: 'm1', pageIndex: 20, snippet: 'first', rects: [] },
+        { id: 'm2', pageIndex: 3, snippet: 'second', rects: [] },
+      ],
+      0
+    );
+    store.nextPDFSearchMatch();
+    expect(store.getSnapshot().currentPDFPageIndex).toBe(3);
+    expect(store.getSnapshot().pdfBackStack.map((x) => x.pageIndex)).toEqual([0, 5, 12, 20]);
+    expect(store.getSnapshot().showPDFJumpHistoryPill).toBe(true);
+  });
+
+  it('computes deterministic PDF content hashes and deduplicates PDFs including legacy backfill', async () => {
+    const pdfA = await PDFDocument.create();
+    pdfA.addPage([612, 792]);
+    const bytesA = await pdfA.save();
+
+    const pdfB = await PDFDocument.create();
+    pdfB.addPage([500, 700]);
+    pdfB.addPage([500, 700]);
+    const bytesB = await pdfB.save();
+
+    const hashA1 = await computePDFContentHash(bytesA);
+    const hashA2 = await computePDFContentHash(new Uint8Array(bytesA));
+    const hashB = await computePDFContentHash(bytesB);
+
+    expect(hashA1).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashA1).toBe(hashA2);
+    expect(hashA1).not.toBe(hashB);
+
+    const store = new BoardStore(true);
+    const now = Date.now();
+    // Save PDF A with explicit sourcePDFHash
+    await store.saveBoard('board-a', {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: {
+        pdfDataBase64: bytesToBase64(bytesA),
+        pageSizes: [{ width: 612, height: 792 }],
+        pageGap: 24,
+        scrollMode: 'continuous',
+        appearance: 'original',
+      },
+    });
+    // Save legacy PDF B WITHOUT sourcePDFHash to verify lazy backfill
+    await store.saveBoard('board-b-legacy', {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: {
+        pdfDataBase64: bytesToBase64(bytesB),
+        pageSizes: [
+          { width: 500, height: 700 },
+          { width: 500, height: 700 },
+        ],
+        pageGap: 24,
+        scrollMode: 'continuous',
+        appearance: 'original',
+      },
+    });
+    await store.saveIndex({
+      boards: [
+        {
+          id: 'board-a',
+          name: 'Spec A',
+          created: now,
+          modified: now,
+          isPinned: false,
+          isPDF: true,
+          pdfPageCount: 1,
+          sourcePDFHash: hashA1,
+        },
+        {
+          id: 'board-b-legacy',
+          name: 'Legacy Spec B',
+          created: now - 1000,
+          modified: now - 1000,
+          isPinned: false,
+          isPDF: true,
+          pdfPageCount: 2,
+        },
+      ],
+      folders: [],
+    });
+
+    // Direct hash match finds existing PDF A without creating a duplicate
+    const matchA = await store.findExistingPDFBoardByHash(hashA2, bytesA.byteLength);
+    expect(matchA?.id).toBe('board-a');
+
+    // Legacy PDF B is matched by blob content and backfilled with sourcePDFHash
+    const matchB = await store.findExistingPDFBoardByHash(hashB, bytesB.byteLength);
+    expect(matchB?.id).toBe('board-b-legacy');
+    expect(matchB?.sourcePDFHash).toBe(hashB);
+
+    const refreshedBoards = await store.listBoards();
+    expect(refreshedBoards.find((b) => b.id === 'board-b-legacy')?.sourcePDFHash).toBe(hashB);
+
+    // Unseen hash returns null
+    const noMatch = await store.findExistingPDFBoardByHash('0'.repeat(64), 123);
+    expect(noMatch).toBeNull();
+  });
+
+  it('round-trips Universal PDF settings through JSON export/import, applies on load, and resets cleanly', () => {
+    const store = new DrawingStore(false);
+    store.setAppSettings({
+      defaultPDFScrollMode: 'twoPage',
+      defaultPDFZoomMode: 'fitHeight',
+      defaultPDFAppearance: 'smartInvert',
+      defaultPDFZoomLocked: true,
+      defaultShowPDFSidebar: true,
+      showPDFPageShadow: false,
+    });
+
+    const exported = store.exportSettingsJson();
+    const parsed = JSON.parse(exported);
+    expect(parsed.appSettings.defaultPDFScrollMode).toBe('twoPage');
+    expect(parsed.appSettings.defaultPDFZoomMode).toBe('fitHeight');
+    expect(parsed.appSettings.defaultPDFAppearance).toBe('smartInvert');
+    expect(parsed.appSettings.defaultPDFZoomLocked).toBe(true);
+    expect(parsed.appSettings.defaultShowPDFSidebar).toBe(true);
+    expect(parsed.appSettings.showPDFPageShadow).toBe(false);
+
+    // Importing into a fresh store restores all 6 Universal PDF settings
+    const importedStore = new DrawingStore(false);
+    importedStore.importSettingsJson(exported);
+    const app = importedStore.getSnapshot().appSettings;
+    expect(app.defaultPDFScrollMode).toBe('twoPage');
+    expect(app.defaultPDFZoomMode).toBe('fitHeight');
+    expect(app.defaultPDFAppearance).toBe('smartInvert');
+    expect(app.defaultPDFZoomLocked).toBe(true);
+    expect(app.defaultShowPDFSidebar).toBe(true);
+    expect(app.showPDFPageShadow).toBe(false);
+
+    // Loading a PDF board applies defaultPDFZoomMode & defaultPDFZoomLocked automatically
+    importedStore.loadSaveData({
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+      pdfDocument: {
+        pdfDataBase64: '',
+        pageSizes: [{ width: 612, height: 792 }],
+        pageGap: 24,
+        scrollMode: 'continuous',
+        appearance: 'original',
+      },
+    });
+    expect(importedStore.getSnapshot().pdfZoomMode).toBe('fitHeight');
+    expect(importedStore.getSnapshot().isPDFZoomLocked).toBe(true);
+
+    // Factory reset restores all 6 PDF defaults
+    importedStore.resetAllSettingsToFactory();
+    const resetApp = importedStore.getSnapshot().appSettings;
+    expect(resetApp.defaultPDFScrollMode).toBe('continuous');
+    expect(resetApp.defaultPDFZoomMode).toBe('fitWidth');
+    expect(resetApp.defaultPDFAppearance).toBe('original');
+    expect(resetApp.defaultPDFZoomLocked).toBe(false);
+    expect(resetApp.defaultShowPDFSidebar).toBe(false);
+    expect(resetApp.showPDFPageShadow).toBe(true);
+  });
+
+  it('picks the page covering the largest visible viewport height in continuous and two-page modes', () => {
+    const mixedDoc: PDFCanvasDocument = {
+      pdfDataBase64: '',
+      pageSizes: [
+        { width: 612, height: 2000 }, // y: 0..2000
+        { width: 612, height: 300 },  // y: 2024..2324
+        { width: 612, height: 800 },  // y: 2348..3148
+      ],
+      pageGap: 24,
+      scrollMode: 'continuous',
+      appearance: 'original',
+    };
+
+    // Viewport center at y=1900 is clearly inside tall page 0 (old center-distance would wrongly pick page 1!)
+    expect(pdfClosestPageIndex(mixedDoc, 1900)).toBe(0);
+    expect(pdfClosestPageIndex(mixedDoc, 1900, { top: 1500, bottom: 2300 })).toBe(0);
+
+    // Viewport spanning mostly page 2 (500pt of page 2 vs 200pt of page 1) picks page 2
+    expect(pdfClosestPageIndex(mixedDoc, 2500, { top: 2124, bottom: 2848 })).toBe(2);
+
+    // Two-page mode returns left page index of the most-visible spread row
+    const twoPageDoc: PDFCanvasDocument = {
+      pdfDataBase64: '',
+      pageSizes: [
+        { width: 600, height: 800 }, // row 0: 0..800
+        { width: 600, height: 800 },
+        { width: 600, height: 800 }, // row 1: 824..1624
+        { width: 600, height: 800 },
+        { width: 600, height: 800 }, // row 2: 1648..2448
+      ],
+      pageGap: 24,
+      scrollMode: 'twoPage',
+      appearance: 'original',
+    };
+    expect(pdfClosestPageIndex(twoPageDoc, 1200, { top: 900, bottom: 1550 })).toBe(2);
+    expect(pdfClosestPageIndex(twoPageDoc, 2000, { top: 1680, bottom: 2420 })).toBe(4);
   });
 });

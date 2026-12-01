@@ -61,8 +61,8 @@ import {
   renderPNGBlob,
 } from './engine/renderer';
 import { createStarterTissueSaveData } from './engine/starterTissue';
-import { bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
-import { boardStore } from './store/boardStore';
+import { base64ToBytes, bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
+import { boardStore, computePDFContentHash } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
 import { getDesktopBridge, type DesktopOpenFilePayload, type DesktopUpdateStatus } from './utils/desktopBridge';
@@ -154,6 +154,8 @@ export const App: React.FC = () => {
   boardsRef.current = boards;
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
+  const windowInstanceIdRef = useRef<string>(generateId());
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
   const currentBoardName =
     boards.find((b) => b.id === currentBoardId)?.name ?? 'Tissue';
@@ -274,7 +276,7 @@ export const App: React.FC = () => {
           setIsPDFSearching(false);
           drawingStore.setPDFSearchState(matches, 0);
           if (matches.length > 0) {
-            drawingStore.goToPDFPage(matches[0].pageIndex, undefined, false);
+            drawingStore.goToPDFPage(matches[0].pageIndex, undefined, true);
           }
         })
         .catch(() => {
@@ -362,6 +364,9 @@ export const App: React.FC = () => {
           };
           setCurrentBoardId(urlBoardId);
           drawingStore.loadSaveData(data);
+          if (data.pdfDocument) {
+            setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
+          }
           setShowWelcome(false);
           drawingStore.requestRecenter();
           syncBrowserBoardUrl(urlBoardId, 'replace');
@@ -415,12 +420,91 @@ export const App: React.FC = () => {
     };
   }, [showWelcome, boards, state.appSettings.isDarkMode, state.appSettings.isWarmPaper]);
 
-  // Persist index helper
-  const persistIndex = useCallback(async (nextBoards: BoardMeta[], nextFolders: BoardFolder[]) => {
-    setBoards(nextBoards);
-    setFolders(nextFolders);
-    await boardStore.saveIndex({ boards: nextBoards, folders: nextFolders });
+  // Broadcast index changes across Electron windows / browser tabs
+  const broadcastIndexSync = useCallback(() => {
+    const payload = {
+      type: 'index-updated' as const,
+      sender: windowInstanceIdRef.current,
+      ts: Date.now(),
+    };
+    try {
+      syncChannelRef.current?.postMessage(payload);
+    } catch {
+      // ignore closed channel
+    }
+    try {
+      localStorage.setItem('tissuebox.sync.index', JSON.stringify(payload));
+    } catch {
+      // ignore storage quota/restricted contexts
+    }
   }, []);
+
+  // Refresh local board list metadata when another window/tab creates, opens, or renames a board
+  // without disturbing this window's currently open document or viewport.
+  useEffect(() => {
+    let active = true;
+    const reloadLibraryMetadata = async () => {
+      try {
+        const [idx, trash] = await Promise.all([boardStore.loadIndex(), boardStore.loadTrash()]);
+        if (!active) return;
+        setBoards(idx.boards);
+        setFolders(idx.folders);
+        setTrashedBoards(trash);
+      } catch {
+        // non-fatal
+      }
+    };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('tissue-box-sync');
+        syncChannelRef.current = channel;
+        channel.onmessage = (event: MessageEvent) => {
+          const msg = event.data as { type?: string; sender?: string } | null;
+          if (msg?.type === 'index-updated' && msg.sender !== windowInstanceIdRef.current) {
+            void reloadLibraryMetadata();
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== 'tissuebox.sync.index' || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue) as { sender?: string };
+        if (parsed.sender === windowInstanceIdRef.current) return;
+      } catch {
+        // still reload on unrecognized token
+      }
+      void reloadLibraryMetadata();
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', onStorage);
+      if (channel) {
+        channel.close();
+        if (syncChannelRef.current === channel) {
+          syncChannelRef.current = null;
+        }
+      }
+    };
+  }, []);
+
+  // Persist index helper
+  const persistIndex = useCallback(
+    async (nextBoards: BoardMeta[], nextFolders: BoardFolder[]) => {
+      setBoards(nextBoards);
+      setFolders(nextFolders);
+      await boardStore.saveIndex({ boards: nextBoards, folders: nextFolders });
+      broadcastIndexSync();
+    },
+    [broadcastIndexSync]
+  );
 
   // Wire auto-save hook to IndexedDB
   useEffect(() => {
@@ -467,27 +551,33 @@ export const App: React.FC = () => {
 
   // MARK: - Board CRUD
 
-  const createBoard = async (folderId?: string, initialData?: SaveData, customName?: string) => {
+  const createBoard = async (
+    folderId?: string,
+    initialData?: SaveData,
+    customName?: string,
+    extraMeta?: Partial<BoardMeta>
+  ) => {
     const now = Date.now();
     const id = generateId();
     const defaultName =
       customName?.trim() ||
       `Tissue ${boardsRef.current.length + 1}`;
     const pdfDoc = initialData?.pdfDocument ?? null;
-      const meta: BoardMeta = {
-        id,
-        name: defaultName,
-        created: now,
-        modified: now,
-        lastOpened: now,
-        isPinned: false,
-        ...(pdfDoc
-          ? {
-              isPDF: true,
-              pdfPageCount: pdfDoc.pageSizes.length,
-            }
-          : {}),
-      };
+    const meta: BoardMeta = {
+      id,
+      name: defaultName,
+      created: now,
+      modified: now,
+      lastOpened: now,
+      isPinned: false,
+      ...(pdfDoc
+        ? {
+            isPDF: true,
+            pdfPageCount: pdfDoc.pageSizes.length,
+          }
+        : {}),
+      ...(extraMeta ?? {}),
+    };
     const defaultScene = {
       id: generateId(),
       name: 'Scene 1',
@@ -515,6 +605,9 @@ export const App: React.FC = () => {
 
     setCurrentBoardId(id);
     drawingStore.loadSaveData(saveData);
+    if (pdfDoc) {
+      setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
+    }
     if (!initialData) {
       drawingStore.requestDefaultSceneCapture();
     }
@@ -546,15 +639,22 @@ export const App: React.FC = () => {
       );
       return;
     }
+    let currentBoards = boardsRef.current;
+    let currentFolders = foldersRef.current;
+    if (!currentBoards.some((b) => b.id === id)) {
+      const fresh = await boardStore.loadIndex();
+      currentBoards = fresh.boards;
+      currentFolders = fresh.folders;
+    }
     const now = Date.now();
-    const updatedBoards = boardsRef.current.map((b) => {
+    const updatedBoards = currentBoards.map((b) => {
       if (b.id !== id) return b;
       const next: BoardMeta = { ...b, lastOpened: now };
       delete next.isUnimported;
       delete next.linkedPDFName;
       return next;
     });
-    void persistIndex(updatedBoards, foldersRef.current);
+    void persistIndex(updatedBoards, currentFolders);
     setCurrentBoardId(id);
     drawingStore.loadSaveData(data);
     setShowWelcome(false);
@@ -564,6 +664,7 @@ export const App: React.FC = () => {
     setShowMore(false);
     setIsCustomizing(false);
     if (data.pdfDocument) {
+      setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
       drawingStore.requestFitPDFPage();
     } else if (data.scenes && data.scenes.length > 0) {
       drawingStore.navigateToScene(data.scenes[0].id);
@@ -680,6 +781,10 @@ export const App: React.FC = () => {
     setTrashedBoards(res.remaining);
     const now = Date.now();
     const pdfDoc = res.data.pdfDocument ?? null;
+    const restoredPDFHash =
+      pdfDoc?.pdfDataBase64
+        ? await computePDFContentHash(base64ToBytes(pdfDoc.pdfDataBase64))
+        : undefined;
     const meta: BoardMeta = {
       id: newId,
       name: res.name,
@@ -691,6 +796,7 @@ export const App: React.FC = () => {
         ? {
             isPDF: true,
             pdfPageCount: pdfDoc.pageSizes.length,
+            ...(restoredPDFHash ? { sourcePDFHash: restoredPDFHash } : {}),
           }
         : {}),
     };
@@ -740,7 +846,22 @@ export const App: React.FC = () => {
     fileName: string,
     sessionPassword?: string
   ) => {
-    const pageSizes = await extractPDFPageSizes(bytes);
+    const pdfHash = await computePDFContentHash(bytes);
+    const existingMatch = await boardStore.findExistingPDFBoardByHash(pdfHash, bytes.byteLength);
+    if (existingMatch) {
+      if (sessionPassword) {
+        setPDFSessionPassword(bytesToBase64(bytes), sessionPassword);
+      }
+      const freshIndex = await boardStore.loadIndex();
+      setBoards(freshIndex.boards);
+      setFolders(freshIndex.folders);
+      boardsRef.current = freshIndex.boards;
+      foldersRef.current = freshIndex.folders;
+      await openBoard(existingMatch.id);
+      return;
+    }
+
+    const pageSizes = await extractPDFPageSizes(bytes, sessionPassword);
     if (pageSizes.length === 0) {
       drawingStore.setError('This PDF contains no pages.');
       return;
@@ -749,6 +870,7 @@ export const App: React.FC = () => {
     if (sessionPassword) {
       setPDFSessionPassword(pdfDataBase64, sessionPassword);
     }
+    const appSettings = drawingStore.getSnapshot().appSettings;
 
     // Transparently migrate any legacy unimported entry matching this file into a normal local Tissue
     const legacyExisting = boardsRef.current.find(
@@ -771,8 +893,8 @@ export const App: React.FC = () => {
         pdfDataBase64,
         pageSizes,
         pageGap: loaded.pdfDocument?.pageGap ?? PDF_DEFAULT_PAGE_GAP,
-        scrollMode: loaded.pdfDocument?.scrollMode ?? 'continuous',
-        appearance: loaded.pdfDocument?.appearance ?? 'original',
+        scrollMode: loaded.pdfDocument?.scrollMode ?? appSettings.defaultPDFScrollMode ?? 'continuous',
+        appearance: loaded.pdfDocument?.appearance ?? appSettings.defaultPDFAppearance ?? 'original',
       };
       delete migratedPdf.isUnimported;
       delete migratedPdf.linkedFileName;
@@ -786,7 +908,12 @@ export const App: React.FC = () => {
       const now = Date.now();
       const updatedBoards = boardsRef.current.map((b) => {
         if (b.id !== legacyExisting.id) return b;
-        const copy: BoardMeta = { ...b, modified: now, lastOpened: now };
+        const copy: BoardMeta = {
+          ...b,
+          modified: now,
+          lastOpened: now,
+          sourcePDFHash: pdfHash,
+        };
         delete copy.isUnimported;
         delete copy.linkedPDFName;
         return copy;
@@ -794,6 +921,7 @@ export const App: React.FC = () => {
       await persistIndex(updatedBoards, foldersRef.current);
       setCurrentBoardId(legacyExisting.id);
       drawingStore.loadSaveData(rehydrated);
+      setShowPDFSidebar(Boolean(appSettings.defaultShowPDFSidebar));
       setShowWelcome(false);
       drawingStore.requestFitPDFPage();
       syncBrowserBoardUrl(legacyExisting.id, 'push');
@@ -804,8 +932,8 @@ export const App: React.FC = () => {
       pdfDataBase64,
       pageSizes,
       pageGap: PDF_DEFAULT_PAGE_GAP,
-      scrollMode: 'continuous',
-      appearance: 'original',
+      scrollMode: appSettings.defaultPDFScrollMode ?? 'continuous',
+      appearance: appSettings.defaultPDFAppearance ?? 'original',
     };
     const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Tissue';
     await createBoard(
@@ -819,7 +947,8 @@ export const App: React.FC = () => {
         scenes: [],
         pdfDocument,
       },
-      baseName
+      baseName,
+      { sourcePDFHash: pdfHash }
     );
   };
 
@@ -864,8 +993,11 @@ export const App: React.FC = () => {
       const mimeType = payload.name.toLowerCase().endsWith('.pdf')
         ? 'application/pdf'
         : 'application/octet-stream';
-      const copy = new Uint8Array(payload.bytes.byteLength);
-      copy.set(payload.bytes);
+      const raw = ArrayBuffer.isView(payload.bytes)
+        ? new Uint8Array(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength)
+        : new Uint8Array(payload.bytes as ArrayBufferLike);
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
       return new File([copy.buffer], payload.name, { type: mimeType });
     };
 
@@ -1113,10 +1245,42 @@ export const App: React.FC = () => {
   };
 
   const handleOpenFilePicker = async () => {
+    // In Electron Desktop (Windows/Linux), `window.showOpenFilePicker` is defined by Chromium
+    // but unimplemented in Electron and immediately rejects with `AbortError`.
+    // Always use Electron's native `dialog.showOpenDialog` IPC bridge on desktop.
+    const desktop = getDesktopBridge();
+    if (desktop && typeof desktop.openFileDialog === 'function') {
+      try {
+        const payloads = await desktop.openFileDialog();
+        for (const payload of payloads) {
+          const mimeType = payload.name.toLowerCase().endsWith('.pdf')
+            ? 'application/pdf'
+            : 'application/octet-stream';
+          const raw = ArrayBuffer.isView(payload.bytes)
+            ? new Uint8Array(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength)
+            : new Uint8Array(payload.bytes as ArrayBufferLike);
+          const copy = new Uint8Array(raw.byteLength);
+          copy.set(raw);
+          const file = new File([copy.buffer], payload.name, { type: mimeType });
+          if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+            await handleImportPDFFile(file);
+          } else if (file.name.toLowerCase().endsWith('.wb')) {
+            await handleImportWBFile(file);
+          }
+        }
+        return;
+      } catch {
+        // Fall through to standard <input type="file">
+      }
+    }
+
     const win = window as unknown as {
       showOpenFilePicker?: (opts: unknown) => Promise<Array<{ getFile: () => Promise<File> }>>;
     };
-    if (typeof win.showOpenFilePicker === 'function') {
+    const isStandardHttp =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'https:' || window.location.protocol === 'http:');
+    if (isStandardHttp && typeof win.showOpenFilePicker === 'function') {
       try {
         const [handle] = await win.showOpenFilePicker({
           multiple: false,
@@ -1539,7 +1703,7 @@ export const App: React.FC = () => {
         }
         if (key === 'o') {
           e.preventDefault();
-          wbInputRef.current?.click();
+          void handleOpenFilePicker();
           return;
         }
         if (key === 'w') {
@@ -2004,6 +2168,8 @@ export const App: React.FC = () => {
                   setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
                 }}
                 onEditImageCaption={() => setShowImageCaptionModal(true)}
+                onDropPDFFile={handleImportPDFFile}
+                onDropWBFile={handleImportWBFile}
                 onOpenRadialPalette={(pos) => {
                   if (state.pdfDocument && !state.isPDFAnnotationMode) return;
                   setShowScenes(false);
@@ -2128,9 +2294,11 @@ export const App: React.FC = () => {
                 </button>
               )}
 
-              {state.pdfDocument && state.pdfReturnPill && (
-                <PDFReturnPill pill={state.pdfReturnPill} />
-              )}
+              {state.pdfDocument &&
+                state.showPDFJumpHistoryPill &&
+                (state.pdfBackStack.length > 0 || state.pdfForwardStack.length > 0) && (
+                  <PDFReturnPill />
+                )}
 
               {showZoomPill && state.isToolbarVisible && (() => {
                 const isMac =

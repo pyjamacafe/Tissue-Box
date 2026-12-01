@@ -49,6 +49,7 @@ export interface TissueBoxDesktopBridge {
   readonly arch: string;
   readonly version: string;
   readonly packageType: string;
+  openFileDialog(): Promise<DesktopOpenFilePayload[]>;
   saveFile(req: DesktopSaveFileRequest): Promise<DesktopSaveFileResult>;
   printPDF(bytes: Uint8Array, title?: string): Promise<boolean>;
   consumePendingFiles(): Promise<DesktopOpenFilePayload[]>;

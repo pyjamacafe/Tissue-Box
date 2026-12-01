@@ -41,9 +41,10 @@ nonisolated enum PDFExportFilterEngine: Sendable {
             return basePDFData
         }
 
-        guard let provider = CGDataProvider(data: basePDFData as CFData),
-              let sourceDoc = CGPDFDocument(provider),
-              sourceDoc.numberOfPages > 0 else {
+        let kitDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: basePDFData)
+        let cgDoc = PDFCanvasCache.openUnlockedCGPDFDocument(from: basePDFData)
+        let totalPages = kitDoc?.pageCount ?? cgDoc?.numberOfPages ?? 0
+        guard totalPages > 0 else {
             return nil
         }
 
@@ -51,22 +52,22 @@ nonisolated enum PDFExportFilterEngine: Sendable {
             ? Dictionary(grouping: redactions, by: \.pageIndex)
             : [:]
 
-        let totalPages = sourceDoc.numberOfPages
         let allPagesRasterized = (filter != .none) || (0..<totalPages).allSatisfy { !(redactionsByPage[$0]?.isEmpty ?? true) }
 
         // Hybrid path: preserve untouched vector pages when `filter == .none` and only a subset of pages have redactions.
         if !allPagesRasterized,
-           let outDoc = PDFKit.PDFDocument(data: basePDFData),
+           let outDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: basePDFData),
            outDoc.pageCount == totalPages {
             var anyReplaced = false
             for pageIndex in 0..<totalPages {
                 let pageRedactions = redactionsByPage[pageIndex] ?? []
-                guard !pageRedactions.isEmpty,
-                      let cgPage = sourceDoc.page(at: pageIndex + 1) else {
-                    continue
-                }
+                guard !pageRedactions.isEmpty else { continue }
+                let kitPage = kitDoc?.page(at: pageIndex)
+                let cgPage = cgDoc?.page(at: pageIndex + 1)
+                guard kitPage != nil || cgPage != nil else { continue }
                 guard let singlePageData = renderSingleProcessedPagePDF(
-                    page: cgPage,
+                    kitPage: kitPage,
+                    cgPage: cgPage,
                     filter: filter,
                     pageRedactions: pageRedactions
                 ),
@@ -86,8 +87,13 @@ nonisolated enum PDFExportFilterEngine: Sendable {
         }
 
         // Full rebuild path: writes a fresh, lean multi-page CGPDFContext (ideal for `.reduceSize` and full-document filters).
-        guard let firstPage = sourceDoc.page(at: 1) else { return nil }
-        var defaultMediaBox = CGRect(origin: .zero, size: PDFCanvasCache.effectivePageSize(for: firstPage))
+        let firstSize: CGSize? = {
+            if let kp = kitDoc?.page(at: 0) { return PDFCanvasCache.effectivePageSize(for: kp) }
+            if let cp = cgDoc?.page(at: 1) { return PDFCanvasCache.effectivePageSize(for: cp) }
+            return nil
+        }()
+        guard let firstSize else { return nil }
+        var defaultMediaBox = CGRect(origin: .zero, size: firstSize)
         guard let cfData = CFDataCreateMutable(nil, 0),
               let consumer = CGDataConsumer(data: cfData),
               let pdfCtx = CGContext(consumer: consumer, mediaBox: &defaultMediaBox, nil) else {
@@ -95,8 +101,16 @@ nonisolated enum PDFExportFilterEngine: Sendable {
         }
 
         for pageIndex in 0..<totalPages {
-            guard let cgPage = sourceDoc.page(at: pageIndex + 1) else { continue }
-            let pageSize = PDFCanvasCache.effectivePageSize(for: cgPage)
+            let kitPage = kitDoc?.page(at: pageIndex)
+            let cgPage = cgDoc?.page(at: pageIndex + 1)
+            let pageSize: CGSize
+            if let kitPage {
+                pageSize = PDFCanvasCache.effectivePageSize(for: kitPage)
+            } else if let cgPage {
+                pageSize = PDFCanvasCache.effectivePageSize(for: cgPage)
+            } else {
+                continue
+            }
             var mediaBox = CGRect(origin: .zero, size: pageSize)
             let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
             let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
@@ -106,7 +120,8 @@ nonisolated enum PDFExportFilterEngine: Sendable {
             let needsRaster = (filter != .none) || !pageRedactions.isEmpty
             if needsRaster,
                let processedImage = rasterizeAndProcessPage(
-                   page: cgPage,
+                   kitPage: kitPage,
+                   cgPage: cgPage,
                    pageSize: pageSize,
                    filter: filter,
                    pageRedactions: pageRedactions
@@ -115,7 +130,9 @@ nonisolated enum PDFExportFilterEngine: Sendable {
                 pdfCtx.interpolationQuality = .high
                 pdfCtx.draw(processedImage, in: mediaBox)
                 pdfCtx.restoreGState()
-            } else {
+            } else if let kitPage {
+                PDFCanvasCache.drawPDFPage(kitPage, into: mediaBox, in: pdfCtx)
+            } else if let cgPage {
                 PDFCanvasCache.drawPDFPage(cgPage, into: mediaBox, in: pdfCtx)
             }
 
@@ -137,7 +154,7 @@ nonisolated enum PDFExportFilterEngine: Sendable {
         let hasPermissionRestrictions = !security.allowPrinting || !security.allowCopying
 
         // When no permission restrictions are set beyond open/owner passwords, PDFKit preserves outlines & forms directly.
-        if !hasPermissionRestrictions, let doc = PDFKit.PDFDocument(data: pdfData) {
+        if !hasPermissionRestrictions, let doc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfData) {
             var writeOptions: [PDFDocumentWriteOption: Any] = [:]
             if !userPw.isEmpty {
                 writeOptions[.userPasswordOption] = userPw
@@ -151,10 +168,15 @@ nonisolated enum PDFExportFilterEngine: Sendable {
         }
 
         // CoreGraphics PDF context path supports explicit printing/copying permission flags on both macOS and iOS.
-        guard let provider = CGDataProvider(data: pdfData as CFData),
-              let sourceDoc = CGPDFDocument(provider),
-              sourceDoc.numberOfPages > 0,
-              let firstPage = sourceDoc.page(at: 1) else {
+        let kitDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfData)
+        let cgDoc = PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfData)
+        let totalPages = kitDoc?.pageCount ?? cgDoc?.numberOfPages ?? 0
+        let firstSize: CGSize? = {
+            if let kp = kitDoc?.page(at: 0) { return PDFCanvasCache.effectivePageSize(for: kp) }
+            if let cp = cgDoc?.page(at: 1) { return PDFCanvasCache.effectivePageSize(for: cp) }
+            return nil
+        }()
+        guard totalPages > 0, let firstSize else {
             return pdfData
         }
 
@@ -169,21 +191,33 @@ nonisolated enum PDFExportFilterEngine: Sendable {
             auxInfo[kCGPDFContextOwnerPassword] = ownerPw as CFString
         }
 
-        var defaultMediaBox = CGRect(origin: .zero, size: PDFCanvasCache.effectivePageSize(for: firstPage))
+        var defaultMediaBox = CGRect(origin: .zero, size: firstSize)
         guard let cfData = CFDataCreateMutable(nil, 0),
               let consumer = CGDataConsumer(data: cfData),
               let pdfCtx = CGContext(consumer: consumer, mediaBox: &defaultMediaBox, auxInfo as CFDictionary) else {
             return nil
         }
 
-        for pageIndex in 1...sourceDoc.numberOfPages {
-            guard let cgPage = sourceDoc.page(at: pageIndex) else { continue }
-            let pageSize = PDFCanvasCache.effectivePageSize(for: cgPage)
+        for pageIndex in 0..<totalPages {
+            let kitPage = kitDoc?.page(at: pageIndex)
+            let cgPage = cgDoc?.page(at: pageIndex + 1)
+            let pageSize: CGSize
+            if let kitPage {
+                pageSize = PDFCanvasCache.effectivePageSize(for: kitPage)
+            } else if let cgPage {
+                pageSize = PDFCanvasCache.effectivePageSize(for: cgPage)
+            } else {
+                continue
+            }
             var mediaBox = CGRect(origin: .zero, size: pageSize)
             let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
             let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
             pdfCtx.beginPDFPage(pageInfo)
-            PDFCanvasCache.drawPDFPage(cgPage, into: mediaBox, in: pdfCtx)
+            if let kitPage {
+                PDFCanvasCache.drawPDFPage(kitPage, into: mediaBox, in: pdfCtx)
+            } else if let cgPage {
+                PDFCanvasCache.drawPDFPage(cgPage, into: mediaBox, in: pdfCtx)
+            }
             pdfCtx.endPDFPage()
         }
 
@@ -227,13 +261,22 @@ nonisolated enum PDFExportFilterEngine: Sendable {
     // MARK: - Single-Page Rasterization, CoreImage Filtering & Redaction Baking
 
     private static func renderSingleProcessedPagePDF(
-        page: CGPDFPage,
+        kitPage: PDFPage?,
+        cgPage: CGPDFPage?,
         filter: PDFExportFilter,
         pageRedactions: [PDFRedaction]
     ) -> Data? {
-        let pageSize = PDFCanvasCache.effectivePageSize(for: page)
+        let pageSize: CGSize
+        if let kitPage {
+            pageSize = PDFCanvasCache.effectivePageSize(for: kitPage)
+        } else if let cgPage {
+            pageSize = PDFCanvasCache.effectivePageSize(for: cgPage)
+        } else {
+            return nil
+        }
         guard let processedImage = rasterizeAndProcessPage(
-            page: page,
+            kitPage: kitPage,
+            cgPage: cgPage,
             pageSize: pageSize,
             filter: filter,
             pageRedactions: pageRedactions
@@ -260,7 +303,8 @@ nonisolated enum PDFExportFilterEngine: Sendable {
     }
 
     private static func rasterizeAndProcessPage(
-        page: CGPDFPage,
+        kitPage: PDFPage?,
+        cgPage: CGPDFPage?,
         pageSize: CGSize,
         filter: PDFExportFilter,
         pageRedactions: [PDFRedaction]
@@ -291,12 +335,26 @@ nonisolated enum PDFExportFilterEngine: Sendable {
         let pxW = max(2, Int((pageSize.width * effectiveScale).rounded()))
         let pxH = max(2, Int((pageSize.height * effectiveScale).rounded()))
 
-        guard let baseImage = PDFCanvasCache.renderPageCGImage(
-            page: page,
-            pixelWidth: pxW,
-            pixelHeight: pxH,
-            smartInvert: false
-        ) else {
+        let renderedBase: CGImage?
+        if let kitPage {
+            renderedBase = PDFCanvasCache.renderPageCGImage(
+                page: kitPage,
+                pixelWidth: pxW,
+                pixelHeight: pxH,
+                smartInvert: false
+            )
+        } else if let cgPage {
+            renderedBase = PDFCanvasCache.renderPageCGImage(
+                page: cgPage,
+                pixelWidth: pxW,
+                pixelHeight: pxH,
+                smartInvert: false
+            )
+        } else {
+            renderedBase = nil
+        }
+
+        guard let baseImage = renderedBase else {
             return nil
         }
 

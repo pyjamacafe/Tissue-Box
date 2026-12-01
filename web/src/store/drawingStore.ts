@@ -172,6 +172,7 @@ export interface DrawingState {
   pdfBackStack: PDFJumpLocation[];
   pdfForwardStack: PDFJumpLocation[];
   pdfReturnPill: PDFReturnPillState | null;
+  showPDFJumpHistoryPill: boolean;
   isPDFZoomLocked: boolean;
   isPDFAnnotationMode: boolean;
   pdfSearchMatches: PDFSearchMatch[];
@@ -306,12 +307,13 @@ export class DrawingStore {
       activeDrawingPDFPageIndex: null,
       pendingPDFPageJump: null,
       pendingPDFZoomStep: null,
-      pdfZoomMode: 'fitHeight',
+      pdfZoomMode: 'fitWidth',
       pendingPDFZoomModeApply: null,
       pendingViewportPan: null,
       pdfBackStack: [],
       pdfForwardStack: [],
       pdfReturnPill: null,
+      showPDFJumpHistoryPill: false,
       isPDFZoomLocked: false,
       isPDFAnnotationMode: false,
       pdfSearchMatches: [],
@@ -481,6 +483,8 @@ export class DrawingStore {
     this.pendingDeselectPoint = null;
     this.needsDefaultSceneCapture = false;
     const pdfDoc = data.pdfDocument ?? null;
+    const defaultZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
+    const defaultZoomLocked = Boolean(this.state.appSettings.defaultPDFZoomLocked);
     this.emit(
       {
         strokes: data.strokes,
@@ -496,10 +500,12 @@ export class DrawingStore {
         pendingPDFPageJump: pdfDoc
           ? { pageIndex: 0, fit: true, nonce: Date.now() }
           : null,
+        pdfZoomMode: defaultZoomMode,
         pdfBackStack: [],
         pdfForwardStack: [],
         pdfReturnPill: null,
-        isPDFZoomLocked: false,
+        showPDFJumpHistoryPill: false,
+        isPDFZoomLocked: pdfDoc ? defaultZoomLocked : false,
         isPDFAnnotationMode: false,
         currentStroke: null,
         currentShape: null,
@@ -532,6 +538,8 @@ export class DrawingStore {
   }
 
   loadPDFDocument(doc: PDFCanvasDocument | null): void {
+    const defaultZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
+    const defaultZoomLocked = Boolean(this.state.appSettings.defaultPDFZoomLocked);
     this.emit(
       {
         pdfDocument: doc,
@@ -540,10 +548,12 @@ export class DrawingStore {
         pendingPDFPageJump: doc
           ? { pageIndex: 0, fit: true, nonce: ++this.pdfJumpCounter }
           : null,
+        pdfZoomMode: defaultZoomMode,
         pdfBackStack: [],
         pdfForwardStack: [],
         pdfReturnPill: null,
-        isPDFZoomLocked: false,
+        showPDFJumpHistoryPill: false,
+        isPDFZoomLocked: doc ? defaultZoomLocked : false,
         isPDFAnnotationMode: false,
         pdfSearchMatches: [],
         pdfActiveSearchMatchIndex: 0,
@@ -729,6 +739,7 @@ export class DrawingStore {
     let nextBack = this.state.pdfBackStack;
     let nextForward = this.state.pdfForwardStack;
     let nextPill = this.state.pdfReturnPill;
+    let nextShowPill = this.state.showPDFJumpHistoryPill;
 
     if (recordHistory && clamped !== originPage) {
       const origin: PDFJumpLocation = {
@@ -749,6 +760,7 @@ export class DrawingStore {
       }
       nextForward = [];
       nextPill = { direction: 'back', targetPageIndex: originPage };
+      nextShowPill = true;
     }
 
     this.emit({
@@ -757,6 +769,7 @@ export class DrawingStore {
       pdfBackStack: nextBack,
       pdfForwardStack: nextForward,
       pdfReturnPill: nextPill,
+      showPDFJumpHistoryPill: nextShowPill,
     });
   }
 
@@ -790,6 +803,7 @@ export class DrawingStore {
       pdfBackStack: nextBack,
       pdfForwardStack: nextForward,
       pdfReturnPill: { direction: 'forward', targetPageIndex: originPage },
+      showPDFJumpHistoryPill: true,
     });
   }
 
@@ -823,12 +837,13 @@ export class DrawingStore {
       pdfBackStack: nextBack,
       pdfForwardStack: nextForward,
       pdfReturnPill: { direction: 'back', targetPageIndex: originPage },
+      showPDFJumpHistoryPill: true,
     });
   }
 
   dismissPDFReturnPill(): void {
-    if (this.state.pdfReturnPill) {
-      this.emit({ pdfReturnPill: null });
+    if (this.state.pdfReturnPill || this.state.showPDFJumpHistoryPill) {
+      this.emit({ pdfReturnPill: null, showPDFJumpHistoryPill: false });
     }
   }
 
@@ -987,7 +1002,7 @@ export class DrawingStore {
     if (matches.length === 0) return;
     const nextIdx = (this.state.pdfActiveSearchMatchIndex + 1) % matches.length;
     this.emit({ pdfActiveSearchMatchIndex: nextIdx }, true);
-    this.goToPDFPage(matches[nextIdx].pageIndex, undefined, false);
+    this.goToPDFPage(matches[nextIdx].pageIndex, undefined, true);
   }
 
   prevPDFSearchMatch(): void {
@@ -995,7 +1010,7 @@ export class DrawingStore {
     if (matches.length === 0) return;
     const prevIdx = (this.state.pdfActiveSearchMatchIndex - 1 + matches.length) % matches.length;
     this.emit({ pdfActiveSearchMatchIndex: prevIdx }, true);
-    this.goToPDFPage(matches[prevIdx].pageIndex, undefined, false);
+    this.goToPDFPage(matches[prevIdx].pageIndex, undefined, true);
   }
 
   jumpToPDFSearchMatch(match: PDFSearchMatch): void {
@@ -1403,6 +1418,7 @@ export class DrawingStore {
         pdfBackStack: [],
         pdfForwardStack: [],
         pdfReturnPill: null,
+        showPDFJumpHistoryPill: false,
         pdfSearchMatches: [],
         pdfActiveSearchMatchIndex: 0,
         ...this.syncUndoFlags(),
@@ -1485,6 +1501,49 @@ export class DrawingStore {
     }
   }
 
+  private normalizeAppSettings(raw?: Partial<AppSettings>): AppSettings {
+    const base = defaultAppSettings();
+    if (!raw || typeof raw !== 'object') return base;
+    const merged: AppSettings = { ...base, ...raw };
+    const mode: ThemeMode =
+      raw.themeMode === 'light' || raw.themeMode === 'dark' || raw.themeMode === 'system'
+        ? raw.themeMode
+        : merged.isDarkMode
+          ? 'dark'
+          : 'light';
+    merged.themeMode = mode;
+    merged.isDarkMode = this.resolveDarkMode(mode);
+    merged.showPDFPageShadow =
+      typeof raw.showPDFPageShadow === 'boolean' ? raw.showPDFPageShadow : base.showPDFPageShadow;
+    merged.defaultPDFScrollMode =
+      raw.defaultPDFScrollMode === 'continuous' ||
+      raw.defaultPDFScrollMode === 'singlePage' ||
+      raw.defaultPDFScrollMode === 'twoPage'
+        ? raw.defaultPDFScrollMode
+        : base.defaultPDFScrollMode;
+    merged.defaultPDFZoomMode =
+      raw.defaultPDFZoomMode === 'fitWidth' ||
+      raw.defaultPDFZoomMode === 'fitHeight' ||
+      raw.defaultPDFZoomMode === 'free'
+        ? raw.defaultPDFZoomMode
+        : base.defaultPDFZoomMode;
+    merged.defaultPDFAppearance =
+      raw.defaultPDFAppearance === 'original' ||
+      raw.defaultPDFAppearance === 'dim' ||
+      raw.defaultPDFAppearance === 'smartInvert'
+        ? raw.defaultPDFAppearance
+        : base.defaultPDFAppearance;
+    merged.defaultPDFZoomLocked =
+      typeof raw.defaultPDFZoomLocked === 'boolean'
+        ? raw.defaultPDFZoomLocked
+        : base.defaultPDFZoomLocked;
+    merged.defaultShowPDFSidebar =
+      typeof raw.defaultShowPDFSidebar === 'boolean'
+        ? raw.defaultShowPDFSidebar
+        : base.defaultShowPDFSidebar;
+    return merged;
+  }
+
   private loadPersistedSettings(): void {
     if (typeof localStorage === 'undefined') return;
     try {
@@ -1498,18 +1557,8 @@ export class DrawingStore {
         if (parsed.textSettings) this.state.textSettings = { ...this.state.textSettings, ...parsed.textSettings };
         if (parsed.eraserSettings) this.state.eraserSettings = { ...this.state.eraserSettings, ...parsed.eraserSettings };
         if (parsed.appSettings) {
-          const merged = { ...this.state.appSettings, ...parsed.appSettings };
-          const mode: ThemeMode =
-            parsed.appSettings.themeMode === 'light' ||
-            parsed.appSettings.themeMode === 'dark' ||
-            parsed.appSettings.themeMode === 'system'
-              ? parsed.appSettings.themeMode
-              : merged.isDarkMode
-              ? 'dark'
-              : 'light';
-          merged.themeMode = mode;
-          merged.isDarkMode = this.resolveDarkMode(mode);
-          this.state.appSettings = merged;
+          this.state.appSettings = this.normalizeAppSettings(parsed.appSettings);
+          this.state.pdfZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
         }
         if (typeof parsed.penPresetIndex === 'number') this.state.penPresetIndex = parsed.penPresetIndex;
         if (typeof parsed.sharpiePresetIndex === 'number') this.state.sharpiePresetIndex = parsed.sharpiePresetIndex;
@@ -3315,6 +3364,12 @@ export class DrawingStore {
         revealSettingsOnSingleTap: s.appSettings.revealSettingsOnSingleTap,
         pencilOnly: s.appSettings.pencilOnly,
         exportThemeMode: s.appSettings.exportThemeMode,
+        showPDFPageShadow: s.appSettings.showPDFPageShadow ?? true,
+        defaultPDFScrollMode: s.appSettings.defaultPDFScrollMode ?? 'continuous',
+        defaultPDFZoomMode: s.appSettings.defaultPDFZoomMode ?? 'fitWidth',
+        defaultPDFAppearance: s.appSettings.defaultPDFAppearance ?? 'original',
+        defaultPDFZoomLocked: s.appSettings.defaultPDFZoomLocked ?? false,
+        defaultShowPDFSidebar: s.appSettings.defaultShowPDFSidebar ?? false,
       },
       currentTool: s.currentTool,
       pen: {
@@ -3471,6 +3526,36 @@ export class DrawingStore {
       if (typeof a.pencilOnly === 'boolean') nextApp.pencilOnly = a.pencilOnly;
       if (a.exportThemeMode === 'matchTheme' || a.exportThemeMode === 'alwaysLight') {
         nextApp.exportThemeMode = a.exportThemeMode;
+      }
+      if (typeof a.showPDFPageShadow === 'boolean') {
+        nextApp.showPDFPageShadow = a.showPDFPageShadow;
+      }
+      if (
+        a.defaultPDFScrollMode === 'continuous' ||
+        a.defaultPDFScrollMode === 'singlePage' ||
+        a.defaultPDFScrollMode === 'twoPage'
+      ) {
+        nextApp.defaultPDFScrollMode = a.defaultPDFScrollMode;
+      }
+      if (
+        a.defaultPDFZoomMode === 'fitWidth' ||
+        a.defaultPDFZoomMode === 'fitHeight' ||
+        a.defaultPDFZoomMode === 'free'
+      ) {
+        nextApp.defaultPDFZoomMode = a.defaultPDFZoomMode;
+      }
+      if (
+        a.defaultPDFAppearance === 'original' ||
+        a.defaultPDFAppearance === 'dim' ||
+        a.defaultPDFAppearance === 'smartInvert'
+      ) {
+        nextApp.defaultPDFAppearance = a.defaultPDFAppearance;
+      }
+      if (typeof a.defaultPDFZoomLocked === 'boolean') {
+        nextApp.defaultPDFZoomLocked = a.defaultPDFZoomLocked;
+      }
+      if (typeof a.defaultShowPDFSidebar === 'boolean') {
+        nextApp.defaultShowPDFSidebar = a.defaultShowPDFSidebar;
       }
     }
 

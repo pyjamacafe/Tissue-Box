@@ -166,15 +166,26 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
   const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
 
-  const recentBoards = useMemo(() => {
-    const cutoff = Date.now() - 30 * 86_400_000;
-    const sorted = [...props.boards].sort((a, b) => boardRecency(b) - boardRecency(a));
-    const withinWindow = sorted.filter((b) => boardRecency(b) >= cutoff);
-    return (withinWindow.length > 0 ? withinWindow : sorted).slice(0, 24);
+  const uniqueBoards = useMemo(() => {
+    const seen = new Set<string>();
+    const out: BoardMeta[] = [];
+    for (const b of props.boards) {
+      if (seen.has(b.id)) continue;
+      seen.add(b.id);
+      out.push(b);
+    }
+    return out;
   }, [props.boards]);
 
+  const recentBoards = useMemo(() => {
+    const cutoff = Date.now() - 30 * 86_400_000;
+    const sorted = [...uniqueBoards].sort((a, b) => boardRecency(b) - boardRecency(a));
+    const withinWindow = sorted.filter((b) => boardRecency(b) >= cutoff);
+    return (withinWindow.length > 0 ? withinWindow : sorted).slice(0, 24);
+  }, [uniqueBoards]);
+
   const filteredBoards = useMemo(() => {
-    let list = props.boards;
+    let list = uniqueBoards;
     if (section.kind === 'recents') {
       list = recentBoards;
     } else if (section.kind === 'folder') {
@@ -195,7 +206,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       if (section.kind === 'recents') return boardRecency(b) - boardRecency(a);
       return b.modified - a.modified;
     });
-  }, [props.boards, props.folders, recentBoards, section, searchText, sortMode]);
+  }, [uniqueBoards, props.folders, recentBoards, section, searchText, sortMode]);
 
   const timeGroups = useMemo(() => {
     const order = ['Pinned', 'Today', 'Yesterday', 'This Week', 'Earlier'];
@@ -318,7 +329,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           >
             <Icon name="thumbnails" size={15} />
             <span className="sidebar-row-label">All Tissues</span>
-            <span className="sidebar-count">{props.boards.length}</span>
+            <span className="sidebar-count">{uniqueBoards.length}</span>
           </button>
 
           <button

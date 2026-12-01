@@ -3691,4 +3691,440 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(rendered.size.width, portraitSize.width, accuracy: 1.0)
         XCTAssertEqual(rendered.size.height, portraitSize.height, accuracy: 1.0)
     }
+
+    // MARK: - Blank PDF Fix, Deduplication, Jump History Stack & Universal PDF Settings Tests
+
+    private func countNonWhitePixels(in cgImage: CGImage) -> Int {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0 else { return 0 }
+        var rgba = [UInt8](repeating: 255, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 0 }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var count = 0
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            if rgba[i] < 245 || rgba[i + 1] < 245 || rgba[i + 2] < 245 {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    func testPDFBlankFixAnnotationsRotationCropBoxAndOwnerEncryption() throws {
+        // (a) Annotation-only PDF (empty content stream + Ink & Square annotations)
+        let annotDoc = PDFKit.PDFDocument()
+        let blankPage = PDFPage()
+        blankPage.setBounds(CGRect(x: 0, y: 0, width: 300, height: 400), for: .mediaBox)
+
+        let square = PDFAnnotation(bounds: CGRect(x: 40, y: 80, width: 220, height: 180), forType: .square, withProperties: nil)
+        #if os(macOS)
+        square.color = NSColor(calibratedRed: 0.1, green: 0.3, blue: 0.9, alpha: 1.0)
+        square.interiorColor = NSColor(calibratedRed: 0.2, green: 0.5, blue: 0.95, alpha: 1.0)
+        #else
+        square.color = UIColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1.0)
+        square.interiorColor = UIColor(red: 0.2, green: 0.5, blue: 0.95, alpha: 1.0)
+        #endif
+        let border = PDFBorder()
+        border.lineWidth = 4
+        square.border = border
+        blankPage.addAnnotation(square)
+
+        let ink = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 260, height: 360), forType: .ink, withProperties: nil)
+        #if os(macOS)
+        let inkPath = NSBezierPath()
+        inkPath.move(to: NSPoint(x: 30, y: 30))
+        inkPath.line(to: NSPoint(x: 240, y: 320))
+        ink.add(inkPath)
+        ink.color = NSColor(calibratedRed: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        #else
+        let inkPath = UIBezierPath()
+        inkPath.move(to: CGPoint(x: 30, y: 30))
+        inkPath.addLine(to: CGPoint(x: 240, y: 320))
+        ink.add(inkPath)
+        ink.color = UIColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        #endif
+        let inkBorder = PDFBorder()
+        inkBorder.lineWidth = 8
+        ink.border = inkBorder
+        blankPage.addAnnotation(ink)
+
+        annotDoc.insert(blankPage, at: 0)
+        let annotPDFData = try XCTUnwrap(annotDoc.dataRepresentation())
+
+        let annotCGImage = try XCTUnwrap(
+            PDFCanvasCache.renderPageCGImage(
+                pdfData: annotPDFData,
+                pageIndex: 0,
+                pixelWidth: 300,
+                pixelHeight: 400,
+                smartInvert: false
+            )
+        )
+        let annotNonWhite = countNonWhitePixels(in: annotCGImage)
+        XCTAssertGreaterThan(annotNonWhite, 5000, "PDFKit renderer must draw PDF /Annots (Ink & Square) instead of blank white")
+
+        // Welcome thumbnail must also render annotations non-blank
+        let annotSizes = try XCTUnwrap(PDFCanvasCache.extractPageSizes(from: annotPDFData))
+        let annotCanvasDoc = PDFCanvasDocument(pdfData: annotPDFData, pageSizes: annotSizes)
+        let annotThumb = try XCTUnwrap(
+            StrokeRenderer.renderPDFThumbnail(
+                pdfDocument: annotCanvasDoc,
+                strokes: [],
+                placedImages: [],
+                penPresets: [.black],
+                sharpiePresets: [.yellow],
+                isDarkMode: false,
+                size: CGSize(width: 240, height: 320)
+            )
+        )
+        #if os(macOS)
+        let thumbCG = try XCTUnwrap(annotThumb.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #else
+        let thumbCG = try XCTUnwrap(annotThumb.cgImage)
+        #endif
+        XCTAssertGreaterThan(countNonWhitePixels(in: thumbCG), 2000, "PDF thumbnail must render annotation-only PDFs non-blank")
+
+        // (b) Rotated 0°/90°/180°/270° pages with negative MediaBox and offset CropBox
+        for rotation in [0, 90, 180, 270] {
+            let cfData = NSMutableData()
+            let consumer = try XCTUnwrap(CGDataConsumer(data: cfData as CFMutableData))
+            var mediaBox = CGRect(x: -100, y: -100, width: 400, height: 500)
+            var cropBox = CGRect(x: -20, y: 10, width: 200, height: 300)
+            let pdfCtx = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &mediaBox, nil))
+            let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
+            let cropBoxData = Data(bytes: &cropBox, count: MemoryLayout<CGRect>.size) as CFData
+            let pageInfo: [CFString: Any] = [
+                kCGPDFContextMediaBox: mediaBoxData,
+                kCGPDFContextCropBox: cropBoxData,
+            ]
+            pdfCtx.beginPDFPage(pageInfo as CFDictionary)
+            pdfCtx.setFillColor(CGColor(red: 0.15, green: 0.45, blue: 0.85, alpha: 1.0))
+            pdfCtx.fill(cropBox)
+            pdfCtx.endPDFPage()
+            pdfCtx.closePDF()
+
+            let kitDoc = try XCTUnwrap(PDFKit.PDFDocument(data: cfData as Data))
+            let kitPage = try XCTUnwrap(kitDoc.page(at: 0))
+            kitPage.rotation = rotation
+            let rotatedData = try XCTUnwrap(kitDoc.dataRepresentation())
+
+            let sizes = try XCTUnwrap(PDFCanvasCache.extractPageSizes(from: rotatedData))
+            XCTAssertEqual(sizes.count, 1)
+            let expectedW: CGFloat = (rotation == 90 || rotation == 270) ? 300 : 200
+            let expectedH: CGFloat = (rotation == 90 || rotation == 270) ? 200 : 300
+            XCTAssertEqual(sizes[0].x, Double(expectedW), accuracy: 1.0, "Rotation \(rotation)° width mismatch")
+            XCTAssertEqual(sizes[0].y, Double(expectedH), accuracy: 1.0, "Rotation \(rotation)° height mismatch")
+
+            let renderedImg = try XCTUnwrap(
+                PDFCanvasCache.renderPageCGImage(
+                    pdfData: rotatedData,
+                    pageIndex: 0,
+                    pixelWidth: Int(expectedW),
+                    pixelHeight: Int(expectedH),
+                    smartInvert: false
+                )
+            )
+            let totalPixels = Int(expectedW) * Int(expectedH)
+            let coloredPixels = countNonWhitePixels(in: renderedImg)
+            XCTAssertGreaterThan(
+                coloredPixels,
+                Int(Double(totalPixels) * 0.90),
+                "Rotation \(rotation)° with negative MediaBox & offset CropBox must fill bitmap without clipping or shifting"
+            )
+        }
+
+        // (c) Owner-password encrypted PDF with empty user password
+        let encData = NSMutableData()
+        let encConsumer = try XCTUnwrap(CGDataConsumer(data: encData as CFMutableData))
+        var encBox = CGRect(x: 0, y: 0, width: 240, height: 320)
+        let encAux: [CFString: Any] = [
+            kCGPDFContextOwnerPassword: "owner-only-secret" as CFString,
+            kCGPDFContextUserPassword: "" as CFString,
+            kCGPDFContextAllowsPrinting: kCFBooleanTrue as Any,
+            kCGPDFContextAllowsCopying: kCFBooleanFalse as Any,
+        ]
+        let encCtx = try XCTUnwrap(CGContext(consumer: encConsumer, mediaBox: &encBox, encAux as CFDictionary))
+        encCtx.beginPDFPage(nil)
+        encCtx.setFillColor(CGColor(red: 0.1, green: 0.65, blue: 0.3, alpha: 1.0))
+        encCtx.fill(CGRect(x: 20, y: 20, width: 200, height: 280))
+        encCtx.endPDFPage()
+        encCtx.closePDF()
+
+        let ownerEncryptedBytes = encData as Data
+        XCTAssertFalse(
+            PDFFormAndSecurityEngine.isPasswordProtected(ownerEncryptedBytes),
+            "Owner-password-only PDF with empty user password must unlock silently without prompting"
+        )
+        let encSizes = try XCTUnwrap(PDFCanvasCache.extractPageSizes(from: ownerEncryptedBytes))
+        XCTAssertEqual(encSizes.count, 1)
+        let encImg = try XCTUnwrap(
+            PDFCanvasCache.renderPageCGImage(
+                pdfData: ownerEncryptedBytes,
+                pageIndex: 0,
+                pixelWidth: 240,
+                pixelHeight: 320,
+                smartInvert: false
+            )
+        )
+        XCTAssertGreaterThan(
+            countNonWhitePixels(in: encImg),
+            40_000,
+            "Owner-password-only encrypted PDF must render non-blank"
+        )
+    }
+
+    @MainActor
+    func testPDFDeduplicationReusesExistingBoardAndPreservesAnnotations() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let pdfA = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 612, height: 792),
+        ])
+        let pdfB = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 500, height: 700),
+        ])
+
+        XCTAssertTrue(model.importPDFFile(data: pdfA, suggestedName: "Lecture 1"))
+        let firstBoardId = try XCTUnwrap(model.currentBoardId)
+        XCTAssertEqual(model.boards.count, 1)
+        XCTAssertEqual(model.boards[0].sourcePDFHash, BoardStore.sha256Hex(pdfA))
+
+        // Add an annotation + bookmark and save
+        model.strokes.append(Stroke(
+            points: [CGPoint(x: 40, y: 40), CGPoint(x: 160, y: 120)],
+            codableColor: CodableColor(r: 0, g: 0, b: 0, a: 1),
+            lineWidth: 2.5,
+            isEraser: false,
+            presetIndex: 0
+        ))
+        model.addPDFBookmark(pageIndex: 1, title: "Important Theorem")
+        model.save()
+
+        // Re-opening the same PDF bytes (even with a different filename or via external URL) must reuse the single board
+        XCTAssertTrue(model.importPDFFile(data: pdfA, suggestedName: "Lecture 1 Copy"))
+        XCTAssertEqual(model.boards.count, 1, "Re-importing identical PDF bytes must NOT create a duplicate board")
+        XCTAssertEqual(model.currentBoardId, firstBoardId)
+        XCTAssertEqual(model.strokes.count, 1, "Existing strokes on deduplicated PDF must be preserved")
+        XCTAssertEqual(model.pdfDocument?.bookmarks.count, 1, "Existing bookmarks on deduplicated PDF must be preserved")
+
+        let externalURL = tempDir.appendingPathComponent("DuplicateOpen.pdf")
+        try pdfA.write(to: externalURL)
+        model.openExternalFile(url: externalURL)
+        XCTAssertEqual(model.boards.count, 1, "Opening same PDF via URL must NOT create a duplicate board")
+        XCTAssertEqual(model.currentBoardId, firstBoardId)
+
+        let recentMatches = model.recentFiles.filter { $0.deletingPathExtension().lastPathComponent == firstBoardId }
+        XCTAssertEqual(recentMatches.count, 1, "Recents must contain the deduplicated PDF board only once")
+
+        // Simulate legacy board index where `sourcePDFHash` was nil: must lazily backfill & still deduplicate
+        var legacyBoards = model.boards
+        legacyBoards[0].sourcePDFHash = nil
+        try store.saveIndex(BoardIndex(boards: legacyBoards, folders: model.folders))
+
+        let freshModel = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertNil(freshModel.boards.first?.sourcePDFHash)
+        XCTAssertTrue(freshModel.importPDFFile(data: pdfA, suggestedName: "Lecture 1 Legacy Reopen"))
+        XCTAssertEqual(freshModel.boards.count, 1, "Legacy PDF board with nil sourcePDFHash must still deduplicate")
+        XCTAssertEqual(freshModel.currentBoardId, firstBoardId)
+        XCTAssertEqual(freshModel.boards[0].sourcePDFHash, BoardStore.sha256Hex(pdfA))
+        XCTAssertEqual(freshModel.strokes.count, 1)
+
+        // Importing a genuinely distinct PDF creates a second board
+        XCTAssertTrue(freshModel.importPDFFile(data: pdfB, suggestedName: "Lecture 2"))
+        XCTAssertEqual(freshModel.boards.count, 2)
+        XCTAssertNotEqual(freshModel.currentBoardId, firstBoardId)
+    }
+
+    @MainActor
+    func testPDFMultiStepBackForwardJumpHistoryStackAndPill() {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let sizes = (0..<25).map { _ in CodablePoint(CGPoint(x: 612, y: 792)) }
+        model.pdfDocument = PDFCanvasDocument(pdfData: Data(), pageSizes: sizes)
+
+        // Start at p.0 and perform 3 sequential jumps: 0 -> 5 -> 12 -> 20
+        model.currentPDFPageIndex = 0
+        model.currentViewportOffset = CGSize(width: 10, height: -20)
+        model.currentViewportScale = 1.1
+        model.goToPDFPage(5, recordHistory: true)
+
+        model.currentViewportOffset = CGSize(width: 20, height: -500)
+        model.currentViewportScale = 1.25
+        model.goToPDFPage(12, recordHistory: true)
+
+        model.currentViewportOffset = CGSize(width: 30, height: -1200)
+        model.currentViewportScale = 1.5
+        model.goToPDFPage(20, recordHistory: true)
+
+        model.currentViewportOffset = CGSize(width: 40, height: -2000)
+        model.currentViewportScale = 1.75
+
+        XCTAssertEqual(model.currentPDFPageIndex, 20)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 5, 12])
+        XCTAssertTrue(model.pdfForwardStack.isEmpty)
+        XCTAssertTrue(model.showPDFJumpHistoryPill)
+
+        // Back 3 times: 20 -> 12 -> 5 -> 0
+        model.goBackPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 12)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 30, height: -1200))
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportScale ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 5])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [20])
+        XCTAssertTrue(model.showPDFJumpHistoryPill)
+        model.currentViewportOffset = CGSize(width: 30, height: -1200)
+        model.currentViewportScale = 1.5
+
+        model.goBackPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 5)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 20, height: -500))
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportScale ?? 0, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [20, 12])
+        XCTAssertTrue(model.showPDFJumpHistoryPill)
+        model.currentViewportOffset = CGSize(width: 20, height: -500)
+        model.currentViewportScale = 1.25
+
+        model.goBackPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 0)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 10, height: -20))
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportScale ?? 0, 1.1, accuracy: 0.0001)
+        XCTAssertTrue(model.pdfBackStack.isEmpty)
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [20, 12, 5])
+        XCTAssertTrue(model.showPDFJumpHistoryPill)
+        model.currentViewportOffset = CGSize(width: 10, height: -20)
+        model.currentViewportScale = 1.1
+
+        // Forward 3 times: 0 -> 5 -> 12 -> 20
+        model.goForwardPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 5)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 20, height: -500))
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [20, 12])
+        model.currentViewportOffset = CGSize(width: 20, height: -500)
+        model.currentViewportScale = 1.25
+
+        model.goForwardPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 12)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 30, height: -1200))
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 5])
+        XCTAssertEqual(model.pdfForwardStack.map(\.pageIndex), [20])
+        model.currentViewportOffset = CGSize(width: 30, height: -1200)
+        model.currentViewportScale = 1.5
+
+        model.goForwardPDFHistory()
+        XCTAssertEqual(model.currentPDFPageIndex, 20)
+        XCTAssertEqual(model.pendingPDFNavigation?.restoreViewport?.viewportOffset, CGSize(width: 40, height: -2000))
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 5, 12])
+        XCTAssertTrue(model.pdfForwardStack.isEmpty)
+        XCTAssertTrue(model.showPDFJumpHistoryPill)
+
+        // Dismissing pill hides UI without wiping the Back/Forward stacks
+        model.dismissPDFReturnPill()
+        XCTAssertFalse(model.showPDFJumpHistoryPill)
+        XCTAssertNil(model.pdfReturnPill)
+        XCTAssertEqual(model.pdfBackStack.map(\.pageIndex), [0, 5, 12])
+
+        // Overlap-based active page selection picks the page with largest visible area
+        let pdf = model.pdfDocument!
+        let p2Rect = pdf.pageRect(at: 2)
+        let visMostlyPage2 = CGRect(x: -400, y: p2Rect.minY - 80, width: 800, height: 600)
+        XCTAssertEqual(pdf.activePageIndex(inVisibleRect: visMostlyPage2), 2)
+    }
+
+    @MainActor
+    func testUniversalPDFSettingsPersistenceExportImportAndApplication() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.appSettings.defaultPDFScrollMode = .twoPage
+        model.appSettings.defaultPDFZoomMode = .free
+        model.appSettings.defaultPDFAppearance = .smartInvert
+        model.appSettings.defaultPDFZoomLocked = true
+        model.appSettings.defaultShowPDFSidebar = true
+        model.appSettings.showPDFPageShadow = false
+        model.saveDefaults()
+
+        // Direct AppSettings Codable round-trip + backward-compatible empty JSON decode
+        let encodedApp = try JSONEncoder().encode(model.appSettings)
+        let decodedApp = try JSONDecoder().decode(AppSettings.self, from: encodedApp)
+        XCTAssertEqual(decodedApp.defaultPDFScrollMode, .twoPage)
+        XCTAssertEqual(decodedApp.defaultPDFZoomMode, .free)
+        XCTAssertEqual(decodedApp.defaultPDFAppearance, .smartInvert)
+        XCTAssertTrue(decodedApp.defaultPDFZoomLocked)
+        XCTAssertTrue(decodedApp.defaultShowPDFSidebar)
+        XCTAssertFalse(decodedApp.showPDFPageShadow)
+
+        let emptyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(emptyDecoded.defaultPDFScrollMode, .continuous)
+        XCTAssertEqual(emptyDecoded.defaultPDFZoomMode, .fitWidth)
+        XCTAssertEqual(emptyDecoded.defaultPDFAppearance, .original)
+        XCTAssertFalse(emptyDecoded.defaultPDFZoomLocked)
+        XCTAssertFalse(emptyDecoded.defaultShowPDFSidebar)
+        XCTAssertTrue(emptyDecoded.showPDFPageShadow)
+
+        // Portable settings export -> import round-trip into an isolated model
+        let exportedJSON = try model.exportSettingsData()
+        let otherSuite = "com.whiteboard.tests.\(UUID().uuidString)"
+        let otherDefaults = UserDefaults(suiteName: otherSuite)!
+        defer { otherDefaults.removePersistentDomain(forName: otherSuite) }
+        let importedModel = DrawingModel(store: store, userDefaults: otherDefaults)
+        try importedModel.importSettingsData(exportedJSON)
+        XCTAssertEqual(importedModel.appSettings.defaultPDFScrollMode, .twoPage)
+        XCTAssertEqual(importedModel.appSettings.defaultPDFZoomMode, .free)
+        XCTAssertEqual(importedModel.appSettings.defaultPDFAppearance, .smartInvert)
+        XCTAssertTrue(importedModel.appSettings.defaultPDFZoomLocked)
+        XCTAssertTrue(importedModel.appSettings.defaultShowPDFSidebar)
+        XCTAssertFalse(importedModel.appSettings.showPDFPageShadow)
+
+        // Opening a new PDF applies all universal PDF defaults AND flags initial fit override for zoom lock
+        let pdfBytes = makeTestMultiPagePDFData(pageSizes: [
+            CGSize(width: 612, height: 792),
+            CGSize(width: 612, height: 792),
+        ])
+        XCTAssertTrue(importedModel.importPDFFile(data: pdfBytes, suggestedName: "UniversalDefaultsDoc"))
+        let boardId = try XCTUnwrap(importedModel.currentBoardId)
+        XCTAssertEqual(importedModel.pdfDocument?.scrollMode, .twoPage)
+        XCTAssertEqual(importedModel.pdfDocument?.appearance, .smartInvert)
+        XCTAssertEqual(importedModel.pdfZoomMode, .free)
+        XCTAssertTrue(importedModel.isPDFZoomLocked)
+        XCTAssertTrue(importedModel.showPDFSidebar)
+        XCTAssertTrue(importedModel.needsPDFFit)
+        XCTAssertTrue(importedModel.needsInitialPDFFitOverrideLock)
+
+        // Reloading the PDF in a new window instance backed by the same UserDefaults also applies defaults
+        let secondWindowModel = DrawingModel(store: store, userDefaults: testDefaults)
+        secondWindowModel.loadBoard(id: boardId)
+        XCTAssertEqual(secondWindowModel.pdfZoomMode, .free)
+        XCTAssertTrue(secondWindowModel.isPDFZoomLocked)
+        XCTAssertTrue(secondWindowModel.showPDFSidebar)
+        XCTAssertTrue(secondWindowModel.needsInitialPDFFitOverrideLock)
+
+        // Cross-window sync: changing settings in model updates secondWindowModel without disturbing its canvas
+        secondWindowModel.strokes.append(Stroke(
+            points: [CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 50)],
+            codableColor: CodableColor(r: 0, g: 0, b: 0, a: 1),
+            lineWidth: 2,
+            isEraser: false,
+            presetIndex: 0
+        ))
+        model.appSettings.defaultPDFZoomMode = .fitHeight
+        model.saveDefaults()
+        XCTAssertEqual(secondWindowModel.appSettings.defaultPDFZoomMode, .fitHeight)
+        XCTAssertEqual(secondWindowModel.strokes.count, 1, "Cross-window settings sync must not disturb open canvas")
+
+        // Reset to factory restores all universal PDF defaults
+        model.resetToFactory()
+        XCTAssertEqual(model.appSettings.defaultPDFScrollMode, .continuous)
+        XCTAssertEqual(model.appSettings.defaultPDFZoomMode, .fitWidth)
+        XCTAssertEqual(model.appSettings.defaultPDFAppearance, .original)
+        XCTAssertFalse(model.appSettings.defaultPDFZoomLocked)
+        XCTAssertFalse(model.appSettings.defaultShowPDFSidebar)
+        XCTAssertTrue(model.appSettings.showPDFPageShadow)
+    }
 }
