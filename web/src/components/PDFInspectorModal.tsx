@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { PDFDocumentInfo } from '../engine/pdfFormsAndSecurity';
+import type { PDFSignatureVerificationReport } from '../engine/pdfDigitalSignature';
 import type { PDFDocumentMetadata } from '../types/model';
 import { Icon } from './Icons';
+import { PDFDigitalSignaturesSection } from './PDFDigitalSignatureUI';
 
 export interface PDFInspectorAnnotationCounts {
   strokes: number;
@@ -12,17 +14,26 @@ export interface PDFInspectorAnnotationCounts {
   formFields: number;
 }
 
+export type PDFInspectorTab = 'general' | 'metadata' | 'security' | 'signatures';
+
 export interface PDFInspectorModalProps {
   documentName: string;
   info: PDFDocumentInfo | null;
   loading?: boolean;
   counts: PDFInspectorAnnotationCounts;
+  initialTab?: PDFInspectorTab;
+  signatureReport?: PDFSignatureVerificationReport | null;
+  verifyingSignatures?: boolean;
   onSaveMetadata: (metadata: PDFDocumentMetadata) => void;
   onOpenProtectExport?: () => void;
+  onReverifySignatures?: () => void;
+  onTrustCertificate?: (derBase64: string, label: string) => void;
+  onRemoveTrustedRoot?: (fingerprint: string) => void;
+  onToggleBuiltInCCA?: (enabled: boolean) => void;
+  onJumpToPage?: (pageIndex: number) => void;
+  onOpenDigitalSign?: () => void;
   onClose: () => void;
 }
-
-type InspectorTab = 'general' | 'metadata' | 'security';
 
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -49,11 +60,20 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
   info,
   loading = false,
   counts,
+  initialTab = 'general',
+  signatureReport = null,
+  verifyingSignatures = false,
   onSaveMetadata,
   onOpenProtectExport,
+  onReverifySignatures,
+  onTrustCertificate,
+  onRemoveTrustedRoot,
+  onToggleBuiltInCCA,
+  onJumpToPage,
+  onOpenDigitalSign,
   onClose,
 }) => {
-  const [tab, setTab] = useState<InspectorTab>('general');
+  const [tab, setTab] = useState<PDFInspectorTab>(initialTab);
   const [title, setTitle] = useState(info?.metadata.title ?? '');
   const [author, setAuthor] = useState(info?.metadata.author ?? '');
   const [subject, setSubject] = useState(info?.metadata.subject ?? '');
@@ -154,7 +174,7 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
     >
       <div
         className="glass-surface modal-card"
-        style={{ maxWidth: 500 }}
+        style={{ maxWidth: 540 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
@@ -204,31 +224,42 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
+              gridTemplateColumns: 'repeat(4, 1fr)',
               gap: 4,
               padding: 3,
               background: 'var(--hover)',
               borderRadius: 10,
             }}
           >
-            {(['general', 'metadata', 'security'] as const).map((t) => {
+            {(['general', 'metadata', 'security', 'signatures'] as const).map((t) => {
               const active = tab === t;
-              const label = t === 'general' ? 'General' : t === 'metadata' ? 'Metadata' : 'Security';
+              const sigCount = signatureReport?.signatures.length ?? 0;
+              const label =
+                t === 'general'
+                  ? 'General'
+                  : t === 'metadata'
+                    ? 'Metadata'
+                    : t === 'security'
+                      ? 'Security'
+                      : sigCount > 0
+                        ? `Signatures (${sigCount})`
+                        : 'Signatures';
               return (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setTab(t)}
                   style={{
-                    padding: '7px 10px',
+                    padding: '7px 8px',
                     border: 'none',
                     borderRadius: 8,
-                    fontSize: 12.5,
+                    fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
                     background: active ? 'rgba(0, 122, 255, 0.16)' : 'transparent',
                     color: active ? 'var(--accent)' : 'var(--text-secondary)',
                     transition: 'background-color 0.12s ease, color 0.12s ease',
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   {label}
@@ -450,7 +481,7 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
                 Saved metadata is persisted with this document and embedded into exported PDF files.
               </p>
             </form>
-          ) : (
+          ) : tab === 'security' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <h3 style={sectionLabelStyle}>Document Security</h3>
 
@@ -516,7 +547,28 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
                   <span>Protect &amp; Export PDF…</span>
                 </button>
               )}
+              {onOpenDigitalSign && (
+                <button
+                  type="button"
+                  className="secondary-pill-btn"
+                  style={{ width: '100%', justifyContent: 'center' }}
+                  onClick={onOpenDigitalSign}
+                >
+                  <span>Digitally Sign PDF with DSC / Certificate…</span>
+                </button>
+              )}
             </div>
+          ) : (
+            <PDFDigitalSignaturesSection
+              report={signatureReport}
+              verifying={verifyingSignatures}
+              onReverify={() => onReverifySignatures?.()}
+              onTrustCertificate={(derB64, label) => onTrustCertificate?.(derB64, label)}
+              onRemoveTrustedRoot={(fp) => onRemoveTrustedRoot?.(fp)}
+              onToggleBuiltInCCA={(en) => onToggleBuiltInCCA?.(en)}
+              onJumpToPage={(idx) => onJumpToPage?.(idx)}
+              onOpenSignModal={() => onOpenDigitalSign?.()}
+            />
           )}
         </div>
       </div>

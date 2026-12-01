@@ -1448,6 +1448,54 @@ export class DrawingStore {
     this.scheduleAutoSave();
   }
 
+  applySignedPDFBytes(signedBase64: string, clearAnnotations: boolean): void {
+    const doc = this.state.pdfDocument;
+    if (!doc) return;
+    if (clearAnnotations) {
+      if (this.state.isEditingText) this.commitTextEditing();
+      this.history.clear();
+      this.spatialGrid.rebuild([]);
+      this.resetSelectionRotationTracking();
+      this.emit(
+        {
+          pdfDocument: {
+            ...doc,
+            pdfDataBase64: signedBase64,
+            isUnimported: false,
+            textMarkups: [],
+            stickyNotes: [],
+            redactions: [],
+            formFields: [],
+          },
+          strokes: [],
+          placedImages: [],
+          fills: [],
+          shapes: [],
+          textLabels: [],
+          selectedStrokeIds: [],
+          selectedImageIds: [],
+          selectedFillIds: [],
+          selectedShapeIds: [],
+          selectedTextIds: [],
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+    } else {
+      this.emit(
+        {
+          pdfDocument: {
+            ...doc,
+            pdfDataBase64: signedBase64,
+            isUnimported: false,
+          },
+        },
+        true
+      );
+    }
+    this.scheduleAutoSave();
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

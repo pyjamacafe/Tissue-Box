@@ -4,10 +4,19 @@ import type {
   DesktopDiagnosticsStatus,
   DesktopMeta,
   DesktopOpenFilePayload,
+  DesktopPKCS11DriverInfo,
+  DesktopPKCS11IdentityRaw,
+  DesktopPKCS11SignRequest,
+  DesktopPKCS11SignResult,
   DesktopSaveFileRequest,
   DesktopSaveFileResult,
+  DesktopTSARequest,
+  DesktopTSAResult,
   DesktopUpdateSettings,
   DesktopUpdateStatus,
+  DesktopWindowsCertIdentityRaw,
+  DesktopWindowsSignRequest,
+  DesktopWindowsSignResult,
 } from './types';
 
 const meta = ipcRenderer.sendSync('desktop:get-meta') as DesktopMeta;
@@ -101,6 +110,42 @@ const desktopApi = {
 
   revealDiagnosticLog(): Promise<boolean> {
     return ipcRenderer.invoke('desktop:reveal-diagnostic-log');
+  },
+
+  // Digital Signature & DSC USB Token Bridge
+  discoverPKCS11Drivers(customPath?: string): Promise<DesktopPKCS11DriverInfo[]> {
+    return ipcRenderer.invoke('desktop:dsc-discover-drivers', customPath);
+  },
+
+  pickPKCS11DriverFile(): Promise<string | null> {
+    return ipcRenderer.invoke('desktop:dsc-pick-driver-file');
+  },
+
+  listWindowsCertStoreIdentities(): Promise<DesktopWindowsCertIdentityRaw[]> {
+    return ipcRenderer.invoke('desktop:dsc-list-windows-certs');
+  },
+
+  signWithWindowsCertStore(req: DesktopWindowsSignRequest): Promise<DesktopWindowsSignResult> {
+    return ipcRenderer.invoke('desktop:dsc-sign-windows', req);
+  },
+
+  listPKCS11Identities(
+    customDriverPath?: string,
+    pin?: string
+  ): Promise<{ items: DesktopPKCS11IdentityRaw[]; error?: string }> {
+    return ipcRenderer.invoke('desktop:dsc-list-pkcs11', { customDriverPath, pin });
+  },
+
+  signWithPKCS11(req: DesktopPKCS11SignRequest): Promise<DesktopPKCS11SignResult> {
+    return ipcRenderer.invoke('desktop:dsc-sign-pkcs11', req);
+  },
+
+  verifyCertificateChainWithOS(chainDerBase64: string[]): Promise<{ trusted: boolean }> {
+    return ipcRenderer.invoke('desktop:dsc-verify-os-trust', chainDerBase64);
+  },
+
+  requestRFC3161Timestamp(req: DesktopTSARequest): Promise<DesktopTSAResult> {
+    return ipcRenderer.invoke('desktop:dsc-request-tsa', req);
   },
 };
 

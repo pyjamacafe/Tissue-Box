@@ -13,7 +13,11 @@ import { SignatureModal } from './components/SignatureModal';
 import { PDFContactSheet } from './components/PDFContactSheet';
 import { PDFSlideshow } from './components/PDFSlideshow';
 import { PDFPageOrganizer } from './components/PDFPageOrganizer';
-import { PDFInspectorModal } from './components/PDFInspectorModal';
+import { PDFInspectorModal, type PDFInspectorTab } from './components/PDFInspectorModal';
+import {
+  PDFDigitalSignatureBanner,
+  PDFDigitalSignModal,
+} from './components/PDFDigitalSignatureUI';
 import { PDFPasswordUnlockModal, PDFProtectExportModal } from './components/PDFPasswordModals';
 import { PDFExportOptionsModal } from './components/PDFExportOptionsModal';
 import { RadialPalette } from './components/RadialPalette';
@@ -40,6 +44,13 @@ import {
   inspectPDFDocument,
   type PDFDocumentInfo,
 } from './engine/pdfFormsAndSecurity';
+import {
+  addUserTrustedCertificate,
+  signPDFDigitally,
+  verifyPDFDigitalSignatures,
+  type PDFDigitalSignRequest,
+  type PDFSignatureVerificationReport,
+} from './engine/pdfDigitalSignature';
 import {
   cropPDFPages,
   deletePDFPages,
@@ -113,8 +124,14 @@ export const App: React.FC = () => {
   const [showSlideshow, setShowSlideshow] = useState(false);
   const [showPageOrganizer, setShowPageOrganizer] = useState(false);
   const [showPDFInspector, setShowPDFInspector] = useState(false);
+  const [pdfInspectorInitialTab, setPdfInspectorInitialTab] = useState<PDFInspectorTab>('general');
   const [pdfInspectorInfo, setPdfInspectorInfo] = useState<PDFDocumentInfo | null>(null);
   const [pdfInspectorLoading, setPdfInspectorLoading] = useState(false);
+  const [showPDFDigitalSignModal, setShowPDFDigitalSignModal] = useState(false);
+  const [pdfSignatureReport, setPdfSignatureReport] = useState<PDFSignatureVerificationReport | null>(null);
+  const [isVerifyingPDFSignatures, setIsVerifyingPDFSignatures] = useState(false);
+  const [isPDFSigBannerDismissed, setIsPDFSigBannerDismissed] = useState(false);
+  const [pdfSigVerifyNonce, setPdfSigVerifyNonce] = useState(0);
   const [showProtectExport, setShowProtectExport] = useState(false);
   const [showPDFExportOptions, setShowPDFExportOptions] = useState(false);
   const [isExportingFilteredPDF, setIsExportingFilteredPDF] = useState(false);
@@ -177,6 +194,7 @@ export const App: React.FC = () => {
       setShowSlideshow(false);
       setShowPageOrganizer(false);
       setShowPDFInspector(false);
+      setShowPDFDigitalSignModal(false);
       setShowProtectExport(false);
       setShowPDFExportOptions(false);
       drawingStore.setPDFSearchState([], 0);
@@ -294,6 +312,88 @@ export const App: React.FC = () => {
       releaseSharedPDFTextIndex(pdfKey);
     };
   }, [showPDFSearch, pdfSearchQuery, state.pdfDocument?.pdfDataBase64]);
+
+  // Automatically verify embedded digital signatures whenever a PDF loads or changes
+  useEffect(() => {
+    const b64 = state.pdfDocument?.pdfDataBase64;
+    if (!b64 || showWelcome) {
+      setPdfSignatureReport(null);
+      setIsVerifyingPDFSignatures(false);
+      setIsPDFSigBannerDismissed(false);
+      return;
+    }
+    let cancelled = false;
+    setIsVerifyingPDFSignatures(true);
+    void verifyPDFDigitalSignatures(b64)
+      .then((report) => {
+        if (!cancelled) {
+          setPdfSignatureReport(report);
+          setIsVerifyingPDFSignatures(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPdfSignatureReport(null);
+          setIsVerifyingPDFSignatures(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.pdfDocument?.pdfDataBase64, showWelcome, pdfSigVerifyNonce]);
+
+  const handleOpenPDFInspectorTab = useCallback((tab: PDFInspectorTab) => {
+    setPdfInspectorInitialTab(tab);
+    setShowPDFInspector(true);
+  }, []);
+
+  const handleTrustSignatureCertificate = useCallback(async (derBase64: string, label: string) => {
+    await addUserTrustedCertificate(base64ToBytes(derBase64), label);
+    setPdfSigVerifyNonce((n) => n + 1);
+  }, []);
+
+  const handlePerformDigitalSign = useCallback(
+    async (request: PDFDigitalSignRequest, flattenFirst: boolean, exportToFile: boolean) => {
+      const snap = drawingStore.getSnapshot();
+      const doc = snap.pdfDocument;
+      if (!doc?.pdfDataBase64) {
+        throw new Error('No PDF data available to sign.');
+      }
+      let sourceBytes: Uint8Array;
+      if (flattenFirst) {
+        const expPresets = drawingStore.exportPresets;
+        const flattened = await exportAnnotatedPDFBytes({
+          pdfDocument: doc,
+          strokes: snap.strokes,
+          placedImages: snap.placedImages,
+          fills: snap.fills,
+          shapes: snap.shapes,
+          textLabels: snap.textLabels,
+          ...expPresets,
+          isDarkMode: drawingStore.exportIsDarkMode,
+          isWarmPaper: drawingStore.exportIsWarmPaper,
+        });
+        sourceBytes = flattened ?? base64ToBytes(doc.pdfDataBase64);
+      } else {
+        sourceBytes = base64ToBytes(doc.pdfDataBase64);
+      }
+
+      const signedBytes = await signPDFDigitally(sourceBytes, request);
+      const signedBase64 = bytesToBase64(signedBytes);
+      drawingStore.applySignedPDFBytes(signedBase64, flattenFirst);
+      setIsPDFSigBannerDismissed(false);
+      setShowPDFDigitalSignModal(false);
+      setPdfSigVerifyNonce((n) => n + 1);
+
+      if (exportToFile) {
+        downloadBlob(
+          new Blob([signedBytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+          `${currentBoardName}-Signed.pdf`
+        );
+      }
+    },
+    [currentBoardName]
+  );
 
   // Load Document Inspector info whenever opened (Phase 4)
   useEffect(() => {
@@ -1611,6 +1711,7 @@ export const App: React.FC = () => {
       showSlideshow ||
       showPageOrganizer ||
       showPDFInspector ||
+      showPDFDigitalSignModal ||
       showProtectExport ||
       showPDFExportOptions ||
       pendingLockedPDF !== null ||
@@ -1665,6 +1766,7 @@ export const App: React.FC = () => {
     showSlideshow,
     showPageOrganizer,
     showPDFInspector,
+    showPDFDigitalSignModal,
     showProtectExport,
     showPDFExportOptions,
     pendingLockedPDF,
@@ -1688,6 +1790,7 @@ export const App: React.FC = () => {
       showSlideshow ||
       showPageOrganizer ||
       showPDFInspector ||
+      showPDFDigitalSignModal ||
       showProtectExport ||
       showPDFExportOptions ||
       pendingLockedPDF !== null ||
@@ -1732,10 +1835,19 @@ export const App: React.FC = () => {
         if (key === 'i') {
           e.preventDefault();
           if (state.pdfDocument) {
-            setShowPDFInspector((v) => !v);
+            if (showPDFInspector) {
+              setShowPDFInspector(false);
+            } else {
+              handleOpenPDFInspectorTab('general');
+            }
           } else {
             imageInputRef.current?.click();
           }
+          return;
+        }
+        if (state.pdfDocument && key === 'k' && e.shiftKey) {
+          e.preventDefault();
+          setShowPDFDigitalSignModal(true);
           return;
         }
         if (state.pdfDocument && key === 'f') {
@@ -2055,6 +2167,7 @@ export const App: React.FC = () => {
     showSlideshow,
     showPageOrganizer,
     showPDFInspector,
+    showPDFDigitalSignModal,
     showProtectExport,
     showPDFExportOptions,
     pendingLockedPDF,
@@ -2210,7 +2323,11 @@ export const App: React.FC = () => {
                     onOpenPageOrganizer={() => setShowPageOrganizer(true)}
                     onOpenSlideshow={() => setShowSlideshow(true)}
                     onRotateCurrentPage={() => void handleRotatePDFPages([state.currentPDFPageIndex], true)}
-                    onOpenInspector={() => setShowPDFInspector(true)}
+                    onOpenInspector={() => handleOpenPDFInspectorTab('general')}
+                    pdfSignatureStatus={pdfSignatureReport?.overallStatus ?? null}
+                    pdfSignatureCount={pdfSignatureReport?.signatures.length ?? 0}
+                    onOpenDigitalSignatures={() => handleOpenPDFInspectorTab('signatures')}
+                    onOpenDigitalSignModal={() => setShowPDFDigitalSignModal(true)}
                     onPrintPDF={() => void handlePrintCurrentPDF()}
                     onOpenExportOptions={() => setShowPDFExportOptions(true)}
                     showMore={showMore}
@@ -2432,11 +2549,27 @@ export const App: React.FC = () => {
             />
           )}
 
+          {state.pdfDocument &&
+            pdfSignatureReport &&
+            pdfSignatureReport.signatures.length > 0 &&
+            !isPDFSigBannerDismissed && (
+              <PDFDigitalSignatureBanner
+                report={pdfSignatureReport}
+                dockEdge={state.appSettings.toolbarDockEdge}
+                onInspectSignatures={() => handleOpenPDFInspectorTab('signatures')}
+                onSignPDF={() => setShowPDFDigitalSignModal(true)}
+                onDismiss={() => setIsPDFSigBannerDismissed(true)}
+              />
+            )}
+
           {state.pdfDocument && showPDFInspector && (
             <PDFInspectorModal
               documentName={currentBoardName}
               info={pdfInspectorInfo}
               loading={pdfInspectorLoading}
+              initialTab={pdfInspectorInitialTab}
+              signatureReport={pdfSignatureReport}
+              verifyingSignatures={isVerifyingPDFSignatures}
               counts={{
                 strokes: state.strokes.length,
                 markups: state.pdfDocument.textMarkups?.length ?? 0,
@@ -2450,7 +2583,42 @@ export const App: React.FC = () => {
                 setShowPDFInspector(false);
                 setShowProtectExport(true);
               }}
+              onReverifySignatures={() => setPdfSigVerifyNonce((n) => n + 1)}
+              onTrustCertificate={(derB64, label) => void handleTrustSignatureCertificate(derB64, label)}
+              onRemoveTrustedRoot={() => setPdfSigVerifyNonce((n) => n + 1)}
+              onToggleBuiltInCCA={() => setPdfSigVerifyNonce((n) => n + 1)}
+              onJumpToPage={(idx) => {
+                setShowPDFInspector(false);
+                drawingStore.goToPDFPage(idx, undefined, true);
+              }}
+              onOpenDigitalSign={() => {
+                setShowPDFInspector(false);
+                setShowPDFDigitalSignModal(true);
+              }}
               onClose={() => setShowPDFInspector(false)}
+            />
+          )}
+
+          {state.pdfDocument && showPDFDigitalSignModal && (
+            <PDFDigitalSignModal
+              documentName={currentBoardName}
+              pageCount={state.pdfDocument.pageSizes.length}
+              currentPageIndex={state.currentPDFPageIndex}
+              unsignedFields={pdfSignatureReport?.unsignedFields ?? []}
+              hasUnsavedCanvasAnnotations={
+                state.strokes.length > 0 ||
+                state.placedImages.length > 0 ||
+                state.fills.length > 0 ||
+                state.shapes.length > 0 ||
+                state.textLabels.length > 0 ||
+                (state.pdfDocument.textMarkups?.length ?? 0) > 0 ||
+                (state.pdfDocument.stickyNotes?.length ?? 0) > 0 ||
+                (state.pdfDocument.redactions?.length ?? 0) > 0 ||
+                (state.pdfDocument.formFields?.length ?? 0) > 0
+              }
+              hasExistingDigitalSignatures={(pdfSignatureReport?.signatures.length ?? 0) > 0}
+              onPerformSign={handlePerformDigitalSign}
+              onClose={() => setShowPDFDigitalSignModal(false)}
             />
           )}
 

@@ -59,6 +59,67 @@ export interface DesktopDiagnosticLogEntry {
   details?: string;
 }
 
+export interface DesktopPKCS11DriverInfo {
+  name: string;
+  path: string;
+}
+
+export interface DesktopWindowsCertIdentityRaw {
+  thumbprint: string;
+  friendlyName: string;
+  certBase64: string;
+  chainBase64: string[];
+}
+
+export interface DesktopWindowsSignRequest {
+  thumbprint: string;
+  contentBase64: string;
+  tsaURL?: string;
+}
+
+export interface DesktopWindowsSignResult {
+  ok: boolean;
+  cmsBase64?: string;
+  error?: string;
+}
+
+export interface DesktopPKCS11IdentityRaw {
+  libraryPath: string;
+  driverName: string;
+  slotID: number;
+  tokenLabel: string;
+  objectIDHex: string;
+  certBase64: string;
+}
+
+export interface DesktopPKCS11SignRequest {
+  libraryPath: string;
+  slotID: number;
+  objectIDHex: string;
+  pin: string;
+  messageBase64: string;
+  isEC: boolean;
+  tsaURL?: string;
+}
+
+export interface DesktopPKCS11SignResult {
+  ok: boolean;
+  signatureBase64?: string;
+  tsaTokenBase64?: string;
+  error?: string;
+}
+
+export interface DesktopTSARequest {
+  signatureBase64: string;
+  tsaURL: string;
+}
+
+export interface DesktopTSAResult {
+  ok: boolean;
+  tsaTokenBase64?: string;
+  error?: string;
+}
+
 export interface TissueBoxDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
@@ -83,6 +144,18 @@ export interface TissueBoxDesktopBridge {
   writeDiagnosticLog?: (entry: DesktopDiagnosticLogEntry) => void;
   clearDiagnosticLog?: () => Promise<DesktopDiagnosticsStatus>;
   revealDiagnosticLog?: () => Promise<boolean>;
+  // Digital Signature & DSC Hardware Token Bridge
+  discoverPKCS11Drivers?: (customPath?: string) => Promise<DesktopPKCS11DriverInfo[]>;
+  pickPKCS11DriverFile?: () => Promise<string | null>;
+  listWindowsCertStoreIdentities?: () => Promise<DesktopWindowsCertIdentityRaw[]>;
+  signWithWindowsCertStore?: (req: DesktopWindowsSignRequest) => Promise<DesktopWindowsSignResult>;
+  listPKCS11Identities?: (
+    customDriverPath?: string,
+    pin?: string
+  ) => Promise<{ items: DesktopPKCS11IdentityRaw[]; error?: string }>;
+  signWithPKCS11?: (req: DesktopPKCS11SignRequest) => Promise<DesktopPKCS11SignResult>;
+  verifyCertificateChainWithOS?: (chainDerBase64: string[]) => Promise<{ trusted: boolean }>;
+  requestRFC3161Timestamp?: (req: DesktopTSARequest) => Promise<DesktopTSAResult>;
 }
 
 declare global {

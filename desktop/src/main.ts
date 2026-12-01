@@ -18,6 +18,20 @@ import type {
 } from './types';
 import { DesktopDiagnosticsController } from './diagnostics';
 import { DesktopUpdaterController, detectPackageType } from './updater';
+import {
+  discoverDesktopPKCS11Drivers,
+  listDesktopPKCS11Identities,
+  listWindowsCertStoreIdentities,
+  requestRFC3161TimestampMain,
+  signWithDesktopPKCS11,
+  signWithWindowsCertStore,
+  verifyCertificateChainWithOS,
+} from './dscBridge';
+import type {
+  DesktopPKCS11SignRequest,
+  DesktopTSARequest,
+  DesktopWindowsSignRequest,
+} from './types';
 
 const SUPPORTED_EXTENSIONS = new Set(['.wb', '.pdf']);
 const MIN_WIDTH = 800;
@@ -474,6 +488,58 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('desktop:clear-diagnostic-log', () => diagnosticsController.clearLog());
   ipcMain.handle('desktop:reveal-diagnostic-log', () => diagnosticsController.revealLogFile());
+
+  // Digital Signature & DSC USB Token IPC Handlers
+  ipcMain.handle('desktop:dsc-discover-drivers', (_event, customPath?: string) =>
+    discoverDesktopPKCS11Drivers(customPath)
+  );
+  ipcMain.handle('desktop:dsc-pick-driver-file', async (event): Promise<string | null> => {
+    const senderWin = BrowserWindow.fromWebContents(event.sender);
+    const win =
+      (senderWin && !senderWin.isDestroyed() ? senderWin : null) ??
+      BrowserWindow.getFocusedWindow() ??
+      getAnchorWindow();
+    const filters: Electron.FileFilter[] =
+      process.platform === 'win32'
+        ? [
+            { name: 'PKCS#11 Driver Libraries', extensions: ['dll'] },
+            { name: 'All Files', extensions: ['*'] },
+          ]
+        : process.platform === 'darwin'
+          ? [
+              { name: 'PKCS#11 Driver Libraries', extensions: ['dylib', 'so'] },
+              { name: 'All Files', extensions: ['*'] },
+            ]
+          : [
+              { name: 'PKCS#11 Driver Libraries', extensions: ['so'] },
+              { name: 'All Files', extensions: ['*'] },
+            ];
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Select PKCS#11 DSC Token Driver Library',
+      properties: ['openFile'],
+      filters,
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    return res.canceled || !res.filePaths[0] ? null : res.filePaths[0];
+  });
+  ipcMain.handle('desktop:dsc-list-windows-certs', () => listWindowsCertStoreIdentities());
+  ipcMain.handle('desktop:dsc-sign-windows', (_event, req: DesktopWindowsSignRequest) =>
+    signWithWindowsCertStore(req)
+  );
+  ipcMain.handle(
+    'desktop:dsc-list-pkcs11',
+    (_event, req?: { customDriverPath?: string; pin?: string }) =>
+      listDesktopPKCS11Identities(req?.customDriverPath, req?.pin)
+  );
+  ipcMain.handle('desktop:dsc-sign-pkcs11', (_event, req: DesktopPKCS11SignRequest) =>
+    signWithDesktopPKCS11(req)
+  );
+  ipcMain.handle('desktop:dsc-verify-os-trust', (_event, chainDerBase64: string[]) =>
+    verifyCertificateChainWithOS(chainDerBase64)
+  );
+  ipcMain.handle('desktop:dsc-request-tsa', (_event, req: DesktopTSARequest) =>
+    requestRFC3161TimestampMain(req)
+  );
 }
 
 function createMainWindow(

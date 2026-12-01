@@ -43,6 +43,7 @@ struct PDFInspectorSheetView: View {
         case general = "General"
         case metadata = "Metadata"
         case security = "Security"
+        case signatures = "Signatures"
 
         var id: String { rawValue }
 
@@ -51,6 +52,7 @@ struct PDFInspectorSheetView: View {
             case .general: return "info.circle"
             case .metadata: return "doc.text"
             case .security: return "lock.shield"
+            case .signatures: return "checkmark.seal"
             }
         }
     }
@@ -58,8 +60,16 @@ struct PDFInspectorSheetView: View {
     let documentName: String
     let info: PDFDocumentInfo
     let counts: PDFInspectorAnnotationCounts
+    var initialTab: Tab = .general
+    var signatureReport: PDFSignatureVerificationReport = PDFSignatureVerificationReport(signatures: [], unsignedFields: [], verifiedAt: Date())
     let onSaveMetadata: (PDFDocumentMetadata) -> Void
     let onOpenProtectExport: () -> Void
+    var onReverifySignatures: () -> Void = {}
+    var onTrustCertificate: (Data, String) -> Void = { _, _ in }
+    var onRemoveTrustedRoot: (String) -> Void = { _ in }
+    var onToggleBuiltInCCA: (Bool) -> Void = { _ in }
+    var onJumpToPage: (Int) -> Void = { _ in }
+    var onOpenDigitalSign: () -> Void = {}
     let onDismiss: () -> Void
 
     @State private var selectedTab: Tab = .general
@@ -94,14 +104,25 @@ struct PDFInspectorSheetView: View {
                         metadataSection
                     case .security:
                         securitySection
+                    case .signatures:
+                        PDFDigitalSignaturesSectionView(
+                            report: signatureReport,
+                            onReverify: onReverifySignatures,
+                            onTrustCertificate: onTrustCertificate,
+                            onRemoveTrustedRoot: onRemoveTrustedRoot,
+                            onToggleBuiltInCCA: onToggleBuiltInCCA,
+                            onJumpToPage: onJumpToPage,
+                            onOpenSignSheet: onOpenDigitalSign
+                        )
                     }
                 }
                 .padding(18)
             }
         }
-        .frame(minWidth: 440, idealWidth: 480, minHeight: 470, idealHeight: 520)
+        .frame(minWidth: 480, idealWidth: 530, minHeight: 500, idealHeight: 560)
         .liquidGlassSurface(cornerRadius: 18)
         .onAppear {
+            selectedTab = initialTab
             syncMetadataDraft(from: info.metadata)
         }
         .onChange(of: info.metadata) { _, newMetadata in
@@ -339,6 +360,21 @@ struct PDFInspectorSheetView: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
+            .pointingHand()
+
+            Button(action: {
+                onOpenDigitalSign()
+            }) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Digitally Sign PDF with DSC / Certificate…")
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
             .pointingHand()
         }
     }

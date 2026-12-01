@@ -66,3 +66,66 @@ export interface DesktopDiagnosticLogEntry {
   message: string;
   details?: string;
 }
+
+// MARK: - Digital Signature & DSC Hardware Token IPC Types
+
+export interface DesktopPKCS11DriverInfo {
+  name: string;
+  path: string;
+}
+
+export interface DesktopWindowsCertIdentityRaw {
+  thumbprint: string;
+  friendlyName: string;
+  certBase64: string;
+  chainBase64: string[];
+}
+
+export interface DesktopWindowsSignRequest {
+  thumbprint: string;
+  contentBase64: string;
+  tsaURL?: string;
+}
+
+export interface DesktopWindowsSignResult {
+  ok: boolean;
+  cmsBase64?: string;
+  error?: string;
+}
+
+export interface DesktopPKCS11IdentityRaw {
+  libraryPath: string;
+  driverName: string;
+  slotID: number;
+  tokenLabel: string;
+  objectIDHex: string;
+  certBase64: string;
+}
+
+export interface DesktopPKCS11SignRequest {
+  libraryPath: string;
+  slotID: number;
+  objectIDHex: string;
+  pin: string;
+  messageBase64: string;
+  isEC: boolean;
+  tsaURL?: string;
+}
+
+export interface DesktopPKCS11SignResult {
+  ok: boolean;
+  signatureBase64?: string;
+  tsaTokenBase64?: string;
+  error?: string;
+}
+
+export interface DesktopTSARequest {
+  signatureBase64: string;
+  tsaURL: string;
+}
+
+export interface DesktopTSAResult {
+  ok: boolean;
+  tsaTokenBase64?: string;
+  error?: string;
+}

@@ -8,6 +8,8 @@ import {
   type ToolbarItemID,
 } from '../types/model';
 import { Icon, type IconName } from './Icons';
+import { SealShieldIcon } from './PDFDigitalSignatureUI';
+import type { PDFDigitalSignatureStatus } from '../engine/pdfDigitalSignature';
 import { parsePDFPageQuery } from './PDFNavigation';
 
 export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions' | 'fitment';
@@ -31,6 +33,10 @@ interface ToolbarProps {
   onOpenSlideshow?: () => void;
   onRotateCurrentPage?: () => void;
   onOpenInspector?: () => void;
+  pdfSignatureStatus?: PDFDigitalSignatureStatus | null;
+  pdfSignatureCount?: number;
+  onOpenDigitalSignatures?: () => void;
+  onOpenDigitalSignModal?: () => void;
   onPrintPDF?: () => void;
   onOpenExportOptions?: () => void;
   showMore: boolean;
@@ -653,6 +659,56 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   <div className="toolbar-divider" />
 
                   {/* 13. Print & Export directly on main PDF toolbar */}
+                  {/* 13a. Digital Signatures / Sign with DSC */}
+                  {(props.onOpenDigitalSignatures || props.onOpenDigitalSignModal) && (() => {
+                    const sigSt = props.pdfSignatureStatus ?? null;
+                    const sigCount = props.pdfSignatureCount ?? 0;
+                    const sigColor =
+                      sigSt === 'validTrusted'
+                        ? '#22a855'
+                        : sigSt === 'invalid'
+                          ? '#e53935'
+                          : sigSt
+                            ? '#e68a00'
+                            : undefined;
+                    const sigBg =
+                      sigSt === 'validTrusted'
+                        ? 'rgba(34, 168, 85, 0.14)'
+                        : sigSt === 'invalid'
+                          ? 'rgba(229, 57, 53, 0.14)'
+                          : sigSt
+                            ? 'rgba(230, 138, 0, 0.14)'
+                            : undefined;
+                    return (
+                      <button
+                        type="button"
+                        className="toolbar-btn compact"
+                        style={sigColor ? { color: sigColor, background: sigBg } : undefined}
+                        data-tooltip={
+                          sigCount > 0
+                            ? `Digital Signatures (${sigCount}) — Verify or Sign`
+                            : 'Digitally Sign PDF (DSC / Certificate)'
+                        }
+                        data-shortcut={`${modKey}⇧K`}
+                        aria-label={
+                          sigCount > 0
+                            ? `Digital Signatures (${sigCount})`
+                            : 'Digitally Sign PDF'
+                        }
+                        onClick={() => {
+                          props.onClosePDFSubBar?.();
+                          if (sigCount > 0 && props.onOpenDigitalSignatures) {
+                            props.onOpenDigitalSignatures();
+                          } else {
+                            props.onOpenDigitalSignModal?.();
+                          }
+                        }}
+                      >
+                        <SealShieldIcon status={sigSt} size={15} />
+                      </button>
+                    );
+                  })()}
+
                   {props.onPrintPDF && (
                     <button
                       type="button"
@@ -1025,6 +1081,21 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                 }}
               >
                 <Icon name="about" size={16} />
+              </button>
+            )}
+            {props.onOpenDigitalSignModal && (
+              <button
+                type="button"
+                className="toolbar-btn"
+                data-tooltip="Digitally Sign PDF (DSC)"
+                data-shortcut={`${modKey}⇧K`}
+                aria-label="Digitally Sign PDF (DSC)"
+                onClick={() => {
+                  props.onClosePDFSubBar?.();
+                  props.onOpenDigitalSignModal?.();
+                }}
+              >
+                <SealShieldIcon status={props.pdfSignatureStatus ?? null} size={16} />
               </button>
             )}
           </div>

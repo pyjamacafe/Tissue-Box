@@ -2109,6 +2109,10 @@ final class DrawingModel {
     var showPDFSlideshow: Bool = false
     var showPDFPageOrganizer: Bool = false
     var showPDFInspector: Bool = false
+    var pdfInspectorInitialTab: PDFInspectorSheetView.Tab = .general
+    var showPDFDigitalSignSheet: Bool = false
+    var pdfSignatureReport: PDFSignatureVerificationReport = PDFSignatureVerificationReport(signatures: [], unsignedFields: [], verifiedAt: Date())
+    var isPDFSignatureBannerDismissed: Bool = false
     var showPDFExportOptions: Bool = false
     var pendingLockedPDFData: Data? = nil
     var pendingLockedPDFName: String? = nil
@@ -4010,6 +4014,10 @@ final class DrawingModel {
         showPDFSlideshow = false
         showPDFPageOrganizer = false
         showPDFInspector = false
+        pdfInspectorInitialTab = .general
+        showPDFDigitalSignSheet = false
+        pdfSignatureReport = PDFSignatureVerificationReport(signatures: [], unsignedFields: [], verifiedAt: Date())
+        isPDFSignatureBannerDismissed = false
         showPDFExportOptions = false
         pdfFormWidgets = []
         pdfSearchToken = UUID()
@@ -7076,19 +7084,24 @@ final class DrawingModel {
         pdfOutlineLoadToken = token
         if let pdf = pdfDocument {
             pdfCache = PDFCanvasCache(pdfData: pdf.pdfData, pageSizes: pdf.pageSizes)
+            isPDFSignatureBannerDismissed = false
             let data = pdf.pdfData
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let outline = PDFCanvasCache.extractOutline(from: data)
                 let widgets = PDFFormAndSecurityEngine.extractFormWidgets(from: data)
+                let sigReport = PDFDigitalSignatureEngine.verifyDocument(pdfData: data)
                 Task { @MainActor [weak self] in
                     guard let self, self.pdfOutlineLoadToken == token else { return }
                     self.pdfOutlineItems = outline
                     self.pdfFormWidgets = widgets
+                    self.pdfSignatureReport = sigReport
                 }
             }
         } else {
             pdfCache = nil
             pdfFormWidgets = []
+            pdfSignatureReport = PDFSignatureVerificationReport(signatures: [], unsignedFields: [], verifiedAt: Date())
+            isPDFSignatureBannerDismissed = false
         }
     }
 
@@ -7832,6 +7845,101 @@ final class DrawingModel {
         guard var pdf = pdfDocument else { return }
         pdf.metadata = metadata
         pdfDocument = pdf
+        scheduleAutoSave()
+    }
+
+    // MARK: - Digital Signatures (Verify & Sign with DSC / Keychain / PFX)
+
+    func openPDFInspector(tab: PDFInspectorSheetView.Tab = .general) {
+        pdfInspectorInitialTab = tab
+        showPDFInspector = true
+    }
+
+    func reverifyPDFSignatures() {
+        guard let data = pdfDocument?.pdfData, !data.isEmpty else {
+            pdfSignatureReport = PDFSignatureVerificationReport(signatures: [], unsignedFields: [], verifiedAt: Date())
+            return
+        }
+        let token = pdfOutlineLoadToken
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let report = PDFDigitalSignatureEngine.verifyDocument(pdfData: data)
+            Task { @MainActor [weak self] in
+                guard let self, self.pdfOutlineLoadToken == token else { return }
+                self.pdfSignatureReport = report
+            }
+        }
+    }
+
+    func trustPDFSignatureCertificate(_ derData: Data, label: String) {
+        _ = PDFSignatureTrustStore.addTrustedCertificate(derData, customLabel: label)
+        reverifyPDFSignatures()
+    }
+
+    func removeTrustedPDFRoot(fingerprint: String) {
+        _ = PDFSignatureTrustStore.removeTrustedRoot(fingerprint: fingerprint)
+        reverifyPDFSignatures()
+    }
+
+    func hasUnsavedPDFAnnotationsForSigning() -> Bool {
+        guard let pdf = pdfDocument else { return false }
+        return !strokes.isEmpty
+            || !placedImages.isEmpty
+            || !fills.isEmpty
+            || !shapes.isEmpty
+            || !textLabels.isEmpty
+            || !pdf.textMarkups.isEmpty
+            || !pdf.stickyNotes.isEmpty
+            || !pdf.redactions.isEmpty
+            || !pdf.formFields.isEmpty
+    }
+
+    /// Digitally signs the active PDF (incrementally preserving prior signatures unless `flattenAnnotationsFirst` is requested).
+    func digitallySignCurrentPDF(
+        request: PDFDigitalSignRequest,
+        flattenAnnotationsFirst: Bool
+    ) async throws -> Data {
+        guard let pdf = pdfDocument, !pdf.pdfData.isEmpty else {
+            throw PDFDigitalSignatureError.emptyPDF
+        }
+        let sourceData: Data
+        if flattenAnnotationsFirst,
+           let flattened = exportAdvancedPDFData(filter: .none, bakeRedactions: true, security: PDFSecurityOptions()) {
+            sourceData = flattened
+        } else {
+            sourceData = pdf.pdfData
+        }
+        return try await PDFDSCKeyProviders.signPDF(pdfData: sourceData, request: request)
+    }
+
+    /// Replaces the open PDF's bytes with the newly signed PDF bytes, refreshes rendering, and immediately re-verifies.
+    func applySignedPDFData(_ signedData: Data, flattenedAnnotations: Bool) {
+        guard var pdf = pdfDocument else { return }
+        pdf.pdfData = signedData
+        if flattenedAnnotations {
+            strokes = []
+            placedImages = []
+            fills = []
+            shapes = []
+            textLabels = []
+            pdf.textMarkups = []
+            pdf.stickyNotes = []
+            pdf.redactions = []
+            pdf.formFields = []
+            spatialGrid.rebuild(with: [])
+            history.clear()
+            updateUndoRedo()
+        }
+        pdfDocument = pdf
+        isPDFSignatureBannerDismissed = false
+        rebuildPDFCache()
+        pdfRenderRevision &+= 1
+        if let bid = currentBoardId, let idx = boards.firstIndex(where: { $0.id == bid }) {
+            boards[idx].isUnimported = false
+            boards[idx].linkedPDFPath = nil
+            boards[idx].modified = Date()
+            saveBoards()
+            invalidateThumbnail(for: bid)
+        }
         scheduleAutoSave()
     }
 

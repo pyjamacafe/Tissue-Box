@@ -271,6 +271,37 @@ struct ContentView: View {
                                 .onTapGesture { }  // prevent pass-through
                             }
 
+                            // Digital Signature Verification Status Banner (Acrobat-style)
+                            if model.isPDFMode && model.pdfSignatureReport.hasSignatures && !model.isPDFSignatureBannerDismissed {
+                                VStack {
+                                    if model.appSettings.toolbarDockEdge != .bottom {
+                                        Spacer()
+                                    }
+                                    PDFDigitalSignatureBannerView(
+                                        report: model.pdfSignatureReport,
+                                        onInspectSignatures: {
+                                            model.openPDFInspector(tab: .signatures)
+                                        },
+                                        onSignPDF: {
+                                            model.showPDFDigitalSignSheet = true
+                                        },
+                                        onDismiss: {
+                                            withAnimation(.easeOut(duration: 0.18)) {
+                                                model.isPDFSignatureBannerDismissed = true
+                                            }
+                                        }
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .padding(model.appSettings.toolbarDockEdge == .bottom ? .top : .bottom, 16)
+                                    if model.appSettings.toolbarDockEdge == .bottom {
+                                        Spacer()
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .zIndex(28)
+                                .transition(.opacity.combined(with: .move(edge: model.appSettings.toolbarDockEdge == .bottom ? .top : .bottom)))
+                            }
+
                             // Freeform-style Floating Radial Palette (Canvas Mode & PDF Annotation Mode ONLY)
                             if model.showPencilSqueezePalette && (!model.isPDFMode || model.isPDFAnnotationMode) {
                                 let clampedPos = PencilSqueezePaletteView.clampedCenter(
@@ -676,12 +707,18 @@ struct ContentView: View {
             .keyboardShortcut("b", modifiers: [])
             Button("") {
                 if model.isPDFMode && !model.showWelcome {
-                    model.showPDFInspector = true
+                    model.openPDFInspector(tab: .general)
                 } else {
                     showImageImporter = true
                 }
             }
                 .keyboardShortcut("i", modifiers: .command)
+            Button("") {
+                if model.isPDFMode && !model.showWelcome {
+                    model.showPDFDigitalSignSheet = true
+                }
+            }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
             Button("") {
                 if !model.isPDFMode {
                     model.addScene()
@@ -1776,6 +1813,57 @@ struct ContentView: View {
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
         // 13. Print & Export directly on the main PDF toolbar
+        // 13a. Digital Signatures / Sign with DSC
+        let sigOverall = model.pdfSignatureReport.overallStatus
+        let sigIconName: String = {
+            switch sigOverall {
+            case .validTrusted: return "checkmark.seal.fill"
+            case .validUntrusted, .validExpired, .validModifiedAfterSigning: return "exclamationmark.shield.fill"
+            case .invalid: return "xmark.seal.fill"
+            case .none: return "checkmark.seal"
+            }
+        }()
+        let sigTint: Color = {
+            switch sigOverall {
+            case .validTrusted: return .green
+            case .validUntrusted, .validExpired, .validModifiedAfterSigning: return .orange
+            case .invalid: return .red
+            case .none: return .primary
+            }
+        }()
+        let sigTooltip: String = {
+            if model.pdfSignatureReport.hasSignatures {
+                return "Digital Signatures (\(model.pdfSignatureReport.signatures.count)) — Click to Verify or Sign"
+            }
+            return "Digitally Sign PDF (DSC / Certificate)"
+        }()
+        Button(action: {
+            showSettings = false
+            activePDFSubBar = .none
+            if model.pdfSignatureReport.hasSignatures {
+                model.openPDFInspector(tab: .signatures)
+            } else {
+                model.showPDFDigitalSignSheet = true
+            }
+        }) {
+            Image(systemName: sigIconName)
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                .background(
+                    sigOverall != nil
+                        ? sigTint.opacity(hoveredTool == "pdfDigitalSig" ? 0.24 : 0.14)
+                        : (hoveredTool == "pdfDigitalSig" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(sigTint)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip(sigTooltip, shortcut: "⌘⇧K", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfDigitalSig" : nil }
+        .pointingHand()
+
         Button(action: {
             showSettings = false
             activePDFSubBar = .none
@@ -1868,7 +1956,19 @@ struct ContentView: View {
                 shortcut: "⌘I"
             ) {
                 activePDFSubBar = .none
-                model.showPDFInspector = true
+                model.openPDFInspector(tab: .general)
+            }
+
+            // 5. Digitally Sign PDF (DSC)
+            pdfSubBarIconButton(
+                id: "pdfPageDigitalSign",
+                systemImage: "checkmark.seal",
+                isActive: false,
+                tooltip: "Digitally Sign PDF (DSC)",
+                shortcut: "⌘⇧K"
+            ) {
+                activePDFSubBar = .none
+                model.showPDFDigitalSignSheet = true
             }
         }
         .buttonStyle(.plain)
@@ -3914,12 +4014,61 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
                         documentName: activeDocumentTitle,
                         info: info,
                         counts: counts,
+                        initialTab: model.pdfInspectorInitialTab,
+                        signatureReport: model.pdfSignatureReport,
                         onSaveMetadata: { meta in model.updatePDFMetadata(meta) },
                         onOpenProtectExport: {
                             model.showPDFInspector = false
                             model.showPDFExportOptions = true
                         },
+                        onReverifySignatures: { model.reverifyPDFSignatures() },
+                        onTrustCertificate: { der, label in
+                            model.trustPDFSignatureCertificate(der, label: label)
+                        },
+                        onRemoveTrustedRoot: { fp in
+                            model.removeTrustedPDFRoot(fingerprint: fp)
+                        },
+                        onToggleBuiltInCCA: { _ in
+                            model.reverifyPDFSignatures()
+                        },
+                        onJumpToPage: { pageIdx in
+                            model.showPDFInspector = false
+                            model.goToPDFPage(pageIdx, recordHistory: true)
+                        },
+                        onOpenDigitalSign: {
+                            model.showPDFInspector = false
+                            model.showPDFDigitalSignSheet = true
+                        },
                         onDismiss: { model.showPDFInspector = false }
+                    )
+                    .preferredColorScheme(model.appSettings.preferredColorScheme)
+                }
+            }
+            .sheet(isPresented: $model.showPDFDigitalSignSheet) {
+                if let pdf = model.pdfDocument {
+                    let docName = activeDocumentTitle
+                    PDFDigitalSignSheetView(
+                        documentName: docName,
+                        pageCount: pdf.pageCount,
+                        currentPageIndex: model.currentPDFPageIndex,
+                        unsignedFields: model.pdfSignatureReport.unsignedFields,
+                        hasUnsavedCanvasAnnotations: model.hasUnsavedPDFAnnotationsForSigning(),
+                        hasExistingDigitalSignatures: model.pdfSignatureReport.hasSignatures,
+                        onPerformSign: { request, flattenFirst, exportToFile in
+                            let signedData = try await model.digitallySignCurrentPDF(
+                                request: request,
+                                flattenAnnotationsFirst: flattenFirst
+                            )
+                            model.applySignedPDFData(signedData, flattenedAnnotations: flattenFirst)
+                            model.showPDFDigitalSignSheet = false
+                            if exportToFile {
+                                exportData = signedData
+                                exportType = .pdf
+                                exportName = docName + "-Signed.pdf"
+                                showingExporter = true
+                            }
+                        },
+                        onDismiss: { model.showPDFDigitalSignSheet = false }
                     )
                     .preferredColorScheme(model.appSettings.preferredColorScheme)
                 }

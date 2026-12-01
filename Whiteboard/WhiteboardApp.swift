@@ -321,7 +321,12 @@ private struct AppMenuCommands: Commands {
             Divider()
             Button("Insert Signature…") { activeModel?.showPDFSignatureDrawer = true }
                 .disabled(!isPDFMode)
-            Button("Document Inspector…") { activeModel?.showPDFInspector = true }
+            Button("Verify Digital Signatures…") { activeModel?.openPDFInspector(tab: .signatures) }
+                .disabled(!isPDFMode)
+            Button("Digitally Sign PDF (DSC)…") { activeModel?.showPDFDigitalSignSheet = true }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(!isPDFMode)
+            Button("Document Inspector…") { activeModel?.openPDFInspector(tab: .general) }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(!isPDFMode)
         }
