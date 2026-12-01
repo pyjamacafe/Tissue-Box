@@ -465,6 +465,7 @@ export interface AppSettings {
   defaultPDFAppearance?: PDFPageAppearance;
   defaultPDFZoomLocked?: boolean;
   defaultShowPDFSidebar?: boolean;
+  enableDiagnosticLogs?: boolean;
 }
 
 export interface PenSettings {
@@ -692,6 +693,7 @@ export function defaultAppSettings(): AppSettings {
     defaultPDFAppearance: 'original',
     defaultPDFZoomLocked: false,
     defaultShowPDFSidebar: false,
+    enableDiagnosticLogs: false,
   };
 }
 

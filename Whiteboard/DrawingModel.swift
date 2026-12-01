@@ -1653,6 +1653,7 @@ struct AppSettings: Codable, Equatable {
     var defaultPDFAppearance: PDFPageAppearance = .original
     var defaultPDFZoomLocked: Bool = false
     var defaultShowPDFSidebar: Bool = false
+    var enableDiagnosticLogs: Bool = false
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
         didSet {
@@ -1664,7 +1665,7 @@ struct AppSettings: Codable, Equatable {
         case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
              toolbarDockEdge, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
-             defaultPDFZoomLocked, defaultShowPDFSidebar, themeMode
+             defaultPDFZoomLocked, defaultShowPDFSidebar, enableDiagnosticLogs, themeMode
     }
 
     init() {}
@@ -1688,6 +1689,7 @@ struct AppSettings: Codable, Equatable {
         defaultPDFAppearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .defaultPDFAppearance) ?? .original
         defaultPDFZoomLocked = try c.decodeIfPresent(Bool.self, forKey: .defaultPDFZoomLocked) ?? false
         defaultShowPDFSidebar = try c.decodeIfPresent(Bool.self, forKey: .defaultShowPDFSidebar) ?? false
+        enableDiagnosticLogs = try c.decodeIfPresent(Bool.self, forKey: .enableDiagnosticLogs) ?? false
         themeMode = try c.decodeIfPresent(ThemeMode.self, forKey: .themeMode) ?? .light
         systemIsDark = AppSettings.detectSystemIsDark()
     }
@@ -1706,6 +1708,7 @@ struct AppSettings: Codable, Equatable {
         try c.encode(defaultPDFAppearance, forKey: .defaultPDFAppearance)
         try c.encode(defaultPDFZoomLocked, forKey: .defaultPDFZoomLocked)
         try c.encode(defaultShowPDFSidebar, forKey: .defaultShowPDFSidebar)
+        try c.encode(enableDiagnosticLogs, forKey: .enableDiagnosticLogs)
         try c.encode(themeMode, forKey: .themeMode)
     }
 
@@ -1722,6 +1725,7 @@ struct AppSettings: Codable, Equatable {
             && lhs.defaultPDFAppearance == rhs.defaultPDFAppearance
             && lhs.defaultPDFZoomLocked == rhs.defaultPDFZoomLocked
             && lhs.defaultShowPDFSidebar == rhs.defaultShowPDFSidebar
+            && lhs.enableDiagnosticLogs == rhs.enableDiagnosticLogs
             && lhs.themeMode == rhs.themeMode
     }
 
@@ -1994,7 +1998,15 @@ final class DrawingModel {
         didSet { scheduleSettingsSave() }
     }
     var appSettings = AppSettings() {
-        didSet { scheduleSettingsSave() }
+        didSet {
+            if userDefaults === UserDefaults.standard {
+                DiagnosticLogger.shared.setEnabled(
+                    appSettings.enableDiagnosticLogs,
+                    reason: isInitializing ? "App launch (diagnostic logging was previously enabled)" : nil
+                )
+            }
+            scheduleSettingsSave()
+        }
     }
 
     var recentFiles: [URL] = []
@@ -2171,7 +2183,13 @@ final class DrawingModel {
     var needsResetZoom: Bool = false
     var zoomDisplayScale: CGFloat = 1.0
     var welcomeFolderName: String?
-    var lastErrorMessage: String?
+    var lastErrorMessage: String? {
+        didSet {
+            if let msg = lastErrorMessage, !msg.isEmpty {
+                DiagnosticLogger.shared.log(.error, scope: "app:error", msg)
+            }
+        }
+    }
     var pinnedToolbarItems: [ToolbarItemID] = ToolbarItemID.defaultPinned
 
     /// Bumped whenever committed strokes or placed images change so the canvas
@@ -2527,6 +2545,7 @@ final class DrawingModel {
         var defaultPDFAppearance: String?
         var defaultPDFZoomLocked: Bool?
         var defaultShowPDFSidebar: Bool?
+        var enableDiagnosticLogs: Bool?
     }
 
     struct PortablePenSettings: Codable, Equatable {
@@ -2686,7 +2705,8 @@ final class DrawingModel {
                 defaultPDFZoomMode: appSettings.defaultPDFZoomMode.rawValue,
                 defaultPDFAppearance: appSettings.defaultPDFAppearance.rawValue,
                 defaultPDFZoomLocked: appSettings.defaultPDFZoomLocked,
-                defaultShowPDFSidebar: appSettings.defaultShowPDFSidebar
+                defaultShowPDFSidebar: appSettings.defaultShowPDFSidebar,
+                enableDiagnosticLogs: appSettings.enableDiagnosticLogs
             ),
             currentTool: currentTool.rawValue,
             pen: PortablePenSettings(
@@ -2830,6 +2850,9 @@ final class DrawingModel {
             }
             if let showSidebar = app.defaultShowPDFSidebar {
                 appSettings.defaultShowPDFSidebar = showSidebar
+            }
+            if let diagEnabled = app.enableDiagnosticLogs {
+                appSettings.enableDiagnosticLogs = diagEnabled
             }
         }
 
@@ -3103,6 +3126,9 @@ final class DrawingModel {
         textSettings = TextSettings()
         eraserSettings = EraserSettings()
         appSettings = AppSettings()
+        if userDefaults === UserDefaults.standard {
+            DiagnosticLogger.shared.setEnabled(false)
+        }
         currentTool = .pen
         previousTool = .pen
         penPresetIndex = 0

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon, type IconName } from './Icons';
 import { formatDesktopPlatformLabel, getDesktopBridge } from '../utils/desktopBridge';
+import { buildGitHubIssueUrl } from '../utils/diagnosticsLogger';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
@@ -90,6 +91,18 @@ export const HelpModal: React.FC<{
     ['Zoom canvas', `${MOD}Scroll / Pinch`],
   ];
 
+  const desktop = getDesktopBridge();
+  const handleReportIssue = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const url = buildGitHubIssueUrl();
+    if (desktop) {
+      e.preventDefault();
+      void desktop.openExternal(url);
+    } else {
+      e.currentTarget.href = url;
+    }
+  };
+  const reportIssueHref = buildGitHubIssueUrl();
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="glass-surface modal-card help-modal" onClick={(e) => e.stopPropagation()}>
@@ -102,6 +115,17 @@ export const HelpModal: React.FC<{
             </div>
           </div>
           <div className="modal-header-actions">
+            <a
+              href={reportIssueHref}
+              target="_blank"
+              rel="noreferrer"
+              className="secondary-pill-btn help-report-link-btn"
+              onClick={handleReportIssue}
+              title="Report a bug or request a feature on GitHub"
+            >
+              <Icon name="externalLink" size={13} />
+              <span>Report Issue</span>
+            </a>
             {onWatchIntroVideo && (
               <button
                 type="button"
@@ -163,6 +187,30 @@ export const HelpModal: React.FC<{
                   <kbd>{keys}</kbd>
                 </div>
               ))}
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>Feedback &amp; Issue Reporting</h3>
+            <div className="help-card help-report-card">
+              <div className="help-report-copy">
+                <div className="help-report-title">Found a bug or something feels off?</div>
+                <p>
+                  Open a GitHub issue with your version and platform pre-filled. If the app is
+                  misbehaving, you can also enable <strong>Diagnostic Logs</strong> in Settings and
+                  attach <code>tissue-box-diagnostics.log</code> from your home directory.
+                </p>
+              </div>
+              <a
+                href={reportIssueHref}
+                target="_blank"
+                rel="noreferrer"
+                className="primary-pill-btn help-report-link-btn"
+                onClick={handleReportIssue}
+              >
+                <Icon name="externalLink" size={14} />
+                <span>Report on GitHub</span>
+              </a>
             </div>
           </section>
         </div>

@@ -10,10 +10,13 @@ struct SettingsView: View {
 
     @State private var showExporter = false
     @State private var exportDocument = ExportDocument(data: Data())
+    @State private var showLogExporter = false
+    @State private var logExportDocument = ExportDocument(data: Data())
     @State private var showImporter = false
     @State private var showResetConfirm = false
     @State private var statusBanner: StatusBanner?
     @State private var paletteEditDark: Bool = false
+    @State private var logRefreshTick: Int = 0
 
     private static let paletteTools: [(tool: Tool, name: String, icon: String)] = [
         (.pen, "Pen", "pencil.tip"),
@@ -257,6 +260,79 @@ struct SettingsView: View {
                 }
                 #endif
 
+                // MARK: Diagnostics & Troubleshooting
+                Section {
+                    Toggle("Enable Diagnostic Logs", isOn: Binding(
+                        get: { model.appSettings.enableDiagnosticLogs },
+                        set: { enabled in
+                            model.appSettings.enableDiagnosticLogs = enabled
+                            logRefreshTick += 1
+                            showStatus(
+                                enabled
+                                    ? "Diagnostic logging enabled (\(DiagnosticLogger.shared.displayPath))."
+                                    : "Diagnostic logging disabled."
+                            )
+                        }
+                    ))
+
+                    HStack {
+                        Text("Log File")
+                        Spacer()
+                        Text(DiagnosticLogger.shared.displayPath)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                    .id(logRefreshTick)
+
+                    HStack(spacing: 10) {
+                        #if os(macOS)
+                        Button {
+                            DiagnosticLogger.shared.revealInFinder()
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
+                        #else
+                        Button {
+                            let data = DiagnosticLogger.shared.readLogData() ?? Data()
+                            logExportDocument = ExportDocument(data: data)
+                            showLogExporter = true
+                        } label: {
+                            Label("Export Log…", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .disabled(!DiagnosticLogger.shared.logExists)
+                        .liquidGlassButton()
+                        .pointingHand()
+                        #endif
+
+                        Button {
+                            DiagnosticLogger.shared.clearLog()
+                            logRefreshTick += 1
+                            showStatus("Diagnostic log cleared.")
+                        } label: {
+                            Label("Clear Log", systemImage: "trash")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .disabled(!DiagnosticLogger.shared.logExists)
+                        .liquidGlassButton()
+                        .pointingHand()
+                    }
+                } header: {
+                    Text("Diagnostics & Troubleshooting")
+                } footer: {
+                    #if os(macOS)
+                    Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to ~/tissue-box-diagnostics.log in your home directory. Logs never leave your device.")
+                    #else
+                    Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to Documents/tissue-box-diagnostics.log. Logs never leave your device.")
+                    #endif
+                }
+
                 // MARK: Backup & Restore
                 Section {
                     HStack(spacing: 10) {
@@ -315,6 +391,19 @@ struct SettingsView: View {
                 showStatus("Settings exported successfully.")
             case .failure(let error):
                 showStatus("Export failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+        .fileExporter(
+            isPresented: $showLogExporter,
+            document: logExportDocument,
+            contentType: .plainText,
+            defaultFilename: DiagnosticLogger.logFileName
+        ) { result in
+            switch result {
+            case .success:
+                showStatus("Diagnostic log exported.")
+            case .failure(let error):
+                showStatus("Log export failed: \(error.localizedDescription)", isError: true)
             }
         }
         .fileImporter(

@@ -50,3 +50,19 @@ export interface DesktopSaveFileResult {
   filePath?: string;
   error?: string;
 }
+
+export type DiagnosticLogLevel = 'info' | 'warn' | 'error';
+
+export interface DesktopDiagnosticsStatus {
+  enabled: boolean;
+  logPath: string;
+  exists: boolean;
+  sizeBytes: number;
+}
+
+export interface DesktopDiagnosticLogEntry {
+  level: DiagnosticLogLevel;
+  scope: string;
+  message: string;
+  details?: string;
+}

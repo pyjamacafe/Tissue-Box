@@ -4127,4 +4127,49 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertFalse(model.appSettings.defaultShowPDFSidebar)
         XCTAssertTrue(model.appSettings.showPDFPageShadow)
     }
+
+    func testDiagnosticLoggerDisabledByDefaultAndGitHubIssueURL() throws {
+        // Default AppSettings keeps diagnostic logs disabled
+        let defaults = AppSettings()
+        XCTAssertFalse(defaults.enableDiagnosticLogs)
+
+        // Isolated logger writes nothing while disabled and records only when enabled
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tb-diag-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let logURL = tempDir.appendingPathComponent(DiagnosticLogger.logFileName)
+        let logger = DiagnosticLogger(logFileURL: logURL)
+        XCTAssertFalse(logger.isEnabled)
+        logger.log(.error, scope: "test", "ignored while disabled")
+        XCTAssertFalse(logger.logExists, "Log file must not be created while disabled")
+
+        logger.setEnabled(true, reason: "Unit test")
+        XCTAssertTrue(logger.isEnabled)
+        XCTAssertTrue(logger.logExists)
+        logger.log(.error, scope: "pdf:open", "Simulated failure", details: "Line 1\nLine 2")
+
+        let content = try XCTUnwrap(String(data: try XCTUnwrap(logger.readLogData()), encoding: .utf8))
+        XCTAssertTrue(content.contains("Tissue Box Diagnostic Log"))
+        XCTAssertTrue(content.contains("[ERROR] [pdf:open] Simulated failure"))
+        XCTAssertTrue(content.contains("Line 2"))
+
+        // Disabling stops further writes
+        logger.setEnabled(false)
+        let sizeBefore = logger.logFileSizeBytes
+        logger.log(.error, scope: "test", "should not append after disable")
+        XCTAssertEqual(logger.logFileSizeBytes, sizeBefore)
+
+        // Clearing removes the log file when disabled
+        logger.clearLog()
+        XCTAssertFalse(logger.logExists)
+
+        // Report Issue URL points to GitHub issues/new with prefilled body
+        let issueURL = AboutView.reportIssueURL()
+        XCTAssertTrue(issueURL.absoluteString.hasPrefix("https://github.com/pyjamacafe/Tissue-Box/issues/new?"))
+        let comps = try XCTUnwrap(URLComponents(url: issueURL, resolvingAgainstBaseURL: false))
+        let body = try XCTUnwrap(comps.queryItems?.first(where: { $0.name == "body" })?.value)
+        XCTAssertTrue(body.contains("tissue-box-diagnostics.log"))
+    }
 }

@@ -85,7 +85,10 @@ function resolveDistFile(webDistDir: string, requestUrl: string): string | null 
   return null;
 }
 
-export function registerAppProtocolHandler(webDistDir: string): void {
+export function registerAppProtocolHandler(
+  webDistDir: string,
+  onError?: (message: string, details?: string) => void
+): void {
   protocol.handle(APP_SCHEME, async (request) => {
     const baseHeaders: Record<string, string> = {
       'Access-Control-Allow-Origin': '*',
@@ -106,6 +109,7 @@ export function registerAppProtocolHandler(webDistDir: string): void {
 
     const filePath = resolveDistFile(webDistDir, request.url);
     if (!filePath) {
+      onError?.(`Protocol 404 for ${request.url}`);
       return new Response('Not Found', { status: 404, headers: baseHeaders });
     }
 
@@ -185,6 +189,10 @@ export function registerAppProtocolHandler(webDistDir: string): void {
       });
     } catch (err) {
       console.error('[protocol] Failed to serve', request.url, err);
+      onError?.(
+        `Protocol error serving ${request.url}`,
+        err instanceof Error ? err.stack || err.message : String(err)
+      );
       return new Response('Internal Error', { status: 500, headers: baseHeaders });
     }
   });

@@ -93,6 +93,11 @@ import {
   type TissueBoxDesktopBridge,
 } from '../utils/desktopBridge';
 import {
+  buildGitHubIssueUrl,
+  diagnosticsLogger,
+  GITHUB_ISSUES_NEW_URL,
+} from '../utils/diagnosticsLogger';
+import {
   DEFAULT_LIGHT_PRESETS,
   generateId,
   type CanvasShape,
@@ -3124,5 +3129,41 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     };
     expect(pdfClosestPageIndex(twoPageDoc, 1200, { top: 900, bottom: 1550 })).toBe(2);
     expect(pdfClosestPageIndex(twoPageDoc, 2000, { top: 1680, bottom: 2420 })).toBe(4);
+  });
+
+  it('keeps diagnostic logging disabled by default, records only when enabled, round-trips settings, and builds GitHub issue URLs', () => {
+    const store = new DrawingStore(false);
+    expect(store.getSnapshot().appSettings.enableDiagnosticLogs).toBe(false);
+
+    // Ensure logger is clean and disabled before logging
+    diagnosticsLogger.setEnabled(false);
+    diagnosticsLogger.clearBufferedLogs();
+    diagnosticsLogger.log('error', 'test', 'should be ignored while disabled');
+    expect(diagnosticsLogger.getBufferedLineCount()).toBe(0);
+
+    // Enabling via settings starts capturing errors and round-trips through JSON export/import
+    store.setAppSettings({ enableDiagnosticLogs: true });
+    expect(diagnosticsLogger.isEnabled()).toBe(true);
+    store.setError('Sample diagnostic failure');
+    expect(diagnosticsLogger.getBufferedLogsText()).toContain('Sample diagnostic failure');
+
+    const exported = store.exportSettingsJson();
+    expect(JSON.parse(exported).appSettings.enableDiagnosticLogs).toBe(true);
+
+    const imported = new DrawingStore(false);
+    imported.importSettingsJson(exported);
+    expect(imported.getSnapshot().appSettings.enableDiagnosticLogs).toBe(true);
+
+    // Factory reset disables diagnostic logging again
+    imported.resetAllSettingsToFactory();
+    expect(imported.getSnapshot().appSettings.enableDiagnosticLogs).toBe(false);
+    expect(diagnosticsLogger.isEnabled()).toBe(false);
+    diagnosticsLogger.clearBufferedLogs();
+
+    // GitHub issue report link targets the repo's new-issue page with prefilled template
+    const issueUrl = buildGitHubIssueUrl();
+    expect(issueUrl.startsWith(`${GITHUB_ISSUES_NEW_URL}?`)).toBe(true);
+    const parsedUrl = new URL(issueUrl);
+    expect(parsedUrl.searchParams.get('body')).toContain('tissue-box-diagnostics.log');
   });
 });

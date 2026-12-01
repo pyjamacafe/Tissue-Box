@@ -23,6 +23,14 @@ struct HelpView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
+                        Link(destination: AboutView.reportIssueURL()) {
+                            Label("Report Issue", systemImage: "ladybug")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .liquidGlassInteractiveCapsule()
+                        }
+                        .pointingHand()
                         if let onStartWalkthrough {
                             Button {
                                 dismiss()
@@ -113,6 +121,31 @@ struct HelpView: View {
                         TipRow(icon: "arrow.up.left.and.arrow.down.right", text: "Pan the infinite canvas by scrolling (Mac), two-finger dragging (iPad), or single-finger dragging when using Apple Pencil; pinch to zoom.")
                         Divider().opacity(0.4)
                         TipRow(icon: "square.and.arrow.up", text: "Export any tissue as portable .wb, transparent high-DPI PNG, or vector PDF from the More menu.")
+                    }
+
+                    // Feedback & Issue Reporting
+                    helpCard("Feedback & Issue Reporting", icon: "ladybug") {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Found a bug or something feels off?")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("Open a GitHub issue with your version and OS pre-filled. If the app is misbehaving, enable Diagnostic Logs in Settings and attach \(DiagnosticLogger.shared.displayPath).")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Link(destination: AboutView.reportIssueURL()) {
+                                Label("Report on GitHub", systemImage: "arrow.up.right.square")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                            .pointingHand()
+                        }
                     }
 
                     // About & License

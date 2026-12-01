@@ -66,6 +66,7 @@ import { boardStore, computePDFContentHash } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
 import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
 import { getDesktopBridge, type DesktopOpenFilePayload, type DesktopUpdateStatus } from './utils/desktopBridge';
+import { diagnosticsLogger } from './utils/diagnosticsLogger';
 import {
   generateId,
   isSelectionTool,
@@ -955,18 +956,28 @@ export const App: React.FC = () => {
   const handleImportPDFFile = async (file: File) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      diagnosticsLogger.log('info', 'pdf:open', `Opening PDF (${bytes.byteLength} bytes)`);
       const check = await checkAndUnlockPDF(bytes);
       if (check.status === 'password_required') {
+        diagnosticsLogger.log('info', 'pdf:open', 'PDF requires user password');
         setPendingLockedPDF({ bytes, fileName: file.name });
         setPdfUnlockError(null);
         return;
       }
       if (check.status === 'error') {
+        diagnosticsLogger.log('error', 'pdf:open', `checkAndUnlockPDF failed: ${check.message}`);
         drawingStore.setError(check.message || 'Could not read PDF file.');
         return;
       }
       await finishImportPDFBytes(check.bytes, file.name);
-    } catch {
+      diagnosticsLogger.log('info', 'pdf:open', `Opened PDF successfully (${check.pageCount} pages)`);
+    } catch (err) {
+      diagnosticsLogger.log(
+        'error',
+        'pdf:open',
+        err instanceof Error ? err.message : String(err),
+        err instanceof Error ? err.stack : undefined
+      );
       drawingStore.setError('Could not read PDF file. Ensure it is a valid PDF.');
     }
   };

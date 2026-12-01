@@ -43,6 +43,22 @@ export interface DesktopSaveFileResult {
   error?: string;
 }
 
+export type DiagnosticLogLevel = 'info' | 'warn' | 'error';
+
+export interface DesktopDiagnosticsStatus {
+  enabled: boolean;
+  logPath: string;
+  exists: boolean;
+  sizeBytes: number;
+}
+
+export interface DesktopDiagnosticLogEntry {
+  level: DiagnosticLogLevel;
+  scope: string;
+  message: string;
+  details?: string;
+}
+
 export interface TissueBoxDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
@@ -62,6 +78,11 @@ export interface TissueBoxDesktopBridge {
   downloadUpdate(): Promise<void>;
   quitAndInstallUpdate(): Promise<void>;
   onUpdateStatus(callback: (status: DesktopUpdateStatus) => void): () => void;
+  getDiagnosticsStatus?: () => Promise<DesktopDiagnosticsStatus>;
+  setDiagnosticsEnabled?: (enabled: boolean) => Promise<DesktopDiagnosticsStatus>;
+  writeDiagnosticLog?: (entry: DesktopDiagnosticLogEntry) => void;
+  clearDiagnosticLog?: () => Promise<DesktopDiagnosticsStatus>;
+  revealDiagnosticLog?: () => Promise<boolean>;
 }
 
 declare global {

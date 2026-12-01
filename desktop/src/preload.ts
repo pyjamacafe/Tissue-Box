@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  DesktopDiagnosticLogEntry,
+  DesktopDiagnosticsStatus,
   DesktopMeta,
   DesktopOpenFilePayload,
   DesktopSaveFileRequest,
@@ -79,6 +81,26 @@ const desktopApi = {
     return () => {
       ipcRenderer.removeListener('desktop:update-status', listener);
     };
+  },
+
+  getDiagnosticsStatus(): Promise<DesktopDiagnosticsStatus> {
+    return ipcRenderer.invoke('desktop:get-diagnostics-status');
+  },
+
+  setDiagnosticsEnabled(enabled: boolean): Promise<DesktopDiagnosticsStatus> {
+    return ipcRenderer.invoke('desktop:set-diagnostics-enabled', Boolean(enabled));
+  },
+
+  writeDiagnosticLog(entry: DesktopDiagnosticLogEntry): void {
+    ipcRenderer.send('desktop:write-diagnostic-log', entry);
+  },
+
+  clearDiagnosticLog(): Promise<DesktopDiagnosticsStatus> {
+    return ipcRenderer.invoke('desktop:clear-diagnostic-log');
+  },
+
+  revealDiagnosticLog(): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:reveal-diagnostic-log');
   },
 };
 

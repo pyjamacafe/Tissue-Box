@@ -1,5 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import type { PDFOutlineItem, PDFPageSize } from '../types/model';
+import { diagnosticsLogger } from '../utils/diagnosticsLogger';
 import { base64ToBytes } from './wbCodec';
 
 const ZOOM_BUCKETS = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0] as const;
@@ -61,6 +62,12 @@ export function getPdfJsAssetOptions(): {
 
 /**
  * Shared `pdfjs-dist` loader across renderer, text index, and forms/security modules.
+ *
+ * Uses Mozilla's official `legacy/build/` entry points (`pdf.mjs` + `pdf.worker.min.mjs`)
+ * which include built-in polyfills for ES2025/ES2026 APIs (`Uint8Array.prototype.toHex`,
+ * `toBase64`/`fromBase64`, `Map.prototype.getOrInsert`/`getOrInsertComputed`, `Math.sumPrecise`,
+ * `Promise.try`) required for Electron 35 (Chromium 134) on Windows/Linux and Safari/Firefox.
+ *
  * On Electron custom protocols (`app://tissuebox/`), wraps the bundled worker script into a
  * same-origin `blob:` URL so Chromium's sandboxed module Worker loader always initializes cleanly
  * on Windows and Linux without hitting custom-scheme Worker restrictions.
@@ -70,8 +77,8 @@ export async function loadPdfJs(): Promise<PdfJsModule> {
     pdfJsPromise = (async () => {
       try {
         const [pdfjs, workerUrlMod] = await Promise.all([
-          import('pdfjs-dist'),
-          import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+          import('pdfjs-dist/legacy/build/pdf.mjs'),
+          import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
         ]);
         let workerSrc = workerUrlMod.default;
         if (
@@ -109,6 +116,12 @@ export async function loadPdfJs(): Promise<PdfJsModule> {
         return pdfjs;
       } catch (err) {
         pdfJsPromise = null;
+        diagnosticsLogger.log(
+          'error',
+          'pdf:loader',
+          err instanceof Error ? err.message : String(err),
+          err instanceof Error ? err.stack : undefined
+        );
         throw err;
       }
     })();
@@ -269,6 +282,12 @@ export class PDFPageTileCache {
       this.loadingTask = null;
       if (!this.disposed) {
         console.warn('[PDFPageTileCache] Failed to load PDF document:', err);
+        diagnosticsLogger.log(
+          'error',
+          'pdf:tile-cache',
+          err instanceof Error ? err.message : String(err),
+          err instanceof Error ? err.stack : undefined
+        );
       }
       return null;
     }

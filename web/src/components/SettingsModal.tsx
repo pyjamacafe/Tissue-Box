@@ -4,9 +4,14 @@ import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   formatDesktopPlatformLabel,
   getDesktopBridge,
+  type DesktopDiagnosticsStatus,
   type DesktopUpdateSettings,
   type DesktopUpdateStatus,
 } from '../utils/desktopBridge';
+import {
+  DIAGNOSTIC_LOG_FILENAME,
+  diagnosticsLogger,
+} from '../utils/diagnosticsLogger';
 import {
   colorToHex,
   hexToColor,
@@ -51,6 +56,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     autoDownload: true,
   });
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus>({ state: 'idle' });
+  const [diagStatus, setDiagStatus] = useState<DesktopDiagnosticsStatus | null>(null);
+  const [, setDiagRefreshTick] = useState(0);
 
   useEffect(() => {
     if (!desktop) return;
@@ -61,6 +68,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     void desktop.getUpdateStatus().then((st) => {
       if (active) setUpdateStatus(st);
     });
+    if (typeof desktop.getDiagnosticsStatus === 'function') {
+      void desktop.getDiagnosticsStatus().then((ds) => {
+        if (!active) return;
+        setDiagStatus(ds);
+        if (Boolean(drawingStore.getSnapshot().appSettings.enableDiagnosticLogs) !== ds.enabled) {
+          drawingStore.setAppSettings({ enableDiagnosticLogs: ds.enabled });
+        }
+      });
+    }
     const unsubscribe = desktop.onUpdateStatus((st) => {
       setUpdateStatus(st);
     });
@@ -69,6 +85,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
       unsubscribe();
     };
   }, [desktop]);
+
+  const handleToggleDiagnostics = async (enabled: boolean) => {
+    drawingStore.setAppSettings({ enableDiagnosticLogs: enabled });
+    if (desktop && typeof desktop.setDiagnosticsEnabled === 'function') {
+      try {
+        const nextStatus = await desktop.setDiagnosticsEnabled(enabled);
+        setDiagStatus(nextStatus);
+        setBanner({
+          message: enabled
+            ? `Diagnostic logging enabled (${nextStatus.logPath}).`
+            : 'Diagnostic logging disabled.',
+          isError: false,
+        });
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    setDiagRefreshTick((t) => t + 1);
+    setBanner({
+      message: enabled
+        ? 'Diagnostic logging enabled for this session.'
+        : 'Diagnostic logging disabled.',
+      isError: false,
+    });
+  };
+
+  const handleClearDiagnosticLog = async () => {
+    if (desktop && typeof desktop.clearDiagnosticLog === 'function') {
+      try {
+        const nextStatus = await desktop.clearDiagnosticLog();
+        setDiagStatus(nextStatus);
+        setBanner({ message: 'Diagnostic log file cleared.', isError: false });
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    diagnosticsLogger.clearBufferedLogs();
+    setDiagRefreshTick((t) => t + 1);
+    setBanner({ message: 'Diagnostic log buffer cleared.', isError: false });
+  };
 
   const getPresetsFor = (tool: PaletteTool): CodableColor[] => {
     switch (tool) {
@@ -643,6 +701,97 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 Exported settings files (.json) include appearance, canvas defaults, tool preferences,
                 color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.
               </p>
+            </div>
+          </section>
+
+          <section className="help-section">
+            <h3>Diagnostics &amp; Troubleshooting</h3>
+            <div className="help-card settings-card">
+              <label className="settings-row">
+                <span>Enable Diagnostic Logs</span>
+                <input
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={
+                    desktop && diagStatus
+                      ? diagStatus.enabled
+                      : Boolean(state.appSettings.enableDiagnosticLogs)
+                  }
+                  onChange={(e) => void handleToggleDiagnostics(e.target.checked)}
+                />
+              </label>
+
+              {desktop ? (
+                <>
+                  <div className="settings-row settings-diag-path-row">
+                    <span>Log File</span>
+                    <code className="settings-diag-path" title={diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}>
+                      {diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}
+                    </code>
+                  </div>
+                  <div className="settings-actions-row">
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-action-btn"
+                      onClick={() => void desktop.revealDiagnosticLog?.()}
+                    >
+                      <Icon name="folder" size={14} />
+                      <span>Reveal Log File</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-action-btn"
+                      disabled={!diagStatus?.exists}
+                      onClick={() => void handleClearDiagnosticLog()}
+                    >
+                      <Icon name="trash" size={14} />
+                      <span>Clear Log</span>
+                    </button>
+                  </div>
+                  <p className="settings-footnote">
+                    Disabled by default. Turn this on when Tissue Box is misbehaving to record errors
+                    and troubleshooting details locally in your home directory (never uploaded anywhere).
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="settings-actions-row">
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-action-btn"
+                      disabled={
+                        !state.appSettings.enableDiagnosticLogs &&
+                        diagnosticsLogger.getBufferedLineCount() === 0
+                      }
+                      onClick={() => {
+                        diagnosticsLogger.downloadBufferedLogs();
+                        setBanner({
+                          message: `Downloaded ${DIAGNOSTIC_LOG_FILENAME}.`,
+                          isError: false,
+                        });
+                      }}
+                    >
+                      <Icon name="download" size={14} />
+                      <span>Download Log File</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-pill-btn settings-action-btn"
+                      disabled={diagnosticsLogger.getBufferedLineCount() === 0}
+                      onClick={() => void handleClearDiagnosticLog()}
+                    >
+                      <Icon name="trash" size={14} />
+                      <span>Clear Log</span>
+                    </button>
+                  </div>
+                  <p className="settings-footnote">
+                    Disabled by default. Turn this on when Tissue Box is misbehaving to collect local
+                    diagnostic logs in memory, then download <code>{DIAGNOSTIC_LOG_FILENAME}</code> to
+                    attach to a bug report. In the Desktop and macOS apps, logs are saved directly in
+                    your home directory.
+                  </p>
+                </>
+              )}
             </div>
           </section>
 

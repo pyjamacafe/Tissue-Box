@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { diagnosticsLogger } from '../utils/diagnosticsLogger';
 import type {
   ActiveRichTextState,
   AppSettings,
@@ -1541,6 +1542,10 @@ export class DrawingStore {
       typeof raw.defaultShowPDFSidebar === 'boolean'
         ? raw.defaultShowPDFSidebar
         : base.defaultShowPDFSidebar;
+    merged.enableDiagnosticLogs =
+      typeof raw.enableDiagnosticLogs === 'boolean'
+        ? raw.enableDiagnosticLogs
+        : base.enableDiagnosticLogs;
     return merged;
   }
 
@@ -1559,6 +1564,7 @@ export class DrawingStore {
         if (parsed.appSettings) {
           this.state.appSettings = this.normalizeAppSettings(parsed.appSettings);
           this.state.pdfZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
+          diagnosticsLogger.setEnabled(Boolean(this.state.appSettings.enableDiagnosticLogs), false);
         }
         if (typeof parsed.penPresetIndex === 'number') this.state.penPresetIndex = parsed.penPresetIndex;
         if (typeof parsed.sharpiePresetIndex === 'number') this.state.sharpiePresetIndex = parsed.sharpiePresetIndex;
@@ -3095,6 +3101,9 @@ export class DrawingStore {
       next.themeMode = patch.isDarkMode ? 'dark' : 'light';
       next.isDarkMode = patch.isDarkMode;
     }
+    if (patch.enableDiagnosticLogs !== undefined) {
+      diagnosticsLogger.setEnabled(Boolean(patch.enableDiagnosticLogs));
+    }
     this.emit({ appSettings: next }, true);
     this.persistSettings();
   }
@@ -3370,6 +3379,7 @@ export class DrawingStore {
         defaultPDFAppearance: s.appSettings.defaultPDFAppearance ?? 'original',
         defaultPDFZoomLocked: s.appSettings.defaultPDFZoomLocked ?? false,
         defaultShowPDFSidebar: s.appSettings.defaultShowPDFSidebar ?? false,
+        enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
       pen: {
@@ -3556,6 +3566,10 @@ export class DrawingStore {
       }
       if (typeof a.defaultShowPDFSidebar === 'boolean') {
         nextApp.defaultShowPDFSidebar = a.defaultShowPDFSidebar;
+      }
+      if (typeof a.enableDiagnosticLogs === 'boolean') {
+        nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;
+        diagnosticsLogger.setEnabled(a.enableDiagnosticLogs);
       }
     }
 
@@ -3756,6 +3770,7 @@ export class DrawingStore {
   }
 
   resetAllSettingsToFactory(): void {
+    diagnosticsLogger.setEnabled(false);
     this.emit(
       {
         appSettings: defaultAppSettings(),
@@ -3857,6 +3872,9 @@ export class DrawingStore {
   }
 
   setError(msg: string | null): void {
+    if (msg) {
+      diagnosticsLogger.log('error', 'app:error', msg);
+    }
     this.emit({ lastErrorMessage: msg });
   }
 

@@ -9,12 +9,14 @@ import {
   registerAppScheme,
 } from './protocol';
 import type {
+  DesktopDiagnosticLogEntry,
   DesktopMeta,
   DesktopOpenFilePayload,
   DesktopSaveFileRequest,
   DesktopSaveFileResult,
   DesktopUpdateSettings,
 } from './types';
+import { DesktopDiagnosticsController } from './diagnostics';
 import { DesktopUpdaterController, detectPackageType } from './updater';
 
 const SUPPORTED_EXTENSIONS = new Set(['.wb', '.pdf']);
@@ -48,7 +50,27 @@ const windowLaunchTime = new WeakMap<BrowserWindow, number>();
 const windowHasAssignedFile = new WeakSet<BrowserWindow>();
 const startupFilePaths: string[] = [];
 let appIsReady = false;
+const diagnosticsController = new DesktopDiagnosticsController();
 const updaterController = new DesktopUpdaterController();
+
+process.on('uncaughtException', (err) => {
+  diagnosticsController.log(
+    'error',
+    'main:uncaughtException',
+    err.message || String(err),
+    err.stack
+  );
+});
+
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : null;
+  diagnosticsController.log(
+    'error',
+    'main:unhandledRejection',
+    err ? err.message : String(reason),
+    err?.stack
+  );
+});
 
 function getWindowStatePath(): string {
   return join(app.getPath('userData'), 'window-state.json');
@@ -296,11 +318,26 @@ function registerIpcHandlers(): void {
       const payloads: DesktopOpenFilePayload[] = [];
       for (const filePath of result.filePaths) {
         const payload = readOpenFilePayload(filePath);
-        if (payload) payloads.push(payload);
+        if (payload) {
+          payloads.push(payload);
+          diagnosticsController.log(
+            'info',
+            'main:open-dialog',
+            `Opened ${extname(filePath).toLowerCase() || 'file'} (${payload.bytes.byteLength} bytes)`
+          );
+        } else {
+          diagnosticsController.log('warn', 'main:open-dialog', `Failed to read selected file`);
+        }
       }
       return payloads;
     } catch (err) {
       console.error('[desktop] open-file-dialog failed:', err);
+      diagnosticsController.log(
+        'error',
+        'main:open-dialog',
+        err instanceof Error ? err.message : String(err),
+        err instanceof Error ? err.stack : undefined
+      );
       return [];
     }
   });
@@ -330,6 +367,12 @@ function registerIpcHandlers(): void {
       writeFileSync(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
       return { saved: true, filePath: result.filePath };
     } catch (err) {
+      diagnosticsController.log(
+        'error',
+        'main:save-file',
+        err instanceof Error ? err.message : String(err),
+        err instanceof Error ? err.stack : undefined
+      );
       return {
         saved: false,
         error: err instanceof Error ? err.message : 'Failed to save file.',
@@ -416,6 +459,21 @@ function registerIpcHandlers(): void {
   ipcMain.handle('desktop:quit-and-install-update', () => {
     updaterController.quitAndInstall();
   });
+
+  ipcMain.handle('desktop:get-diagnostics-status', () => diagnosticsController.getStatus());
+  ipcMain.handle('desktop:set-diagnostics-enabled', (_event, enabled: boolean) =>
+    diagnosticsController.setEnabled(Boolean(enabled))
+  );
+  ipcMain.on('desktop:write-diagnostic-log', (_event, entry: DesktopDiagnosticLogEntry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const level =
+      entry.level === 'error' || entry.level === 'warn' || entry.level === 'info'
+        ? entry.level
+        : 'info';
+    diagnosticsController.log(level, entry.scope || 'renderer', entry.message || '', entry.details);
+  });
+  ipcMain.handle('desktop:clear-diagnostic-log', () => diagnosticsController.clearLog());
+  ipcMain.handle('desktop:reveal-diagnostic-log', () => diagnosticsController.revealLogFile());
 }
 
 function createMainWindow(
@@ -513,10 +571,33 @@ function createMainWindow(
       errorDescription,
       validatedURL,
     });
+    diagnosticsController.log(
+      'error',
+      'renderer:did-fail-load',
+      `${errorDescription} (code ${errorCode})`,
+      validatedURL
+    );
   });
 
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error('[desktop] Renderer process gone:', details);
+    diagnosticsController.log(
+      'error',
+      'renderer:process-gone',
+      `reason=${details.reason} exitCode=${details.exitCode}`
+    );
+  });
+
+  win.webContents.on('console-message', (details) => {
+    if (!diagnosticsController.isEnabled()) return;
+    if (details.level !== 'warning' && details.level !== 'error') return;
+    const loc = details.sourceId ? `${details.sourceId}:${details.lineNumber}` : undefined;
+    diagnosticsController.log(
+      details.level === 'error' ? 'error' : 'warn',
+      'renderer:console',
+      details.message,
+      loc
+    );
   });
 
   win.on('close', () => {
@@ -576,7 +657,10 @@ if (gotSingleInstanceLock) {
       Menu.setApplicationMenu(null);
     }
 
-    registerAppProtocolHandler(webDistDir);
+    diagnosticsController.initialize();
+    registerAppProtocolHandler(webDistDir, (msg, details) => {
+      diagnosticsController.log('error', 'protocol', msg, details);
+    });
     installRendererOfflineFirewall(isDev);
     registerIpcHandlers();
 

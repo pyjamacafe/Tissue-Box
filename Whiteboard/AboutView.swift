@@ -8,6 +8,40 @@ struct AboutView: View {
     #endif
 
     static let repoURL = URL(string: "https://github.com/pyjamacafe/Tissue-Box")!
+    static let issuesNewBaseURL = URL(string: "https://github.com/pyjamacafe/Tissue-Box/issues/new")!
+
+    static func reportIssueURL() -> URL {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        #if os(macOS)
+        let platformLabel = "macOS (\(osVer))"
+        let logLocation = "`~/tissue-box-diagnostics.log`"
+        #else
+        let platformLabel = "iPadOS/iOS (\(osVer))"
+        let logLocation = "`Documents/tissue-box-diagnostics.log`"
+        #endif
+
+        let body = """
+        ### Describe the issue
+        <!-- What happened, and what did you expect to happen? -->
+
+        ### Steps to reproduce
+        1. 
+        2. 
+
+        ### Environment
+        - **Tissue Box Version:** v\(short) (build \(build))
+        - **Platform:** \(platformLabel)
+
+        ### Diagnostic logs (optional)
+        <!-- If the app is misbehaving, enable "Diagnostic Logs" in Settings, reproduce the issue, and attach \(logLocation) here. -->
+        """
+
+        var components = URLComponents(url: issuesNewBaseURL, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "body", value: body)]
+        return components?.url ?? issuesNewBaseURL
+    }
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"

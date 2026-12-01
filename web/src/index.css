@@ -4834,3 +4834,73 @@ kbd {
   color: transparent;
   -webkit-text-fill-color: transparent;
 }
+
+/* Diagnostics Settings & Help GitHub Issue Reporting */
+
+.settings-diag-path-row {
+  gap: 12px;
+}
+
+.settings-diag-path {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text-secondary);
+  max-width: 68%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.help-report-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.help-report-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.help-report-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.help-report-copy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.help-report-copy code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text);
+}
+
+.help-report-link-btn {
+  text-decoration: none;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .help-report-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
