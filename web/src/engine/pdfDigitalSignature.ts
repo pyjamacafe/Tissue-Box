@@ -2642,20 +2642,62 @@ interface PDFXRefStructureWeb {
 async function inflateZlibWeb(input: Uint8Array): Promise<Uint8Array | null> {
   try {
     const ds = new DecompressionStream('deflate');
+    // Pass a Uint8Array (not raw ArrayBuffer): Node.js 22 WebStreams adapter rejects
+    // ArrayBuffer chunks with ERR_INVALID_ARG_TYPE and leaves reader.read() hanging.
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(input);
     const writer = ds.writable.getWriter();
-    void writer.write(toArrayBuffer(input));
-    void writer.close();
-    const chunks: Uint8Array[] = [];
     const reader = ds.readable.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) chunks.push(value);
-    }
-    return concatBytes(chunks);
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const readPromise = (async () => {
+      const chunks: Uint8Array[] = [];
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) chunks.push(value);
+      }
+      return concatBytes(chunks);
+    })();
+    const [, inflated] = await Promise.all([
+      writePromise.catch((err) => {
+        void reader.cancel(err).catch(() => {});
+        throw err;
+      }),
+      readPromise.catch((err) => {
+        void writer.abort(err).catch(() => {});
+        throw err;
+      }),
+    ]);
+    return inflated;
   } catch {
     return null;
   }
+}
+
+function slicePDFStreamDataWeb(
+  pdfBytes: Uint8Array,
+  header: string,
+  streamPos: number,
+  endStreamPos: number
+): Uint8Array {
+  let dataStart = streamPos + 6;
+  if (pdfBytes[dataStart] === 0x0d) dataStart++;
+  if (pdfBytes[dataStart] === 0x0a) dataStart++;
+  const directLen =
+    extractRefObjNumWeb('Length', header) === null ? extractIntWeb('Length', header) : null;
+  if (directLen !== null && directLen >= 0 && dataStart + directLen <= endStreamPos) {
+    return pdfBytes.subarray(dataStart, dataStart + directLen);
+  }
+  // Per ISO 32000-1 §7.3.8.1, strip only the single EOL marker preceding `endstream`
+  // so trailing 0x0a/0x0d bytes inside binary FlateDecode checksums are preserved.
+  let dataEnd = endStreamPos;
+  if (dataEnd > dataStart && pdfBytes[dataEnd - 1] === 0x0a) {
+    dataEnd--;
+    if (dataEnd > dataStart && pdfBytes[dataEnd - 1] === 0x0d) dataEnd--;
+  } else if (dataEnd > dataStart && pdfBytes[dataEnd - 1] === 0x0d) {
+    dataEnd--;
+  }
+  return pdfBytes.subarray(dataStart, dataEnd);
 }
 
 function unfilterPNGPredictorWeb(data: Uint8Array, bytesPerRow: number): Uint8Array {
@@ -2813,14 +2855,7 @@ async function parsePDFXRefStructureWeb(pdfBytes: Uint8Array): Promise<PDFXRefSt
       if (wArr && wArr.length === 3) {
         const [w0, w1, w2] = wArr;
         const stride = w0 + w1 + w2;
-        let dataStart = streamPos + 6;
-        if (pdfBytes[dataStart] === 0x0d) dataStart++;
-        if (pdfBytes[dataStart] === 0x0a) dataStart++;
-        let dataEnd = endStreamPos;
-        while (dataEnd > dataStart && (pdfBytes[dataEnd - 1] === 0x0a || pdfBytes[dataEnd - 1] === 0x0d)) {
-          dataEnd--;
-        }
-        let decoded: Uint8Array = pdfBytes.subarray(dataStart, dataEnd);
+        let decoded: Uint8Array = slicePDFStreamDataWeb(pdfBytes, header, streamPos, endStreamPos);
         if (header.includes('/FlateDecode')) {
           const inf = await inflateZlibWeb(decoded);
           if (inf) decoded = inf;
@@ -2901,12 +2936,7 @@ async function parsePDFXRefStructureWeb(pdfBytes: Uint8Array): Promise<PDFXRefSt
     const firstOff = extractIntWeb('First', header);
     if (nCount === null || firstOff === null || loc.idx >= nCount) return null;
 
-    let dStart = streamPos + 6;
-    if (pdfBytes[dStart] === 0x0d) dStart++;
-    if (pdfBytes[dStart] === 0x0a) dStart++;
-    let dEnd = endStreamPos;
-    while (dEnd > dStart && (pdfBytes[dEnd - 1] === 0x0a || pdfBytes[dEnd - 1] === 0x0d)) dEnd--;
-    let decoded: Uint8Array = pdfBytes.subarray(dStart, dEnd);
+    let decoded: Uint8Array = slicePDFStreamDataWeb(pdfBytes, header, streamPos, endStreamPos);
     if (header.includes('/FlateDecode')) {
       const inf = await inflateZlibWeb(decoded);
       if (!inf) return null;
