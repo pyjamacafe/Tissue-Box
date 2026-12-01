@@ -2529,18 +2529,59 @@ body.is-col-resizing * {
 .finder-folder-group-row {
   display: flex;
   align-items: center;
-  margin-top: 6px;
-  border-radius: 6px;
-  transition: background-color 0.1s ease, box-shadow 0.1s ease;
+  margin-top: 8px;
+  margin-bottom: 2px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .finder-folder-group-row:first-child {
   margin-top: 0;
 }
 
-.finder-folder-group-row.drop-target {
+.finder-folder-group-row.is-folder {
+  background: rgba(0, 122, 255, 0.085);
+  border-color: rgba(0, 122, 255, 0.17);
+}
+
+.theme-dark .finder-folder-group-row.is-folder {
+  background: rgba(74, 168, 255, 0.14);
+  border-color: rgba(74, 168, 255, 0.24);
+}
+
+.finder-folder-group-row.is-folder:hover {
   background: rgba(0, 122, 255, 0.14);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  border-color: rgba(0, 122, 255, 0.28);
+}
+
+.theme-dark .finder-folder-group-row.is-folder:hover {
+  background: rgba(74, 168, 255, 0.21);
+  border-color: rgba(74, 168, 255, 0.34);
+}
+
+.finder-folder-group-row.is-unfiled {
+  background: rgba(0, 0, 0, 0.045);
+  border-color: rgba(0, 0, 0, 0.075);
+}
+
+.theme-dark .finder-folder-group-row.is-unfiled {
+  background: rgba(255, 255, 255, 0.068);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.finder-folder-group-row.is-unfiled:hover {
+  background: rgba(0, 0, 0, 0.075);
+}
+
+.theme-dark .finder-folder-group-row.is-unfiled:hover {
+  background: rgba(255, 255, 255, 0.105);
+}
+
+.finder-folder-group-row.drop-target {
+  background: rgba(0, 122, 255, 0.20);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .finder-folder-group-btn {
@@ -2548,8 +2589,8 @@ body.is-col-resizing * {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 29px;
+  padding: 4px 9px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -2558,16 +2599,16 @@ body.is-col-resizing * {
   font-weight: 600;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.1s ease;
-}
-
-.finder-folder-group-btn:hover {
-  background: var(--hover);
 }
 
 .finder-folder-chevron {
   color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+.finder-folder-group-row.is-folder .finder-folder-chevron {
+  color: var(--accent);
+  opacity: 0.85;
 }
 
 .finder-folder-group-icon {
@@ -2577,7 +2618,7 @@ body.is-col-resizing * {
 
 .finder-folder-group-icon.is-unfiled {
   color: var(--text-secondary);
-  opacity: 0.75;
+  opacity: 0.78;
 }
 
 .finder-folder-group-name {
@@ -2592,13 +2633,23 @@ body.is-col-resizing * {
   font-variant-numeric: tabular-nums;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.055);
+  background: rgba(0, 0, 0, 0.07);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
 
+.finder-folder-group-row.is-folder .finder-folder-group-count {
+  background: rgba(0, 122, 255, 0.14);
+  color: var(--accent);
+}
+
 .theme-dark .finder-folder-group-count {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.theme-dark .finder-folder-group-row.is-folder .finder-folder-group-count {
+  background: rgba(74, 168, 255, 0.22);
+  color: #6cb8ff;
 }
 
 .finder-list-row {
@@ -3472,90 +3523,6 @@ body.is-col-resizing * {
 
 .walkthrough-next-btn:hover {
   filter: brightness(1.08);
-}
-
-/* ==========================================================================
-   First-Launch Product Intro Video Overlay
-   ========================================================================== */
-
-.intro-video-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 950;
-  background: rgba(0, 0, 0, 0.54);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.theme-dark .intro-video-backdrop {
-  background: rgba(0, 0, 0, 0.72);
-}
-
-.intro-video-card {
-  width: min(880px, calc(100vw - 32px));
-  max-height: calc(100vh - 36px);
-  padding: 16px;
-  border-radius: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
-}
-
-.intro-video-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.intro-video-mute-btn {
-  border: none;
-  background: var(--hover);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 11px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.intro-video-mute-btn:hover {
-  background: var(--hover-strong);
-}
-
-.intro-video-frame {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border-radius: 14px;
-  overflow: hidden;
-  border: 1px solid var(--surface-border);
-  background: #0d0e12;
-}
-
-.intro-video-player {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: contain;
-}
-
-.intro-video-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.intro-video-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  opacity: 0.85;
 }
 
 /* Circular Liquid Glass Radial Tool Palette (Popover Top-Layer) */

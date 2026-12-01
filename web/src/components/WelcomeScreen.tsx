@@ -1088,7 +1088,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     <React.Fragment key={group.key}>
                       <div
                         role="row"
-                        className={`finder-folder-group-row${dropTargetKey === dropKey ? ' drop-target' : ''}`}
+                        className={`finder-folder-group-row${group.isUnfiled ? ' is-unfiled' : ' is-folder'}${dropTargetKey === dropKey ? ' drop-target' : ''}`}
                         onDragOver={(e) => {
                           if (draggedBoardId) {
                             e.preventDefault();

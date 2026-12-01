@@ -1299,17 +1299,10 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(starter.placedImages.length).toBe(1);
     expect(starter.placedImages[0].hasBorder).toBe(true);
 
-    // Brand-new install (0 existing boards) triggers starter seeding + Intro Video -> Welcome walkthrough
+    // Brand-new install (0 existing boards) triggers starter seeding + Welcome walkthrough directly
     const freshStore = new DrawingStore(false);
     const res = freshStore.prepareFirstLaunchOnboarding(0);
     expect(res.shouldSeedStarter).toBe(true);
-    expect(freshStore.getSnapshot().showIntroVideo).toBe(true);
-    expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(false);
-
-    // Finishing intro video advances cleanly to Welcome walkthrough
-    freshStore.finishIntroVideoToWalkthrough(true);
-    expect(freshStore.getSnapshot().showIntroVideo).toBe(false);
-    expect(freshStore.hasSeenIntroVideo).toBe(true);
     expect(freshStore.getSnapshot().showWelcomeWalkthrough).toBe(true);
 
     // Finishing welcome transitions cleanly into Canvas walkthrough
@@ -3497,14 +3490,23 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(pdfClosestPageIndex(doc, 860, { top: 600, bottom: 1150 })).toBe(1);
     expect(pdfClosestPageIndex(doc, 1450, { top: 1120, bottom: 1800 })).toBe(2);
 
-    // Clamping allows horizontal panning across full strip while centering vertically
-    const clampedRight = clampPDFViewport(
+    // Clamping allows horizontal panning across full strip while locking Y with zero vertical wobble in Fit Height
+    const fitH = pdfFitHeightViewport(doc, 0, { width: 900, height: 800 });
+    const clampedUp = clampPDFViewport(
       doc,
-      { offsetX: -900, offsetY: 250, scale: 1.0 },
-      { width: 900, height: 1000 },
+      { offsetX: fitH.offsetX - 200, offsetY: fitH.offsetY + 240, scale: fitH.scale },
+      { width: 900, height: 800 },
       0
     );
-    expect(clampedRight.offsetX).toBeCloseTo(-900, 1);
+    const clampedDown = clampPDFViewport(
+      doc,
+      { offsetX: fitH.offsetX - 200, offsetY: fitH.offsetY - 240, scale: fitH.scale },
+      { width: 900, height: 800 },
+      0
+    );
+    expect(clampedUp.offsetY).toBeCloseTo(fitH.offsetY, 4);
+    expect(clampedDown.offsetY).toBeCloseTo(fitH.offsetY, 4);
+    expect(clampedUp.offsetX).toBeCloseTo(fitH.offsetX - 200, 1);
 
     // Switching continuous -> continuousHorizontal translates stroke anchored to page 1
     const store = new DrawingStore();

@@ -461,7 +461,50 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     <Icon name="sidebarLeft" size={15} />
                   </button>
 
-                  {/* 2. Page Navigation group: < | 1 / 12 inline input | > | optional Import pill */}
+                  {/* 2. Divider */}
+                  <div className="toolbar-divider" />
+
+                  {/* 3. Pages, View Options, and Find/Search group (on the left) */}
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${activeSubBar === 'pages' ? 'subtle-active' : ''}`}
+                    data-tooltip="Pages"
+                    aria-label="Pages"
+                    aria-expanded={activeSubBar === 'pages'}
+                    onClick={() => props.onTogglePDFSubBar?.('pages')}
+                  >
+                    <Icon name="pages" size={16} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`toolbar-btn compact ${activeSubBar === 'viewOptions' ? 'subtle-active' : ''}`}
+                    data-tooltip="View Options"
+                    aria-label="View Options"
+                    aria-expanded={activeSubBar === 'viewOptions'}
+                    onClick={() => props.onTogglePDFSubBar?.('viewOptions')}
+                  >
+                    <Icon name="eye" size={16} />
+                  </button>
+
+                  {props.onOpenPDFSearch && (
+                    <button
+                      type="button"
+                      className={`toolbar-btn compact ${props.showPDFSearch ? 'subtle-active' : ''}`}
+                      data-tooltip="Find in PDF"
+                      data-shortcut={`${modKey}F`}
+                      aria-label="Find in PDF"
+                      aria-pressed={Boolean(props.showPDFSearch)}
+                      onClick={() => props.onOpenPDFSearch?.()}
+                    >
+                      <Icon name="search" size={15} />
+                    </button>
+                  )}
+
+                  {/* 4. Divider */}
+                  <div className="toolbar-divider" />
+
+                  {/* 5. Page Navigation group: < | 1 / 12 inline input | > (on the right) */}
                   <div className={`scenes-group pages-toolbar-group ${isVertical ? 'vertical' : ''}`}>
                     <button
                       type="button"
@@ -528,49 +571,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     </button>
                   </div>
 
-                  {/* 3. Divider */}
-                  <div className="toolbar-divider" />
-
-                  {/* 4. Pages icon */}
-                  <button
-                    type="button"
-                    className={`toolbar-btn compact ${activeSubBar === 'pages' ? 'subtle-active' : ''}`}
-                    data-tooltip="Pages"
-                    aria-label="Pages"
-                    aria-expanded={activeSubBar === 'pages'}
-                    onClick={() => props.onTogglePDFSubBar?.('pages')}
-                  >
-                    <Icon name="pages" size={16} />
-                  </button>
-
-                  {/* 5. View Options icon */}
-                  <button
-                    type="button"
-                    className={`toolbar-btn compact ${activeSubBar === 'viewOptions' ? 'subtle-active' : ''}`}
-                    data-tooltip="View Options"
-                    aria-label="View Options"
-                    aria-expanded={activeSubBar === 'viewOptions'}
-                    onClick={() => props.onTogglePDFSubBar?.('viewOptions')}
-                  >
-                    <Icon name="eye" size={16} />
-                  </button>
-
-                  {/* 6. Find icon */}
-                  {props.onOpenPDFSearch && (
-                    <button
-                      type="button"
-                      className={`toolbar-btn compact ${props.showPDFSearch ? 'subtle-active' : ''}`}
-                      data-tooltip="Find in PDF"
-                      data-shortcut={`${modKey}F`}
-                      aria-label="Find in PDF"
-                      aria-pressed={Boolean(props.showPDFSearch)}
-                      onClick={() => props.onOpenPDFSearch?.()}
-                    >
-                      <Icon name="search" size={15} />
-                    </button>
-                  )}
-
-                  {/* 7. Divider */}
+                  {/* 6. Divider */}
                   <div className="toolbar-divider" />
 
                   {/* 8. Zoom Level control: - | Fit Vertical / Fit Horizontal / Free Zoom % | + */}

@@ -4380,6 +4380,25 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(horizDoc.activePageIndex(inVisibleRect: CGRect(x: 610, y: -400, width: 520, height: 800)), 1)
         XCTAssertEqual(horizDoc.activePageIndex(inVisibleRect: CGRect(x: 1140, y: -400, width: 600, height: 800)), 2)
 
+        // Zero vertical wobble in Horizontal Continuous + Vertical Fit (fitHeight)
+        let vpSize = CGSize(width: 900, height: 800)
+        let fitH = horizDoc.viewport(for: .fitHeight, pageIndex: 0, viewportSize: vpSize)
+        let wobbleUp = horizDoc.clampedViewport(
+            offset: CGSize(width: fitH.offset.width - 200, height: fitH.offset.height + 240),
+            scale: fitH.scale,
+            viewportSize: vpSize,
+            currentPageIndex: 0
+        )
+        let wobbleDown = horizDoc.clampedViewport(
+            offset: CGSize(width: fitH.offset.width - 200, height: fitH.offset.height - 240),
+            scale: fitH.scale,
+            viewportSize: vpSize,
+            currentPageIndex: 0
+        )
+        XCTAssertEqual(wobbleUp.offset.height, fitH.offset.height, accuracy: 0.001)
+        XCTAssertEqual(wobbleDown.offset.height, fitH.offset.height, accuracy: 0.001)
+        XCTAssertEqual(wobbleUp.offset.width, fitH.offset.width - 200, accuracy: 0.5)
+
         // Annotation stayed anchored to page 1 after layout switch
         let p1Horiz = horizDoc.pageRect(at: 1)
         XCTAssertEqual(model.strokes[0].points[0].x, p1Horiz.minX + 50, accuracy: 0.01)

@@ -962,7 +962,19 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
 
         let scaledH = bounds.height * s
         let clampedY: CGFloat
-        if scaledH + topMargin + bottomMargin <= viewportSize.height {
+        if scrollMode == .continuousHorizontal {
+            let activePage = spreadRect(for: safeIdx)
+            let activeH = activePage.height * s
+            // Strictly lock vertically whenever the active page fits within the viewport height (zero vertical wobble)
+            if activeH <= viewportSize.height + 1.0 {
+                let topShift = min(CGFloat(12), max(0, (viewportSize.height - scaledH) / 2))
+                clampedY = viewportSize.height / 2 + topShift - activePage.midY * s
+            } else {
+                let minOffY = (viewportSize.height - bottomMargin) - activePage.maxY * s
+                let maxOffY = topMargin - activePage.minY * s
+                clampedY = min(max(offset.height, minOffY), maxOffY)
+            }
+        } else if scaledH + topMargin + bottomMargin <= viewportSize.height {
             let centerY = (topMargin + (viewportSize.height - bottomMargin)) / 2
             clampedY = centerY - bounds.midY * s
         } else {

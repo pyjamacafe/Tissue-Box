@@ -26,7 +26,7 @@ import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
 import { SettingsModal } from './components/SettingsModal';
 import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
-import { IntroVideoOverlay, WalkthroughOverlay } from './components/WalkthroughOverlay';
+import { WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import {
   downloadBlob,
@@ -1716,7 +1716,6 @@ export const App: React.FC = () => {
       showPDFExportOptions ||
       pendingLockedPDF !== null ||
       state.editingShapeLabelId !== null ||
-      state.showIntroVideo ||
       state.showCanvasWalkthrough
     ) {
       return;
@@ -1771,7 +1770,6 @@ export const App: React.FC = () => {
     showPDFExportOptions,
     pendingLockedPDF,
     state.editingShapeLabelId,
-    state.showIntroVideo,
     state.showCanvasWalkthrough,
   ]);
 
@@ -1795,7 +1793,6 @@ export const App: React.FC = () => {
       showPDFExportOptions ||
       pendingLockedPDF !== null ||
       state.editingShapeLabelId !== null ||
-      state.showIntroVideo ||
       state.showCanvasWalkthrough
     ) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2192,7 +2189,6 @@ export const App: React.FC = () => {
     state.activePDFStickyNoteId,
     state.currentPDFPageIndex,
     state.editingShapeLabelId,
-    state.showIntroVideo,
     state.showCanvasWalkthrough,
     state.currentTool,
     state.isEditingText,
@@ -2674,20 +2670,12 @@ export const App: React.FC = () => {
         <HelpModal
           onClose={() => setShowHelp(false)}
           onStartWalkthrough={() => drawingStore.startWalkthroughFromHelp(showWelcome)}
-          onWatchIntroVideo={() => drawingStore.openIntroVideoFromHelp()}
         />
       )}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 
-      {!isResolvingInitialUrl && state.showIntroVideo && (
-        <IntroVideoOverlay
-          onStartWalkthrough={() => drawingStore.finishIntroVideoToWalkthrough(showWelcome)}
-          onSkipAll={() => drawingStore.skipIntroVideoAndWalkthrough()}
-        />
-      )}
-
-      {!isResolvingInitialUrl && !state.showIntroVideo && showWelcome && state.showWelcomeWalkthrough && (
+      {!isResolvingInitialUrl && showWelcome && state.showWelcomeWalkthrough && (
         <WalkthroughOverlay
           mode="welcome"
           stepIndex={state.welcomeWalkthroughStep}
@@ -2697,7 +2685,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!isResolvingInitialUrl && !state.showIntroVideo && !showWelcome && state.showCanvasWalkthrough && (
+      {!isResolvingInitialUrl && !showWelcome && state.showCanvasWalkthrough && (
         <WalkthroughOverlay
           mode="canvas"
           stepIndex={state.canvasWalkthroughStep}

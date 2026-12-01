@@ -9,8 +9,7 @@ const MOD = isMac ? '⌘' : 'Ctrl+';
 export const HelpModal: React.FC<{
   onClose: () => void;
   onStartWalkthrough?: () => void;
-  onWatchIntroVideo?: () => void;
-}> = ({ onClose, onStartWalkthrough, onWatchIntroVideo }) => {
+}> = ({ onClose, onStartWalkthrough }) => {
   const tools: { icon: IconName; color: string; title: string; key: string; detail: string }[] = [
     {
       icon: 'pen',
@@ -126,18 +125,6 @@ export const HelpModal: React.FC<{
               <Icon name="externalLink" size={13} />
               <span>Report Issue</span>
             </a>
-            {onWatchIntroVideo && (
-              <button
-                type="button"
-                className="secondary-pill-btn"
-                onClick={() => {
-                  onClose();
-                  onWatchIntroVideo();
-                }}
-              >
-                <span>▶ Intro Video</span>
-              </button>
-            )}
             {onStartWalkthrough && (
               <button
                 type="button"

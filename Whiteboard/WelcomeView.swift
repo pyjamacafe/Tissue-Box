@@ -1163,6 +1163,24 @@ struct WelcomeView: View {
         isFirst: Bool
     ) -> some View {
         let isDropTarget = draggedListGroupDropKey == group.id
+        let rowFill: Color = {
+            if isDropTarget {
+                return Color.accentColor.opacity(isDark ? 0.28 : 0.20)
+            }
+            if group.isUnfiled {
+                return isDark ? Color.white.opacity(0.068) : Color.black.opacity(0.045)
+            }
+            return Color.accentColor.opacity(isDark ? 0.15 : 0.09)
+        }()
+        let rowBorder: Color = {
+            if isDropTarget {
+                return Color.accentColor
+            }
+            if group.isUnfiled {
+                return isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.075)
+            }
+            return Color.accentColor.opacity(isDark ? 0.28 : 0.18)
+        }()
         return Button {
             withAnimation(.easeInOut(duration: 0.14)) {
                 toggleListFolderCollapsed(group.id)
@@ -1171,12 +1189,12 @@ struct WelcomeView: View {
             HStack(spacing: 6) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(group.isUnfiled ? .secondary : .accentColor.opacity(0.85))
                     .frame(width: 12, alignment: .center)
 
                 Image(systemName: group.isUnfiled ? "square.grid.2x2" : "folder.fill")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(group.isUnfiled ? .secondary.opacity(0.75) : .accentColor)
+                    .foregroundColor(group.isUnfiled ? .secondary.opacity(0.78) : .accentColor)
 
                 Text(group.name)
                     .font(.system(size: 12, weight: .semibold))
@@ -1186,31 +1204,36 @@ struct WelcomeView: View {
 
                 Text("\(group.boards.count)")
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundColor(.secondary)
+                    .foregroundColor(group.isUnfiled ? .secondary : .accentColor)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(
                         Capsule()
-                            .fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                            .fill(
+                                group.isUnfiled
+                                    ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
+                                    : Color.accentColor.opacity(isDark ? 0.22 : 0.14)
+                            )
                     )
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isDropTarget ? Color.accentColor.opacity(0.14) : Color.clear)
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(rowFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(rowBorder, lineWidth: isDropTarget ? 1.5 : 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.top, isFirst ? 0 : 6)
+        .padding(.top, isFirst ? 0 : 8)
+        .padding(.bottom, 2)
         .pointingHand()
         .dropDestination(for: String.self) { items, _ in
             guard let boardId = items.first else { return false }

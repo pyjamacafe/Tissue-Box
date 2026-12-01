@@ -4152,11 +4152,12 @@ struct CanvasView: View {
             var effectiveDy = dy
             if let pdf = model.pdfDocument,
                pdf.scrollMode == .continuousHorizontal,
-               abs(dy) > abs(dx),
                let sz = viewSize, sz.height > 0 {
-                let marginV = min(CGFloat(72), sz.height * 0.16) + min(CGFloat(48), sz.height * 0.10)
-                if pdf.totalBounds.height * scale + marginV <= sz.height + 2.0 {
-                    effectiveDx = dy
+                let activePage = pdf.spreadRect(for: model.currentPDFPageIndex)
+                if activePage.height * scale <= sz.height + 1.0 {
+                    if abs(dy) > abs(dx) {
+                        effectiveDx = dy
+                    }
                     effectiveDy = 0
                 }
             }

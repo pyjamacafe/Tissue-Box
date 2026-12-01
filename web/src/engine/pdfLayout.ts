@@ -460,7 +460,18 @@ export function clampPDFViewport(
   }
 
   let offsetY: number;
-  if (scaledH + marginTop + marginBottom <= canvasSize.height) {
+  if (doc.scrollMode === 'continuousHorizontal') {
+    const activeH = activePage.height * scale;
+    // Strictly lock vertically whenever the active page fits within the viewport height (zero vertical wobble)
+    if (activeH <= canvasSize.height + 1) {
+      const topShift = Math.min(12, Math.max(0, (canvasSize.height - scaledH) / 2));
+      offsetY = canvasSize.height / 2 + topShift - (activePage.y + activePage.height / 2) * scale;
+    } else {
+      const minOffsetY = canvasSize.height - marginBottom - (activePage.y + activePage.height) * scale;
+      const maxOffsetY = marginTop - activePage.y * scale;
+      offsetY = Math.min(Math.max(viewport.offsetY, minOffsetY), maxOffsetY);
+    }
+  } else if (scaledH + marginTop + marginBottom <= canvasSize.height) {
     offsetY =
       (canvasSize.height + marginTop - marginBottom) / 2 -
       (bounds.y + bounds.height / 2) * scale;

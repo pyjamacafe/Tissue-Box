@@ -243,7 +243,6 @@ export interface DrawingState {
   zoomDisplayScale: number;
   currentViewportCenter: Point;
   currentViewportScale: number;
-  showIntroVideo: boolean;
   showWelcomeWalkthrough: boolean;
   welcomeWalkthroughStep: number;
   showCanvasWalkthrough: boolean;
@@ -387,7 +386,6 @@ export class DrawingStore {
       zoomDisplayScale: 1,
       currentViewportCenter: { x: 0, y: 0 },
       currentViewportScale: 1,
-      showIntroVideo: false,
       showWelcomeWalkthrough: false,
       welcomeWalkthroughStep: 0,
       showCanvasWalkthrough: false,
@@ -6339,7 +6337,6 @@ export class DrawingStore {
 
   private continueWalkthroughOnCanvas = false;
   private walkthroughMemoryFlags = {
-    introVideoSeen: false,
     welcomeDone: false,
     canvasDone: false,
     starterSeeded: false,
@@ -6366,10 +6363,6 @@ export class DrawingStore {
     } catch {
       // ignore
     }
-  }
-
-  get hasSeenIntroVideo(): boolean {
-    return this.readWalkthroughFlag('tissuebox.introvideo.v1', this.walkthroughMemoryFlags.introVideoSeen);
   }
 
   get hasCompletedWelcomeWalkthrough(): boolean {
@@ -6415,11 +6408,9 @@ export class DrawingStore {
       if (existingBoardCount > 0) {
         // Existing user upgrading — mark onboarding complete without interrupting.
         this.walkthroughMemoryFlags.starterSeeded = true;
-        this.walkthroughMemoryFlags.introVideoSeen = true;
         this.walkthroughMemoryFlags.welcomeDone = true;
         this.walkthroughMemoryFlags.canvasDone = true;
         this.writeWalkthroughFlag('tissuebox.starter.seeded.v1', true);
-        this.writeWalkthroughFlag('tissuebox.introvideo.v1', true);
         this.writeWalkthroughFlag('tissuebox.walkthrough.welcome.v1', true);
         this.writeWalkthroughFlag('tissuebox.walkthrough.canvas.v1', true);
         return { shouldSeedStarter: false };
@@ -6427,48 +6418,14 @@ export class DrawingStore {
       this.walkthroughMemoryFlags.starterSeeded = true;
       this.writeWalkthroughFlag('tissuebox.starter.seeded.v1', true);
       this.continueWalkthroughOnCanvas = true;
-      this.emit({ showIntroVideo: true, showWelcomeWalkthrough: false, welcomeWalkthroughStep: 0 });
+      this.emit({ showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
       return { shouldSeedStarter: true };
     }
 
-    if (this.hasCompletedWelcomeWalkthrough && !this.hasSeenIntroVideo) {
-      this.walkthroughMemoryFlags.introVideoSeen = true;
-      this.writeWalkthroughFlag('tissuebox.introvideo.v1', true);
-      return { shouldSeedStarter: false };
-    }
-
-    if (!this.hasSeenIntroVideo && !this.state.showIntroVideo) {
-      this.emit({ showIntroVideo: true });
-    } else if (this.hasSeenIntroVideo && !this.hasCompletedWelcomeWalkthrough && !this.state.showWelcomeWalkthrough) {
+    if (!this.hasCompletedWelcomeWalkthrough && !this.state.showWelcomeWalkthrough) {
       this.emit({ showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
     }
     return { shouldSeedStarter: false };
-  }
-
-  finishIntroVideoToWalkthrough(isOnWelcome: boolean): void {
-    this.walkthroughMemoryFlags.introVideoSeen = true;
-    this.writeWalkthroughFlag('tissuebox.introvideo.v1', true);
-    if (isOnWelcome) {
-      this.continueWalkthroughOnCanvas = true;
-      this.emit({ showIntroVideo: false, showWelcomeWalkthrough: true, welcomeWalkthroughStep: 0 });
-    } else {
-      this.emit({ showIntroVideo: false, showCanvasWalkthrough: true, canvasWalkthroughStep: 0 });
-    }
-  }
-
-  skipIntroVideoAndWalkthrough(): void {
-    this.walkthroughMemoryFlags.introVideoSeen = true;
-    this.walkthroughMemoryFlags.welcomeDone = true;
-    this.walkthroughMemoryFlags.canvasDone = true;
-    this.writeWalkthroughFlag('tissuebox.introvideo.v1', true);
-    this.writeWalkthroughFlag('tissuebox.walkthrough.welcome.v1', true);
-    this.writeWalkthroughFlag('tissuebox.walkthrough.canvas.v1', true);
-    this.continueWalkthroughOnCanvas = false;
-    this.emit({ showIntroVideo: false, showWelcomeWalkthrough: false, showCanvasWalkthrough: false });
-  }
-
-  openIntroVideoFromHelp(): void {
-    this.emit({ showIntroVideo: true, showWelcomeWalkthrough: false, showCanvasWalkthrough: false });
   }
 
   setWelcomeWalkthroughStep(step: number): void {

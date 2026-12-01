@@ -38,7 +38,6 @@ import {
   pdfPageIndexAtPoint,
   pdfPageRect,
   pdfSpreadRect,
-  pdfTotalBounds,
   pdfViewportForZoomMode,
   pdfVisiblePageIndices,
   shouldAutoCollapsePDFSidebarOnHorizontalShrink,
@@ -2001,17 +2000,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             pendingWheelDeltaRef.current.dy = 0;
             if (dx === 0 && dy === 0) return;
             const activeDoc = pdfDocRef.current;
-            if (
-              activeDoc &&
-              activeDoc.scrollMode === 'continuousHorizontal' &&
-              Math.abs(dy) > Math.abs(dx)
-            ) {
+            if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
               const cur = viewportRef.current;
               const sz = canvasSizeRef.current;
-              const bounds = pdfTotalBounds(activeDoc);
-              const marginV = Math.min(84, sz.height * 0.14) + Math.min(56, sz.height * 0.12);
-              if (bounds.height * cur.scale + marginV <= sz.height + 2) {
-                dx = dy;
+              const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
+              if (activePage.height * cur.scale <= sz.height + 1) {
+                if (Math.abs(dy) > Math.abs(dx)) {
+                  dx = dy;
+                }
                 dy = 0;
               }
             }

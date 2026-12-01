@@ -45,37 +45,6 @@ function productionCspPlugin(): Plugin {
 }
 
 /**
- * Serves and copies the single repo-root `media/tissue-box-product-video.mp4`
- * into `dist/media/` at build time so we never duplicate large video binaries in git.
- */
-function sharedRootMediaPlugin(): Plugin {
-  const srcVideo = resolve(__dirname, '../media/tissue-box-product-video.mp4');
-  return {
-    name: 'shared-root-media',
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        if (req.url?.endsWith('/media/tissue-box-product-video.mp4') && existsSync(srcVideo)) {
-          const stat = statSync(srcVideo);
-          res.setHeader('Content-Type', 'video/mp4');
-          res.setHeader('Content-Length', String(stat.size));
-          res.setHeader('Accept-Ranges', 'bytes');
-          createReadStream(srcVideo).pipe(res);
-          return;
-        }
-        next();
-      });
-    },
-    closeBundle() {
-      if (existsSync(srcVideo)) {
-        const outDir = resolve(__dirname, 'dist/media');
-        mkdirSync(outDir, { recursive: true });
-        copyFileSync(srcVideo, resolve(outDir, 'tissue-box-product-video.mp4'));
-      }
-    },
-  };
-}
-
-/**
  * Serves and copies the repo-root `THIRD_PARTY_LICENSES.txt` into `dist/` during `writeBundle`
  * (before Workbox generates the PWA precache manifest) so both Web/PWA and Electron Desktop
  * builds serve the verbatim third-party notices 100% offline.
@@ -221,7 +190,6 @@ export default defineConfig({
   },
   plugins: [
     react(),
-    sharedRootMediaPlugin(),
     thirdPartyLicensesPlugin(),
     pdfJsAssetsPlugin(),
     productionCspPlugin(),

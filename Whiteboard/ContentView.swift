@@ -1614,14 +1614,14 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfReaderToolbarContent(isVertical: Bool) -> some View {
-        // 1 & 2. Sidebar toggle + Page Navigation (< | 1 / 12 | >)
-        pdfPagesToolbarGroup
+        // 1. Sidebar toggle
+        pdfSidebarToggleButton
 
-        // 3. Divider
+        // 2. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
-        // 4. Pages sub-toolbar toggle
+        // 3. Pages, View Options, and Find/Search group (on the left)
         Button(action: togglePDFPagesSubBar) {
             Image(systemName: "doc.on.doc")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
@@ -1641,7 +1641,6 @@ struct ContentView: View {
         .onHover { hovering in hoveredTool = hovering ? "pdfPagesSubBar" : nil }
         .pointingHand()
 
-        // 5. View Options sub-toolbar toggle
         Button(action: togglePDFViewOptionsSubBar) {
             Image(systemName: "eye")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
@@ -1661,7 +1660,6 @@ struct ContentView: View {
         .onHover { hovering in hoveredTool = hovering ? "pdfViewOptionsSubBar" : nil }
         .pointingHand()
 
-        // 6. Find in PDF toggle
         Button(action: togglePDFFindSubBar) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
@@ -1681,7 +1679,14 @@ struct ContentView: View {
         .onHover { hovering in hoveredTool = hovering ? "pdfSearch" : nil }
         .pointingHand()
 
-        // 7. Divider
+        // 4. Divider
+        Divider()
+            .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
+
+        // 5. Page Navigation (< | 1 / 12 | >) (on the right)
+        pdfPageNavControls
+
+        // 6. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
@@ -2214,7 +2219,35 @@ struct ContentView: View {
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
-    private var pdfPagesToolbarGroup: some View {
+    private var pdfSidebarToggleButton: some View {
+        Button(action: {
+            showSettings = false
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                model.showPDFSidebar.toggle()
+            }
+        }) {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
+                .background(
+                    model.showPDFSidebar
+                        ? Color.accentColor.opacity(0.18)
+                        : (hoveredTool == "pdfSidebar" ? Color.primary.opacity(0.14) : .clear)
+                )
+                .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .scaleEffect(hoveredTool == "pdfSidebar" ? 1.07 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfSidebar")
+                .pencilHoverEffect()
+        }
+        .buttonStyle(.plain)
+        .fastTooltip("Toggle Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
+        .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
+        .pointingHand()
+    }
+
+    private var pdfPageNavControls: some View {
         let pdf = model.pdfDocument
         let pageCount = pdf?.pageCount ?? 0
         let currentIdx = model.currentPDFPageIndex
@@ -2224,32 +2257,6 @@ struct ContentView: View {
         let canNext = isTwoPage ? (spreadLeft + 2 < pageCount) : (currentIdx + 1 < pageCount)
 
         return HStack(spacing: 2) {
-            Button(action: {
-                showSettings = false
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                    model.showPDFSidebar.toggle()
-                }
-            }) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                    .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
-                    .background(
-                        model.showPDFSidebar
-                            ? Color.accentColor.opacity(0.18)
-                            : (hoveredTool == "pdfSidebar" ? Color.primary.opacity(0.14) : .clear)
-                    )
-                    .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "pdfSidebar" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfSidebar")
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .fastTooltip("Toggle Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
-            .pointingHand()
-
             Button(action: {
                 showSettings = false
                 cancelPDFPageNumberInput()
@@ -2295,6 +2302,13 @@ struct ContentView: View {
             .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
             .onHover { hovering in hoveredTool = hovering ? "nextPage" : nil }
             .pointingHand()
+        }
+    }
+
+    private var pdfPagesToolbarGroup: some View {
+        HStack(spacing: 2) {
+            pdfSidebarToggleButton
+            pdfPageNavControls
         }
     }
 
