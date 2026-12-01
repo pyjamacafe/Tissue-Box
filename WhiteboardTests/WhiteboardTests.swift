@@ -4209,4 +4209,21 @@ final class WhiteboardTests: XCTestCase {
             ["pin", "pdf1", "t10", "t2"]
         )
     }
+
+    func testFinderListColumnWidthClampingAndDefaults() {
+        typealias Spec = WelcomeView.FinderColumnSpec
+        XCTAssertEqual(Spec.defaultWidth(for: .name), 220)
+        XCTAssertEqual(Spec.defaultWidth(for: .modified), 140)
+        XCTAssertEqual(Spec.defaultWidth(for: .created), 140)
+        XCTAssertEqual(Spec.defaultWidth(for: .kind), 80)
+        XCTAssertEqual(Spec.defaultWidth(for: .folder), 108)
+
+        // Min/max clamping & non-finite fallback
+        XCTAssertEqual(Spec.clamped(20, for: .name), 110)
+        XCTAssertEqual(Spec.clamped(2500, for: .name), 900)
+        XCTAssertEqual(Spec.clamped(Double.nan, for: .modified), 140)
+        XCTAssertEqual(Spec.clamped(195.4, for: .folder), 195)
+        XCTAssertEqual(Spec.clamped(10, for: .kind), 56)
+        XCTAssertEqual(Spec.clamped(500, for: .kind), 240)
+    }
 }

@@ -34,8 +34,8 @@ import type {
 } from './types';
 
 const SUPPORTED_EXTENSIONS = new Set(['.wb', '.pdf']);
-const MIN_WIDTH = 800;
-const MIN_HEIGHT = 560;
+const MIN_WIDTH = 520;
+const MIN_HEIGHT = 480;
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 820;
 const WINDOW_CASCADE_OFFSET = 28;

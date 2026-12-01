@@ -44,6 +44,53 @@ struct WelcomeView: View {
     @AppStorage("boardSort") private var sortRaw: String = SortMode.modified.rawValue
     @AppStorage("boardSortAscending") private var sortAscending: Bool = false
 
+    // Persisted Finder-style List View column widths (shared via UserDefaults across sessions & windows)
+    @AppStorage(FinderColumnSpec.nameStorageKey) private var nameColWidth: Double = FinderColumnSpec.nameDefault
+    @AppStorage(FinderColumnSpec.modifiedStorageKey) private var modifiedColWidth: Double = FinderColumnSpec.modifiedDefault
+    @AppStorage(FinderColumnSpec.createdStorageKey) private var createdColWidth: Double = FinderColumnSpec.createdDefault
+    @AppStorage(FinderColumnSpec.kindStorageKey) private var kindColWidth: Double = FinderColumnSpec.kindDefault
+    @AppStorage(FinderColumnSpec.folderStorageKey) private var folderColWidth: Double = FinderColumnSpec.folderDefault
+
+    enum FinderColumnSpec {
+        static let nameStorageKey = "finderListColWidth.name"
+        static let modifiedStorageKey = "finderListColWidth.modified"
+        static let createdStorageKey = "finderListColWidth.created"
+        static let kindStorageKey = "finderListColWidth.kind"
+        static let folderStorageKey = "finderListColWidth.folder"
+
+        static let nameDefault: Double = 220
+        static let modifiedDefault: Double = 140
+        static let createdDefault: Double = 140
+        static let kindDefault: Double = 80
+        static let folderDefault: Double = 108
+
+        static func defaultWidth(for column: SortMode) -> CGFloat {
+            switch column {
+            case .name: return CGFloat(nameDefault)
+            case .modified: return CGFloat(modifiedDefault)
+            case .created: return CGFloat(createdDefault)
+            case .kind: return CGFloat(kindDefault)
+            case .folder: return CGFloat(folderDefault)
+            }
+        }
+
+        static func bounds(for column: SortMode) -> ClosedRange<CGFloat> {
+            switch column {
+            case .name: return 110...900
+            case .modified: return 88...360
+            case .created: return 88...360
+            case .kind: return 56...240
+            case .folder: return 68...340
+            }
+        }
+
+        static func clamped(_ value: Double, for column: SortMode) -> CGFloat {
+            guard value.isFinite else { return defaultWidth(for: column) }
+            let range = bounds(for: column)
+            return min(range.upperBound, max(range.lowerBound, CGFloat(value.rounded())))
+        }
+    }
+
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selection: SidebarSelection = .recents
     @State private var searchText = ""
@@ -123,7 +170,7 @@ struct WelcomeView: View {
             ZStack(alignment: .bottom) {
                 mainContent
                     .walkthroughAnchor(.welcomeContent)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
 
                 if let toast = undoToast {
                     undoToastView(toast)
@@ -147,6 +194,9 @@ struct WelcomeView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        #if os(macOS)
+        .background(SidebarNoAutoCollapseAccessor())
+        #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundColor(isDark ? .white : .primary)
         .colorScheme(isDark ? .dark : .light)
@@ -956,103 +1006,140 @@ struct WelcomeView: View {
 
     // MARK: - Finder-Style List View
 
-    private static let finderModifiedColWidth: CGFloat = 142
-    private static let finderCreatedColWidth: CGFloat = 142
-    private static let finderKindColWidth: CGFloat = 80
-    private static let finderFolderColWidth: CGFloat = 108
     private static let finderActionsColWidth: CGFloat = 228
+
+    private func columnWidth(for column: SortMode) -> CGFloat {
+        switch column {
+        case .name: return FinderColumnSpec.clamped(nameColWidth, for: .name)
+        case .modified: return FinderColumnSpec.clamped(modifiedColWidth, for: .modified)
+        case .created: return FinderColumnSpec.clamped(createdColWidth, for: .created)
+        case .kind: return FinderColumnSpec.clamped(kindColWidth, for: .kind)
+        case .folder: return FinderColumnSpec.clamped(folderColWidth, for: .folder)
+        }
+    }
+
+    private func columnWidthBinding(for column: SortMode) -> Binding<CGFloat> {
+        Binding(
+            get: { columnWidth(for: column) },
+            set: { newValue in
+                let clamped = Double(FinderColumnSpec.clamped(Double(newValue), for: column))
+                switch column {
+                case .name: nameColWidth = clamped
+                case .modified: modifiedColWidth = clamped
+                case .created: createdColWidth = clamped
+                case .kind: kindColWidth = clamped
+                case .folder: folderColWidth = clamped
+                }
+            }
+        )
+    }
+
+    private var finderHeaderBackground: Color {
+        #if os(macOS)
+        return isDark ? Color(red: 22/255, green: 22/255, blue: 25/255) : Color(.windowBackgroundColor)
+        #else
+        return isDark ? Color(red: 18/255, green: 18/255, blue: 20/255) : Color(.systemBackground)
+        #endif
+    }
 
     private var finderListView: some View {
         GeometryReader { geo in
-            let showCreated = geo.size.width >= 860
-            let showKindAndFolder = geo.size.width >= 680
+            let nameW = columnWidth(for: .name)
+            let modifiedW = columnWidth(for: .modified)
+            let createdW = columnWidth(for: .created)
+            let kindW = columnWidth(for: .kind)
+            let folderW = columnWidth(for: .folder)
+            // 7 HStack children (5 data cols + Spacer + actions) => 6 gaps of 10pt
+            let totalTableWidth = 18 + nameW + modifiedW + createdW + kindW + folderW + Self.finderActionsColWidth + 60 + 18
+            let contentWidth = max(geo.size.width, totalTableWidth)
 
-            VStack(spacing: 0) {
-                // Sticky Finder-style sortable column header bar
-                HStack(spacing: 10) {
-                    finderColumnHeader(.name, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    finderColumnHeader(.modified, alignment: .leading)
-                        .frame(width: Self.finderModifiedColWidth, alignment: .leading)
-
-                    if showCreated {
-                        finderColumnHeader(.created, alignment: .leading)
-                            .frame(width: Self.finderCreatedColWidth, alignment: .leading)
-                    }
-
-                    if showKindAndFolder {
-                        finderColumnHeader(.kind, alignment: .leading)
-                            .frame(width: Self.finderKindColWidth, alignment: .leading)
-
-                        finderColumnHeader(.folder, alignment: .leading)
-                            .frame(width: Self.finderFolderColWidth, alignment: .leading)
-                    }
-
-                    HStack {
-                        Spacer(minLength: 0)
-                        Text("Export")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .padding(.trailing, 34)
-                    }
-                    .frame(width: Self.finderActionsColWidth)
-                }
-                .padding(.horizontal, 18)
-                .frame(height: 29)
-                .background(
-                    isDark
-                        ? Color(red: 22/255, green: 22/255, blue: 25/255)
-                        : Color.primary.opacity(0.025)
-                )
-
-                Divider().opacity(0.6)
-
-                // Zebra-striped thin rows
-                ScrollView {
-                    LazyVStack(spacing: 0) {
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        Color.clear.frame(height: 6)
                         ForEach(Array(displayedBoards.enumerated()), id: \.element.id) { index, board in
                             finderBoardRow(
                                 board,
                                 rowIndex: index,
-                                showCreated: showCreated,
-                                showKindAndFolder: showKindAndFolder
+                                nameWidth: nameW,
+                                modifiedWidth: modifiedW,
+                                createdWidth: createdW,
+                                kindWidth: kindW,
+                                folderWidth: folderW
                             )
+                            .padding(.horizontal, 10)
+                        }
+                        Color.clear.frame(height: 10)
+                    } header: {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 10) {
+                                finderResizableColumnHeader(.name, width: nameW)
+                                finderResizableColumnHeader(.modified, width: modifiedW)
+                                finderResizableColumnHeader(.created, width: createdW)
+                                finderResizableColumnHeader(.kind, width: kindW)
+                                finderResizableColumnHeader(.folder, width: folderW)
+
+                                Spacer(minLength: 0)
+
+                                HStack {
+                                    Spacer(minLength: 0)
+                                    Text("Export")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                        .padding(.trailing, 34)
+                                }
+                                .frame(width: Self.finderActionsColWidth)
+                            }
+                            .padding(.horizontal, 18)
+                            .frame(height: 29)
+                            .background(finderHeaderBackground)
+
+                            Divider().opacity(0.6)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
                 }
+                .frame(width: contentWidth, alignment: .leading)
             }
         }
     }
 
-    private func finderColumnHeader(_ column: SortMode, alignment: Alignment) -> some View {
+    private func finderResizableColumnHeader(_ column: SortMode, width: CGFloat) -> some View {
         let isActive = sortMode == column
-        return Button {
-            toggleSortColumn(column)
-        } label: {
-            HStack(spacing: 4) {
-                Text(column.rawValue)
-                    .font(.system(size: 11, weight: isActive ? .bold : .semibold))
-                    .foregroundColor(isActive ? .primary : .secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                if isActive {
-                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundColor(.accentColor)
+        let bounds = FinderColumnSpec.bounds(for: column)
+        return HStack(spacing: 0) {
+            Button {
+                toggleSortColumn(column)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(column.rawValue)
+                        .font(.system(size: 11, weight: isActive ? .bold : .semibold))
+                        .foregroundColor(isActive ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 2)
+                    if isActive {
+                        Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.accentColor)
+                    }
                 }
-                Rectangle()
-                    .fill(Color.primary.opacity(isDark ? 0.12 : 0.09))
-                    .frame(width: 0.75, height: 14)
+                .padding(.trailing, 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help("Sort by \(column.rawValue)")
+            .pointingHand()
+
+            FinderColumnResizeHandle(
+                width: columnWidthBinding(for: column),
+                minWidth: bounds.lowerBound,
+                maxWidth: bounds.upperBound,
+                defaultWidth: FinderColumnSpec.defaultWidth(for: column),
+                isDark: isDark
+            )
         }
-        .buttonStyle(.plain)
-        .help("Sort by \(column.rawValue)")
-        .pointingHand()
+        .frame(width: width, height: 29, alignment: .leading)
     }
 
     private func toggleSortColumn(_ column: SortMode) {
@@ -1067,8 +1154,11 @@ struct WelcomeView: View {
     private func finderBoardRow(
         _ board: BoardMeta,
         rowIndex: Int,
-        showCreated: Bool,
-        showKindAndFolder: Bool
+        nameWidth: CGFloat,
+        modifiedWidth: CGFloat,
+        createdWidth: CGFloat,
+        kindWidth: CGFloat,
+        folderWidth: CGFloat
     ) -> some View {
         let isPDF = board.pdfPageCount != nil
         let isHovered = hoveredBoard == board.id
@@ -1131,55 +1221,56 @@ struct WelcomeView: View {
                         .help(board.name)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: nameWidth, alignment: .leading)
 
             // Date Modified column
             Text(relativeDate(board.modified))
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-                .frame(width: Self.finderModifiedColWidth, alignment: .leading)
+                .truncationMode(.tail)
+                .frame(width: modifiedWidth, alignment: .leading)
 
             // Date Created column
-            if showCreated {
-                Text(relativeDate(board.created))
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .frame(width: Self.finderCreatedColWidth, alignment: .leading)
-            }
+            Text(relativeDate(board.created))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: createdWidth, alignment: .leading)
 
-            if showKindAndFolder {
-                // Kind column
-                Text(kindLabel)
-                    .font(.system(size: 11.5, weight: isPDF ? .semibold : .regular).monospacedDigit())
-                    .foregroundColor(
-                        isPDF
-                            ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
-                            : .secondary
-                    )
-                    .lineLimit(1)
-                    .frame(width: Self.finderKindColWidth, alignment: .leading)
+            // Kind column
+            Text(kindLabel)
+                .font(.system(size: 11.5, weight: isPDF ? .semibold : .regular).monospacedDigit())
+                .foregroundColor(
+                    isPDF
+                        ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
+                        : .secondary
+                )
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: kindWidth, alignment: .leading)
 
-                // Folder column
-                HStack(spacing: 4) {
-                    if let folderName {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(.secondary.opacity(0.75))
-                        Text(folderName)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    } else {
-                        Text("—")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary.opacity(0.45))
-                    }
+            // Folder column
+            HStack(spacing: 4) {
+                if let folderName {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary.opacity(0.75))
+                    Text(folderName)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text("—")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary.opacity(0.45))
                 }
-                .frame(width: Self.finderFolderColWidth, alignment: .leading)
             }
+            .frame(width: folderWidth, alignment: .leading)
+
+            Spacer(minLength: 0)
 
             // All export options directly to the left of the Trash button
             HStack(spacing: 6) {
@@ -1841,6 +1932,109 @@ private struct FinderExportChipButton: View {
     }
 }
 
+// MARK: - Finder Column Resize Handle
+
+private struct FinderColumnResizeHandle: View {
+    @Binding var width: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let defaultWidth: CGFloat
+    let isDark: Bool
+
+    @State private var isHovered = false
+    @State private var dragStartWidth: CGFloat?
+
+    var body: some View {
+        let active = isHovered || dragStartWidth != nil
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(active ? Color.accentColor : Color.primary.opacity(isDark ? 0.14 : 0.10))
+                .frame(width: active ? 2 : 0.75, height: active ? 18 : 14)
+                .clipShape(Capsule())
+        }
+        .frame(width: 10, height: 29)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .columnResizeCursor()
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let base = dragStartWidth ?? width
+                    if dragStartWidth == nil { dragStartWidth = base }
+                    let proposed = base + value.translation.width
+                    width = min(maxWidth, max(minWidth, proposed.rounded()))
+                }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            width = defaultWidth
+        }
+        .help("Drag to resize column (double-click to reset)")
+    }
+}
+
+#if os(macOS)
+/// Keeps the macOS `NavigationSplitView` sidebar open at its normal width when the window is resized
+/// narrower, letting the detail pane shrink so files/tissues wrap onto multiple rows cleanly.
+private struct SidebarNoAutoCollapseAccessor: NSViewRepresentable {
+    func makeNSView(context: Context) -> HelperNSView {
+        HelperNSView()
+    }
+
+    func updateNSView(_ nsView: HelperNSView, context: Context) {
+        nsView.configureEnclosingSplitView()
+    }
+
+    final class HelperNSView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configureEnclosingSplitView()
+        }
+
+        func configureEnclosingSplitView() {
+            DispatchQueue.main.async { [weak self] in
+                guard let window = self?.window,
+                      let rootVC = window.contentViewController,
+                      let splitVC = Self.findSplitViewController(in: rootVC),
+                      splitVC.splitViewItems.count >= 2
+                else { return }
+
+                let sidebarItem = splitVC.splitViewItems[0]
+                if sidebarItem.canCollapseFromWindowResize {
+                    sidebarItem.canCollapseFromWindowResize = false
+                }
+                if sidebarItem.holdingPriority < .defaultHigh {
+                    sidebarItem.holdingPriority = .defaultHigh
+                }
+
+                let detailItem = splitVC.splitViewItems[1]
+                if detailItem.minimumThickness > 220 || detailItem.minimumThickness == NSSplitViewItem.unspecifiedDimension {
+                    detailItem.minimumThickness = 220
+                }
+                if detailItem.holdingPriority > .defaultLow {
+                    detailItem.holdingPriority = .defaultLow
+                }
+            }
+        }
+
+        private static func findSplitViewController(in vc: NSViewController) -> NSSplitViewController? {
+            if let split = vc as? NSSplitViewController {
+                return split
+            }
+            for child in vc.children {
+                if let found = findSplitViewController(in: child) {
+                    return found
+                }
+            }
+            return nil
+        }
+    }
+}
+#endif
+
 // MARK: - Wrapping Variable-Width Card Flow Layout
 
 /// Lays out variable-width icon cards (square Canvas cards + vertical portrait PDF cards of identical height)
@@ -1857,7 +2051,14 @@ private struct WrappingCardFlowLayout: Layout {
         guard !subviews.isEmpty else {
             return CGSize(width: proposal.width ?? 0, height: 0)
         }
-        let availableWidth = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? .infinity
+        // Treat proposal.width == 0 (minimum-size query) as 0 so SwiftUI/NSSplitView knows the grid
+        // can narrow to a single card per row instead of reporting all cards on one wide horizontal line.
+        let availableWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite, proposed >= 0 {
+            availableWidth = proposed
+        } else {
+            availableWidth = .infinity
+        }
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
@@ -1876,7 +2077,7 @@ private struct WrappingCardFlowLayout: Layout {
         }
         maxRowWidth = max(maxRowWidth, max(0, x - horizontalSpacing))
         let totalHeight = y + rowHeight
-        let finalWidth = availableWidth.isFinite ? availableWidth : maxRowWidth
+        let finalWidth = (availableWidth.isFinite && availableWidth > 0) ? availableWidth : maxRowWidth
         return CGSize(width: finalWidth, height: totalHeight)
     }
 
@@ -1977,6 +2178,41 @@ private struct BlankCanvasPreview: View {
 extension View {
     func pointingHand() -> some View {
         modifier(PointingHandModifier())
+    }
+
+    func columnResizeCursor() -> some View {
+        modifier(ColumnResizeCursorModifier())
+    }
+}
+
+private struct ColumnResizeCursorModifier: ViewModifier {
+    @State private var isPushed = false
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            content.pointerStyle(.columnResize)
+        } else {
+            content
+                .onHover { hovering in
+                    if hovering && !isPushed {
+                        NSCursor.resizeLeftRight.push()
+                        isPushed = true
+                    } else if !hovering && isPushed {
+                        NSCursor.pop()
+                        isPushed = false
+                    }
+                }
+                .onDisappear {
+                    if isPushed {
+                        NSCursor.pop()
+                        isPushed = false
+                    }
+                }
+        }
+        #else
+        content
+        #endif
     }
 }
 

@@ -1851,6 +1851,7 @@ kbd {
 .welcome-main {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -2039,11 +2040,13 @@ kbd {
 .welcome-content {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 22px;
 }
 
 .welcome-content.is-finder-list {
   padding: 0 0 18px 0;
+  overflow: auto;
 }
 
 .welcome-empty {
@@ -2338,18 +2341,31 @@ kbd {
   padding: 2px 10px 4px;
 }
 
+body.is-col-resizing,
+body.is-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 /* Finder-Style List View */
 .finder-list-table {
   display: flex;
   flex-direction: column;
-  width: 100%;
-  min-width: 0;
+  min-width: 100%;
+  width: max-content;
 }
 
 .finder-list-header,
 .finder-list-row {
   display: grid;
-  grid-template-columns: minmax(210px, 1fr) 152px 152px 92px 118px 236px;
+  grid-template-columns:
+    var(--finder-col-name, 220px)
+    var(--finder-col-modified, 140px)
+    var(--finder-col-created, 140px)
+    var(--finder-col-kind, 80px)
+    var(--finder-col-folder, 108px)
+    minmax(228px, 1fr);
   align-items: center;
   column-gap: 10px;
 }
@@ -2366,6 +2382,14 @@ kbd {
   -webkit-user-select: none;
 }
 
+.finder-col-header-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+}
+
 .finder-col-header {
   display: inline-flex;
   align-items: center;
@@ -2374,9 +2398,8 @@ kbd {
   height: 100%;
   width: 100%;
   min-width: 0;
-  padding: 0 8px 0 0;
+  padding: 0 10px 0 0;
   border: none;
-  border-right: 1px solid var(--surface-border);
   background: transparent;
   color: var(--text-secondary);
   font-size: 11px;
@@ -2387,9 +2410,34 @@ kbd {
   transition: color 0.12s ease;
 }
 
-.finder-col-header:last-child {
-  border-right: none;
-  padding-right: 0;
+.finder-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -5px;
+  width: 10px;
+  cursor: col-resize;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.finder-col-resizer::after {
+  content: '';
+  width: 1px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--surface-border);
+  transition: width 0.1s ease, height 0.1s ease, background-color 0.1s ease;
+}
+
+.finder-col-resizer:hover::after,
+.finder-col-resizer.is-resizing::after {
+  width: 2px;
+  height: 18px;
+  background: var(--accent);
 }
 
 .finder-col-header.col-actions.static {
@@ -2623,32 +2671,6 @@ kbd {
 .finder-trash-btn:hover {
   opacity: 1;
   background: rgba(255, 59, 48, 0.13);
-}
-
-@media (max-width: 1040px) {
-  .finder-list-header,
-  .finder-list-row {
-    grid-template-columns: minmax(170px, 1fr) 138px 84px 104px 228px;
-  }
-  .finder-list-header .col-created,
-  .finder-list-row .col-created {
-    display: none;
-  }
-}
-
-@media (max-width: 820px) {
-  .finder-list-header,
-  .finder-list-row {
-    grid-template-columns: minmax(140px, 1fr) 124px 220px;
-  }
-  .finder-list-header .col-created,
-  .finder-list-row .col-created,
-  .finder-list-header .col-kind,
-  .finder-list-row .col-kind,
-  .finder-list-header .col-folder,
-  .finder-list-row .col-folder {
-    display: none;
-  }
 }
 
 /* Trash list */
@@ -2966,7 +2988,43 @@ kbd {
   padding: 0;
 }
 
-@media (max-width: 760px) {
+/* Keep sidebar intact on narrower windows while files/tissues wrap onto multiple rows */
+@media (max-width: 900px) {
+  .welcome-titlebar {
+    padding: 12px 16px;
+  }
+  .welcome-privacy-banner {
+    flex-wrap: wrap;
+    padding: 8px 16px;
+  }
+  .welcome-content {
+    padding: 16px;
+  }
+  .search-field {
+    width: 155px;
+    min-width: 110px;
+  }
+}
+
+@media (max-width: 640px) {
+  .boards-grid {
+    gap: 14px;
+  }
+  .board-card {
+    width: 164px;
+    flex: 0 0 164px;
+  }
+  .board-card.is-pdf {
+    width: 122px;
+    flex: 0 0 122px;
+  }
+  .board-thumb-box {
+    height: 164px;
+  }
+}
+
+/* Collapse sidebar only on ultra-narrow phone portrait widths where 240px + content cannot coexist */
+@media (max-width: 430px) {
   .mobile-menu-btn {
     display: inline-flex;
   }
@@ -2984,23 +3042,6 @@ kbd {
   }
   .search-field {
     width: 140px;
-  }
-}
-
-@media (max-width: 600px) {
-  .boards-grid {
-    gap: 14px;
-  }
-  .board-card {
-    width: 156px;
-    flex: 0 0 156px;
-  }
-  .board-card.is-pdf {
-    width: 116px;
-    flex: 0 0 116px;
-  }
-  .board-thumb-box {
-    height: 156px;
   }
 }
 

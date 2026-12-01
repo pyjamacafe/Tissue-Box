@@ -11,6 +11,16 @@ import {
   type BoardSortColumn,
   type BoardSortDirection,
 } from '../utils/boardListSort';
+import {
+  clampFinderColumnWidth,
+  FINDER_COLUMN_SPECS,
+  FINDER_COLUMN_WIDTHS_STORAGE_KEY,
+  loadFinderColumnWidths,
+  sanitizeFinderColumnWidths,
+  saveFinderColumnWidths,
+  type FinderColumnWidths,
+  type ResizableFinderColumn,
+} from '../utils/finderListColumns';
 
 type SidebarSection =
   | { kind: 'all' }
@@ -105,10 +115,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{ name: string; trashId: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [columnWidths, setColumnWidths] = useState<FinderColumnWidths>(() => loadFinderColumnWidths());
+  const [resizingColumn, setResizingColumn] = useState<ResizableFinderColumn | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const openClickTimerRef = useRef<{ id: string; timer: number } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   const cancelPendingOpen = () => {
     if (openClickTimerRef.current) {
@@ -154,6 +167,70 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   useEffect(() => {
     localStorage.setItem('tissuebox.sortDir', sortDirection);
   }, [sortDirection]);
+
+  useEffect(() => {
+    saveFinderColumnWidths(columnWidths);
+  }, [columnWidths]);
+
+  // Synchronize Finder list column widths across open windows / tabs / instances
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === FINDER_COLUMN_WIDTHS_STORAGE_KEY && e.newValue) {
+        try {
+          setColumnWidths(sanitizeFinderColumnWidths(JSON.parse(e.newValue)));
+        } catch {
+          // Ignore malformed external payload
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const startColumnResize = (col: ResizableFinderColumn, e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startWidth = columnWidths[col];
+    setResizingColumn(col);
+    document.body.classList.add('is-col-resizing');
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const next = clampFinderColumnWidth(col, startWidth + (moveEvent.clientX - startX));
+      setColumnWidths((prev) => (prev[col] === next ? prev : { ...prev, [col]: next }));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      document.body.classList.remove('is-col-resizing');
+      setResizingColumn(null);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+    };
+
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const resetColumnWidth = (col: ResizableFinderColumn, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const def = FINDER_COLUMN_SPECS[col].defaultWidth;
+    setColumnWidths((prev) => (prev[col] === def ? prev : { ...prev, [col]: def }));
+  };
 
   const handleSortColumnClick = (column: BoardSortColumn) => {
     if (sortColumn === column) {
@@ -844,7 +921,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               ))}
             </div>
           ) : (
-            <div className="finder-list-table" role="table" aria-label="Tissues list">
+            <div
+              className="finder-list-table"
+              role="table"
+              aria-label="Tissues list"
+              style={
+                {
+                  '--finder-col-name': `${columnWidths.name}px`,
+                  '--finder-col-modified': `${columnWidths.modified}px`,
+                  '--finder-col-created': `${columnWidths.created}px`,
+                  '--finder-col-kind': `${columnWidths.kind}px`,
+                  '--finder-col-folder': `${columnWidths.folder}px`,
+                } as React.CSSProperties
+              }
+            >
               <div className="finder-list-header" role="row">
                 {(
                   [
@@ -856,24 +946,39 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   ] as const
                 ).map((col) => {
                   const isActive = sortColumn === col.key;
+                  const isResizing = resizingColumn === col.key;
                   return (
-                    <button
+                    <div
                       key={col.key}
-                      type="button"
                       role="columnheader"
                       aria-sort={
                         isActive ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'
                       }
-                      className={`finder-col-header ${col.cls}${isActive ? ' active' : ''}`}
-                      onClick={() => handleSortColumnClick(col.key)}
+                      className={`finder-col-header-cell ${col.cls}${isResizing ? ' is-resizing' : ''}`}
                     >
-                      <span className="finder-col-label">{col.label}</span>
-                      {isActive && (
-                        <span className="finder-sort-chevron" aria-hidden="true">
-                          {sortDirection === 'asc' ? '▲' : '▼'}
-                        </span>
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        className={`finder-col-header${isActive ? ' active' : ''}`}
+                        onClick={() => handleSortColumnClick(col.key)}
+                      >
+                        <span className="finder-col-label">{col.label}</span>
+                        {isActive && (
+                          <span className="finder-sort-chevron" aria-hidden="true">
+                            {sortDirection === 'asc' ? '▲' : '▼'}
+                          </span>
+                        )}
+                      </button>
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`Resize ${col.label} column`}
+                        title="Drag to resize column (double-click to reset)"
+                        className={`finder-col-resizer${isResizing ? ' is-resizing' : ''}`}
+                        onPointerDown={(e) => startColumnResize(col.key, e)}
+                        onDoubleClick={(e) => resetColumnWidth(col.key, e)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
                   );
                 })}
                 <div className="finder-col-header col-actions static" role="columnheader">

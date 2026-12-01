@@ -46,6 +46,14 @@ import {
   isBinaryWB,
 } from '../engine/wbCodec';
 import {
+  clampFinderColumnWidth,
+  DEFAULT_FINDER_COLUMN_WIDTHS,
+  FINDER_COLUMN_WIDTHS_STORAGE_KEY,
+  loadFinderColumnWidths,
+  sanitizeFinderColumnWidths,
+  saveFinderColumnWidths,
+} from '../utils/finderListColumns';
+import {
   exportAnnotatedPDFBytes,
   exportCanvasPDFBytes,
   exportScenesPDFBytes,
@@ -3246,5 +3254,49 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
       't10',
       't2',
     ]);
+  });
+
+  it('persists and clamps Finder list view adjustable column widths across sessions/instances', () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+
+    // Defaults when storage is empty
+    expect(loadFinderColumnWidths(fakeStorage)).toEqual(DEFAULT_FINDER_COLUMN_WIDTHS);
+
+    // Clamping enforces min/max bounds and falls back on non-finite values
+    expect(clampFinderColumnWidth('name', 20)).toBe(110);
+    expect(clampFinderColumnWidth('name', 2000)).toBe(900);
+    expect(clampFinderColumnWidth('modified', Number.NaN)).toBe(DEFAULT_FINDER_COLUMN_WIDTHS.modified);
+    expect(clampFinderColumnWidth('kind', 123.6)).toBe(124);
+
+    // Round-trip save & load across simulated sessions/instances
+    saveFinderColumnWidths(
+      { name: 410, modified: 185, created: 162, kind: 96, folder: 175 },
+      fakeStorage
+    );
+    expect(store.has(FINDER_COLUMN_WIDTHS_STORAGE_KEY)).toBe(true);
+    expect(loadFinderColumnWidths(fakeStorage)).toEqual({
+      name: 410,
+      modified: 185,
+      created: 162,
+      kind: 96,
+      folder: 175,
+    });
+
+    // Sanitization handles partial/corrupted JSON safely
+    expect(sanitizeFinderColumnWidths({ name: 50, folder: 9999 })).toEqual({
+      name: 110,
+      modified: DEFAULT_FINDER_COLUMN_WIDTHS.modified,
+      created: DEFAULT_FINDER_COLUMN_WIDTHS.created,
+      kind: DEFAULT_FINDER_COLUMN_WIDTHS.kind,
+      folder: 340,
+    });
+    store.set(FINDER_COLUMN_WIDTHS_STORAGE_KEY, '{broken json');
+    expect(loadFinderColumnWidths(fakeStorage)).toEqual(DEFAULT_FINDER_COLUMN_WIDTHS);
   });
 });

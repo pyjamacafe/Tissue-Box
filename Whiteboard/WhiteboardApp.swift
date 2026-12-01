@@ -165,7 +165,7 @@ private struct WindowSessionView: View {
             }
             #if os(macOS)
             .handlesExternalEvents(preferring: externalEventMatches, allowing: externalEventMatches)
-            .frame(minWidth: 800, minHeight: 560)
+            .frame(minWidth: 520, minHeight: 480)
             .background(
                 WindowAccessor(
                     sessionId: sessionId,
