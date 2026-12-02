@@ -71,7 +71,7 @@ export const HelpModal: React.FC<{
 
   const shortcuts: [string, string][] = [
     ['Back to Home', 'H'],
-    ['Color preset 1–8', '1 – 8'],
+    ['Color preset 1–9 (9 = Custom)', '1 – 9'],
     ['Eraser target (All / Pen / Sharpie / Fill)', 'E, 0–3'],
     ['Text Bold / Italic / Underline', `${MOD}B / ${MOD}I / ${MOD}U`],
     ['Text Strike / Inline code', `${MOD}⇧X / ${MOD}E`],

@@ -6,6 +6,7 @@ import {
   RADIAL_COLOR_SLOT_ANGLE,
   RADIAL_FLICK_DEADZONE,
   RADIAL_SHELL_SIZE,
+  resolveRadialToolbarItems,
 } from '../components/RadialPalette';
 import {
   boundingBox,
@@ -3712,5 +3713,30 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     const clamped = clampRadialCenter({ x: 10, y: 12 }, { width: 1000, height: 700 });
     expect(clamped.x).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
     expect(clamped.y).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
+
+    // 5. Ring tool order mirrors visible pinnedToolbarItems (Pointer & Scenes by default, no Shapes/Text unless pinned)
+    const store = new DrawingStore(false);
+    expect(resolveRadialToolbarItems(store.getSnapshot().pinnedToolbarItems, false)).toEqual([
+      'pen',
+      'sharpie',
+      'fill',
+      'eraser',
+      'pointer',
+      'select',
+      'scenes',
+    ]);
+    // Excludes scenes in PDF mode and respects custom toolbar ordering & hidden items
+    expect(resolveRadialToolbarItems(['eraser', 'pen', 'undo', 'scenes', 'pointer'], true)).toEqual([
+      'eraser',
+      'pen',
+      'pointer',
+    ]);
+
+    // 6. 9th custom color preset slot exists and is selectable via index 8 (shortcut 9)
+    expect(store.penPresets).toHaveLength(9);
+    store.updatePenPresetColor(8, { r: 0.2, g: 0.8, b: 0.4, a: 1 });
+    store.selectPenPreset(8);
+    expect(store.getSnapshot().penPresetIndex).toBe(8);
+    expect(store.activePenColor.g).toBeCloseTo(0.8, 3);
   });
 });

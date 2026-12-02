@@ -4050,7 +4050,7 @@ struct CanvasView: View {
                         model.eraserSettings.eraseTarget = .all
                         return nil
                     }
-                case "1", "2", "3", "4", "5", "6", "7", "8":
+                case "1", "2", "3", "4", "5", "6", "7", "8", "9":
                     if let c = char, let digit = Int(c) {
                         if model.currentTool == .eraser {
                             switch digit {

@@ -922,7 +922,7 @@ export function applyColorTag(
   const start = Math.max(0, Math.min(selStart, len));
   const end = Math.max(start, Math.min(selEnd, len));
 
-  const isAnyColorOpen = (s: string) => /^<[cC]:[1-8]>$/.test(s);
+  const isAnyColorOpen = (s: string) => /^<[cC]:[1-9]>$/.test(s);
 
   const before = text.slice(0, start);
   const selected = text.slice(start, end);

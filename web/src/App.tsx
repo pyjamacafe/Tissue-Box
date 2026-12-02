@@ -2408,7 +2408,7 @@ export const App: React.FC = () => {
           drawingStore.setEraserSettings({ eraseTarget: 'all' });
           return;
         }
-        if (/^[1-8]$/.test(key)) {
+        if (/^[1-9]$/.test(key)) {
           const digit = Number(key);
           if (state.currentTool === 'eraser') {
             if (digit === 1) drawingStore.setEraserSettings({ eraseTarget: 'pen' });
@@ -2775,6 +2775,7 @@ export const App: React.FC = () => {
             open={radialPalette.open}
             anchor={{ x: radialPalette.x, y: radialPalette.y }}
             flickGesture={radialPalette.flickGesture}
+            onOpenScenes={() => setShowScenes(true)}
             onClose={() => setRadialPalette((p) => (p.open ? { ...p, open: false, flickGesture: false } : p))}
           />
 

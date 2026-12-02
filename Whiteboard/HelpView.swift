@@ -83,7 +83,7 @@ struct HelpView: View {
                     helpCard("Keyboard Shortcuts", icon: "keyboard") {
                         VStack(alignment: .leading, spacing: 10) {
                             shortcutSubgroup("Canvas & Colors", rows: [
-                                ("Color preset 1–8", "1 – 8"),
+                                ("Color preset 1–9 (9 = Custom)", "1 – 9"),
                                 ("Eraser target (All / Pen / Sharpie / Fill)", "E, 0–3"),
                                 ("Add scene", "⇧X"),
                                 ("Previous / Next scene", ", / ."),

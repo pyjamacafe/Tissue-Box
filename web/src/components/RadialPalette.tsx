@@ -4,6 +4,7 @@ import {
   colorToCss,
   colorToHex,
   CONNECTOR_ARROWHEADS,
+  CUSTOM_COLOR_PRESET_INDEX,
   hexToColor,
   isSelectionTool,
   STROKE_DASH_STYLES,
@@ -12,6 +13,7 @@ import {
   type ShapeKind,
   type StrokeDashStyle,
   type Tool,
+  type ToolbarItemID,
 } from '../types/model';
 import { isLineLikeShape } from '../engine/geometry';
 import { Icon, type IconName } from './Icons';
@@ -21,6 +23,7 @@ export interface RadialPaletteProps {
   anchor: { x: number; y: number };
   /** True when opened via right-click press-and-hold (marking-menu flick mode). */
   flickGesture?: boolean;
+  onOpenScenes?: () => void;
   onClose: () => void;
 }
 
@@ -242,15 +245,46 @@ interface EyeDropperCtor {
   new (): { open: () => Promise<EyeDropperResult> };
 }
 
-const TOOL_SLOTS: { tool: Tool; icon: IconName; title: string }[] = [
-  { tool: 'pen', icon: 'pen', title: 'Pen' },
-  { tool: 'sharpie', icon: 'sharpie', title: 'Sharpie' },
-  { tool: 'shape', icon: 'shape', title: 'Shapes' },
-  { tool: 'text', icon: 'text', title: 'Text' },
-  { tool: 'fill', icon: 'fill', title: 'Fill' },
-  { tool: 'select', icon: 'select', title: 'Select' },
-  { tool: 'eraser', icon: 'eraser', title: 'Eraser' },
-];
+export type RadialToolbarItem =
+  | 'pen'
+  | 'sharpie'
+  | 'fill'
+  | 'shape'
+  | 'text'
+  | 'eraser'
+  | 'pointer'
+  | 'select'
+  | 'scenes';
+
+const RING_TOOLBAR_META: Record<RadialToolbarItem, { icon: IconName; title: string; tool?: Tool }> = {
+  pen: { icon: 'pen', title: 'Pen', tool: 'pen' },
+  sharpie: { icon: 'sharpie', title: 'Sharpie', tool: 'sharpie' },
+  fill: { icon: 'fill', title: 'Fill', tool: 'fill' },
+  shape: { icon: 'shape', title: 'Shapes', tool: 'shape' },
+  text: { icon: 'text', title: 'Text', tool: 'text' },
+  eraser: { icon: 'eraser', title: 'Eraser', tool: 'eraser' },
+  pointer: { icon: 'pointer', title: 'Pointer', tool: 'pointer' },
+  select: { icon: 'select', title: 'Lasso', tool: 'select' },
+  scenes: { icon: 'scenes', title: 'Scenes' },
+};
+
+/**
+ * Resolves the visible radial ring items directly from the user's pinned toolbar order.
+ * Excludes `scenes` in PDF mode where canvas scenes do not apply.
+ */
+export function resolveRadialToolbarItems(
+  pinnedToolbarItems: ToolbarItemID[],
+  isPDFMode = false
+): RadialToolbarItem[] {
+  const result: RadialToolbarItem[] = [];
+  for (const id of pinnedToolbarItems) {
+    if (id === 'scenes' && isPDFMode) continue;
+    if (id in RING_TOOLBAR_META) {
+      result.push(id as RadialToolbarItem);
+    }
+  }
+  return result;
+}
 
 const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
   { kind: 'rectangle', label: 'Rectangle', icon: 'rectShape' },
@@ -338,6 +372,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
   open,
   anchor,
   flickGesture = false,
+  onOpenScenes,
   onClose,
 }) => {
   const state = useDrawingState();
@@ -516,7 +551,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
   );
 
   const triggerEyedropperOrPicker = useCallback(async () => {
-    const targetIdx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+    // Always write picked custom colors into the 9th custom color slot (index 8, shortcut 9)
+    const targetIdx = Math.min(CUSTOM_COLOR_PRESET_INDEX, Math.max(0, activeToolPresets.length - 1));
     const EyeDropperAPI = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
     if (typeof EyeDropperAPI === 'function') {
       try {
@@ -534,7 +570,6 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     }
     openColorPickerForSwatch(targetIdx);
   }, [
-    activePresetIndex,
     activeToolPresets.length,
     openColorPickerForSwatch,
     requestDismiss,
@@ -610,8 +645,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     });
 
     if (ringMode.kind === 'tools') {
-      const toolDetail = (tool: Tool): string => {
-        switch (tool) {
+      const toolDetail = (itemId: RadialToolbarItem): string => {
+        switch (itemId) {
           case 'pen':
             return `${state.penSettings.thickness} pt`;
           case 'sharpie':
@@ -624,41 +659,66 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
             return `${drawingStore.activeTextFontSize} pt`;
           case 'eraser':
             return `${Math.round(state.eraserSettings.size)} px`;
-          case 'select':
           case 'pointer':
+            return drawingStore.hasSelection ? 'Selected' : 'Marquee';
+          case 'select':
             return drawingStore.hasSelection ? 'Selected' : 'Lasso';
+          case 'scenes':
+            return `${state.scenes.length} ${state.scenes.length === 1 ? 'scene' : 'scenes'}`;
         }
       };
 
-      const items: SlotDescriptor[] = TOOL_SLOTS.map((item) => {
-        const isSelected = state.currentTool === item.tool;
+      const visibleRingItems = resolveRadialToolbarItems(
+        state.pinnedToolbarItems,
+        Boolean(state.pdfDocument)
+      );
+
+      const items: SlotDescriptor[] = visibleRingItems.map((itemId) => {
+        const meta = RING_TOOLBAR_META[itemId];
+        if (itemId === 'scenes') {
+          return {
+            key: 'scenes',
+            label: meta.title,
+            detail: toolDetail('scenes'),
+            tooltip: 'Open Scenes',
+            active: false,
+            onActivate: () => {
+              requestDismiss();
+              onOpenScenes?.();
+            },
+            renderContent: () => <Icon name={meta.icon} size={17} />,
+          };
+        }
+
+        const tool = meta.tool!;
+        const isSelected = state.currentTool === tool;
         return {
-          key: item.tool,
-          label: item.title,
-          detail: isSelected ? 'Tap for options' : toolDetail(item.tool),
+          key: itemId,
+          label: meta.title,
+          detail: isSelected ? 'Tap for options' : toolDetail(itemId),
           tooltip: isSelected
-            ? `${item.title} (tap again for options)`
-            : `${item.title} (hold for options)`,
+            ? `${meta.title} (tap again for options)`
+            : `${meta.title} (hold for options)`,
           active: isSelected,
           opensSubRing: isSelected,
           hasOptionsBadge: isSelected,
           onActivate: () => {
-            if (state.currentTool === item.tool) {
-              navigateRing({ kind: 'toolOptions', tool: item.tool }, 'forward');
+            if (state.currentTool === tool) {
+              navigateRing({ kind: 'toolOptions', tool }, 'forward');
             } else {
-              drawingStore.selectTool(item.tool);
+              drawingStore.selectTool(tool);
               requestDismiss();
             }
           },
           onLongPress: () => {
-            if (state.currentTool !== item.tool) {
-              drawingStore.selectTool(item.tool);
+            if (state.currentTool !== tool) {
+              drawingStore.selectTool(tool);
             }
-            navigateRing({ kind: 'toolOptions', tool: item.tool }, 'forward');
+            navigateRing({ kind: 'toolOptions', tool }, 'forward');
           },
           renderContent: () => (
             <>
-              <Icon name={item.icon} size={17} />
+              <Icon name={meta.icon} size={17} />
               {isSelected && (
                 <span className="radial-options-chevron" aria-hidden="true">
                   <Icon name="chevronRight" size={8} />
@@ -681,15 +741,18 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     }
 
     if (ringMode.kind === 'colors') {
-      const presets = activeToolPresets.slice(0, 8);
+      const presets = activeToolPresets.slice(0, 9);
       const items: SlotDescriptor[] = presets.map((c, idx) => {
         const isSelected = !isSelectionTool(state.currentTool) && activePresetIndex === idx;
+        const isCustomSlot = idx === CUSTOM_COLOR_PRESET_INDEX;
         const css = colorToCss(c);
         return {
           key: `swatch-${idx}`,
-          label: `Color ${idx + 1}`,
-          detail: 'Hold to edit',
-          tooltip: `Color ${idx + 1} (hold or right-click to customize)`,
+          label: isCustomSlot ? 'Custom' : `Color ${idx + 1}`,
+          detail: isCustomSlot ? 'Key 9 · Custom' : `Key ${idx + 1}`,
+          tooltip: isCustomSlot
+            ? 'Custom Color (Shortcut 9 · hold or right-click to edit)'
+            : `Color ${idx + 1} (Shortcut ${idx + 1} · hold or right-click to edit)`,
           previewColor: css,
           active: isSelected,
           onActivate: () => {
@@ -717,23 +780,23 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         };
       });
 
-      // Slot pinned at 10:30: Eyedropper / Custom Color Picker
+      // Slot pinned at 10:30: Eyedropper / Custom Color Picker -> saves into 9th Custom Slot (Key 9)
       items.push({
         key: 'eyedropper',
         label: 'Eyedropper',
-        detail: 'Custom color',
-        tooltip: 'Sample Color (right-click for Color Picker)',
-        previewColor: colorToCss(activeToolColor),
+        detail: 'Sets Custom (9)',
+        tooltip: 'Sample Color into 9th Custom Slot (right-click for Color Picker)',
+        previewColor: colorToCss(activeToolPresets[CUSTOM_COLOR_PRESET_INDEX] ?? activeToolColor),
         onActivate: () => {
           void triggerEyedropperOrPicker();
         },
         onLongPress: () => {
-          const idx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+          const idx = Math.min(CUSTOM_COLOR_PRESET_INDEX, Math.max(0, activeToolPresets.length - 1));
           openColorPickerForSwatch(idx);
         },
         onContextMenu: (e) => {
           e.preventDefault();
-          const idx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+          const idx = Math.min(CUSTOM_COLOR_PRESET_INDEX, Math.max(0, activeToolPresets.length - 1));
           openColorPickerForSwatch(idx);
         },
         renderContent: () => <Icon name="eyedropper" size={16} />,
@@ -1214,6 +1277,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     activeToolColor,
     activeToolPresets,
     navigateRing,
+    onOpenScenes,
     openColorPickerForSwatch,
     requestDismiss,
     ringMode,
@@ -1228,8 +1292,11 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     state.fillSettings.opacity,
     state.fillSettings.opacityOptions,
     state.fillSettings.overlapMode,
+    state.pdfDocument,
     state.penSettings.thickness,
     state.penSettings.widthOptions,
+    state.pinnedToolbarItems,
+    state.scenes.length,
     state.selectedFillIds.length,
     state.selectedShapeIds.length,
     state.selectedStrokeIds.length,

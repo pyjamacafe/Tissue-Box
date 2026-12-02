@@ -1786,6 +1786,7 @@ struct PenSettings {
         Color(red: 0.2547, green: 0.5019, blue: 1.0),
         Color(red: 0.6716, green: 0.3365, blue: 1.0),
         Color(red: 0.8439, green: 0.4791, blue: 0.0),
+        Color(red: 0.0, green: 0.65, blue: 0.72),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -1796,6 +1797,7 @@ struct PenSettings {
         Color(red: 0.3, green: 0.6, blue: 1.0),
         Color(red: 0.7, green: 0.4, blue: 1.0),
         Color(red: 1.0, green: 0.4, blue: 0.7),
+        Color(red: 0.25, green: 0.85, blue: 0.92),
     ]
 }
 
@@ -1813,6 +1815,7 @@ struct SharpieSettings {
         Color(red: 0.2547, green: 0.5019, blue: 1.0),
         Color(red: 0.6716, green: 0.3365, blue: 1.0),
         Color(red: 0.8439, green: 0.4791, blue: 0.0),
+        Color(red: 0.0, green: 0.65, blue: 0.72),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -1823,6 +1826,7 @@ struct SharpieSettings {
         Color(red: 0.3, green: 0.6, blue: 1.0),
         Color(red: 0.7, green: 0.4, blue: 1.0),
         Color(red: 1.0, green: 0.4, blue: 0.7),
+        Color(red: 0.25, green: 0.85, blue: 0.92),
     ]
 }
 
@@ -1847,6 +1851,7 @@ struct FillSettings {
         Color(red: 0.2547, green: 0.5019, blue: 1.0),
         Color(red: 0.6716, green: 0.3365, blue: 1.0),
         Color(red: 0.8439, green: 0.4791, blue: 0.0),
+        Color(red: 0.0, green: 0.65, blue: 0.72),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -1857,6 +1862,7 @@ struct FillSettings {
         Color(red: 0.3, green: 0.6, blue: 1.0),
         Color(red: 0.7, green: 0.4, blue: 1.0),
         Color(red: 1.0, green: 0.4, blue: 0.7),
+        Color(red: 0.25, green: 0.85, blue: 0.92),
     ]
 }
 
@@ -1898,6 +1904,7 @@ struct ShapeSettings {
         Color(red: 0.2547, green: 0.5019, blue: 1.0),
         Color(red: 0.6716, green: 0.3365, blue: 1.0),
         Color(red: 0.8439, green: 0.4791, blue: 0.0),
+        Color(red: 0.0, green: 0.65, blue: 0.72),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -1908,6 +1915,7 @@ struct ShapeSettings {
         Color(red: 0.3, green: 0.6, blue: 1.0),
         Color(red: 0.7, green: 0.4, blue: 1.0),
         Color(red: 1.0, green: 0.4, blue: 0.7),
+        Color(red: 0.25, green: 0.85, blue: 0.92),
     ]
 }
 
@@ -1926,6 +1934,7 @@ struct TextSettings {
         Color(red: 0.0, green: 0.35, blue: 1.0),
         Color(red: 0.55, green: 0.15, blue: 1.0),
         Color(red: 0.6, green: 0.35, blue: 0.1),
+        Color(red: 0.0, green: 0.65, blue: 0.72),
     ]
     var darkPresets: [Color] = [
         Color(red: 1.0, green: 1.0, blue: 1.0),
@@ -1936,6 +1945,7 @@ struct TextSettings {
         Color(red: 0.3, green: 0.6, blue: 1.0),
         Color(red: 0.7, green: 0.4, blue: 1.0),
         Color(red: 1.0, green: 0.4, blue: 0.7),
+        Color(red: 0.25, green: 0.85, blue: 0.92),
     ]
 }
 
@@ -2884,12 +2894,20 @@ final class DrawingModel {
             }
         }
 
+        func paddedPresets(_ loaded: [CodableColor], defaults: [Color]) -> [Color] {
+            var colors = loaded.map { clampColor($0).color }
+            while colors.count < defaults.count {
+                colors.append(defaults[colors.count])
+            }
+            return colors
+        }
+
         if let pen = file.pen {
             if let lp = pen.lightPresets, !lp.isEmpty {
-                penSettings.lightPresets = lp.map { clampColor($0).color }
+                penSettings.lightPresets = paddedPresets(lp, defaults: PenSettings().lightPresets)
             }
             if let dp = pen.darkPresets, !dp.isEmpty {
-                penSettings.darkPresets = dp.map { clampColor($0).color }
+                penSettings.darkPresets = paddedPresets(dp, defaults: PenSettings().darkPresets)
             }
             if let lc = pen.lightColor { penSettings.lightColor = clampColor(lc).color }
             if let dc = pen.darkColor { penSettings.darkColor = clampColor(dc).color }
@@ -2901,10 +2919,10 @@ final class DrawingModel {
 
         if let sharpie = file.sharpie {
             if let lp = sharpie.lightPresets, !lp.isEmpty {
-                sharpieSettings.lightPresets = lp.map { clampColor($0).color }
+                sharpieSettings.lightPresets = paddedPresets(lp, defaults: SharpieSettings().lightPresets)
             }
             if let dp = sharpie.darkPresets, !dp.isEmpty {
-                sharpieSettings.darkPresets = dp.map { clampColor($0).color }
+                sharpieSettings.darkPresets = paddedPresets(dp, defaults: SharpieSettings().darkPresets)
             }
             if let lc = sharpie.lightColor { sharpieSettings.lightColor = clampColor(lc).color }
             if let dc = sharpie.darkColor { sharpieSettings.darkColor = clampColor(dc).color }
@@ -2916,10 +2934,10 @@ final class DrawingModel {
 
         if let fill = file.fill {
             if let lp = fill.lightPresets, !lp.isEmpty {
-                fillSettings.lightPresets = lp.map { clampColor($0).color }
+                fillSettings.lightPresets = paddedPresets(lp, defaults: FillSettings().lightPresets)
             }
             if let dp = fill.darkPresets, !dp.isEmpty {
-                fillSettings.darkPresets = dp.map { clampColor($0).color }
+                fillSettings.darkPresets = paddedPresets(dp, defaults: FillSettings().darkPresets)
             }
             if let lc = fill.lightColor { fillSettings.lightColor = clampColor(lc).color }
             if let dc = fill.darkColor { fillSettings.darkColor = clampColor(dc).color }
@@ -2935,10 +2953,10 @@ final class DrawingModel {
 
         if let shape = file.shape {
             if let lp = shape.lightPresets, !lp.isEmpty {
-                shapeSettings.lightPresets = lp.map { clampColor($0).color }
+                shapeSettings.lightPresets = paddedPresets(lp, defaults: ShapeSettings().lightPresets)
             }
             if let dp = shape.darkPresets, !dp.isEmpty {
-                shapeSettings.darkPresets = dp.map { clampColor($0).color }
+                shapeSettings.darkPresets = paddedPresets(dp, defaults: ShapeSettings().darkPresets)
             }
             if let kindRaw = shape.kind?.lowercased(), let kind = ShapeKind(rawValue: kindRaw) {
                 shapeSettings.kind = kind
@@ -2968,10 +2986,10 @@ final class DrawingModel {
 
         if let text = file.text {
             if let lp = text.lightPresets, !lp.isEmpty {
-                textSettings.lightPresets = lp.map { clampColor($0).color }
+                textSettings.lightPresets = paddedPresets(lp, defaults: TextSettings().lightPresets)
             }
             if let dp = text.darkPresets, !dp.isEmpty {
-                textSettings.darkPresets = dp.map { clampColor($0).color }
+                textSettings.darkPresets = paddedPresets(dp, defaults: TextSettings().darkPresets)
             }
             if let lc = text.lightColor { textSettings.lightColor = clampColor(lc).color }
             if let dc = text.darkColor { textSettings.darkColor = clampColor(dc).color }

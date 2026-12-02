@@ -1691,11 +1691,54 @@ export class DrawingStore {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.penSettings) this.state.penSettings = { ...this.state.penSettings, ...parsed.penSettings };
-        if (parsed.sharpieSettings) this.state.sharpieSettings = { ...this.state.sharpieSettings, ...parsed.sharpieSettings };
-        if (parsed.fillSettings) this.state.fillSettings = { ...this.state.fillSettings, ...parsed.fillSettings };
-        if (parsed.shapeSettings) this.state.shapeSettings = { ...this.state.shapeSettings, ...parsed.shapeSettings };
-        if (parsed.textSettings) this.state.textSettings = { ...this.state.textSettings, ...parsed.textSettings };
+        const ensurePresets = (loaded: unknown, fallback: CodableColor[]): CodableColor[] => {
+          if (!Array.isArray(loaded) || loaded.length === 0) return fallback.map((c) => ({ ...c }));
+          const list = loaded.slice() as CodableColor[];
+          while (list.length < fallback.length) {
+            list.push({ ...fallback[list.length] });
+          }
+          return list;
+        };
+        if (parsed.penSettings) {
+          this.state.penSettings = {
+            ...this.state.penSettings,
+            ...parsed.penSettings,
+            lightPresets: ensurePresets(parsed.penSettings.lightPresets, this.state.penSettings.lightPresets),
+            darkPresets: ensurePresets(parsed.penSettings.darkPresets, this.state.penSettings.darkPresets),
+          };
+        }
+        if (parsed.sharpieSettings) {
+          this.state.sharpieSettings = {
+            ...this.state.sharpieSettings,
+            ...parsed.sharpieSettings,
+            lightPresets: ensurePresets(parsed.sharpieSettings.lightPresets, this.state.sharpieSettings.lightPresets),
+            darkPresets: ensurePresets(parsed.sharpieSettings.darkPresets, this.state.sharpieSettings.darkPresets),
+          };
+        }
+        if (parsed.fillSettings) {
+          this.state.fillSettings = {
+            ...this.state.fillSettings,
+            ...parsed.fillSettings,
+            lightPresets: ensurePresets(parsed.fillSettings.lightPresets, this.state.fillSettings.lightPresets),
+            darkPresets: ensurePresets(parsed.fillSettings.darkPresets, this.state.fillSettings.darkPresets),
+          };
+        }
+        if (parsed.shapeSettings) {
+          this.state.shapeSettings = {
+            ...this.state.shapeSettings,
+            ...parsed.shapeSettings,
+            lightPresets: ensurePresets(parsed.shapeSettings.lightPresets, this.state.shapeSettings.lightPresets),
+            darkPresets: ensurePresets(parsed.shapeSettings.darkPresets, this.state.shapeSettings.darkPresets),
+          };
+        }
+        if (parsed.textSettings) {
+          this.state.textSettings = {
+            ...this.state.textSettings,
+            ...parsed.textSettings,
+            lightPresets: ensurePresets(parsed.textSettings.lightPresets, this.state.textSettings.lightPresets),
+            darkPresets: ensurePresets(parsed.textSettings.darkPresets, this.state.textSettings.darkPresets),
+          };
+        }
         if (parsed.eraserSettings) this.state.eraserSettings = { ...this.state.eraserSettings, ...parsed.eraserSettings };
         if (parsed.appSettings) {
           this.state.appSettings = this.normalizeAppSettings(parsed.appSettings);

@@ -2411,6 +2411,21 @@ final class WhiteboardTests: XCTestCase {
         let toolSectors = PencilSqueezePaletteView.computeSectors(count: 8, pinLastToColorSlot: true)
         XCTAssertNil(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: 0, sectors: toolSectors))
         XCTAssertEqual(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: -90, sectors: toolSectors), 0)
+
+        // 7. Ring tool order mirrors visible pinnedToolbarItems (Pointer & Scenes by default)
+        XCTAssertEqual(
+            PencilSqueezePaletteView.resolveRadialToolbarItems(from: ToolbarItemID.defaultPinned, isPDFMode: false),
+            [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes]
+        )
+        XCTAssertEqual(
+            PencilSqueezePaletteView.resolveRadialToolbarItems(from: [.eraser, .pen, .undo, .scenes, .pointer], isPDFMode: true),
+            [.eraser, .pen, .pointer]
+        )
+
+        // 8. 9th custom color preset slot exists and is selectable at index 8 (shortcut 9)
+        XCTAssertEqual(model.penPresets.count, 9)
+        model.selectPenPreset(PencilSqueezePaletteView.customColorPresetIndex)
+        XCTAssertEqual(model.penPresetIndex, 8)
     }
 
     // MARK: - Bounded PDF Document Canvas Mode Tests

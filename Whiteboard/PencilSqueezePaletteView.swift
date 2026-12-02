@@ -118,6 +118,7 @@ enum RadialHaptics {
 /// - Long-press on any tool to open its options ring, and Eyedropper / custom swatch picker
 struct PencilSqueezePaletteView: View {
     @Bindable var model: DrawingModel
+    var onOpenScenes: (() -> Void)? = nil
     var onDismiss: () -> Void
 
     indirect enum RingMode: Equatable {
@@ -286,15 +287,24 @@ struct PencilSqueezePaletteView: View {
         return 0
     }
 
-    private static let toolSlots: [(tool: Tool, icon: String, title: String)] = [
-        (.pen, "pencil.tip", "Pen"),
-        (.sharpie, "highlighter", "Sharpie"),
-        (.shape, "square.on.circle", "Shapes"),
-        (.text, "character.textbox", "Text"),
-        (.fill, "paint.bucket.classic", "Fill"),
-        (.select, "lasso", "Select"),
-        (.eraser, "eraser", "Eraser"),
+    /// Index of the 9th (custom / eyedropper) color preset slot (keyboard shortcut 9).
+    static let customColorPresetIndex: Int = 8
+
+    private static let supportedRingToolbarItems: Set<ToolbarItemID> = [
+        .pen, .sharpie, .fill, .shape, .text, .eraser, .pointer, .select, .scenes
     ]
+
+    /// Resolves the visible radial ring items directly from the user's pinned toolbar order.
+    /// Excludes `.scenes` in PDF mode where canvas scenes do not apply.
+    static func resolveRadialToolbarItems(
+        from pinned: [ToolbarItemID],
+        isPDFMode: Bool = false
+    ) -> [ToolbarItemID] {
+        pinned.filter { item in
+            if item == .scenes && isPDFMode { return false }
+            return supportedRingToolbarItems.contains(item)
+        }
+    }
 
     private var activeToolColor: Color {
         switch model.currentTool {
@@ -379,7 +389,8 @@ struct PencilSqueezePaletteView: View {
     }
 
     private func triggerEyedropperOrCustomPicker() {
-        let targetIdx = max(0, min(activePresetIndex, max(0, activeToolPresets.count - 1)))
+        // Always write picked custom colors into the 9th custom color slot (index 8, shortcut 9)
+        let targetIdx = min(Self.customColorPresetIndex, max(0, activeToolPresets.count - 1))
         #if os(macOS)
         let sampler = NSColorSampler()
         sampler.show { selected in
@@ -471,24 +482,58 @@ struct PencilSqueezePaletteView: View {
 
         switch ringMode {
         case .tools:
-            func toolDetail(_ t: Tool) -> String {
-                switch t {
+            func itemDetail(_ item: ToolbarItemID) -> String {
+                switch item {
                 case .pen: return "\(String(format: "%g", model.penSettings.thickness)) pt"
                 case .sharpie: return "\(String(format: "%g", model.sharpieSettings.thickness)) pt"
                 case .fill: return "\(Int((model.fillSettings.opacity * 100).rounded()))%"
                 case .shape: return model.shapeSettings.kind.title
                 case .text: return "\(Int(model.activeTextFontSize)) pt"
                 case .eraser: return "\(Int(model.eraserSettings.size)) px"
-                case .select, .pointer: return model.hasSelectedItems ? "Selected" : "Lasso"
+                case .pointer: return model.hasSelectedItems ? "Selected" : "Marquee"
+                case .select: return model.hasSelectedItems ? "Selected" : "Lasso"
+                case .scenes: return "\(model.scenes.count) \(model.scenes.count == 1 ? "scene" : "scenes")"
+                default: return item.title
                 }
             }
 
-            var items: [SlotSpec] = Self.toolSlots.map { item in
-                let isSelected = model.currentTool == item.tool
+            let visibleItems = Self.resolveRadialToolbarItems(
+                from: model.pinnedToolbarItems,
+                isPDFMode: model.isPDFMode
+            )
+
+            var items: [SlotSpec] = visibleItems.map { item in
+                if item == .scenes {
+                    return SlotSpec(
+                        id: item.rawValue,
+                        label: item.title,
+                        detail: itemDetail(item),
+                        tooltip: "Open Scenes",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            RadialHaptics.confirm()
+                            onDismiss()
+                            onOpenScenes?()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: item.systemImage)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundColor(.primary)
+                        )
+                    )
+                }
+
+                let tool = item.associatedTool ?? .pen
+                let isSelected = model.currentTool == tool
                 return SlotSpec(
-                    id: item.tool.rawValue,
+                    id: item.rawValue,
                     label: item.title,
-                    detail: isSelected ? "Tap for options" : toolDetail(item.tool),
+                    detail: isSelected ? "Tap for options" : itemDetail(item),
                     tooltip: isSelected ? "\(item.title) (tap again for options)" : "\(item.title) (hold for options)",
                     previewColor: nil,
                     previewDotSize: nil,
@@ -496,23 +541,23 @@ struct PencilSqueezePaletteView: View {
                     isEnabled: true,
                     isDestructive: false,
                     onActivate: {
-                        if model.currentTool == item.tool {
-                            navigate(to: .toolOptions(item.tool), direction: .forward)
+                        if model.currentTool == tool {
+                            navigate(to: .toolOptions(tool), direction: .forward)
                         } else {
-                            model.selectTool(item.tool)
+                            model.selectTool(tool)
                             RadialHaptics.confirm()
                             onDismiss()
                         }
                     },
                     onLongPress: {
-                        if model.currentTool != item.tool {
-                            model.selectTool(item.tool)
+                        if model.currentTool != tool {
+                            model.selectTool(tool)
                         }
-                        navigate(to: .toolOptions(item.tool), direction: .forward)
+                        navigate(to: .toolOptions(tool), direction: .forward)
                     },
                     content: AnyView(
                         ZStack {
-                            Image(systemName: item.icon)
+                            Image(systemName: item.systemImage)
                                 .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
                                 .foregroundColor(isSelected ? .white : .primary)
                             if isSelected {
@@ -538,14 +583,17 @@ struct PencilSqueezePaletteView: View {
             return (items, true)
 
         case .colors(let returnTo):
-            let presets = Array(activeToolPresets.prefix(8))
+            let presets = Array(activeToolPresets.prefix(9))
             var items: [SlotSpec] = presets.enumerated().map { idx, color in
                 let isSelected = model.currentTool != .select && activePresetIndex == idx
+                let isCustomSlot = idx == Self.customColorPresetIndex
                 return SlotSpec(
                     id: "swatch-\(idx)",
-                    label: "Color \(idx + 1)",
-                    detail: "Hold to edit",
-                    tooltip: "Color \(idx + 1) (hold to customize)",
+                    label: isCustomSlot ? "Custom" : "Color \(idx + 1)",
+                    detail: isCustomSlot ? "Key 9 · Custom" : "Key \(idx + 1)",
+                    tooltip: isCustomSlot
+                        ? "Custom Color (Shortcut 9 · hold to edit)"
+                        : "Color \(idx + 1) (Shortcut \(idx + 1) · hold to edit)",
                     previewColor: color,
                     previewDotSize: nil,
                     isActive: false,
@@ -576,21 +624,24 @@ struct PencilSqueezePaletteView: View {
                 )
             }
 
-            // Pinned at 10:30: Eyedropper / Custom Color Picker
+            // Pinned at 10:30: Eyedropper / Custom Color Picker -> saves into 9th Custom Slot (Key 9)
+            let customPreview = activeToolPresets.indices.contains(Self.customColorPresetIndex)
+                ? activeToolPresets[Self.customColorPresetIndex]
+                : activeToolColor
             items.append(
                 SlotSpec(
                     id: "eyedropper",
                     label: "Eyedropper",
-                    detail: "Custom color",
-                    tooltip: "Sample Screen Color (hold for Color Picker)",
-                    previewColor: activeToolColor,
+                    detail: "Sets Custom (9)",
+                    tooltip: "Sample Screen Color into 9th Custom Slot (hold for Color Picker)",
+                    previewColor: customPreview,
                     previewDotSize: nil,
                     isActive: false,
                     isEnabled: true,
                     isDestructive: false,
                     onActivate: { triggerEyedropperOrCustomPicker() },
                     onLongPress: {
-                        let idx = max(0, min(activePresetIndex, max(0, activeToolPresets.count - 1)))
+                        let idx = min(Self.customColorPresetIndex, max(0, activeToolPresets.count - 1))
                         openCustomColorEditor(for: idx)
                     },
                     content: AnyView(
@@ -1421,21 +1472,13 @@ struct PencilSqueezePaletteView: View {
                                     .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
                                     .overlay(
                                         wedge.stroke(
-                                            isHighlighted && slot.isEnabled ? Color.primary.opacity(0.14) : Color.clear,
+                                            isHighlighted && slot.isEnabled
+                                                ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
+                                                : Color.clear,
                                             lineWidth: 1
                                         )
                                     )
                                     .contentShape(wedge)
-                                    .onHover { hovering in
-                                        if hovering {
-                                            if hoveredSlotIndex != idx {
-                                                hoveredSlotIndex = idx
-                                                if slot.isEnabled { RadialHaptics.tick() }
-                                            }
-                                        } else if hoveredSlotIndex == idx {
-                                            hoveredSlotIndex = nil
-                                        }
-                                    }
                                     .onTapGesture {
                                         guard slot.isEnabled else { return }
                                         slot.onActivate()
@@ -1445,7 +1488,6 @@ struct PencilSqueezePaletteView: View {
                                         lp()
                                     }
                                     .help(slot.tooltip)
-                                    .pointingHand()
 
                                 // Slot Icon / Swatch / Width Dot centered in wedge
                                 slot.content
@@ -1478,6 +1520,30 @@ struct PencilSqueezePaletteView: View {
                 )
             }
             .frame(width: Self.ringDiameter, height: Self.ringDiameter)
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let pt):
+                    let dx = pt.x - Self.outerRadius
+                    let dy = pt.y - Self.outerRadius
+                    let dist = hypot(dx, dy)
+                    if dist >= Self.innerRadius && dist <= Self.outerRadius {
+                        let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
+                        if nextIdx != hoveredSlotIndex {
+                            hoveredSlotIndex = nextIdx
+                            if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
+                                RadialHaptics.tick()
+                            }
+                        }
+                    } else if hoveredSlotIndex != nil {
+                        hoveredSlotIndex = nil
+                    }
+                case .ended:
+                    if hoveredSlotIndex != nil {
+                        hoveredSlotIndex = nil
+                    }
+                }
+            }
+            .pointingHand()
         }
         .frame(width: Self.shellSize, height: Self.shellSize)
         .popover(isPresented: $showCustomColorPopover) {
@@ -1552,7 +1618,7 @@ struct PencilSqueezePaletteView: View {
             return Color.accentColor.opacity(isHighlighted ? 0.26 : 0.14)
         }
         if isHighlighted {
-            return Color.primary.opacity(model.appSettings.isDarkMode ? 0.14 : 0.08)
+            return Color.primary.opacity(model.appSettings.isDarkMode ? 0.18 : 0.11)
         }
         return .clear
     }
@@ -1708,6 +1774,31 @@ struct PencilSqueezePaletteView: View {
             }
         }
         .frame(width: Self.shellSize, height: Self.shellSize)
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            switch phase {
+            case .active(let pt):
+                let half = Self.shellSize / 2
+                let dx = pt.x - half
+                let dy = pt.y - half
+                let dist = hypot(dx, dy)
+                if dist >= 115 && dist <= 146 {
+                    let deg = atan2(dy, dx) * 180.0 / .pi
+                    if deg >= 112 && deg <= 158 {
+                        hoveredSatellite = "undo"
+                    } else if deg >= 22 && deg <= 68 {
+                        hoveredSatellite = "redo"
+                    } else if hoveredSatellite != nil {
+                        hoveredSatellite = nil
+                    }
+                } else if hoveredSatellite != nil {
+                    hoveredSatellite = nil
+                }
+            case .ended:
+                if hoveredSatellite != nil {
+                    hoveredSatellite = nil
+                }
+            }
+        }
     }
 
     private func satelliteWingButton(
@@ -1733,19 +1824,11 @@ struct PencilSqueezePaletteView: View {
                 .stroke(strokeColor, style: StrokeStyle(lineWidth: 26, lineCap: .round))
                 .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.14), radius: 8, y: 4)
                 .contentShape(arc.stroke(style: StrokeStyle(lineWidth: 28, lineCap: .round)))
-                .onHover { hovering in
-                    if hovering {
-                        hoveredSatellite = id
-                    } else if hoveredSatellite == id {
-                        hoveredSatellite = nil
-                    }
-                }
                 .onTapGesture {
                     guard enabled else { return }
                     action()
                 }
                 .help(tooltip)
-                .pointingHand()
 
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .medium))

@@ -576,7 +576,7 @@ enum MarkdownTextEngine {
                   (chars[index + 1] == "c" || chars[index + 1] == "C"),
                   chars[index + 2] == ":",
                   let digit = chars[index + 3].wholeNumberValue,
-                  (1...8).contains(digit),
+                  (1...9).contains(digit),
                   chars[index + 4] == ">" else { return nil }
             return digit - 1
         }

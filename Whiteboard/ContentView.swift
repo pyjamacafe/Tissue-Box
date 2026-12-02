@@ -355,11 +355,17 @@ struct ContentView: View {
                                     for: model.pencilSqueezePaletteLocation,
                                     in: CGSize(width: windowWidth, height: windowHeight)
                                 )
-                                PencilSqueezePaletteView(model: model) {
-                                    withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
-                                        model.dismissPencilSqueezePalette()
+                                PencilSqueezePaletteView(
+                                    model: model,
+                                    onOpenScenes: {
+                                        showScenes = true
+                                    },
+                                    onDismiss: {
+                                        withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                                            model.dismissPencilSqueezePalette()
+                                        }
                                     }
-                                }
+                                )
                                 .position(clampedPos)
                                 .zIndex(32)
                                 .transition(.opacity.combined(with: .scale(scale: 0.88)))

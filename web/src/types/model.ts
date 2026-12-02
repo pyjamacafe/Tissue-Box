@@ -549,6 +549,9 @@ export interface TextSettings {
   darkPresets: CodableColor[];
 }
 
+/** Index of the 9th (custom / eyedropper) color preset slot (keyboard shortcut 9). */
+export const CUSTOM_COLOR_PRESET_INDEX = 8;
+
 export const DEFAULT_LIGHT_PRESETS: CodableColor[] = [
   { r: 0.05, g: 0.05, b: 0.05, a: 1 },
   { r: 1.0, g: 0.1491, b: 0.0, a: 1 },
@@ -558,6 +561,7 @@ export const DEFAULT_LIGHT_PRESETS: CodableColor[] = [
   { r: 0.2547, g: 0.5019, b: 1.0, a: 1 },
   { r: 0.6716, g: 0.3365, b: 1.0, a: 1 },
   { r: 0.8439, g: 0.4791, b: 0.0, a: 1 },
+  { r: 0.0, g: 0.65, b: 0.72, a: 1 },
 ];
 
 export const DEFAULT_PEN_LIGHT_PRESETS: CodableColor[] = [
@@ -569,6 +573,7 @@ export const DEFAULT_PEN_LIGHT_PRESETS: CodableColor[] = [
   { r: 0.2547, g: 0.5019, b: 1.0, a: 1 },
   { r: 0.6716, g: 0.3365, b: 1.0, a: 1 },
   { r: 0.8439, g: 0.4791, b: 0.0, a: 1 },
+  { r: 0.0, g: 0.65, b: 0.72, a: 1 },
 ];
 
 export const DEFAULT_TEXT_LIGHT_PRESETS: CodableColor[] = [
@@ -580,6 +585,7 @@ export const DEFAULT_TEXT_LIGHT_PRESETS: CodableColor[] = [
   { r: 0.0, g: 0.35, b: 1.0, a: 1 },
   { r: 0.55, g: 0.15, b: 1.0, a: 1 },
   { r: 0.6, g: 0.35, b: 0.1, a: 1 },
+  { r: 0.0, g: 0.65, b: 0.72, a: 1 },
 ];
 
 export const DEFAULT_DARK_PRESETS: CodableColor[] = [
@@ -591,6 +597,7 @@ export const DEFAULT_DARK_PRESETS: CodableColor[] = [
   { r: 0.3, g: 0.6, b: 1.0, a: 1 },
   { r: 0.7, g: 0.4, b: 1.0, a: 1 },
   { r: 1.0, g: 0.4, b: 0.7, a: 1 },
+  { r: 0.25, g: 0.85, b: 0.92, a: 1 },
 ];
 
 export function colorToCss(c: CodableColor, opacityMultiplier = 1): string {
