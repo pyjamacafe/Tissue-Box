@@ -104,7 +104,7 @@ function formatFinderDate(ts: number): string {
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [section, setSection] = useState<SidebarSection>({ kind: 'recents' });
   const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem('tissuebox.viewMode') as ViewMode) || 'thumbnails'
+    () => (localStorage.getItem('tissuebox.viewMode') as ViewMode) || 'list'
   );
   const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
     const saved = localStorage.getItem('tissuebox.sortMode');

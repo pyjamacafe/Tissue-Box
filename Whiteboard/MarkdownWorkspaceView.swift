@@ -1165,9 +1165,14 @@ struct MarkdownWorkspaceView: View {
                     workspaceContentPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // Floating Glass Capsule Toolbar + Search Capsule + Conflict Banner
+                    // Floating Glass Capsule Toolbar + Floating Sub-Toolbars (Typography / Search / Conflict)
                     VStack(spacing: 8) {
                         floatingToolbar
+
+                        if showTypographyPopover {
+                            floatingTypographySubToolbar
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
 
                         if model.showMarkdownSearch {
                             floatingSearchCapsule
@@ -1225,6 +1230,7 @@ struct MarkdownWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .animation(.spring(response: 0.28, dampingFraction: 0.88), value: model.showMarkdownSidebar)
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: showTypographyPopover)
             .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.showMarkdownSearch)
             .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.markdownDiskConflictContent != nil)
             .animation(.easeInOut(duration: 0.2), value: model.markdownStatusToast)
@@ -1432,23 +1438,14 @@ struct MarkdownWorkspaceView: View {
 
                 Divider().frame(height: 18).opacity(0.5)
 
-                Button {
-                    showTypographyPopover.toggle()
-                } label: {
-                    Image(systemName: "textformat.size")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .frame(width: 30, height: 28)
-                        .background(showTypographyPopover ? Color.accentColor.opacity(0.18) : Color.clear)
-                        .foregroundColor(showTypographyPopover ? .accentColor : .primary)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Typography & Reading Theme")
-                .pointingHand()
-                .popover(isPresented: $showTypographyPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                    typographyPopoverContent
-                        .preferredColorScheme(isDark ? .dark : .light)
-                        .colorScheme(isDark ? .dark : .light)
+                toolbarIconButton(
+                    systemName: "textformat.size",
+                    isActive: showTypographyPopover,
+                    tooltip: "Typography & Reading Theme"
+                ) {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        showTypographyPopover.toggle()
+                    }
                 }
 
                 toolbarIconButton(
@@ -1462,29 +1459,25 @@ struct MarkdownWorkspaceView: View {
 
             Divider().frame(height: 18).opacity(0.5)
 
-            // Center group: Read | Split | Edit segmented control
+            // Center group: Read | Split | Edit icon-only segmented control
             HStack(spacing: 2) {
                 ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
                     let selected = doc.viewMode == mode
+                    let shortcut = mode == .read ? "⌘1" : (mode == .split ? "⌘2" : "⌘3")
                     Button {
                         model.updateMarkdownDocument { $0.viewMode = mode }
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: mode.systemImage)
-                                .font(.system(size: 11.5, weight: .semibold))
-                            if !isCompact {
-                                Text(mode.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                        }
-                        .padding(.horizontal, isCompact ? 8 : 10)
-                        .padding(.vertical, 5)
-                        .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
-                        .foregroundColor(selected ? .accentColor : .primary.opacity(0.75))
-                        .clipShape(Capsule())
+                        Image(systemName: mode.systemImage)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .frame(width: 30, height: 26)
+                            .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                            .foregroundColor(selected ? .accentColor : .primary.opacity(0.75))
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(mode.title)
+                    .help("\(mode.title) (\(shortcut))")
+                    .accessibilityLabel(mode.title)
                     .pointingHand()
                 }
             }
@@ -1655,173 +1648,164 @@ struct MarkdownWorkspaceView: View {
         .pointingHand()
     }
 
-    // MARK: - Typography & View Options Popover
+    // MARK: - Floating Typography & Reading Theme Sub-Toolbar
 
-    private var typographyPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Reading Appearance")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.secondary)
-
-            // Theme picker: Light / Warm Paper / Dark
-            HStack(spacing: 6) {
-                themeSwatchButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
+    private var floatingTypographySubToolbar: some View {
+        HStack(spacing: 8) {
+            // Theme pills: Light / Warm / Dark
+            HStack(spacing: 2) {
+                themeSubToolbarButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
                     model.setThemeMode(.light)
                     model.updateMarkdownDocument { $0.warmPaper = false }
                 }
-                themeSwatchButton(title: "Warm", icon: "doc.plaintext", isSelected: !isDark && doc.warmPaper) {
+                themeSubToolbarButton(title: "Warm", icon: "doc.plaintext", isSelected: !isDark && doc.warmPaper) {
                     model.setThemeMode(.light)
                     model.updateMarkdownDocument { $0.warmPaper = true }
                 }
-                themeSwatchButton(title: "Dark", icon: "moon.fill", isSelected: isDark) {
+                themeSubToolbarButton(title: "Dark", icon: "moon.fill", isSelected: isDark) {
                     model.setThemeMode(.dark)
                     model.updateMarkdownDocument { $0.warmPaper = false }
                 }
             }
+            .padding(2)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
 
-            Divider().opacity(0.5)
+            Divider().frame(height: 16).opacity(0.5)
 
-            // Font Family
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Font Family")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.secondary)
-                HStack(spacing: 2) {
-                    ForEach(MarkdownFontFamily.allCases, id: \.self) { fam in
-                        let selected = doc.fontFamily == fam
-                        Button {
-                            model.updateMarkdownDocument { $0.fontFamily = fam }
-                        } label: {
-                            Text(fam.title)
-                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
-                                .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
-                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
-                    }
-                }
-                .padding(3)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-            }
-
-            // Font Size (12...26pt)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Font Size")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text("\(Int(doc.fontSize)) pt")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(.primary)
-                }
-                HStack(spacing: 8) {
+            // Font Family: Sans / Serif / Mono
+            HStack(spacing: 2) {
+                ForEach(MarkdownFontFamily.allCases, id: \.self) { fam in
+                    let selected = doc.fontFamily == fam
                     Button {
-                        model.updateMarkdownDocument { $0.fontSize = max(12, $0.fontSize - 1) }
+                        model.updateMarkdownDocument { $0.fontFamily = fam }
                     } label: {
-                        Text("A−")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .frame(width: 32, height: 24)
-                            .background(Color.primary.opacity(0.08))
-                            .foregroundColor(doc.fontSize <= 12 ? .secondary.opacity(0.4) : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Text(fam.title)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                            .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(doc.fontSize <= 12)
-                    .pointingHand()
-
-                    Slider(
-                        value: Binding(
-                            get: { doc.fontSize },
-                            set: { val in model.updateMarkdownDocument { $0.fontSize = val } }
-                        ),
-                        in: 12...26,
-                        step: 1
-                    )
-                    .controlSize(.small)
-
-                    Button {
-                        model.updateMarkdownDocument { $0.fontSize = min(26, $0.fontSize + 1) }
-                    } label: {
-                        Text("A+")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 32, height: 24)
-                            .background(Color.primary.opacity(0.08))
-                            .foregroundColor(doc.fontSize >= 26 ? .secondary.opacity(0.4) : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(doc.fontSize >= 26)
                     .pointingHand()
                 }
             }
+            .padding(2)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
 
-            // Page Width
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Reading Width")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.secondary)
-                HStack(spacing: 2) {
-                    ForEach(MarkdownPageWidth.allCases, id: \.self) { w in
-                        let selected = doc.pageWidth == w
-                        let shortLabel: String = (w == .comfortable) ? "Normal" : w.title
-                        Button {
-                            model.updateMarkdownDocument { $0.pageWidth = w }
-                        } label: {
-                            Text(shortLabel)
-                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
-                                .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
-                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
-                    }
+            Divider().frame(height: 16).opacity(0.5)
+
+            // Font Size Stepper (12...26pt)
+            HStack(spacing: 4) {
+                Button {
+                    model.updateMarkdownDocument { $0.fontSize = max(12, $0.fontSize - 1) }
+                } label: {
+                    Text("A−")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                        .background(Color.primary.opacity(0.07))
+                        .foregroundColor(doc.fontSize <= 12 ? .secondary.opacity(0.4) : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
-                .padding(3)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                .buttonStyle(.plain)
+                .disabled(doc.fontSize <= 12)
+                .help("Decrease font size")
+                .pointingHand()
+
+                Text("\(Int(doc.fontSize))pt")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.primary)
+                    .frame(minWidth: 30)
+
+                Button {
+                    model.updateMarkdownDocument { $0.fontSize = min(26, $0.fontSize + 1) }
+                } label: {
+                    Text("A+")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                        .background(Color.primary.opacity(0.07))
+                        .foregroundColor(doc.fontSize >= 26 ? .secondary.opacity(0.4) : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(doc.fontSize >= 26)
+                .help("Increase font size")
+                .pointingHand()
             }
+
+            Divider().frame(height: 16).opacity(0.5)
+
+            // Reading Width: Narrow / Normal / Wide
+            HStack(spacing: 2) {
+                ForEach(MarkdownPageWidth.allCases, id: \.self) { w in
+                    let selected = doc.pageWidth == w
+                    let shortLabel: String = (w == .comfortable) ? "Normal" : w.title
+                    Button {
+                        model.updateMarkdownDocument { $0.pageWidth = w }
+                    } label: {
+                        Text(shortLabel)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                            .foregroundColor(selected ? .accentColor : .primary.opacity(0.8))
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHand()
+                }
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    showTypographyPopover = false
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Hide Typography Bar")
+            .pointingHand()
         }
-        .padding(14)
-        .frame(width: 280)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .liquidGlassCapsule()
     }
 
-    private func themeSwatchButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func themeSubToolbarButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(title)
                     .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-            .foregroundColor(isSelected ? .accentColor : .primary)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(isSelected ? Color.accentColor.opacity(0.20) : Color.clear)
+            .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.8))
+            .clipShape(Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .help("\(title) reading theme")
         .pointingHand()
     }
 

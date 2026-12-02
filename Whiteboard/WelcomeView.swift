@@ -40,7 +40,7 @@ struct WelcomeView: View {
         let trashedIds: [String]
     }
 
-    @AppStorage("viewMode") private var viewMode: ViewMode = .thumbnails
+    @AppStorage("viewMode") private var viewMode: ViewMode = .list
     @AppStorage("boardSort") private var sortRaw: String = SortMode.modified.rawValue
     @AppStorage("boardSortAscending") private var sortAscending: Bool = false
     @AppStorage("finderCollapsedFoldersJSON") private var collapsedFoldersJSON: String = "[]"

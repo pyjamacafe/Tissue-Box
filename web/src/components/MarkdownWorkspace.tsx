@@ -1361,94 +1361,19 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
               <div className="md-tb-divider" />
 
-              <div className="md-popover-anchor">
-                <button
-                  type="button"
-                  className={`md-tb-btn ${showTypography ? 'active' : ''}`}
-                  title="Typography & View Options"
-                  aria-label="Typography and View Options"
-                  aria-expanded={showTypography}
-                  onClick={() => {
-                    setShowExportMenu(false);
-                    setShowTypography((v) => !v);
-                  }}
-                >
-                  <Icon name="typography" size={16} />
-                </button>
-                {showTypography && (
-                  <div className="glass-surface md-popover md-typography-popover">
-                    <div className="md-pop-row">
-                      <span className="md-pop-label">Size</span>
-                      <div className="md-size-stepper">
-                        <button
-                          type="button"
-                          disabled={fontSize <= 12}
-                          title="Decrease font size"
-                          onClick={() =>
-                            drawingStore.updateMarkdownSettings({ fontSize: Math.max(12, fontSize - 1) })
-                          }
-                        >
-                          A−
-                        </button>
-                        <span className="md-size-val">{fontSize}px</span>
-                        <button
-                          type="button"
-                          disabled={fontSize >= 26}
-                          title="Increase font size"
-                          onClick={() =>
-                            drawingStore.updateMarkdownSettings({ fontSize: Math.min(26, fontSize + 1) })
-                          }
-                        >
-                          A+
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="md-pop-row">
-                      <span className="md-pop-label">Font</span>
-                      <div className="md-seg-control">
-                        {(['sans', 'serif', 'mono'] as const).map((ff) => (
-                          <button
-                            key={ff}
-                            type="button"
-                            className={fontFamily === ff ? 'active' : ''}
-                            onClick={() => drawingStore.updateMarkdownSettings({ fontFamily: ff })}
-                          >
-                            {ff === 'sans' ? 'Sans' : ff === 'serif' ? 'Serif' : 'Mono'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="md-pop-row">
-                      <span className="md-pop-label">Width</span>
-                      <div className="md-seg-control">
-                        {(['narrow', 'comfortable', 'wide'] as const).map((pw) => (
-                          <button
-                            key={pw}
-                            type="button"
-                            className={pageWidth === pw ? 'active' : ''}
-                            onClick={() => drawingStore.updateMarkdownSettings({ pageWidth: pw })}
-                          >
-                            {pw === 'narrow' ? 'Narrow' : pw === 'comfortable' ? 'Normal' : 'Wide'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <label className="md-pop-toggle-row">
-                      <span className="md-pop-label">Warm Paper</span>
-                      <input
-                        type="checkbox"
-                        checked={warmPaper}
-                        onChange={(e) =>
-                          drawingStore.updateMarkdownSettings({ warmPaper: e.target.checked })
-                        }
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
+              <button
+                type="button"
+                className={`md-tb-btn ${showTypography ? 'active' : ''}`}
+                title="Typography & View Options"
+                aria-label="Typography and View Options"
+                aria-pressed={showTypography}
+                onClick={() => {
+                  setShowExportMenu(false);
+                  setShowTypography((v) => !v);
+                }}
+              >
+                <Icon name="typography" size={16} />
+              </button>
 
               <button
                 type="button"
@@ -1471,7 +1396,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Center Segmented Mode Switcher: Read | Split | Edit */}
+            {/* Center Segmented Mode Switcher: Read | Split | Edit (icon-only) */}
             <div className="md-mode-segmented" role="group" aria-label="Markdown view mode">
               {(
                 [
@@ -1485,11 +1410,11 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                   type="button"
                   className={`md-mode-btn ${viewMode === item.mode ? 'active' : ''}`}
                   aria-pressed={viewMode === item.mode}
+                  aria-label={item.label}
                   title={item.tip}
                   onClick={() => drawingStore.updateMarkdownSettings({ viewMode: item.mode })}
                 >
-                  <Icon name={item.icon} size={13} />
-                  <span>{item.label}</span>
+                  <Icon name={item.icon} size={14} />
                 </button>
               ))}
             </div>
@@ -1666,84 +1591,179 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Floating In-Document Search Bar */}
-          {showSearch && (
-            <div className="glass-capsule md-search-bar" role="search">
-              <Icon name="search" size={14} className="muted-icon" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                placeholder="Find in document…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    focusSearchMatch(e.shiftKey ? activeMatchIndex - 1 : activeMatchIndex + 1);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setShowSearch(false);
-                    setSearchQuery('');
-                  }
-                }}
-              />
-              <span className="md-search-count">
-                {searchQuery.trim()
-                  ? searchMatchCount === 0
-                    ? '0 / 0'
-                    : `${activeMatchIndex + 1} / ${searchMatchCount}`
-                  : ''}
-              </span>
-              <button
-                type="button"
-                className="md-tb-btn"
-                disabled={searchMatchCount === 0}
-                title="Previous Match (Shift+Enter)"
-                onClick={() => focusSearchMatch(activeMatchIndex - 1)}
-              >
-                <Icon name="arrowUp" size={13} />
-              </button>
-              <button
-                type="button"
-                className="md-tb-btn"
-                disabled={searchMatchCount === 0}
-                title="Next Match (Enter)"
-                onClick={() => focusSearchMatch(activeMatchIndex + 1)}
-              >
-                <Icon name="arrowDown" size={13} />
-              </button>
-              <button
-                type="button"
-                className="md-tb-btn"
-                title="Close Search (Esc)"
-                onClick={() => {
-                  setShowSearch(false);
-                  setSearchQuery('');
-                }}
-              >
-                <Icon name="close" size={13} />
-              </button>
-            </div>
-          )}
+          {/* Floating Sub-Toolbars Overlay (Typography, Search, Conflict) — never pushes content down */}
+          {(showTypography || showSearch || diskConflictContent !== null) && (
+            <div className="md-subtoolbars-overlay">
+              {/* Floating Typography Sub-Toolbar */}
+              {showTypography && (
+                <div
+                  className="glass-capsule md-typography-bar"
+                  role="toolbar"
+                  aria-label="Typography and reading options"
+                >
+                  <div className="md-seg-control" role="group" aria-label="Font family">
+                    {(['sans', 'serif', 'mono'] as const).map((ff) => (
+                      <button
+                        key={ff}
+                        type="button"
+                        className={fontFamily === ff ? 'active' : ''}
+                        onClick={() => drawingStore.updateMarkdownSettings({ fontFamily: ff })}
+                      >
+                        {ff === 'sans' ? 'Sans' : ff === 'serif' ? 'Serif' : 'Mono'}
+                      </button>
+                    ))}
+                  </div>
 
-          {/* External Disk Modification Conflict Banner */}
-          {diskConflictContent !== null && (
-            <div className="glass-capsule md-conflict-banner" role="alert">
-              <span>File changed on disk while you have unsaved edits.</span>
-              <button
-                type="button"
-                className="accent-chip-btn"
-                onClick={() => void handleManualReloadFromDisk()}
-              >
-                Reload
-              </button>
-              <button
-                type="button"
-                className="md-mini-pill-btn"
-                onClick={() => setDiskConflictContent(null)}
-              >
-                Keep Mine
-              </button>
+                  <div className="md-tb-divider" />
+
+                  <div className="md-size-stepper" aria-label="Font size">
+                    <button
+                      type="button"
+                      disabled={fontSize <= 12}
+                      title="Decrease font size"
+                      onClick={() =>
+                        drawingStore.updateMarkdownSettings({ fontSize: Math.max(12, fontSize - 1) })
+                      }
+                    >
+                      A−
+                    </button>
+                    <span className="md-size-val">{fontSize}px</span>
+                    <button
+                      type="button"
+                      disabled={fontSize >= 26}
+                      title="Increase font size"
+                      onClick={() =>
+                        drawingStore.updateMarkdownSettings({ fontSize: Math.min(26, fontSize + 1) })
+                      }
+                    >
+                      A+
+                    </button>
+                  </div>
+
+                  <div className="md-tb-divider" />
+
+                  <div className="md-seg-control" role="group" aria-label="Reading width">
+                    {(['narrow', 'comfortable', 'wide'] as const).map((pw) => (
+                      <button
+                        key={pw}
+                        type="button"
+                        className={pageWidth === pw ? 'active' : ''}
+                        onClick={() => drawingStore.updateMarkdownSettings({ pageWidth: pw })}
+                      >
+                        {pw === 'narrow' ? 'Narrow' : pw === 'comfortable' ? 'Normal' : 'Wide'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {!isDarkMode && (
+                    <>
+                      <div className="md-tb-divider" />
+                      <button
+                        type="button"
+                        className={`md-warm-toggle-btn ${warmPaper ? 'active' : ''}`}
+                        aria-pressed={warmPaper}
+                        title="Toggle Warm Paper reading background"
+                        onClick={() =>
+                          drawingStore.updateMarkdownSettings({ warmPaper: !warmPaper })
+                        }
+                      >
+                        Warm
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="md-tb-btn"
+                    title="Hide Typography Bar (Esc)"
+                    aria-label="Hide Typography Bar"
+                    onClick={() => setShowTypography(false)}
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                </div>
+              )}
+
+              {/* Floating In-Document Search Bar */}
+              {showSearch && (
+                <div className="glass-capsule md-search-bar" role="search">
+                  <Icon name="search" size={14} className="muted-icon" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    placeholder="Find in document…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        focusSearchMatch(e.shiftKey ? activeMatchIndex - 1 : activeMatchIndex + 1);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setShowSearch(false);
+                        setSearchQuery('');
+                      }
+                    }}
+                  />
+                  <span className="md-search-count">
+                    {searchQuery.trim()
+                      ? searchMatchCount === 0
+                        ? '0 / 0'
+                        : `${activeMatchIndex + 1} / ${searchMatchCount}`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="md-tb-btn"
+                    disabled={searchMatchCount === 0}
+                    title="Previous Match (Shift+Enter)"
+                    onClick={() => focusSearchMatch(activeMatchIndex - 1)}
+                  >
+                    <Icon name="arrowUp" size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="md-tb-btn"
+                    disabled={searchMatchCount === 0}
+                    title="Next Match (Enter)"
+                    onClick={() => focusSearchMatch(activeMatchIndex + 1)}
+                  >
+                    <Icon name="arrowDown" size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="md-tb-btn"
+                    title="Close Search (Esc)"
+                    onClick={() => {
+                      setShowSearch(false);
+                      setSearchQuery('');
+                    }}
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                </div>
+              )}
+
+              {/* External Disk Modification Conflict Banner */}
+              {diskConflictContent !== null && (
+                <div className="glass-capsule md-conflict-banner" role="alert">
+                  <span>File changed on disk while you have unsaved edits.</span>
+                  <button
+                    type="button"
+                    className="accent-chip-btn"
+                    onClick={() => void handleManualReloadFromDisk()}
+                  >
+                    Reload
+                  </button>
+                  <button
+                    type="button"
+                    className="md-mini-pill-btn"
+                    onClick={() => setDiskConflictContent(null)}
+                  >
+                    Keep Mine
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </header>
