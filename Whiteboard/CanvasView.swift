@@ -4505,6 +4505,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
         private var draggingPDFOverlay: DraggingPDFOverlay? = nil
         private var pdfTextSelectionDrag: (pageIndex: Int, startNorm: CGPoint)? = nil
         private var handledRightClickRadialMenu: Bool = false
+        private var rightClickRadialCenter: CGPoint = .zero
 
         // Hardware NSCursor caches (zero WindowServer frame lag)
         private static let moveHandleCursor: NSCursor = {
@@ -5096,15 +5097,41 @@ struct DrawingInputOverlay: NSViewRepresentable {
                     ? bounds.size
                     : CGSize(width: 1000, height: 700)
                 model.togglePencilSqueezePalette(at: loc, fallbackSize: fallback)
+                if model.showPencilSqueezePalette {
+                    rightClickRadialCenter = PencilSqueezePaletteView.clampedCenter(
+                        for: model.pencilSqueezePaletteLocation,
+                        in: fallback
+                    )
+                }
                 return
             }
             handledRightClickRadialMenu = false
             super.rightMouseDown(with: event)
         }
 
+        override func rightMouseDragged(with event: NSEvent) {
+            if handledRightClickRadialMenu, let model = handler?.model, model.showPencilSqueezePalette {
+                let loc = convert(event.locationInWindow, from: nil)
+                model.radialDragOffset = CGSize(
+                    width: loc.x - rightClickRadialCenter.x,
+                    height: loc.y - rightClickRadialCenter.y
+                )
+                return
+            }
+            super.rightMouseDragged(with: event)
+        }
+
         override func rightMouseUp(with event: NSEvent) {
             if handledRightClickRadialMenu {
                 handledRightClickRadialMenu = false
+                if let model = handler?.model, model.showPencilSqueezePalette, let offset = model.radialDragOffset {
+                    let dist = hypot(offset.width, offset.height)
+                    if dist >= PencilSqueezePaletteView.flickDeadzone {
+                        model.radialDragCommitNonce &+= 1
+                    } else {
+                        model.radialDragOffset = nil
+                    }
+                }
                 return
             }
             super.rightMouseUp(with: event)

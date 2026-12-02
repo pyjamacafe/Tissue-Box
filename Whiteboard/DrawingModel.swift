@@ -2193,6 +2193,8 @@ final class DrawingModel {
     var deleteMenuLocation: CGPoint = .zero
     var showPencilSqueezePalette: Bool = false
     var pencilSqueezePaletteLocation: CGPoint = .zero
+    var radialDragOffset: CGSize? = nil
+    var radialDragCommitNonce: Int = 0
     @ObservationIgnored var lastPencilHoverScreenPoint: CGPoint?
     var showClearConfirmation: Bool = false
     var showHelp: Bool = false
@@ -6942,6 +6944,7 @@ final class DrawingModel {
             return
         }
         if showPencilSqueezePalette {
+            radialDragOffset = nil
             showPencilSqueezePalette = false
             return
         }
@@ -6955,11 +6958,13 @@ final class DrawingModel {
         }
         showDeleteMenu = false
         showClearConfirmation = false
+        radialDragOffset = nil
         pencilSqueezePaletteLocation = resolved
         showPencilSqueezePalette = true
     }
 
     func dismissPencilSqueezePalette() {
+        radialDragOffset = nil
         if showPencilSqueezePalette {
             showPencilSqueezePalette = false
         }

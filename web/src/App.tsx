@@ -171,10 +171,16 @@ export const App: React.FC = () => {
   const [libraryReady, setLibraryReady] = useState(false);
   const [desktopUpdateStatus, setDesktopUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [updateToastDismissedVersion, setUpdateToastDismissedVersion] = useState<string | null>(null);
-  const [radialPalette, setRadialPalette] = useState<{ open: boolean; x: number; y: number }>({
+  const [radialPalette, setRadialPalette] = useState<{
+    open: boolean;
+    x: number;
+    y: number;
+    flickGesture: boolean;
+  }>({
     open: false,
     x: 0,
     y: 0,
+    flickGesture: false,
   });
 
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -2275,7 +2281,7 @@ export const App: React.FC = () => {
               x: window.innerWidth / 2,
               y: window.innerHeight / 2,
             };
-            return { open: true, x: pos.x, y: pos.y };
+            return { open: true, x: pos.x, y: pos.y, flickGesture: false };
           });
           return;
         }
@@ -2588,7 +2594,12 @@ export const App: React.FC = () => {
                   setShowScenes(false);
                   setActivePDFSubBar('none');
                   setShowMore(false);
-                  setRadialPalette({ open: true, x: pos.x, y: pos.y });
+                  setRadialPalette({
+                    open: true,
+                    x: pos.x,
+                    y: pos.y,
+                    flickGesture: Boolean(pos.flickGesture),
+                  });
                 }}
               />
 
@@ -2763,7 +2774,8 @@ export const App: React.FC = () => {
           <RadialPalette
             open={radialPalette.open}
             anchor={{ x: radialPalette.x, y: radialPalette.y }}
-            onClose={() => setRadialPalette((p) => (p.open ? { ...p, open: false } : p))}
+            flickGesture={radialPalette.flickGesture}
+            onClose={() => setRadialPalette((p) => (p.open ? { ...p, open: false, flickGesture: false } : p))}
           />
 
           {state.isToolbarVisible && <QuickSelectionMenu />}

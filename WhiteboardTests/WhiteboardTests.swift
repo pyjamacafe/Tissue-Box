@@ -2398,6 +2398,19 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.currentTool, .pen)
         model.switchToPreviousToolFromPencil()
         XCTAssertEqual(model.currentTool, .shape)
+
+        // 6. Pinned 10:30 color sector & marking-menu flick hit-testing
+        for count in [6, 7, 8, 9] {
+            let sectors = PencilSqueezePaletteView.computeSectors(count: count, pinLastToColorSlot: true)
+            XCTAssertEqual(sectors.count, count)
+            XCTAssertEqual(sectors[count - 1].midAngle, PencilSqueezePaletteView.colorSlotAngle, accuracy: 0.001)
+            let farX = cos(PencilSqueezePaletteView.colorSlotAngle) * 260
+            let farY = sin(PencilSqueezePaletteView.colorSlotAngle) * 260
+            XCTAssertEqual(PencilSqueezePaletteView.hitTestSector(dx: farX, dy: farY, sectors: sectors), count - 1)
+        }
+        let toolSectors = PencilSqueezePaletteView.computeSectors(count: 8, pinLastToColorSlot: true)
+        XCTAssertNil(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: 0, sectors: toolSectors))
+        XCTAssertEqual(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: -90, sectors: toolSectors), 0)
     }
 
     // MARK: - Bounded PDF Document Canvas Mode Tests

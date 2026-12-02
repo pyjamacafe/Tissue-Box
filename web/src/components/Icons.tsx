@@ -88,6 +88,7 @@ export type IconName =
   | 'sort'
   | 'lock'
   | 'wand'
+  | 'eyedropper'
   | 'sparkles'
   | 'arrowsH'
   | 'arrowsV'
@@ -853,6 +854,12 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
           <path d="M4.5 19.5L15 9" />
           <path d="M15 4V6.5M15 11.5V14M10 9H12.5M17.5 9H20" />
           <path d="M12 6L13.2 7.2M16.8 10.8L18 12" />
+        </svg>
+      );
+    case 'eyedropper':
+      return (
+        <svg {...common}>
+          <path d="M18.8 5.2a2.4 2.4 0 0 1 0 3.4l-2.4 2.4 1.1 1.1-1.5 1.5-1.1-1.1-6.2 6.2a2.5 2.5 0 0 1-1.3.7l-2.9.6.6-2.9a2.5 2.5 0 0 1 .7-1.3l6.2-6.2-1.1-1.1 1.5-1.5 1.1 1.1 2.4-2.4a2.4 2.4 0 0 1 3.4 0Z" />
         </svg>
       );
     case 'arrowsH':

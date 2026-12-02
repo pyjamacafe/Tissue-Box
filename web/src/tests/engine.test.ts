@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampRadialCenter,
+  computeRadialSectors,
+  hitTestRadialSector,
+  RADIAL_COLOR_SLOT_ANGLE,
+  RADIAL_FLICK_DEADZONE,
+  RADIAL_SHELL_SIZE,
+} from '../components/RadialPalette';
+import {
   boundingBox,
   connectorEndTangents,
   connectorMidpoint,
@@ -3677,5 +3685,32 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(orderedSelectedFinderIds(sel, ids)).toEqual(ids);
     sel = pruneFinderSelection(sel, new Set(['a', 'c', 'e']));
     expect(orderedSelectedFinderIds(sel, ids)).toEqual(['a', 'c', 'e']);
+  });
+
+  it('computes pinned 10:30 color sectors, infinite-radius flick hit-testing, and symmetric clamping for RadialPalette', () => {
+    // 1. Pinned color slot stays at 10:30 (-3pi/4) regardless of sub-ring item count (6, 7, 8, 9)
+    for (const count of [6, 7, 8, 9]) {
+      const sectors = computeRadialSectors(count, true);
+      expect(sectors).toHaveLength(count);
+      const colorSec = sectors[count - 1];
+      expect(colorSec.midAngle).toBeCloseTo(RADIAL_COLOR_SLOT_ANGLE, 5);
+      // Verify hit-test at 10:30 far outside the ring (marking-menu infinite outer radius)
+      const farX = Math.cos(RADIAL_COLOR_SLOT_ANGLE) * 260;
+      const farY = Math.sin(RADIAL_COLOR_SLOT_ANGLE) * 260;
+      expect(hitTestRadialSector(farX, farY, sectors)).toBe(count - 1);
+    }
+
+    // 2. Center dead-zone returns -1 so short right-click release stays open in tap mode
+    const toolSectors = computeRadialSectors(8, true);
+    expect(hitTestRadialSector(0, 0, toolSectors)).toBe(-1);
+    expect(hitTestRadialSector(RADIAL_FLICK_DEADZONE - 5, 0, toolSectors)).toBe(-1);
+
+    // 3. Top slot (12:00 / -pi/2) hits index 0 (Pen)
+    expect(hitTestRadialSector(0, -90, toolSectors)).toBe(0);
+
+    // 4. Symmetric orbital clamping keeps the 292x292 shell inside viewport
+    const clamped = clampRadialCenter({ x: 10, y: 12 }, { width: 1000, height: 700 });
+    expect(clamped.x).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
+    expect(clamped.y).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
   });
 });

@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
 import {
   colorToCss,
+  colorToHex,
   CONNECTOR_ARROWHEADS,
+  hexToColor,
   isSelectionTool,
   STROKE_DASH_STYLES,
   type CodableColor,
@@ -17,6 +19,8 @@ import { Icon, type IconName } from './Icons';
 export interface RadialPaletteProps {
   open: boolean;
   anchor: { x: number; y: number };
+  /** True when opened via right-click press-and-hold (marking-menu flick mode). */
+  flickGesture?: boolean;
   onClose: () => void;
 }
 
@@ -28,35 +32,175 @@ type RingMode =
 
 export const RADIAL_RING_DIAMETER = 224;
 export const RADIAL_RING_RADIUS = 78;
-const RADIAL_ESTIMATED_WIDTH = 236;
-const RADIAL_ESTIMATED_HEIGHT = 274;
+export const RADIAL_INNER_RADIUS = 43;
+export const RADIAL_OUTER_RADIUS = 112;
+export const RADIAL_SHELL_SIZE = 292;
+export const RADIAL_CENTER = RADIAL_SHELL_SIZE / 2;
+export const RADIAL_FLICK_DEADZONE = 42;
+/** Fixed 10:30 clock position (-135 deg) for Colors / Recolor / Eyedropper muscle memory. */
+export const RADIAL_COLOR_SLOT_ANGLE = (-3 * Math.PI) / 4;
+
+export interface RadialSector {
+  startAngle: number;
+  endAngle: number;
+  midAngle: number;
+  x: number;
+  y: number;
+}
 
 export function clampRadialCenter(
   raw: { x: number; y: number },
   viewport: { width: number; height: number },
   margin = 14
 ): { x: number; y: number } {
-  const halfW = RADIAL_ESTIMATED_WIDTH / 2;
-  const halfH = RADIAL_ESTIMATED_HEIGHT / 2;
-  const maxX = Math.max(halfW + margin, viewport.width - halfW - margin);
-  const maxY = Math.max(halfH + margin, viewport.height - halfH - margin);
+  const half = RADIAL_SHELL_SIZE / 2;
+  const maxX = Math.max(half + margin, viewport.width - half - margin);
+  const maxY = Math.max(half + margin, viewport.height - half - margin);
   return {
-    x: Math.min(Math.max(raw.x, halfW + margin), maxX),
-    y: Math.min(Math.max(raw.y, halfH + margin), maxY),
+    x: Math.min(Math.max(raw.x, half + margin), maxX),
+    y: Math.min(Math.max(raw.y, half + margin), maxY),
   };
 }
 
-function slotOffset(index: number, total = 8, radius = RADIAL_RING_RADIUS): { x: number; y: number } {
-  const safeTotal = Math.max(total, 1);
-  const angle = -Math.PI / 2 + (2 * Math.PI * index) / safeTotal;
-  return {
-    x: Math.cos(angle) * radius,
-    y: Math.sin(angle) * radius,
-  };
+/**
+ * Computes angular sectors for `count` slots around the donut.
+ * When `pinLastToColorSlot` is true, the last slot is anchored at 10:30 (-135 deg)
+ * spanning 45 deg, and the remaining slots divide the other 315 deg evenly.
+ */
+export function computeRadialSectors(
+  count: number,
+  pinLastToColorSlot = false,
+  radius = RADIAL_RING_RADIUS
+): RadialSector[] {
+  const safeCount = Math.max(count, 1);
+  const sectors: RadialSector[] = [];
+
+  if (pinLastToColorSlot && safeCount >= 2) {
+    const pinnedHalf = Math.PI / 8; // 22.5 deg (45 deg total wedge)
+    const startBase = RADIAL_COLOR_SLOT_ANGLE + pinnedHalf; // -112.5 deg
+    const span = 2 * Math.PI - 2 * pinnedHalf; // 315 deg
+    const otherCount = safeCount - 1;
+    const step = span / otherCount;
+
+    for (let i = 0; i < otherCount; i++) {
+      const startAngle = startBase + i * step;
+      const endAngle = startAngle + step;
+      const midAngle = (startAngle + endAngle) / 2;
+      sectors.push({
+        startAngle,
+        endAngle,
+        midAngle,
+        x: Math.cos(midAngle) * radius,
+        y: Math.sin(midAngle) * radius,
+      });
+    }
+
+    const colorStart = RADIAL_COLOR_SLOT_ANGLE - pinnedHalf;
+    const colorEnd = RADIAL_COLOR_SLOT_ANGLE + pinnedHalf;
+    sectors.push({
+      startAngle: colorStart,
+      endAngle: colorEnd,
+      midAngle: RADIAL_COLOR_SLOT_ANGLE,
+      x: Math.cos(RADIAL_COLOR_SLOT_ANGLE) * radius,
+      y: Math.sin(RADIAL_COLOR_SLOT_ANGLE) * radius,
+    });
+    return sectors;
+  }
+
+  const step = (2 * Math.PI) / safeCount;
+  const startBase = -Math.PI / 2 - step / 2;
+  for (let i = 0; i < safeCount; i++) {
+    const startAngle = startBase + i * step;
+    const endAngle = startAngle + step;
+    const midAngle = (startAngle + endAngle) / 2;
+    sectors.push({
+      startAngle,
+      endAngle,
+      midAngle,
+      x: Math.cos(midAngle) * radius,
+      y: Math.sin(midAngle) * radius,
+    });
+  }
+  return sectors;
 }
 
-// Lazy probe for discrete display transitions (Firefox 129+ parses transition-behavior: allow-discrete
-// without transitioning display, so we probe computed display on a temporary element).
+function normalizeAngleDiff(angle: number, start: number): number {
+  let diff = (angle - start) % (2 * Math.PI);
+  if (diff < 0) diff += 2 * Math.PI;
+  return diff;
+}
+
+/**
+ * Returns the sector index matching a pointer offset `(dx, dy)` from the ring center,
+ * or `-1` if inside the center dead-zone. Supports infinite outer radius for flicks.
+ */
+export function hitTestRadialSector(
+  dx: number,
+  dy: number,
+  sectors: RadialSector[],
+  minRadius = RADIAL_FLICK_DEADZONE
+): number {
+  const dist = Math.hypot(dx, dy);
+  if (dist < minRadius || sectors.length === 0) return -1;
+  const angle = Math.atan2(dy, dx);
+  for (let i = 0; i < sectors.length; i++) {
+    const s = sectors[i];
+    const width = s.endAngle - s.startAngle;
+    const diff = normalizeAngleDiff(angle, s.startAngle);
+    if (diff <= width + 1e-6) return i;
+  }
+  return 0;
+}
+
+/** SVG path for an annular pie wedge. */
+function annularWedgePath(
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  startAngle: number,
+  endAngle: number,
+  gapRad = 0.016
+): string {
+  const s = startAngle + gapRad;
+  const e = endAngle - gapRad;
+  if (e <= s) return '';
+  const largeArc = e - s > Math.PI ? 1 : 0;
+  const x1 = cx + Math.cos(s) * rOuter;
+  const y1 = cy + Math.sin(s) * rOuter;
+  const x2 = cx + Math.cos(e) * rOuter;
+  const y2 = cy + Math.sin(e) * rOuter;
+  const x3 = cx + Math.cos(e) * rInner;
+  const y3 = cy + Math.sin(e) * rInner;
+  const x4 = cx + Math.cos(s) * rInner;
+  const y4 = cy + Math.sin(s) * rInner;
+  return [
+    `M ${x1.toFixed(2)} ${y1.toFixed(2)}`,
+    `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+    `L ${x3.toFixed(2)} ${y3.toFixed(2)}`,
+    `A ${rInner} ${rInner} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+/** SVG path for a single stroked circular arc (used for satellite Undo/Redo wings). */
+function satelliteArcPath(
+  cx: number,
+  cy: number,
+  radius: number,
+  startDeg: number,
+  endDeg: number
+): string {
+  const s = (startDeg * Math.PI) / 180;
+  const e = (endDeg * Math.PI) / 180;
+  const x1 = cx + Math.cos(s) * radius;
+  const y1 = cy + Math.sin(s) * radius;
+  const x2 = cx + Math.cos(e) * radius;
+  const y2 = cy + Math.sin(e) * radius;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+
+// Lazy probe for discrete display transitions
 let cachedSupportsDisplayTransition: boolean | undefined;
 function canTransitionDisplay(): boolean {
   if (cachedSupportsDisplayTransition !== undefined) return cachedSupportsDisplayTransition;
@@ -86,17 +230,26 @@ function supportsTopLayerExit(): boolean {
 }
 
 function supportsNativePopover(el: HTMLElement | null): boolean {
-  return Boolean(el && Object.hasOwn(HTMLElement.prototype, 'popover') && typeof el.showPopover === 'function');
+  return Boolean(
+    el && Object.hasOwn(HTMLElement.prototype, 'popover') && typeof el.showPopover === 'function'
+  );
 }
 
-const TOOL_SLOTS: { index: number; tool: Tool; icon: IconName; title: string }[] = [
-  { index: 0, tool: 'pen', icon: 'pen', title: 'Pen' },
-  { index: 1, tool: 'sharpie', icon: 'sharpie', title: 'Sharpie' },
-  { index: 2, tool: 'shape', icon: 'shape', title: 'Shapes' },
-  { index: 3, tool: 'text', icon: 'text', title: 'Text' },
-  { index: 4, tool: 'fill', icon: 'fill', title: 'Fill' },
-  { index: 5, tool: 'select', icon: 'select', title: 'Select' },
-  { index: 6, tool: 'eraser', icon: 'eraser', title: 'Eraser' },
+interface EyeDropperResult {
+  sRGBHex: string;
+}
+interface EyeDropperCtor {
+  new (): { open: () => Promise<EyeDropperResult> };
+}
+
+const TOOL_SLOTS: { tool: Tool; icon: IconName; title: string }[] = [
+  { tool: 'pen', icon: 'pen', title: 'Pen' },
+  { tool: 'sharpie', icon: 'sharpie', title: 'Sharpie' },
+  { tool: 'shape', icon: 'shape', title: 'Shapes' },
+  { tool: 'text', icon: 'text', title: 'Text' },
+  { tool: 'fill', icon: 'fill', title: 'Fill' },
+  { tool: 'select', icon: 'select', title: 'Select' },
+  { tool: 'eraser', icon: 'eraser', title: 'Eraser' },
 ];
 
 const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
@@ -111,7 +264,7 @@ const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
 const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
   none: { label: 'None', icon: 'capNone' },
   arrow: { label: 'Arrow', icon: 'capArrow' },
-  filledArrow: { label: 'Filled Arrow', icon: 'capFilledArrow' },
+  filledArrow: { label: 'Filled', icon: 'capFilledArrow' },
   dot: { label: 'Dot', icon: 'capDot' },
   diamond: { label: 'Diamond', icon: 'capDiamond' },
 };
@@ -148,12 +301,74 @@ function backLabel(mode: Exclude<RingMode, { kind: 'colors' }>): string {
   }
 }
 
-export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onClose }) => {
+function ringModeKey(mode: RingMode): string {
+  if (mode.kind === 'tools') return 'tools';
+  if (mode.kind === 'shapeStyle') return 'shapeStyle';
+  if (mode.kind === 'colors') return `colors:${ringModeKey(mode.returnTo)}`;
+  return `toolOptions:${mode.tool}`;
+}
+
+interface SlotDescriptor {
+  key: string;
+  label: string;
+  detail?: string;
+  tooltip: string;
+  previewColor?: string;
+  previewDotSize?: number;
+  active?: boolean;
+  enabled?: boolean;
+  destructive?: boolean;
+  /** True when clicking this slot opens another sub-ring (should not auto-dismiss on flick). */
+  opensSubRing?: boolean;
+  hasOptionsBadge?: boolean;
+  onActivate: () => void;
+  onLongPress?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  renderContent: () => React.ReactNode;
+}
+
+interface ScrubReadout {
+  label: string;
+  detail: string;
+  dotSize?: number;
+  color?: string;
+}
+
+export const RadialPalette: React.FC<RadialPaletteProps> = ({
+  open,
+  anchor,
+  flickGesture = false,
+  onClose,
+}) => {
   const state = useDrawingState();
   const popoverId = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
+  const colorInputRef = useRef<HTMLInputElement>(null);
+  const editingSwatchIndexRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const scrubTimerRef = useRef<number | null>(null);
+
   const [ringMode, setRingMode] = useState<RingMode>({ kind: 'tools' });
+  const [navDir, setNavDir] = useState<'forward' | 'back' | 'none'>('none');
   const [fallbackOpen, setFallbackOpen] = useState(false);
+  const [hoveredSlotIdx, setHoveredSlotIdx] = useState<number | null>(null);
+  const [hoveredSatellite, setHoveredSatellite] = useState<'undo' | 'redo' | null>(null);
+  const [scrubReadout, setScrubReadout] = useState<ScrubReadout | null>(null);
+  const [flickActive, setFlickActive] = useState(false);
+
+  const navigateRing = useCallback((next: RingMode, dir: 'forward' | 'back') => {
+    setNavDir(dir);
+    setHoveredSlotIdx(null);
+    setRingMode(next);
+  }, []);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
 
   const closePopoverAnimated = useCallback(async (el: HTMLDivElement) => {
     if (!supportsNativePopover(el)) {
@@ -163,7 +378,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
     if (!el.matches(':popover-open')) return;
     if (!supportsTopLayerExit()) {
       el.setAttribute('data-closing', '');
-      const animations = typeof el.getAnimations === 'function' ? el.getAnimations({ subtree: true }) : [];
+      const animations =
+        typeof el.getAnimations === 'function' ? el.getAnimations({ subtree: true }) : [];
       if (animations.length > 0) {
         await Promise.race([
           Promise.allSettled(animations.map((a) => a.finished)),
@@ -183,6 +399,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
   }, []);
 
   const requestDismiss = useCallback(() => {
+    clearLongPress();
+    setFlickActive(false);
     const el = popoverRef.current;
     if (el && supportsNativePopover(el) && el.matches(':popover-open')) {
       void closePopoverAnimated(el).then(() => onClose());
@@ -190,73 +408,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
       setFallbackOpen(false);
       onClose();
     }
-  }, [closePopoverAnimated, onClose]);
-
-  // Sync React `open` prop with the native Popover top-layer element
-  useEffect(() => {
-    const el = popoverRef.current;
-    if (!el) return;
-
-    if (open) {
-      setRingMode({ kind: 'tools' });
-      el.removeAttribute('data-closing');
-      if (supportsNativePopover(el)) {
-        if (!el.matches(':popover-open')) {
-          try {
-            el.showPopover();
-          } catch {
-            setFallbackOpen(true);
-          }
-        }
-      } else {
-        setFallbackOpen(true);
-      }
-      requestAnimationFrame(() => {
-        const firstBtn = el.querySelector<HTMLButtonElement>('button:not(:disabled)');
-        firstBtn?.focus({ preventScroll: true });
-      });
-    } else {
-      void closePopoverAnimated(el);
-    }
-  }, [open, anchor.x, anchor.y, closePopoverAnimated]);
-
-  // Sync native light-dismiss (outside click / Escape) back to React state
-  useEffect(() => {
-    const el = popoverRef.current;
-    if (!el) return;
-    const onToggle = (evt: Event) => {
-      const toggleEvt = evt as ToggleEvent;
-      if (toggleEvt.newState === 'closed') {
-        el.removeAttribute('data-closing');
-        onClose();
-      }
-    };
-    el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, [onClose]);
-
-  // Fallback outside click / Escape when native Popover API is unavailable
-  useEffect(() => {
-    if (!fallbackOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setFallbackOpen(false);
-        onClose();
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setFallbackOpen(false);
-        onClose();
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [fallbackOpen, onClose]);
+  }, [clearLongPress, closePopoverAnimated, onClose]);
 
   const viewport =
     typeof window !== 'undefined'
@@ -315,196 +467,279 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
     }
   })();
 
-  const selectPreset = (idx: number) => {
-    if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
-      const presets = drawingStore.penPresets;
-      if (presets[idx]) {
-        drawingStore.recolorSelected(presets[idx], idx);
+  const updateCurrentToolPresetColor = useCallback(
+    (idx: number, color: CodableColor) => {
+      if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
+        drawingStore.recolorSelected(color, idx);
+        return;
       }
-      return;
-    }
-    switch (state.currentTool) {
-      case 'pen':
-        drawingStore.selectPenPreset(idx);
-        break;
-      case 'sharpie':
-        drawingStore.selectSharpiePreset(idx);
-        break;
-      case 'fill':
-        drawingStore.selectFillPreset(idx);
-        break;
-      case 'shape':
-        drawingStore.selectShapePreset(idx);
-        break;
-      case 'text':
-        drawingStore.selectTextPreset(idx);
-        break;
-      default:
-        drawingStore.selectPenPreset(idx);
-        break;
-    }
-  };
+      switch (state.currentTool) {
+        case 'pen':
+          drawingStore.updatePenPresetColor(idx, color);
+          drawingStore.selectPenPreset(idx);
+          break;
+        case 'sharpie':
+          drawingStore.updateSharpiePresetColor(idx, color);
+          drawingStore.selectSharpiePreset(idx);
+          break;
+        case 'fill':
+          drawingStore.updateFillPresetColor(idx, color);
+          drawingStore.selectFillPreset(idx);
+          break;
+        case 'shape':
+          drawingStore.updateShapePresetColor(idx, color);
+          drawingStore.selectShapePreset(idx);
+          break;
+        case 'text':
+          drawingStore.updateTextPresetColor(idx, color);
+          drawingStore.selectTextPreset(idx);
+          break;
+        default:
+          drawingStore.updatePenPresetColor(idx, color);
+          drawingStore.selectPenPreset(idx);
+          break;
+      }
+    },
+    [state.currentTool]
+  );
 
-  const handleToolTap = (tool: Tool) => {
-    if (state.currentTool === tool) {
-      setRingMode({ kind: 'toolOptions', tool });
-    } else {
-      drawingStore.selectTool(tool);
-    }
-  };
+  const openColorPickerForSwatch = useCallback(
+    (idx: number) => {
+      editingSwatchIndexRef.current = idx;
+      const input = colorInputRef.current;
+      if (!input) return;
+      const current = activeToolPresets[idx] ?? activeToolColor;
+      input.value = colorToHex(current);
+      input.click();
+    },
+    [activeToolColor, activeToolPresets]
+  );
 
-  const renderColorTriggerSlot = (
-    index: number,
-    total: number,
-    returnTo: Exclude<RingMode, { kind: 'colors' }>,
-    tooltip: string
-  ) => {
-    const pos = slotOffset(index, total);
-    return (
-      <button
-        key="color-trigger"
-        type="button"
-        className="radial-slot radial-color-trigger"
-        style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-        data-tooltip={tooltip}
-        aria-label={tooltip}
-        onClick={() => setRingMode({ kind: 'colors', returnTo })}
-      >
+  const triggerEyedropperOrPicker = useCallback(async () => {
+    const targetIdx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+    const EyeDropperAPI = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
+    if (typeof EyeDropperAPI === 'function') {
+      try {
+        const dropper = new EyeDropperAPI();
+        const result = await dropper.open();
+        if (result?.sRGBHex) {
+          updateCurrentToolPresetColor(targetIdx, hexToColor(result.sRGBHex));
+          requestDismiss();
+        }
+        return;
+      } catch {
+        // User cancelled eyedropper or API rejected; stay open cleanly
+        return;
+      }
+    }
+    openColorPickerForSwatch(targetIdx);
+  }, [
+    activePresetIndex,
+    activeToolPresets.length,
+    openColorPickerForSwatch,
+    requestDismiss,
+    updateCurrentToolPresetColor,
+  ]);
+
+  const selectPreset = useCallback(
+    (idx: number) => {
+      if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
+        const presets = drawingStore.penPresets;
+        if (presets[idx]) {
+          drawingStore.recolorSelected(presets[idx], idx);
+        }
+        return;
+      }
+      switch (state.currentTool) {
+        case 'pen':
+          drawingStore.selectPenPreset(idx);
+          break;
+        case 'sharpie':
+          drawingStore.selectSharpiePreset(idx);
+          break;
+        case 'fill':
+          drawingStore.selectFillPreset(idx);
+          break;
+        case 'shape':
+          drawingStore.selectShapePreset(idx);
+          break;
+        case 'text':
+          drawingStore.selectTextPreset(idx);
+          break;
+        default:
+          drawingStore.selectPenPreset(idx);
+          break;
+      }
+    },
+    [state.currentTool]
+  );
+
+  const showScrubFeedback = useCallback((readout: ScrubReadout) => {
+    setScrubReadout(readout);
+    if (scrubTimerRef.current !== null) window.clearTimeout(scrubTimerRef.current);
+    scrubTimerRef.current = window.setTimeout(() => {
+      setScrubReadout(null);
+      scrubTimerRef.current = null;
+    }, 950);
+  }, []);
+
+  // Build current ring's slots + sector layout
+  const { slots, pinLastToColorSlot } = useMemo((): {
+    slots: SlotDescriptor[];
+    pinLastToColorSlot: boolean;
+  } => {
+    const colorSlot = (
+      returnTo: Exclude<RingMode, { kind: 'colors' }>,
+      tooltip: string
+    ): SlotDescriptor => ({
+      key: 'color-trigger',
+      label: isSelectionTool(state.currentTool) && drawingStore.hasSelection ? 'Recolor' : 'Colors',
+      detail: 'Swatches',
+      tooltip,
+      previewColor: colorToCss(activeToolColor),
+      opensSubRing: true,
+      onActivate: () => navigateRing({ kind: 'colors', returnTo }, 'forward'),
+      renderContent: () => (
         <span className="radial-color-rainbow">
           <span
             className="radial-color-core"
             style={{ backgroundColor: colorToCss(activeToolColor) }}
           />
         </span>
-      </button>
-    );
-  };
+      ),
+    });
 
-  const renderIconSlot = (opts: {
-    key: string;
-    index: number;
-    total: number;
-    icon: IconName;
-    title: string;
-    active?: boolean;
-    enabled?: boolean;
-    destructive?: boolean;
-    flipX?: boolean;
-    onClick: () => void;
-  }) => {
-    const pos = slotOffset(opts.index, opts.total);
-    const enabled = opts.enabled ?? true;
-    return (
-      <button
-        key={opts.key}
-        type="button"
-        disabled={!enabled}
-        className={`radial-slot ${opts.active ? 'active' : ''} ${
-          opts.destructive ? 'destructive' : ''
-        }`}
-        style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-        data-tooltip={opts.title}
-        aria-label={opts.title}
-        onClick={opts.onClick}
-      >
-        <span
-          style={opts.flipX ? { display: 'inline-flex', transform: 'scaleX(-1)' } : undefined}
-        >
-          <Icon name={opts.icon} size={17} />
-        </span>
-      </button>
-    );
-  };
-
-  const renderCenterBackHub = (label: string, onBack: () => void) => (
-    <button
-      type="button"
-      className="radial-center-hub radial-center-back"
-      data-tooltip={`Back to ${label}`}
-      aria-label={`Back to ${label}`}
-      onClick={onBack}
-    >
-      <Icon name="chevronLeft" size={14} />
-      <span>{label}</span>
-    </button>
-  );
-
-  const renderRingContent = () => {
     if (ringMode.kind === 'tools') {
-      return (
-        <>
-          {TOOL_SLOTS.map((item) => {
-            const isSelected = state.currentTool === item.tool;
-            const pos = slotOffset(item.index, 8);
-            const tip = isSelected ? `${item.title} (tap again for options)` : item.title;
-            return (
-              <button
-                key={item.tool}
-                type="button"
-                className={`radial-slot ${isSelected ? 'active' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={tip}
-                aria-label={tip}
-                aria-pressed={isSelected}
-                onClick={() => handleToolTap(item.tool)}
-              >
-                <Icon name={item.icon} size={17} />
-                {isSelected && <span className="radial-more-dot" aria-hidden="true" />}
-              </button>
-            );
-          })}
+      const toolDetail = (tool: Tool): string => {
+        switch (tool) {
+          case 'pen':
+            return `${state.penSettings.thickness} pt`;
+          case 'sharpie':
+            return `${state.sharpieSettings.thickness} pt`;
+          case 'fill':
+            return `${Math.round(state.fillSettings.opacity * 100)}%`;
+          case 'shape':
+            return SHAPE_OPTIONS.find((s) => s.kind === state.shapeSettings.kind)?.label ?? 'Shape';
+          case 'text':
+            return `${drawingStore.activeTextFontSize} pt`;
+          case 'eraser':
+            return `${Math.round(state.eraserSettings.size)} px`;
+          case 'select':
+          case 'pointer':
+            return drawingStore.hasSelection ? 'Selected' : 'Lasso';
+        }
+      };
 
-          {renderColorTriggerSlot(
-            7,
-            8,
-            { kind: 'tools' },
-            isSelectionTool(state.currentTool) && drawingStore.hasSelection ? 'Recolor Selection' : 'Colors'
-          )}
+      const items: SlotDescriptor[] = TOOL_SLOTS.map((item) => {
+        const isSelected = state.currentTool === item.tool;
+        return {
+          key: item.tool,
+          label: item.title,
+          detail: isSelected ? 'Tap for options' : toolDetail(item.tool),
+          tooltip: isSelected
+            ? `${item.title} (tap again for options)`
+            : `${item.title} (hold for options)`,
+          active: isSelected,
+          opensSubRing: isSelected,
+          hasOptionsBadge: isSelected,
+          onActivate: () => {
+            if (state.currentTool === item.tool) {
+              navigateRing({ kind: 'toolOptions', tool: item.tool }, 'forward');
+            } else {
+              drawingStore.selectTool(item.tool);
+              requestDismiss();
+            }
+          },
+          onLongPress: () => {
+            if (state.currentTool !== item.tool) {
+              drawingStore.selectTool(item.tool);
+            }
+            navigateRing({ kind: 'toolOptions', tool: item.tool }, 'forward');
+          },
+          renderContent: () => (
+            <>
+              <Icon name={item.icon} size={17} />
+              {isSelected && (
+                <span className="radial-options-chevron" aria-hidden="true">
+                  <Icon name="chevronRight" size={8} />
+                </span>
+              )}
+            </>
+          ),
+        };
+      });
 
-          <button
-            type="button"
-            className="radial-center-hub radial-center-close"
-            data-tooltip="Dismiss Palette"
-            aria-label="Dismiss Palette"
-            onClick={requestDismiss}
-          >
-            <Icon name="close" size={15} />
-          </button>
-        </>
+      items.push(
+        colorSlot(
+          { kind: 'tools' },
+          isSelectionTool(state.currentTool) && drawingStore.hasSelection
+            ? 'Recolor Selection'
+            : 'Colors'
+        )
       );
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (ringMode.kind === 'colors') {
       const presets = activeToolPresets.slice(0, 8);
-      return (
-        <>
-          {presets.map((c, idx) => {
-            const isSelected = !isSelectionTool(state.currentTool) && activePresetIndex === idx;
-            const pos = slotOffset(idx, Math.max(presets.length, 1));
-            return (
-              <button
-                key={idx}
-                type="button"
-                className={`radial-slot radial-swatch-slot ${isSelected ? 'selected' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Color ${idx + 1}`}
-                aria-label={`Color ${idx + 1}`}
-                onClick={() => {
-                  selectPreset(idx);
-                  setRingMode(ringMode.returnTo);
-                }}
-              >
-                <span
-                  className="radial-swatch-dot"
-                  style={{ backgroundColor: colorToCss(c) }}
-                />
-              </button>
-            );
-          })}
+      const items: SlotDescriptor[] = presets.map((c, idx) => {
+        const isSelected = !isSelectionTool(state.currentTool) && activePresetIndex === idx;
+        const css = colorToCss(c);
+        return {
+          key: `swatch-${idx}`,
+          label: `Color ${idx + 1}`,
+          detail: 'Hold to edit',
+          tooltip: `Color ${idx + 1} (hold or right-click to customize)`,
+          previewColor: css,
+          active: isSelected,
+          onActivate: () => {
+            selectPreset(idx);
+            if (
+              ringMode.returnTo.kind === 'tools' ||
+              (isSelectionTool(state.currentTool) && drawingStore.hasSelection)
+            ) {
+              requestDismiss();
+            } else {
+              navigateRing(ringMode.returnTo, 'back');
+            }
+          },
+          onLongPress: () => openColorPickerForSwatch(idx),
+          onContextMenu: (e) => {
+            e.preventDefault();
+            openColorPickerForSwatch(idx);
+          },
+          renderContent: () => (
+            <span
+              className={`radial-swatch-dot ${isSelected ? 'selected' : ''}`}
+              style={{ backgroundColor: css }}
+            />
+          ),
+        };
+      });
 
-          {renderCenterBackHub(backLabel(ringMode.returnTo), () => setRingMode(ringMode.returnTo))}
-        </>
-      );
+      // Slot pinned at 10:30: Eyedropper / Custom Color Picker
+      items.push({
+        key: 'eyedropper',
+        label: 'Eyedropper',
+        detail: 'Custom color',
+        tooltip: 'Sample Color (right-click for Color Picker)',
+        previewColor: colorToCss(activeToolColor),
+        onActivate: () => {
+          void triggerEyedropperOrPicker();
+        },
+        onLongPress: () => {
+          const idx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+          openColorPickerForSwatch(idx);
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          const idx = Math.max(0, Math.min(activePresetIndex, Math.max(0, activeToolPresets.length - 1)));
+          openColorPickerForSwatch(idx);
+        },
+        renderContent: () => <Icon name="eyedropper" size={16} />,
+      });
+
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (ringMode.kind === 'shapeStyle') {
@@ -523,85 +758,79 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
         const nextDash =
           STROKE_DASH_STYLES[(STROKE_DASH_STYLES.indexOf(dash) + 1) % STROKE_DASH_STYLES.length];
         const currentW = state.shapeSettings.lineWidth;
-        const widthPos = slotOffset(7, 8);
 
-        return (
-          <>
-            {(
-              [
-                { style: 'straight', label: 'Straight Connector', icon: 'connectorStraight' },
-                { style: 'curved', label: 'Curved Connector', icon: 'connectorCurved' },
-                { style: 'elbow', label: 'Elbow Connector', icon: 'connectorElbow' },
-              ] as const
-            ).map((opt, idx) =>
-              renderIconSlot({
-                key: opt.style,
-                index: idx,
-                total: 8,
-                icon: opt.icon,
-                title: opt.label,
-                active: (state.shapeSettings.connectorStyle ?? 'straight') === opt.style,
-                onClick: () => drawingStore.setShapeSettings({ connectorStyle: opt.style }),
-              })
-            )}
-
-            {renderIconSlot({
-              key: 'startCap',
-              index: 3,
-              total: 8,
-              icon: ARROWHEAD_META[startCap].icon,
-              title: `Start Cap: ${ARROWHEAD_META[startCap].label} (tap to cycle)`,
-              active: startCap !== 'none',
-              flipX: true,
-              onClick: () => drawingStore.setShapeSettings({ startArrowhead: nextStart }),
-            })}
-
-            {renderIconSlot({
-              key: 'swapCaps',
-              index: 4,
-              total: 8,
-              icon: 'swapDirection',
-              title: 'Swap Start & End Caps',
-              onClick: () =>
-                drawingStore.setShapeSettings({
-                  startArrowhead: endCap,
-                  endArrowhead: startCap,
-                }),
-            })}
-
-            {renderIconSlot({
-              key: 'endCap',
-              index: 5,
-              total: 8,
-              icon: ARROWHEAD_META[endCap].icon,
-              title: `End Cap: ${ARROWHEAD_META[endCap].label} (tap to cycle)`,
-              active: endCap !== 'none',
-              onClick: () => drawingStore.setShapeSettings({ endArrowhead: nextEnd }),
-            })}
-
-            {renderIconSlot({
-              key: 'dash',
-              index: 6,
-              total: 8,
-              icon: DASH_META[dash].icon,
-              title: `Line Style: ${DASH_META[dash].label} (tap to cycle)`,
-              active: dash !== 'solid',
-              onClick: () => drawingStore.setShapeSettings({ strokeDash: nextDash }),
-            })}
-
-            <button
-              type="button"
-              className="radial-slot"
-              style={{ transform: `translate(${widthPos.x}px, ${widthPos.y}px)` }}
-              data-tooltip={`Stroke Width: ${currentW} pt (tap to cycle)`}
-              aria-label={`Stroke Width ${currentW} pt`}
-              onClick={() => {
-                const opts = state.shapeSettings.widthOptions;
-                const idx = opts.findIndex((w) => Math.abs(w - currentW) < 0.01);
-                const next = opts[(idx + 1) % opts.length] ?? opts[0];
-                drawingStore.setShapeSettings({ lineWidth: next });
-              }}
-            >
+        const items: SlotDescriptor[] = [
+          ...(
+            [
+              { style: 'straight', label: 'Straight', icon: 'connectorStraight' },
+              { style: 'curved', label: 'Curved', icon: 'connectorCurved' },
+              { style: 'elbow', label: 'Elbow', icon: 'connectorElbow' },
+            ] as const
+          ).map((opt) => ({
+            key: opt.style,
+            label: opt.label,
+            detail: 'Connector',
+            tooltip: `${opt.label} Connector`,
+            active: (state.shapeSettings.connectorStyle ?? 'straight') === opt.style,
+            onActivate: () => drawingStore.setShapeSettings({ connectorStyle: opt.style }),
+            renderContent: () => <Icon name={opt.icon} size={17} />,
+          })),
+          {
+            key: 'startCap',
+            label: 'Start Cap',
+            detail: ARROWHEAD_META[startCap].label,
+            tooltip: `Start Cap: ${ARROWHEAD_META[startCap].label} (tap to cycle)`,
+            active: startCap !== 'none',
+            onActivate: () => drawingStore.setShapeSettings({ startArrowhead: nextStart }),
+            renderContent: () => (
+              <span style={{ display: 'inline-flex', transform: 'scaleX(-1)' }}>
+                <Icon name={ARROWHEAD_META[startCap].icon} size={17} />
+              </span>
+            ),
+          },
+          {
+            key: 'swapCaps',
+            label: 'Swap Caps',
+            detail: 'Reverse',
+            tooltip: 'Swap Start & End Caps',
+            onActivate: () =>
+              drawingStore.setShapeSettings({
+                startArrowhead: endCap,
+                endArrowhead: startCap,
+              }),
+            renderContent: () => <Icon name="swapDirection" size={17} />,
+          },
+          {
+            key: 'endCap',
+            label: 'End Cap',
+            detail: ARROWHEAD_META[endCap].label,
+            tooltip: `End Cap: ${ARROWHEAD_META[endCap].label} (tap to cycle)`,
+            active: endCap !== 'none',
+            onActivate: () => drawingStore.setShapeSettings({ endArrowhead: nextEnd }),
+            renderContent: () => <Icon name={ARROWHEAD_META[endCap].icon} size={17} />,
+          },
+          {
+            key: 'dash',
+            label: 'Line Style',
+            detail: DASH_META[dash].label,
+            tooltip: `Line Style: ${DASH_META[dash].label} (tap to cycle)`,
+            active: dash !== 'solid',
+            onActivate: () => drawingStore.setShapeSettings({ strokeDash: nextDash }),
+            renderContent: () => <Icon name={DASH_META[dash].icon} size={17} />,
+          },
+          {
+            key: 'widthCycle',
+            label: 'Width',
+            detail: `${currentW} pt`,
+            tooltip: `Stroke Width: ${currentW} pt (tap to cycle)`,
+            previewDotSize: Math.min(20, 5 + currentW * 3.5),
+            onActivate: () => {
+              const opts = state.shapeSettings.widthOptions;
+              const idx = opts.findIndex((w) => Math.abs(w - currentW) < 0.01);
+              const next = opts[(idx + 1) % opts.length] ?? opts[0];
+              drawingStore.setShapeSettings({ lineWidth: next });
+            },
+            renderContent: () => (
               <span
                 className="radial-width-dot"
                 style={{
@@ -609,64 +838,47 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
                   height: Math.min(20, 5 + currentW * 3.5),
                 }}
               />
-            </button>
-
-            {renderCenterBackHub('Shapes', () =>
-              setRingMode({ kind: 'toolOptions', tool: 'shape' })
-            )}
-          </>
-        );
+            ),
+          },
+        ];
+        return { slots: items, pinLastToColorSlot: false };
       }
 
       const widths = state.shapeSettings.widthOptions;
-      const total = widths.length + 2;
-      return (
-        <>
-          {widths.map((w, idx) => {
-            const isSelected = Math.abs(state.shapeSettings.lineWidth - w) < 0.01;
-            const pos = slotOffset(idx, total);
-            const dotSize = Math.min(22, 5 + w * 3.5);
-            return (
-              <button
-                key={w}
-                type="button"
-                className={`radial-slot ${isSelected ? 'active' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Stroke Width ${w} pt`}
-                aria-label={`Stroke Width ${w} pt`}
-                onClick={() => drawingStore.setShapeSettings({ lineWidth: w })}
-              >
-                <span
-                  className="radial-width-dot"
-                  style={{ width: dotSize, height: dotSize }}
-                />
-              </button>
-            );
-          })}
-
-          {renderIconSlot({
-            key: 'shapeFill',
-            index: widths.length,
-            total,
-            icon: state.shapeSettings.isFilled ? 'shapeFillOn' : 'shapeFillOff',
-            title: state.shapeSettings.isFilled
-              ? 'Filled Shape (tap for Outline)'
-              : 'Outline Only (tap for Fill)',
-            active: state.shapeSettings.isFilled,
-            onClick: () =>
-              drawingStore.setShapeSettings({ isFilled: !state.shapeSettings.isFilled }),
-          })}
-
-          {renderColorTriggerSlot(widths.length + 1, total, { kind: 'shapeStyle' }, 'Colors')}
-
-          {renderCenterBackHub('Shapes', () =>
-            setRingMode({ kind: 'toolOptions', tool: 'shape' })
-          )}
-        </>
-      );
+      const items: SlotDescriptor[] = widths.map((w) => {
+        const isSelected = Math.abs(state.shapeSettings.lineWidth - w) < 0.01;
+        const dotSize = Math.min(22, 5 + w * 3.5);
+        return {
+          key: `shape-w-${w}`,
+          label: 'Width',
+          detail: `${w} pt`,
+          tooltip: `Stroke Width ${w} pt`,
+          previewDotSize: dotSize,
+          active: isSelected,
+          onActivate: () => drawingStore.setShapeSettings({ lineWidth: w }),
+          renderContent: () => (
+            <span className="radial-width-dot" style={{ width: dotSize, height: dotSize }} />
+          ),
+        };
+      });
+      items.push({
+        key: 'shapeFill',
+        label: state.shapeSettings.isFilled ? 'Filled' : 'Outline',
+        detail: 'Tap to toggle',
+        tooltip: state.shapeSettings.isFilled
+          ? 'Filled Shape (tap for Outline)'
+          : 'Outline Only (tap for Fill)',
+        active: state.shapeSettings.isFilled,
+        onActivate: () =>
+          drawingStore.setShapeSettings({ isFilled: !state.shapeSettings.isFilled }),
+        renderContent: () => (
+          <Icon name={state.shapeSettings.isFilled ? 'shapeFillOn' : 'shapeFillOff'} size={17} />
+        ),
+      });
+      items.push(colorSlot({ kind: 'shapeStyle' }, 'Colors'));
+      return { slots: items, pinLastToColorSlot: true };
     }
 
-    // Tool-specific radial options rings
     const tool = ringMode.tool;
 
     if (tool === 'pen' || tool === 'sharpie') {
@@ -674,45 +886,32 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
         tool === 'pen' ? state.penSettings.widthOptions : state.sharpieSettings.widthOptions;
       const currentW =
         tool === 'pen' ? state.penSettings.thickness : state.sharpieSettings.thickness;
-      const total = widths.length + 1;
-
-      return (
-        <>
-          {widths.map((w, idx) => {
-            const isSelected = Math.abs(currentW - w) < 0.01;
-            const pos = slotOffset(idx, total);
-            const dotSize = Math.min(22, 5 + w * 3.5);
-            return (
-              <button
-                key={w}
-                type="button"
-                className={`radial-slot ${isSelected ? 'active' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Width ${w} pt`}
-                aria-label={`Width ${w} pt`}
-                onClick={() =>
-                  tool === 'pen'
-                    ? drawingStore.setPenThickness(w)
-                    : drawingStore.setSharpieThickness(w)
-                }
-              >
-                <span
-                  className="radial-width-dot"
-                  style={{ width: dotSize, height: dotSize }}
-                />
-              </button>
-            );
-          })}
-
-          {renderColorTriggerSlot(widths.length, total, { kind: 'toolOptions', tool }, 'Colors')}
-          {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-        </>
-      );
+      const items: SlotDescriptor[] = widths.map((w) => {
+        const isSelected = Math.abs(currentW - w) < 0.01;
+        const dotSize = Math.min(22, 5 + w * 3.5);
+        return {
+          key: `w-${w}`,
+          label: tool === 'pen' ? 'Pen' : 'Sharpie',
+          detail: `${w} pt`,
+          tooltip: `Width ${w} pt`,
+          previewDotSize: dotSize,
+          previewColor: colorToCss(activeToolColor),
+          active: isSelected,
+          onActivate: () =>
+            tool === 'pen'
+              ? drawingStore.setPenThickness(w)
+              : drawingStore.setSharpieThickness(w),
+          renderContent: () => (
+            <span className="radial-width-dot" style={{ width: dotSize, height: dotSize }} />
+          ),
+        };
+      });
+      items.push(colorSlot({ kind: 'toolOptions', tool }, 'Colors'));
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (tool === 'fill') {
       const opacities = state.fillSettings.opacityOptions;
-      const total = opacities.length + 3;
       const fillGapLabel =
         state.fillSettings.gapTolerance < 1.0
           ? 'Strict'
@@ -727,162 +926,128 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
           : 'arrowsH';
       const isBlend = state.fillSettings.overlapMode === 'blend';
 
-      return (
-        <>
-          {opacities.map((op, idx) => {
-            const isSelected = Math.abs(state.fillSettings.opacity - op) < 0.02;
-            const pct = Math.round(op * 100);
-            const pos = slotOffset(idx, total);
-            return (
-              <button
-                key={op}
-                type="button"
-                className={`radial-slot radial-opacity-slot ${isSelected ? 'selected' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Opacity ${pct}%`}
-                aria-label={`Opacity ${pct}%`}
-                onClick={() => drawingStore.setFillSettings({ opacity: op })}
-              >
-                <span
-                  className="radial-opacity-disc"
-                  style={{
-                    backgroundColor: colorToCss(drawingStore.activeFillColor, op),
-                    color: op > 0.55 ? '#fff' : 'var(--text)',
-                  }}
-                >
-                  {pct}
-                </span>
-              </button>
-            );
-          })}
+      const items: SlotDescriptor[] = opacities.map((op) => {
+        const isSelected = Math.abs(state.fillSettings.opacity - op) < 0.02;
+        const pct = Math.round(op * 100);
+        return {
+          key: `op-${op}`,
+          label: 'Opacity',
+          detail: `${pct}%`,
+          tooltip: `Opacity ${pct}%`,
+          previewColor: colorToCss(drawingStore.activeFillColor, op),
+          active: isSelected,
+          onActivate: () => drawingStore.setFillSettings({ opacity: op }),
+          renderContent: () => (
+            <span
+              className={`radial-opacity-disc ${isSelected ? 'selected' : ''}`}
+              style={{
+                backgroundColor: colorToCss(drawingStore.activeFillColor, op),
+                color: op > 0.55 ? '#fff' : 'var(--text)',
+              }}
+            >
+              {pct}
+            </span>
+          ),
+        };
+      });
 
-          {renderIconSlot({
-            key: 'fillGap',
-            index: opacities.length,
-            total,
-            icon: fillGapIcon,
-            title: `Gap Closing: ${fillGapLabel} (tap to cycle)`,
-            active: state.fillSettings.gapTolerance >= 4.0,
-            onClick: () => drawingStore.cycleFillGapTolerance(),
-          })}
+      items.push({
+        key: 'fillGap',
+        label: 'Gap Close',
+        detail: fillGapLabel,
+        tooltip: `Gap Closing: ${fillGapLabel} (tap to cycle)`,
+        active: state.fillSettings.gapTolerance >= 4.0,
+        onActivate: () => drawingStore.cycleFillGapTolerance(),
+        renderContent: () => <Icon name={fillGapIcon} size={17} />,
+      });
 
-          {renderIconSlot({
-            key: 'fillOverlap',
-            index: opacities.length + 1,
-            total,
-            icon: isBlend ? 'blend' : 'replace',
-            title: isBlend ? 'Blend Mode (tap for Replace)' : 'Replace Mode (tap for Blend)',
-            active: isBlend,
-            onClick: () => drawingStore.toggleFillOverlapMode(),
-          })}
+      items.push({
+        key: 'fillOverlap',
+        label: isBlend ? 'Blend' : 'Replace',
+        detail: 'Overlap',
+        tooltip: isBlend ? 'Blend Mode (tap for Replace)' : 'Replace Mode (tap for Blend)',
+        active: isBlend,
+        onActivate: () => drawingStore.toggleFillOverlapMode(),
+        renderContent: () => <Icon name={isBlend ? 'blend' : 'replace'} size={17} />,
+      });
 
-          {renderColorTriggerSlot(
-            opacities.length + 2,
-            total,
-            { kind: 'toolOptions', tool: 'fill' },
-            'Colors'
-          )}
-
-          {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-        </>
-      );
+      items.push(colorSlot({ kind: 'toolOptions', tool: 'fill' }, 'Colors'));
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (tool === 'shape') {
-      const total = SHAPE_OPTIONS.length + 2;
-      return (
-        <>
-          {SHAPE_OPTIONS.map((opt, idx) =>
-            renderIconSlot({
-              key: opt.kind,
-              index: idx,
-              total,
-              icon: opt.icon,
-              title: opt.label,
-              active: state.shapeSettings.kind === opt.kind,
-              onClick: () => drawingStore.setShapeKind(opt.kind),
-            })
-          )}
+      const items: SlotDescriptor[] = SHAPE_OPTIONS.map((opt) => ({
+        key: opt.kind,
+        label: opt.label,
+        detail: 'Shape',
+        tooltip: opt.label,
+        active: state.shapeSettings.kind === opt.kind,
+        onActivate: () => drawingStore.setShapeKind(opt.kind),
+        renderContent: () => <Icon name={opt.icon} size={17} />,
+      }));
 
-          {renderIconSlot({
-            key: 'shapeStyle',
-            index: SHAPE_OPTIONS.length,
-            total,
-            icon: 'sliders',
-            title: isLineLikeShape(state.shapeSettings.kind)
-              ? 'Connector Style & Caps'
-              : 'Stroke Width & Fill',
-            onClick: () => setRingMode({ kind: 'shapeStyle' }),
-          })}
+      items.push({
+        key: 'shapeStyle',
+        label: 'Style',
+        detail: isLineLikeShape(state.shapeSettings.kind) ? 'Caps & Line' : 'Width & Fill',
+        tooltip: isLineLikeShape(state.shapeSettings.kind)
+          ? 'Connector Style & Caps'
+          : 'Stroke Width & Fill',
+        opensSubRing: true,
+        onActivate: () => navigateRing({ kind: 'shapeStyle' }, 'forward'),
+        renderContent: () => <Icon name="sliders" size={17} />,
+      });
 
-          {renderColorTriggerSlot(
-            SHAPE_OPTIONS.length + 1,
-            total,
-            { kind: 'toolOptions', tool: 'shape' },
-            'Colors'
-          )}
-
-          {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-        </>
-      );
+      items.push(colorSlot({ kind: 'toolOptions', tool: 'shape' }, 'Colors'));
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (tool === 'text') {
       const sizes = state.textSettings.sizeOptions.slice(0, 4);
-      return (
-        <>
-          {sizes.map((sz, idx) => {
-            const isSelected = Math.abs(drawingStore.activeTextFontSize - sz) < 0.5;
-            const pos = slotOffset(idx, 8);
-            return (
-              <button
-                key={sz}
-                type="button"
-                className={`radial-slot radial-text-size-slot ${isSelected ? 'active' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Font Size ${sz} pt`}
-                aria-label={`Font Size ${sz} pt`}
-                onClick={() => drawingStore.setTextFontSize(sz)}
-              >
-                {TEXT_SIZE_LABELS[idx] ?? sz}
-              </button>
-            );
-          })}
+      const items: SlotDescriptor[] = sizes.map((sz, idx) => {
+        const isSelected = Math.abs(drawingStore.activeTextFontSize - sz) < 0.5;
+        return {
+          key: `txt-${sz}`,
+          label: `Size ${TEXT_SIZE_LABELS[idx] ?? sz}`,
+          detail: `${sz} pt`,
+          tooltip: `Font Size ${sz} pt`,
+          active: isSelected,
+          onActivate: () => drawingStore.setTextFontSize(sz),
+          renderContent: () => (
+            <span className="radial-text-size-label">{TEXT_SIZE_LABELS[idx] ?? sz}</span>
+          ),
+        };
+      });
 
-          {renderIconSlot({
-            key: 'bold',
-            index: 4,
-            total: 8,
-            icon: 'bold',
-            title: 'Bold',
-            active:
-              drawingStore.activeTextIsBold &&
-              state.editingTextSelection.end === state.editingTextSelection.start,
-            onClick: () => drawingStore.toggleTextBold(),
-          })}
-
-          {renderIconSlot({
-            key: 'italic',
-            index: 5,
-            total: 8,
-            icon: 'italic',
-            title: 'Italic',
-            onClick: () => drawingStore.applyTextMarkdownFormat('*', '*'),
-          })}
-
-          {renderIconSlot({
-            key: 'underline',
-            index: 6,
-            total: 8,
-            icon: 'underline',
-            title: 'Underline',
-            onClick: () => drawingStore.applyTextMarkdownFormat('<u>', '</u>'),
-          })}
-
-          {renderColorTriggerSlot(7, 8, { kind: 'toolOptions', tool: 'text' }, 'Text Colors')}
-          {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-        </>
-      );
+      items.push({
+        key: 'bold',
+        label: 'Bold',
+        detail: drawingStore.activeTextIsBold ? 'On' : 'Off',
+        tooltip: 'Bold',
+        active:
+          drawingStore.activeTextIsBold &&
+          state.editingTextSelection.end === state.editingTextSelection.start,
+        onActivate: () => drawingStore.toggleTextBold(),
+        renderContent: () => <Icon name="bold" size={17} />,
+      });
+      items.push({
+        key: 'italic',
+        label: 'Italic',
+        detail: 'Format',
+        tooltip: 'Italic',
+        onActivate: () => drawingStore.applyTextMarkdownFormat('*', '*'),
+        renderContent: () => <Icon name="italic" size={17} />,
+      });
+      items.push({
+        key: 'underline',
+        label: 'Underline',
+        detail: 'Format',
+        tooltip: 'Underline',
+        onActivate: () => drawingStore.applyTextMarkdownFormat('<u>', '</u>'),
+        renderContent: () => <Icon name="underline" size={17} />,
+      });
+      items.push(colorSlot({ kind: 'toolOptions', tool: 'text' }, 'Text Colors'));
+      return { slots: items, pinLastToColorSlot: true };
     }
 
     if (tool === 'eraser') {
@@ -895,66 +1060,55 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
           ? 'sharpie'
           : 'fill';
 
-      return (
-        <>
-          {renderIconSlot({
-            key: 'partial',
-            index: 0,
-            total: 8,
-            icon: 'circleDotted',
-            title: 'Partial Erase',
-            active: state.eraserSettings.mode === 'partial',
-            onClick: () => drawingStore.setEraserMode('partial'),
-          })}
-
-          {renderIconSlot({
-            key: 'full',
-            index: 1,
-            total: 8,
-            icon: 'circleFull',
-            title: 'Full Stroke Erase',
-            active: state.eraserSettings.mode === 'full',
-            onClick: () => drawingStore.setEraserMode('full'),
-          })}
-
-          {renderIconSlot({
-            key: 'target',
-            index: 2,
-            total: 8,
-            icon: eraseTargetIcon,
-            title: `Erase Target: ${state.eraserSettings.eraseTarget} (tap to cycle)`,
-            active: state.eraserSettings.eraseTarget !== 'all',
-            onClick: () => drawingStore.cycleEraseTarget(),
-          })}
-
-          {ERASER_SIZES.map((s, idx) => {
-            const isSelected = Math.abs(Math.round(state.eraserSettings.size) - s) <= 5;
-            const pos = slotOffset(3 + idx, 8);
-            const dotSize = Math.min(24, s * 0.32 + 6);
-            return (
-              <button
-                key={s}
-                type="button"
-                className={`radial-slot ${isSelected ? 'active' : ''}`}
-                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
-                data-tooltip={`Eraser Size ${s}`}
-                aria-label={`Eraser Size ${s}`}
-                onClick={() => drawingStore.setEraserSettings({ size: s })}
-              >
-                <span
-                  className="radial-width-dot"
-                  style={{ width: dotSize, height: dotSize }}
-                />
-              </button>
-            );
-          })}
-
-          {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-        </>
-      );
+      const items: SlotDescriptor[] = [
+        {
+          key: 'partial',
+          label: 'Partial',
+          detail: 'Erase mode',
+          tooltip: 'Partial Erase',
+          active: state.eraserSettings.mode === 'partial',
+          onActivate: () => drawingStore.setEraserMode('partial'),
+          renderContent: () => <Icon name="circleDotted" size={17} />,
+        },
+        {
+          key: 'full',
+          label: 'Full Stroke',
+          detail: 'Erase mode',
+          tooltip: 'Full Stroke Erase',
+          active: state.eraserSettings.mode === 'full',
+          onActivate: () => drawingStore.setEraserMode('full'),
+          renderContent: () => <Icon name="circleFull" size={17} />,
+        },
+        {
+          key: 'target',
+          label: 'Target',
+          detail: state.eraserSettings.eraseTarget,
+          tooltip: `Erase Target: ${state.eraserSettings.eraseTarget} (tap to cycle)`,
+          active: state.eraserSettings.eraseTarget !== 'all',
+          onActivate: () => drawingStore.cycleEraseTarget(),
+          renderContent: () => <Icon name={eraseTargetIcon} size={17} />,
+        },
+        ...ERASER_SIZES.map((s) => {
+          const isSelected = Math.abs(Math.round(state.eraserSettings.size) - s) <= 5;
+          const dotSize = Math.min(24, s * 0.32 + 6);
+          return {
+            key: `er-${s}`,
+            label: 'Eraser',
+            detail: `${s} px`,
+            tooltip: `Eraser Size ${s}`,
+            previewDotSize: dotSize,
+            active: isSelected,
+            onActivate: () => drawingStore.setEraserSettings({ size: s }),
+            renderContent: () => (
+              <span className="radial-width-dot" style={{ width: dotSize, height: dotSize }} />
+            ),
+          };
+        }),
+      ];
+      return { slots: items, pinLastToColorSlot: false };
     }
 
-    // Select options ring (8 radial slots)
+    // Select actions ring
     const hasSelection = drawingStore.hasSelection;
     const canRecolor =
       state.selectedStrokeIds.length > 0 ||
@@ -962,147 +1116,696 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({ open, anchor, onCl
       state.selectedShapeIds.length > 0 ||
       state.selectedTextIds.length > 0;
 
-    return (
-      <>
-        {renderIconSlot({
-          key: 'copy',
-          index: 0,
-          total: 8,
-          icon: 'copy',
-          title: 'Copy Selection',
-          enabled: hasSelection,
-          onClick: () => drawingStore.copySelected(),
-        })}
+    const items: SlotDescriptor[] = [
+      {
+        key: 'copy',
+        label: 'Copy',
+        detail: 'Selection',
+        tooltip: 'Copy Selection',
+        enabled: hasSelection,
+        onActivate: () => {
+          drawingStore.copySelected();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="copy" size={17} />,
+      },
+      {
+        key: 'paste',
+        label: 'Paste',
+        detail: 'Clipboard',
+        tooltip: 'Paste',
+        enabled: true,
+        onActivate: () => {
+          drawingStore.pasteInternal();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="paste" size={17} />,
+      },
+      {
+        key: 'duplicate',
+        label: 'Duplicate',
+        detail: 'Selection',
+        tooltip: 'Duplicate Selection',
+        enabled: hasSelection,
+        onActivate: () => {
+          drawingStore.duplicateSelected();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="duplicate" size={17} />,
+      },
+      {
+        key: 'enlarge',
+        label: 'Enlarge',
+        detail: '+15%',
+        tooltip: 'Enlarge Selection (+15%)',
+        enabled: hasSelection,
+        onActivate: () => drawingStore.transformSelected(1.15, 0),
+        renderContent: () => <Icon name="zoomIn" size={17} />,
+      },
+      {
+        key: 'delete',
+        label: 'Delete',
+        detail: 'Selection',
+        tooltip: 'Delete Selection',
+        enabled: hasSelection,
+        destructive: true,
+        onActivate: () => {
+          drawingStore.deleteSelected();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="trash" size={17} />,
+      },
+      {
+        key: 'shrink',
+        label: 'Shrink',
+        detail: '-15%',
+        tooltip: 'Shrink Selection (-15%)',
+        enabled: hasSelection,
+        onActivate: () => drawingStore.transformSelected(0.85, 0),
+        renderContent: () => <Icon name="zoomOut" size={17} />,
+      },
+      {
+        key: 'rotate',
+        label: 'Rotate',
+        detail: '+15°',
+        tooltip: 'Rotate +15°',
+        enabled: hasSelection,
+        onActivate: () => drawingStore.transformSelected(1.0, Math.PI / 12),
+        renderContent: () => <Icon name="rotateCw" size={17} />,
+      },
+      {
+        key: 'recolor',
+        label: 'Recolor',
+        detail: 'Swatches',
+        tooltip: 'Recolor Selection',
+        enabled: canRecolor,
+        opensSubRing: true,
+        onActivate: () =>
+          navigateRing(
+            { kind: 'colors', returnTo: { kind: 'toolOptions', tool: 'select' } },
+            'forward'
+          ),
+        renderContent: () => <Icon name="palette" size={17} />,
+      },
+    ];
+    return { slots: items, pinLastToColorSlot: true };
+  }, [
+    activePresetIndex,
+    activeToolColor,
+    activeToolPresets,
+    navigateRing,
+    openColorPickerForSwatch,
+    requestDismiss,
+    ringMode,
+    selectPreset,
+    state.currentTool,
+    state.editingTextSelection.end,
+    state.editingTextSelection.start,
+    state.eraserSettings.eraseTarget,
+    state.eraserSettings.mode,
+    state.eraserSettings.size,
+    state.fillSettings.gapTolerance,
+    state.fillSettings.opacity,
+    state.fillSettings.opacityOptions,
+    state.fillSettings.overlapMode,
+    state.penSettings.thickness,
+    state.penSettings.widthOptions,
+    state.selectedFillIds.length,
+    state.selectedShapeIds.length,
+    state.selectedStrokeIds.length,
+    state.selectedTextIds.length,
+    state.shapeSettings.connectorStyle,
+    state.shapeSettings.endArrowhead,
+    state.shapeSettings.isFilled,
+    state.shapeSettings.kind,
+    state.shapeSettings.lineWidth,
+    state.shapeSettings.startArrowhead,
+    state.shapeSettings.strokeDash,
+    state.shapeSettings.widthOptions,
+    state.sharpieSettings.thickness,
+    state.sharpieSettings.widthOptions,
+    state.textSettings.sizeOptions,
+    triggerEyedropperOrPicker,
+  ]);
 
-        {renderIconSlot({
-          key: 'paste',
-          index: 1,
-          total: 8,
-          icon: 'paste',
-          title: 'Paste',
-          enabled: true,
-          onClick: () => {
-            drawingStore.pasteInternal();
-            requestDismiss();
-          },
-        })}
+  const sectors = useMemo(
+    () => computeRadialSectors(slots.length, pinLastToColorSlot),
+    [slots.length, pinLastToColorSlot]
+  );
 
-        {renderIconSlot({
-          key: 'duplicate',
-          index: 2,
-          total: 8,
-          icon: 'duplicate',
-          title: 'Duplicate Selection',
-          enabled: hasSelection,
-          onClick: () => drawingStore.duplicateSelected(),
-        })}
+  // Sync React `open` prop with the native Popover top-layer element (`popover="manual"`)
+  useEffect(() => {
+    const el = popoverRef.current;
+    if (!el) return;
 
-        {renderIconSlot({
-          key: 'enlarge',
-          index: 3,
-          total: 8,
-          icon: 'zoomIn',
-          title: 'Enlarge Selection (+15%)',
-          enabled: hasSelection,
-          onClick: () => drawingStore.transformSelected(1.15, 0),
-        })}
+    if (open) {
+      // Selection-aware opening: if items are selected, jump straight into Select actions
+      const initialMode: RingMode = drawingStore.hasSelection
+        ? { kind: 'toolOptions', tool: 'select' }
+        : { kind: 'tools' };
+      setNavDir('none');
+      setRingMode(initialMode);
+      setHoveredSlotIdx(null);
+      setHoveredSatellite(null);
+      setScrubReadout(null);
+      setFlickActive(flickGesture);
+      el.removeAttribute('data-closing');
 
-        {renderIconSlot({
-          key: 'delete',
-          index: 4,
-          total: 8,
-          icon: 'trash',
-          title: 'Delete Selection',
-          enabled: hasSelection,
-          destructive: true,
-          onClick: () => {
-            drawingStore.deleteSelected();
-            requestDismiss();
-          },
-        })}
+      if (supportsNativePopover(el)) {
+        if (!el.matches(':popover-open')) {
+          try {
+            el.showPopover();
+          } catch {
+            setFallbackOpen(true);
+          }
+        }
+      } else {
+        setFallbackOpen(true);
+      }
 
-        {renderIconSlot({
-          key: 'shrink',
-          index: 5,
-          total: 8,
-          icon: 'zoomOut',
-          title: 'Shrink Selection (-15%)',
-          enabled: hasSelection,
-          onClick: () => drawingStore.transformSelected(0.85, 0),
-        })}
+      requestAnimationFrame(() => {
+        const activeBtn = el.querySelector<HTMLButtonElement>('button.radial-slot.active:not(:disabled)');
+        const firstBtn = activeBtn ?? el.querySelector<HTMLButtonElement>('button:not(:disabled)');
+        firstBtn?.focus({ preventScroll: true });
+      });
+    } else {
+      setFlickActive(false);
+      void closePopoverAnimated(el);
+    }
+  }, [open, anchor.x, anchor.y, flickGesture, closePopoverAnimated]);
 
-        {renderIconSlot({
-          key: 'rotate',
-          index: 6,
-          total: 8,
-          icon: 'rotateCw',
-          title: 'Rotate +15°',
-          enabled: hasSelection,
-          onClick: () => drawingStore.transformSelected(1.0, Math.PI / 12),
-        })}
+  // Marking-menu press-and-flick tracking while right-click is held
+  useEffect(() => {
+    if (!open || !flickActive) return;
 
-        {renderIconSlot({
-          key: 'recolor',
-          index: 7,
-          total: 8,
-          icon: 'palette',
-          title: 'Recolor Selection',
-          enabled: canRecolor,
-          onClick: () =>
-            setRingMode({
-              kind: 'colors',
-              returnTo: { kind: 'toolOptions', tool: 'select' },
-            }),
-        })}
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = e.clientX - clamped.x;
+      const dy = e.clientY - clamped.y;
+      const idx = hitTestRadialSector(dx, dy, sectors, RADIAL_FLICK_DEADZONE);
+      setHoveredSlotIdx(idx >= 0 ? idx : null);
+    };
 
-        {renderCenterBackHub('Tools', () => setRingMode({ kind: 'tools' }))}
-      </>
-    );
+    const onPointerUp = (e: PointerEvent) => {
+      const dx = e.clientX - clamped.x;
+      const dy = e.clientY - clamped.y;
+      const idx = hitTestRadialSector(dx, dy, sectors, RADIAL_FLICK_DEADZONE);
+      setFlickActive(false);
+
+      if (idx >= 0 && slots[idx] && (slots[idx].enabled ?? true)) {
+        e.preventDefault();
+        e.stopPropagation();
+        slots[idx].onActivate();
+      }
+      // If released inside the center dead-zone (idx === -1), stay open in click/tap mode!
+    };
+
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+    };
+  }, [open, flickActive, clamped.x, clamped.y, sectors, slots]);
+
+  // Outside click dismiss (allows draw-through to canvas!) + Keyboard shortcuts while open
+  useEffect(() => {
+    if (!open) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      // Ignore right-click down that opened the palette
+      if (e.button === 2) return;
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        requestDismiss();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        requestDismiss();
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (ringMode.kind === 'tools') {
+          requestDismiss();
+        } else if (ringMode.kind === 'colors') {
+          navigateRing(ringMode.returnTo, 'back');
+        } else if (ringMode.kind === 'shapeStyle') {
+          navigateRing({ kind: 'toolOptions', tool: 'shape' }, 'back');
+        } else {
+          navigateRing({ kind: 'tools' }, 'back');
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) drawingStore.redo();
+        else drawingStore.undo();
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '9') {
+        const idx = parseInt(e.key, 10) - 1;
+        if (idx >= 0 && idx < slots.length && (slots[idx].enabled ?? true)) {
+          e.preventDefault();
+          slots[idx].onActivate();
+        }
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, ringMode, slots, navigateRing, requestDismiss]);
+
+  // Scroll-wheel / trackpad scrubbing for active tool's primary parameter
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+      if (Math.abs(delta) < 1) return;
+      const dir = delta > 0 ? 1 : -1;
+
+      switch (state.currentTool) {
+        case 'pen': {
+          const next = Math.round(Math.min(20, Math.max(0.5, state.penSettings.thickness + dir * 0.5)) * 2) / 2;
+          drawingStore.setPenThickness(next);
+          showScrubFeedback({
+            label: 'Pen Width',
+            detail: `${next} pt`,
+            dotSize: Math.min(22, 5 + next * 3),
+            color: colorToCss(drawingStore.activePenColor),
+          });
+          break;
+        }
+        case 'sharpie': {
+          const next = Math.round(Math.min(24, Math.max(1, state.sharpieSettings.thickness + dir * 1)) * 2) / 2;
+          drawingStore.setSharpieThickness(next);
+          showScrubFeedback({
+            label: 'Sharpie',
+            detail: `${next} pt`,
+            dotSize: Math.min(22, 5 + next * 1.5),
+            color: colorToCss(drawingStore.activeSharpieColor),
+          });
+          break;
+        }
+        case 'eraser': {
+          const next = Math.min(80, Math.max(6, Math.round(state.eraserSettings.size + dir * 4)));
+          drawingStore.setEraserSettings({ size: next });
+          showScrubFeedback({
+            label: 'Eraser',
+            detail: `${next} px`,
+            dotSize: Math.min(24, next * 0.32 + 6),
+          });
+          break;
+        }
+        case 'fill': {
+          const next = Math.round(Math.min(1, Math.max(0.1, state.fillSettings.opacity + dir * 0.05)) * 20) / 20;
+          drawingStore.setFillSettings({ opacity: next });
+          showScrubFeedback({
+            label: 'Opacity',
+            detail: `${Math.round(next * 100)}%`,
+            color: colorToCss(drawingStore.activeFillColor, next),
+            dotSize: 16,
+          });
+          break;
+        }
+        case 'shape': {
+          const next = Math.round(Math.min(20, Math.max(0.5, state.shapeSettings.lineWidth + dir * 0.5)) * 2) / 2;
+          drawingStore.setShapeSettings({ lineWidth: next });
+          showScrubFeedback({
+            label: 'Shape Width',
+            detail: `${next} pt`,
+            dotSize: Math.min(22, 5 + next * 3),
+            color: colorToCss(drawingStore.activeShapeColor),
+          });
+          break;
+        }
+        case 'text': {
+          const next = Math.min(72, Math.max(10, Math.round(drawingStore.activeTextFontSize + dir * 2)));
+          drawingStore.setTextFontSize(next);
+          showScrubFeedback({
+            label: 'Font Size',
+            detail: `${next} pt`,
+          });
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    [
+      showScrubFeedback,
+      state.currentTool,
+      state.eraserSettings.size,
+      state.fillSettings.opacity,
+      state.penSettings.thickness,
+      state.shapeSettings.lineWidth,
+      state.sharpieSettings.thickness,
+    ]
+  );
+
+  // Center Hub back/dismiss action & live readout content
+  const handleCenterClick = () => {
+    if (ringMode.kind === 'tools') {
+      requestDismiss();
+    } else if (ringMode.kind === 'colors') {
+      navigateRing(ringMode.returnTo, 'back');
+    } else if (ringMode.kind === 'shapeStyle') {
+      navigateRing({ kind: 'toolOptions', tool: 'shape' }, 'back');
+    } else {
+      navigateRing({ kind: 'tools' }, 'back');
+    }
   };
+
+  const centerBackText =
+    ringMode.kind === 'tools'
+      ? null
+      : ringMode.kind === 'colors'
+      ? backLabel(ringMode.returnTo)
+      : ringMode.kind === 'shapeStyle'
+      ? 'Shapes'
+      : 'Tools';
+
+  const hoveredSlot = hoveredSlotIdx !== null ? slots[hoveredSlotIdx] ?? null : null;
+
+  const renderCenterHubContent = () => {
+    if (scrubReadout) {
+      return (
+        <span className="radial-hub-readout">
+          {scrubReadout.dotSize ? (
+            <span
+              className="radial-hub-dot"
+              style={{
+                width: Math.min(18, scrubReadout.dotSize),
+                height: Math.min(18, scrubReadout.dotSize),
+                backgroundColor: scrubReadout.color ?? 'currentColor',
+              }}
+            />
+          ) : null}
+          <span className="radial-hub-detail strong">{scrubReadout.detail}</span>
+        </span>
+      );
+    }
+
+    if (hoveredSatellite) {
+      return (
+        <span className="radial-hub-readout">
+          <span className="radial-hub-title">
+            {hoveredSatellite === 'undo' ? 'Undo' : 'Redo'}
+          </span>
+          <span className="radial-hub-detail">
+            {hoveredSatellite === 'undo'
+              ? state.canUndo
+                ? 'Step back'
+                : 'Empty'
+              : state.canRedo
+              ? 'Step fwd'
+              : 'Empty'}
+          </span>
+        </span>
+      );
+    }
+
+    if (hoveredSlot) {
+      return (
+        <span className="radial-hub-readout">
+          {centerBackText && (
+            <span className="radial-hub-back-hint" aria-hidden="true">
+              <Icon name="chevronLeft" size={10} />
+            </span>
+          )}
+          {hoveredSlot.previewColor && !hoveredSlot.previewDotSize && (
+            <span
+              className="radial-hub-swatch"
+              style={{ backgroundColor: hoveredSlot.previewColor }}
+            />
+          )}
+          {hoveredSlot.previewDotSize && (
+            <span
+              className="radial-hub-dot"
+              style={{
+                width: Math.min(16, hoveredSlot.previewDotSize * 0.8),
+                height: Math.min(16, hoveredSlot.previewDotSize * 0.8),
+                backgroundColor: hoveredSlot.previewColor ?? 'currentColor',
+              }}
+            />
+          )}
+          <span className="radial-hub-title">{hoveredSlot.label}</span>
+          {hoveredSlot.detail && <span className="radial-hub-detail">{hoveredSlot.detail}</span>}
+        </span>
+      );
+    }
+
+    if (centerBackText) {
+      return (
+        <>
+          <Icon name="chevronLeft" size={14} />
+          <span className="radial-hub-back-label">{centerBackText}</span>
+        </>
+      );
+    }
+
+    return <Icon name="close" size={15} />;
+  };
+
+  // Satellite arc icon coordinates (radius 130, midpoints 135 deg [bottom-left] and 45 deg [bottom-right])
+  const satRadius = 130;
+  const undoAngle = (135 * Math.PI) / 180;
+  const redoAngle = (45 * Math.PI) / 180;
+  const undoPos = {
+    x: RADIAL_CENTER + Math.cos(undoAngle) * satRadius,
+    y: RADIAL_CENTER + Math.sin(undoAngle) * satRadius,
+  };
+  const redoPos = {
+    x: RADIAL_CENTER + Math.cos(redoAngle) * satRadius,
+    y: RADIAL_CENTER + Math.sin(redoAngle) * satRadius,
+  };
+
+  const animClass =
+    navDir === 'forward'
+      ? 'radial-enter-forward'
+      : navDir === 'back'
+      ? 'radial-enter-back'
+      : '';
 
   return (
     <div
       ref={popoverRef}
       id={popoverId}
-      {...({ popover: 'auto' } as Record<string, string>)}
+      {...({ popover: 'manual' } as Record<string, string>)}
       className={`radial-palette-popover ${fallbackOpen ? 'radial-fallback-open' : ''}`}
       style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
+      onWheel={handleWheel}
     >
+      <input
+        ref={colorInputRef}
+        type="color"
+        className="sr-only"
+        aria-label="Custom swatch color"
+        onChange={(e) => {
+          const idx = editingSwatchIndexRef.current;
+          if (idx === null) return;
+          updateCurrentToolPresetColor(idx, hexToColor(e.target.value));
+        }}
+      />
+
       <div
-        className="radial-palette-stack"
+        className="radial-shell"
         {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
         aria-label="Radial Tool Palette"
       >
+        {/* Integrated Curved Satellite Undo & Redo Wings */}
+        <svg
+          className="radial-satellites-svg"
+          width={RADIAL_SHELL_SIZE}
+          height={RADIAL_SHELL_SIZE}
+          viewBox={`0 0 ${RADIAL_SHELL_SIZE} ${RADIAL_SHELL_SIZE}`}
+          aria-hidden="true"
+        >
+          <path
+            className={`radial-satellite-arc ${!state.canUndo ? 'disabled' : ''} ${
+              hoveredSatellite === 'undo' ? 'hovered' : ''
+            }`}
+            d={satelliteArcPath(RADIAL_CENTER, RADIAL_CENTER, satRadius, 118, 152)}
+            onPointerEnter={() => setHoveredSatellite('undo')}
+            onPointerLeave={() => setHoveredSatellite((s) => (s === 'undo' ? null : s))}
+            onClick={() => {
+              if (state.canUndo) drawingStore.undo();
+            }}
+          />
+          <path
+            className={`radial-satellite-arc ${!state.canRedo ? 'disabled' : ''} ${
+              hoveredSatellite === 'redo' ? 'hovered' : ''
+            }`}
+            d={satelliteArcPath(RADIAL_CENTER, RADIAL_CENTER, satRadius, 28, 62)}
+            onPointerEnter={() => setHoveredSatellite('redo')}
+            onPointerLeave={() => setHoveredSatellite((s) => (s === 'redo' ? null : s))}
+            onClick={() => {
+              if (state.canRedo) drawingStore.redo();
+            }}
+          />
+        </svg>
+
+        <button
+          type="button"
+          className="radial-satellite-btn"
+          style={{ left: `${undoPos.x}px`, top: `${undoPos.y}px` }}
+          disabled={!state.canUndo}
+          data-tooltip="Undo"
+          aria-label="Undo"
+          onPointerEnter={() => setHoveredSatellite('undo')}
+          onPointerLeave={() => setHoveredSatellite((s) => (s === 'undo' ? null : s))}
+          onClick={() => drawingStore.undo()}
+        >
+          <Icon name="undo" size={14} />
+        </button>
+
+        <button
+          type="button"
+          className="radial-satellite-btn"
+          style={{ left: `${redoPos.x}px`, top: `${redoPos.y}px` }}
+          disabled={!state.canRedo}
+          data-tooltip="Redo"
+          aria-label="Redo"
+          onPointerEnter={() => setHoveredSatellite('redo')}
+          onPointerLeave={() => setHoveredSatellite((s) => (s === 'redo' ? null : s))}
+          onClick={() => drawingStore.redo()}
+        >
+          <Icon name="redo" size={14} />
+        </button>
+
+        {/* Main Liquid Glass Donut Ring */}
         <div className="radial-ring">
           <div className="radial-donut-backdrop" aria-hidden="true" />
           <div className="radial-donut-rim outer" aria-hidden="true" />
           <div className="radial-donut-rim inner" aria-hidden="true" />
-          {renderRingContent()}
-        </div>
 
-        <div className="glass-capsule radial-undo-capsule">
+          {/* Pie-Wedge Hit Targets & Sector Highlights */}
+          <div key={ringModeKey(ringMode)} className={`radial-slots-layer ${animClass}`}>
+            <svg
+              className="radial-wedges-svg"
+              width={RADIAL_RING_DIAMETER}
+              height={RADIAL_RING_DIAMETER}
+              viewBox={`0 0 ${RADIAL_RING_DIAMETER} ${RADIAL_RING_DIAMETER}`}
+            >
+              {slots.map((slot, idx) => {
+                const sec = sectors[idx];
+                if (!sec) return null;
+                const enabled = slot.enabled ?? true;
+                const isHovered = hoveredSlotIdx === idx;
+                const pathD = annularWedgePath(
+                  RADIAL_OUTER_RADIUS,
+                  RADIAL_OUTER_RADIUS,
+                  RADIAL_INNER_RADIUS + 2,
+                  RADIAL_OUTER_RADIUS - 2,
+                  sec.startAngle,
+                  sec.endAngle
+                );
+                return (
+                  <path
+                    key={`wedge-${slot.key}`}
+                    d={pathD}
+                    className={`radial-wedge ${slot.active ? 'active' : ''} ${
+                      isHovered ? 'hovered' : ''
+                    } ${slot.destructive ? 'destructive' : ''} ${!enabled ? 'disabled' : ''}`}
+                    onPointerEnter={() => setHoveredSlotIdx(idx)}
+                    onPointerLeave={() => setHoveredSlotIdx((h) => (h === idx ? null : h))}
+                    onPointerDown={(e) => {
+                      if (!enabled || e.button !== 0) return;
+                      longPressFiredRef.current = false;
+                      if (slot.onLongPress) {
+                        clearLongPress();
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          longPressFiredRef.current = true;
+                          slot.onLongPress?.();
+                        }, 320);
+                      }
+                    }}
+                    onPointerUp={() => clearLongPress()}
+                    onPointerCancel={() => clearLongPress()}
+                    onClick={() => {
+                      if (!enabled) return;
+                      if (longPressFiredRef.current) {
+                        longPressFiredRef.current = false;
+                        return;
+                      }
+                      slot.onActivate();
+                    }}
+                    onContextMenu={slot.onContextMenu}
+                  />
+                );
+              })}
+            </svg>
+
+            {/* Accessible Slot Buttons positioned at each wedge's centroid */}
+            {slots.map((slot, idx) => {
+              const sec = sectors[idx];
+              if (!sec) return null;
+              const enabled = slot.enabled ?? true;
+              const isHovered = hoveredSlotIdx === idx;
+              return (
+                <button
+                  key={slot.key}
+                  type="button"
+                  disabled={!enabled}
+                  className={`radial-slot ${slot.active ? 'active' : ''} ${
+                    isHovered ? 'hovered' : ''
+                  } ${slot.destructive ? 'destructive' : ''}`}
+                  style={{ transform: `translate(${sec.x}px, ${sec.y}px)` }}
+                  data-tooltip={slot.tooltip}
+                  aria-label={slot.tooltip}
+                  aria-pressed={slot.active ? true : undefined}
+                  onPointerEnter={() => setHoveredSlotIdx(idx)}
+                  onPointerLeave={() => setHoveredSlotIdx((h) => (h === idx ? null : h))}
+                  onPointerDown={(e) => {
+                    if (!enabled || e.button !== 0) return;
+                    longPressFiredRef.current = false;
+                    if (slot.onLongPress) {
+                      clearLongPress();
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        longPressFiredRef.current = true;
+                        slot.onLongPress?.();
+                      }, 320);
+                    }
+                  }}
+                  onPointerUp={() => clearLongPress()}
+                  onPointerCancel={() => clearLongPress()}
+                  onClick={() => {
+                    if (!enabled) return;
+                    if (longPressFiredRef.current) {
+                      longPressFiredRef.current = false;
+                      return;
+                    }
+                    slot.onActivate();
+                  }}
+                  onContextMenu={slot.onContextMenu}
+                >
+                  {slot.renderContent()}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Live Context-Aware Center Hub */}
           <button
             type="button"
-            className="radial-undo-btn"
-            disabled={!state.canUndo}
-            data-tooltip="Undo"
-            aria-label="Undo"
-            onClick={() => drawingStore.undo()}
+            className={`radial-center-hub ${
+              centerBackText || hoveredSlot || hoveredSatellite || scrubReadout
+                ? 'radial-center-expanded'
+                : 'radial-center-close'
+            }`}
+            data-tooltip={centerBackText ? `Back to ${centerBackText}` : 'Dismiss Palette'}
+            aria-label={centerBackText ? `Back to ${centerBackText}` : 'Dismiss Palette'}
+            onClick={handleCenterClick}
           >
-            <Icon name="undo" size={14} />
-          </button>
-          <div className="pill-divider short" />
-          <button
-            type="button"
-            className="radial-undo-btn"
-            disabled={!state.canRedo}
-            data-tooltip="Redo"
-            aria-label="Redo"
-            onClick={() => drawingStore.redo()}
-          >
-            <Icon name="redo" size={14} />
+            {renderCenterHubContent()}
           </button>
         </div>
       </div>

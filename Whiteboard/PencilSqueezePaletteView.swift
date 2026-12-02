@@ -1,16 +1,121 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+// MARK: - Radial Geometry & Sector Math
+
+struct RadialSectorSpec: Equatable {
+    let startAngle: CGFloat
+    let endAngle: CGFloat
+    let midAngle: CGFloat
+    let offset: CGSize
+}
+
+/// Pie-wedge annular shape used both for crisp visual sector highlighting and dead-space-free hit testing.
+struct AnnularWedgeShape: Shape {
+    let innerRadius: CGFloat
+    let outerRadius: CGFloat
+    let startAngle: CGFloat
+    let endAngle: CGFloat
+    let gapRadians: CGFloat
+
+    init(
+        innerRadius: CGFloat,
+        outerRadius: CGFloat,
+        startAngle: CGFloat,
+        endAngle: CGFloat,
+        gapRadians: CGFloat = 0.016
+    ) {
+        self.innerRadius = innerRadius
+        self.outerRadius = outerRadius
+        self.startAngle = startAngle
+        self.endAngle = endAngle
+        self.gapRadians = gapRadians
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let s = startAngle + gapRadians
+        let e = endAngle - gapRadians
+        guard e > s else { return Path() }
+
+        var p = Path()
+        p.addArc(
+            center: center,
+            radius: outerRadius,
+            startAngle: Angle(radians: Double(s)),
+            endAngle: Angle(radians: Double(e)),
+            clockwise: false
+        )
+        p.addArc(
+            center: center,
+            radius: innerRadius,
+            startAngle: Angle(radians: Double(e)),
+            endAngle: Angle(radians: Double(s)),
+            clockwise: true
+        )
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Curved satellite arc shape for the integrated Undo / Redo wings hugging the lower outer rim.
+struct SatelliteArcShape: Shape {
+    let radius: CGFloat
+    let startDegrees: Double
+    let endDegrees: Double
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var p = Path()
+        p.addArc(
+            center: center,
+            radius: radius,
+            startAngle: Angle(degrees: startDegrees),
+            endAngle: Angle(degrees: endDegrees),
+            clockwise: false
+        )
+        return p
+    }
+}
+
+/// Subtle cross-platform haptics for sector boundary crossings and radial selections.
+enum RadialHaptics {
+    static func tick() {
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        #elseif os(iOS)
+        let gen = UIImpactFeedbackGenerator(style: .light)
+        gen.impactOccurred()
+        #endif
+    }
+
+    static func confirm() {
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        #elseif os(iOS)
+        let gen = UIImpactFeedbackGenerator(style: .medium)
+        gen.impactOccurred()
+        #endif
+    }
+}
+
+// MARK: - Circular Liquid Glass Radial Palette
 
 /// Freeform / Element-inspired circular radial Liquid Glass palette summoned directly
-/// around the Apple Pencil Pro tip on squeeze (iPadOS + macOS Sidecar).
+/// around the Apple Pencil Pro tip on squeeze (iPadOS + macOS Sidecar) or right-click (macOS).
 ///
-/// - Tap a tool to switch to it.
-/// - Tap an already-selected tool again (extra tap) to flip the wheel into that tool's radial options ring:
-///   - Pen / Sharpie -> stroke widths + Color Ring
-///   - Fill -> opacity presets, gap closing, replace/blend + Color Ring
-///   - Shapes -> 6 shape kinds + Style sub-ring (widths / fill / connector routing & caps) + Color Ring
-///   - Text -> S/M/L/XL sizes, Bold, Italic, Underline + Color Ring
-///   - Eraser -> partial/full mode, target layer + 5 sizes
-///   - Select -> Copy, Paste, Duplicate, Enlarge, Delete, Shrink, Rotate +15°, Recolor
+/// Supports:
+/// - Full pie-wedge hit targets & live sector highlights
+/// - Press-and-flick marking-menu selection on macOS right-click drag
+/// - Selection-aware initial mode (opens straight to Select actions when items are selected)
+/// - Live context-aware center hub readout & scroll-wheel parameter scrubbing
+/// - Fixed 10:30 clock position for Colors / Recolor / Eyedropper muscle memory
+/// - Integrated curved Undo / Redo satellite arcs hugging the lower rim
+/// - Long-press on any tool to open its options ring, and Eyedropper / custom swatch picker
 struct PencilSqueezePaletteView: View {
     @Bindable var model: DrawingModel
     var onDismiss: () -> Void
@@ -20,17 +125,68 @@ struct PencilSqueezePaletteView: View {
         case toolOptions(Tool)
         case shapeStyle
         case colors(returnTo: RingMode)
+
+        var key: String {
+            switch self {
+            case .tools: return "tools"
+            case .shapeStyle: return "shapeStyle"
+            case .colors(let ret): return "colors:\(ret.key)"
+            case .toolOptions(let t): return "toolOptions:\(t.rawValue)"
+            }
+        }
+    }
+
+    private enum NavDirection {
+        case none, forward, back
+    }
+
+    private struct ScrubReadout {
+        let label: String
+        let detail: String
+        let dotSize: CGFloat?
+        let color: Color?
+    }
+
+    private struct SlotSpec: Identifiable {
+        let id: String
+        let label: String
+        let detail: String?
+        let tooltip: String
+        let previewColor: Color?
+        let previewDotSize: CGFloat?
+        let isActive: Bool
+        let isEnabled: Bool
+        let isDestructive: Bool
+        let onActivate: () -> Void
+        let onLongPress: (() -> Void)?
+        let content: AnyView
     }
 
     @State private var ringMode: RingMode = .tools
+    @State private var navDir: NavDirection = .none
+    @State private var hoveredSlotIndex: Int? = nil
+    @State private var hoveredSatellite: String? = nil
+    @State private var scrubReadout: ScrubReadout? = nil
+    @State private var scrubClearWorkItem: DispatchWorkItem? = nil
+    @State private var editingColorSwatchIndex: Int? = nil
+    @State private var customColorDraft: Color = .accentColor
+    @State private var showCustomColorPopover: Bool = false
+    #if os(macOS)
+    @State private var macEventMonitor: Any? = nil
+    #endif
 
-    /// Outer ring diameter (pt) and overall bounding box including the compact Undo/Redo pill below.
+    /// Outer ring diameter (pt) and symmetric orbital bounding box including Undo/Redo satellite arcs.
     static let ringDiameter: CGFloat = 224
     static let ringRadius: CGFloat = 78
-    static let estimatedSize = CGSize(width: 236, height: 274)
+    static let innerRadius: CGFloat = 43
+    static let outerRadius: CGFloat = 112
+    static let shellSize: CGFloat = 292
+    static let flickDeadzone: CGFloat = 42
+    static let colorSlotAngle: CGFloat = -3 * .pi / 4 // 10:30 clock position (-135 deg)
+    static let estimatedSize = CGSize(width: shellSize, height: shellSize)
 
     /// Clamps the circular wheel center cleanly inside the viewport so it surrounds
-    /// the Pencil tip without ever clipping off-screen.
+    /// the Pencil tip or cursor without ever clipping off-screen.
     static func clampedCenter(
         for raw: CGPoint,
         in containerSize: CGSize,
@@ -46,15 +202,98 @@ struct PencilSqueezePaletteView: View {
         return CGPoint(x: clampedX, y: clampedY)
     }
 
-    /// 7 tools around the 8-slot radial wheel; slot 7 (top-left) is the active Color / Swatch ring toggle.
-    private static let toolSlots: [(index: Int, tool: Tool, icon: String, title: String)] = [
-        (0, .pen, "pencil.tip", "Pen"),
-        (1, .sharpie, "highlighter", "Sharpie"),
-        (2, .shape, "square.on.circle", "Shapes"),
-        (3, .text, "character.textbox", "Text"),
-        (4, .fill, "paint.bucket.classic", "Fill"),
-        (5, .select, "lasso", "Select"),
-        (6, .eraser, "eraser", "Eraser"),
+    /// Computes angular sectors around the donut. When `pinLastToColorSlot` is true,
+    /// the last slot is anchored at 10:30 (-135 deg) spanning 45 deg for spatial muscle memory.
+    static func computeSectors(
+        count: Int,
+        pinLastToColorSlot: Bool = false,
+        radius: CGFloat = ringRadius
+    ) -> [RadialSectorSpec] {
+        let safeCount = max(count, 1)
+        var result: [RadialSectorSpec] = []
+        result.reserveCapacity(safeCount)
+
+        if pinLastToColorSlot && safeCount >= 2 {
+            let pinnedHalf: CGFloat = .pi / 8 // 22.5 deg (45 deg total)
+            let startBase = colorSlotAngle + pinnedHalf // -112.5 deg
+            let span: CGFloat = 2 * .pi - 2 * pinnedHalf // 315 deg
+            let otherCount = safeCount - 1
+            let step = span / CGFloat(otherCount)
+
+            for i in 0..<otherCount {
+                let s = startBase + CGFloat(i) * step
+                let e = s + step
+                let mid = (s + e) / 2
+                result.append(
+                    RadialSectorSpec(
+                        startAngle: s,
+                        endAngle: e,
+                        midAngle: mid,
+                        offset: CGSize(width: cos(mid) * radius, height: sin(mid) * radius)
+                    )
+                )
+            }
+
+            let colorStart = colorSlotAngle - pinnedHalf
+            let colorEnd = colorSlotAngle + pinnedHalf
+            result.append(
+                RadialSectorSpec(
+                    startAngle: colorStart,
+                    endAngle: colorEnd,
+                    midAngle: colorSlotAngle,
+                    offset: CGSize(width: cos(colorSlotAngle) * radius, height: sin(colorSlotAngle) * radius)
+                )
+            )
+            return result
+        }
+
+        let step = (2 * .pi) / CGFloat(safeCount)
+        let startBase = -CGFloat.pi / 2 - step / 2
+        for i in 0..<safeCount {
+            let s = startBase + CGFloat(i) * step
+            let e = s + step
+            let mid = (s + e) / 2
+            result.append(
+                RadialSectorSpec(
+                    startAngle: s,
+                    endAngle: e,
+                    midAngle: mid,
+                    offset: CGSize(width: cos(mid) * radius, height: sin(mid) * radius)
+                )
+            )
+        }
+        return result
+    }
+
+    /// Returns the sector index matching an offset `(dx, dy)` from the ring center, or `nil` inside the dead-zone.
+    static func hitTestSector(
+        dx: CGFloat,
+        dy: CGFloat,
+        sectors: [RadialSectorSpec],
+        minRadius: CGFloat = flickDeadzone
+    ) -> Int? {
+        guard hypot(dx, dy) >= minRadius, !sectors.isEmpty else { return nil }
+        let angle = atan2(dy, dx)
+        let twoPi = 2 * CGFloat.pi
+        for (idx, sec) in sectors.enumerated() {
+            let width = sec.endAngle - sec.startAngle
+            var diff = (angle - sec.startAngle).truncatingRemainder(dividingBy: twoPi)
+            if diff < 0 { diff += twoPi }
+            if diff <= width + 1e-4 {
+                return idx
+            }
+        }
+        return 0
+    }
+
+    private static let toolSlots: [(tool: Tool, icon: String, title: String)] = [
+        (.pen, "pencil.tip", "Pen"),
+        (.sharpie, "highlighter", "Sharpie"),
+        (.shape, "square.on.circle", "Shapes"),
+        (.text, "character.textbox", "Text"),
+        (.fill, "paint.bucket.classic", "Fill"),
+        (.select, "lasso", "Select"),
+        (.eraser, "eraser", "Eraser"),
     ]
 
     private var activeToolColor: Color {
@@ -90,6 +329,15 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
+    private func navigate(to next: RingMode, direction: NavDirection) {
+        navDir = direction
+        hoveredSlotIndex = nil
+        RadialHaptics.tick()
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+            ringMode = next
+        }
+    }
+
     private func selectPreset(_ idx: Int) {
         if model.currentTool == .select && model.hasSelectedItems {
             let presets = model.penPresets
@@ -100,60 +348,59 @@ struct PencilSqueezePaletteView: View {
         }
         switch model.currentTool {
         case .pen:
-            model.penPresetIndex = idx
-            if model.appSettings.isDarkMode {
-                model.penSettings.darkColor = model.penSettings.darkPresets[idx]
-            } else {
-                model.penSettings.lightColor = model.penSettings.lightPresets[idx]
-            }
+            model.selectPenPreset(idx)
         case .sharpie:
-            model.sharpiePresetIndex = idx
-            if model.appSettings.isDarkMode {
-                model.sharpieSettings.darkColor = model.sharpieSettings.darkPresets[idx]
-            } else {
-                model.sharpieSettings.lightColor = model.sharpieSettings.lightPresets[idx]
-            }
+            model.selectSharpiePreset(idx)
         case .fill:
-            model.fillPresetIndex = idx
-            if model.appSettings.isDarkMode {
-                model.fillSettings.darkColor = model.fillSettings.darkPresets[idx]
-            } else {
-                model.fillSettings.lightColor = model.fillSettings.lightPresets[idx]
-            }
+            model.selectFillPreset(idx)
         case .shape:
-            model.shapePresetIndex = idx
-            if model.appSettings.isDarkMode {
-                model.shapeSettings.darkColor = model.shapeSettings.darkPresets[idx]
-            } else {
-                model.shapeSettings.lightColor = model.shapeSettings.lightPresets[idx]
-            }
+            model.selectShapePreset(idx)
         case .text:
             model.selectTextPreset(idx)
         default:
-            model.penPresetIndex = idx
-            if model.appSettings.isDarkMode {
-                model.penSettings.darkColor = model.penSettings.darkPresets[idx]
-            } else {
-                model.penSettings.lightColor = model.penSettings.lightPresets[idx]
-            }
+            model.selectPenPreset(idx)
         }
     }
 
-    private func handleToolTap(_ tool: Tool) {
-        if model.currentTool == tool {
-            // Extra tap on any already-selected tool reveals its radial options ring.
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                ringMode = .toolOptions(tool)
-            }
-        } else {
-            model.selectTool(tool)
+    private func updateCurrentToolPresetColor(at idx: Int, to color: Color) {
+        let isDark = model.appSettings.isDarkMode
+        if model.currentTool == .select && model.hasSelectedItems {
+            model.recolorSelected(to: color, presetIndex: idx)
+            return
         }
+        let targetTool: Tool = {
+            switch model.currentTool {
+            case .pen, .sharpie, .fill, .shape, .text: return model.currentTool
+            default: return .pen
+            }
+        }()
+        model.updatePresetColor(for: targetTool, index: idx, dark: isDark, to: color)
+        selectPreset(idx)
     }
 
-    private func slotOffset(index: Int, total: Int = 8, radius: CGFloat = ringRadius) -> CGSize {
-        let safeTotal = max(total, 1)
-        let angle = -CGFloat.pi / 2 + (2 * .pi * CGFloat(index) / CGFloat(safeTotal))
-        return CGSize(width: cos(angle) * radius, height: sin(angle) * radius)
+    private func triggerEyedropperOrCustomPicker() {
+        let targetIdx = max(0, min(activePresetIndex, max(0, activeToolPresets.count - 1)))
+        #if os(macOS)
+        let sampler = NSColorSampler()
+        sampler.show { selected in
+            guard let nsColor = selected else { return }
+            DispatchQueue.main.async {
+                updateCurrentToolPresetColor(at: targetIdx, to: Color(nsColor: nsColor))
+                RadialHaptics.confirm()
+                onDismiss()
+            }
+        }
+        #else
+        editingColorSwatchIndex = targetIdx
+        customColorDraft = activeToolPresets.indices.contains(targetIdx) ? activeToolPresets[targetIdx] : activeToolColor
+        showCustomColorPopover = true
+        #endif
+    }
+
+    private func openCustomColorEditor(for idx: Int) {
+        editingColorSwatchIndex = idx
+        customColorDraft = activeToolPresets.indices.contains(idx) ? activeToolPresets[idx] : activeToolColor
+        showCustomColorPopover = true
     }
 
     private func backLabel(for mode: RingMode) -> String {
@@ -175,767 +422,1428 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
+    private func showScrub(_ readout: ScrubReadout) {
+        scrubReadout = readout
+        scrubClearWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.16)) {
+                scrubReadout = nil
+            }
+        }
+        scrubClearWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95, execute: work)
+    }
+
+    // MARK: - Build Current Ring Slots
+
+    private var currentRingSpec: (slots: [SlotSpec], pinLastToColorSlot: Bool) {
+        func colorTriggerSlot(returnTo: RingMode, tooltip: String) -> SlotSpec {
+            SlotSpec(
+                id: "color-trigger",
+                label: model.currentTool == .select && model.hasSelectedItems ? "Recolor" : "Colors",
+                detail: "Swatches",
+                tooltip: tooltip,
+                previewColor: activeToolColor,
+                previewDotSize: nil,
+                isActive: false,
+                isEnabled: true,
+                isDestructive: false,
+                onActivate: { navigate(to: .colors(returnTo: returnTo), direction: .forward) },
+                onLongPress: nil,
+                content: AnyView(
+                    Circle()
+                        .fill(activeToolColor)
+                        .frame(width: 24, height: 24)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    AngularGradient(
+                                        colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
+                                        center: .center
+                                    ),
+                                    lineWidth: 2.5
+                                )
+                                .frame(width: 32, height: 32)
+                        )
+                )
+            )
+        }
+
+        switch ringMode {
+        case .tools:
+            func toolDetail(_ t: Tool) -> String {
+                switch t {
+                case .pen: return "\(String(format: "%g", model.penSettings.thickness)) pt"
+                case .sharpie: return "\(String(format: "%g", model.sharpieSettings.thickness)) pt"
+                case .fill: return "\(Int((model.fillSettings.opacity * 100).rounded()))%"
+                case .shape: return model.shapeSettings.kind.title
+                case .text: return "\(Int(model.activeTextFontSize)) pt"
+                case .eraser: return "\(Int(model.eraserSettings.size)) px"
+                case .select, .pointer: return model.hasSelectedItems ? "Selected" : "Lasso"
+                }
+            }
+
+            var items: [SlotSpec] = Self.toolSlots.map { item in
+                let isSelected = model.currentTool == item.tool
+                return SlotSpec(
+                    id: item.tool.rawValue,
+                    label: item.title,
+                    detail: isSelected ? "Tap for options" : toolDetail(item.tool),
+                    tooltip: isSelected ? "\(item.title) (tap again for options)" : "\(item.title) (hold for options)",
+                    previewColor: nil,
+                    previewDotSize: nil,
+                    isActive: isSelected,
+                    isEnabled: true,
+                    isDestructive: false,
+                    onActivate: {
+                        if model.currentTool == item.tool {
+                            navigate(to: .toolOptions(item.tool), direction: .forward)
+                        } else {
+                            model.selectTool(item.tool)
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        }
+                    },
+                    onLongPress: {
+                        if model.currentTool != item.tool {
+                            model.selectTool(item.tool)
+                        }
+                        navigate(to: .toolOptions(item.tool), direction: .forward)
+                    },
+                    content: AnyView(
+                        ZStack {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? .white : .primary)
+                            if isSelected {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 7.5, weight: .bold))
+                                    .foregroundColor(.accentColor)
+                                    .frame(width: 13, height: 13)
+                                    .background(Color.white.opacity(0.95))
+                                    .clipShape(Circle())
+                                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                                    .offset(x: 12, y: 12)
+                            }
+                        }
+                    )
+                )
+            }
+            items.append(
+                colorTriggerSlot(
+                    returnTo: .tools,
+                    tooltip: model.currentTool == .select && model.hasSelectedItems ? "Recolor Selection" : "Colors"
+                )
+            )
+            return (items, true)
+
+        case .colors(let returnTo):
+            let presets = Array(activeToolPresets.prefix(8))
+            var items: [SlotSpec] = presets.enumerated().map { idx, color in
+                let isSelected = model.currentTool != .select && activePresetIndex == idx
+                return SlotSpec(
+                    id: "swatch-\(idx)",
+                    label: "Color \(idx + 1)",
+                    detail: "Hold to edit",
+                    tooltip: "Color \(idx + 1) (hold to customize)",
+                    previewColor: color,
+                    previewDotSize: nil,
+                    isActive: false,
+                    isEnabled: true,
+                    isDestructive: false,
+                    onActivate: {
+                        selectPreset(idx)
+                        RadialHaptics.confirm()
+                        if returnTo == .tools || (model.currentTool == .select && model.hasSelectedItems) {
+                            onDismiss()
+                        } else {
+                            navigate(to: returnTo, direction: .back)
+                        }
+                    },
+                    onLongPress: {
+                        openCustomColorEditor(for: idx)
+                    },
+                    content: AnyView(
+                        Circle()
+                            .fill(color)
+                            .frame(width: 24, height: 24)
+                            .overlay(
+                                Circle()
+                                    .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
+                                    .padding(isSelected ? -3.5 : 0)
+                            )
+                    )
+                )
+            }
+
+            // Pinned at 10:30: Eyedropper / Custom Color Picker
+            items.append(
+                SlotSpec(
+                    id: "eyedropper",
+                    label: "Eyedropper",
+                    detail: "Custom color",
+                    tooltip: "Sample Screen Color (hold for Color Picker)",
+                    previewColor: activeToolColor,
+                    previewDotSize: nil,
+                    isActive: false,
+                    isEnabled: true,
+                    isDestructive: false,
+                    onActivate: { triggerEyedropperOrCustomPicker() },
+                    onLongPress: {
+                        let idx = max(0, min(activePresetIndex, max(0, activeToolPresets.count - 1)))
+                        openCustomColorEditor(for: idx)
+                    },
+                    content: AnyView(
+                        Image(systemName: "eyedropper")
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundColor(.primary)
+                    )
+                )
+            )
+            return (items, true)
+
+        case .shapeStyle:
+            if model.shapeSettings.kind.isLineLike {
+                let styles = ConnectorStyle.allCases
+                var items: [SlotSpec] = styles.map { style in
+                    let isSelected = model.shapeSettings.connectorStyle == style
+                    return SlotSpec(
+                        id: "conn-\(style.id)",
+                        label: style.title,
+                        detail: "Connector",
+                        tooltip: "\(style.title) Connector",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.connectorStyle = style
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: style.systemImage)
+                                .font(.system(size: 15.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? .white : .primary)
+                        )
+                    )
+                }
+
+                let startCap = model.shapeSettings.startArrowhead
+                items.append(
+                    SlotSpec(
+                        id: "startCap",
+                        label: "Start Cap",
+                        detail: startCap.title,
+                        tooltip: "Start Cap: \(startCap.title) (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: startCap != .none,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.startArrowhead = startCap.next
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: startCap.startSystemImage)
+                                .font(.system(size: 15.5, weight: startCap != .none ? .semibold : .medium))
+                                .foregroundColor(startCap != .none ? .white : .primary)
+                        )
+                    )
+                )
+
+                items.append(
+                    SlotSpec(
+                        id: "swapCaps",
+                        label: "Swap Caps",
+                        detail: "Reverse",
+                        tooltip: "Swap Start & End Caps",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            let tmp = model.shapeSettings.startArrowhead
+                            model.shapeSettings.startArrowhead = model.shapeSettings.endArrowhead
+                            model.shapeSettings.endArrowhead = tmp
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(.primary)
+                        )
+                    )
+                )
+
+                let endCap = model.shapeSettings.endArrowhead
+                items.append(
+                    SlotSpec(
+                        id: "endCap",
+                        label: "End Cap",
+                        detail: endCap.title,
+                        tooltip: "End Cap: \(endCap.title) (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: endCap != .none,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.endArrowhead = endCap.next
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: endCap.systemImage)
+                                .font(.system(size: 15.5, weight: endCap != .none ? .semibold : .medium))
+                                .foregroundColor(endCap != .none ? .white : .primary)
+                        )
+                    )
+                )
+
+                let dash = model.shapeSettings.strokeDash
+                items.append(
+                    SlotSpec(
+                        id: "dash",
+                        label: "Line Style",
+                        detail: dash.title,
+                        tooltip: "Line Style: \(dash.title) (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: dash != .solid,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.strokeDash = dash.next
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: dash.systemImage)
+                                .font(.system(size: 15.5, weight: dash != .solid ? .semibold : .medium))
+                                .foregroundColor(dash != .solid ? .white : .primary)
+                        )
+                    )
+                )
+
+                let currentW = model.shapeSettings.lineWidth
+                let dotSize = min(20, 5 + currentW * 3.5)
+                items.append(
+                    SlotSpec(
+                        id: "widthCycle",
+                        label: "Width",
+                        detail: "\(String(format: "%g", currentW)) pt",
+                        tooltip: "Stroke Width: \(String(format: "%g", currentW)) pt (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: dotSize,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            let opts = model.shapeSettings.widthOptions
+                            if let idx = opts.firstIndex(where: { abs($0 - currentW) < 0.01 }) {
+                                model.shapeSettings.lineWidth = opts[(idx + 1) % opts.count]
+                            } else if let first = opts.first {
+                                model.shapeSettings.lineWidth = first
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Circle()
+                                .fill(Color.primary.opacity(0.75))
+                                .frame(width: dotSize, height: dotSize)
+                        )
+                    )
+                )
+                return (items, false)
+            } else {
+                var items: [SlotSpec] = model.shapeSettings.widthOptions.map { w in
+                    let isSelected = abs(model.shapeSettings.lineWidth - w) < 0.01
+                    let dotSize = min(22, 5 + w * 3.5)
+                    return SlotSpec(
+                        id: "shape-w-\(w)",
+                        label: "Width",
+                        detail: "\(String(format: "%g", w)) pt",
+                        tooltip: "Stroke Width \(String(format: "%g", w)) pt",
+                        previewColor: nil,
+                        previewDotSize: dotSize,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.lineWidth = w
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Circle()
+                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
+                                .frame(width: dotSize, height: dotSize)
+                        )
+                    )
+                }
+
+                let filled = model.shapeSettings.isFilled
+                items.append(
+                    SlotSpec(
+                        id: "shapeFill",
+                        label: filled ? "Filled" : "Outline",
+                        detail: "Tap to toggle",
+                        tooltip: filled ? "Filled Shape (tap for Outline)" : "Outline Only (tap for Fill)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: filled,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.isFilled.toggle()
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: filled ? "square.fill" : "square")
+                                .font(.system(size: 15.5, weight: filled ? .semibold : .medium))
+                                .foregroundColor(filled ? .white : .primary)
+                        )
+                    )
+                )
+                items.append(colorTriggerSlot(returnTo: .shapeStyle, tooltip: "Colors"))
+                return (items, true)
+            }
+
+        case .toolOptions(let tool):
+            switch tool {
+            case .pen, .sharpie:
+                let widths = tool == .pen ? model.penSettings.widthOptions : model.sharpieSettings.widthOptions
+                let currentW = tool == .pen ? model.penSettings.thickness : model.sharpieSettings.thickness
+                var items: [SlotSpec] = widths.map { w in
+                    let isSelected = abs(currentW - w) < 0.01
+                    let dotSize = min(22, 5 + w * 3.5)
+                    return SlotSpec(
+                        id: "w-\(w)",
+                        label: tool == .pen ? "Pen" : "Sharpie",
+                        detail: "\(String(format: "%g", w)) pt",
+                        tooltip: "Width \(String(format: "%g", w)) pt",
+                        previewColor: activeToolColor,
+                        previewDotSize: dotSize,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            if tool == .pen {
+                                model.penSettings.thickness = w
+                            } else {
+                                model.sharpieSettings.thickness = w
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Circle()
+                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
+                                .frame(width: dotSize, height: dotSize)
+                        )
+                    )
+                }
+                items.append(colorTriggerSlot(returnTo: .toolOptions(tool), tooltip: "Colors"))
+                return (items, true)
+
+            case .fill:
+                var items: [SlotSpec] = model.fillSettings.opacityOptions.map { op in
+                    let isSelected = abs(model.fillSettings.opacity - op) < 0.02
+                    let pct = Int((op * 100).rounded())
+                    return SlotSpec(
+                        id: "op-\(pct)",
+                        label: "Opacity",
+                        detail: "\(pct)%",
+                        tooltip: "Opacity \(pct)%",
+                        previewColor: model.fillColor.opacity(op),
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.fillSettings.opacity = op
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            ZStack {
+                                Circle()
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 28, height: 28)
+                                Circle()
+                                    .fill(model.fillColor.opacity(op))
+                                    .frame(width: 24, height: 24)
+                                Text("\(pct)")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundColor(op > 0.55 ? .white : .primary)
+                                    .shadow(color: Color.black.opacity(op > 0.55 ? 0.35 : 0), radius: 1)
+                            }
+                            .overlay(
+                                Circle()
+                                    .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
+                                    .frame(width: 30, height: 30)
+                            )
+                        )
+                    )
+                }
+
+                let gapIcon: String = model.fillSettings.gapTolerance < 1.0 ? "lock.fill" : (model.fillSettings.gapTolerance < 4.0 ? "wand.and.stars" : "arrow.left.and.right")
+                let gapLabel: String = model.fillSettings.gapTolerance < 1.0 ? "Strict" : (model.fillSettings.gapTolerance < 4.0 ? "Auto" : "Wide")
+                let gapActive = model.fillSettings.gapTolerance >= 4.0
+                items.append(
+                    SlotSpec(
+                        id: "fillGap",
+                        label: "Gap Close",
+                        detail: gapLabel,
+                        tooltip: "Gap Closing: \(gapLabel) (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: gapActive,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            if model.fillSettings.gapTolerance < 1.0 {
+                                model.fillSettings.gapTolerance = 2.5
+                            } else if model.fillSettings.gapTolerance < 4.0 {
+                                model.fillSettings.gapTolerance = 5.0
+                            } else {
+                                model.fillSettings.gapTolerance = 0
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: gapIcon)
+                                .font(.system(size: 15.5, weight: gapActive ? .semibold : .medium))
+                                .foregroundColor(gapActive ? .white : .primary)
+                        )
+                    )
+                )
+
+                let isBlend = model.fillSettings.overlapMode == .blend
+                items.append(
+                    SlotSpec(
+                        id: "fillOverlap",
+                        label: isBlend ? "Blend" : "Replace",
+                        detail: "Overlap",
+                        tooltip: isBlend ? "Blend Mode (tap for Replace)" : "Replace Mode (tap for Blend)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isBlend,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.fillSettings.overlapMode = isBlend ? .replace : .blend
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: isBlend ? "square.on.square" : "square.filled.on.square")
+                                .font(.system(size: 15.5, weight: isBlend ? .semibold : .medium))
+                                .foregroundColor(isBlend ? .white : .primary)
+                        )
+                    )
+                )
+
+                items.append(colorTriggerSlot(returnTo: .toolOptions(.fill), tooltip: "Colors"))
+                return (items, true)
+
+            case .shape:
+                var items: [SlotSpec] = ShapeKind.allCases.map { kind in
+                    let isSelected = model.shapeSettings.kind == kind
+                    return SlotSpec(
+                        id: "shape-\(kind.id)",
+                        label: kind.title,
+                        detail: "Shape",
+                        tooltip: kind.title,
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.shapeSettings.kind = kind
+                            if kind == .line {
+                                model.shapeSettings.startArrowhead = .none
+                                model.shapeSettings.endArrowhead = .none
+                            } else if kind == .arrow && model.shapeSettings.startArrowhead == .none && model.shapeSettings.endArrowhead == .none {
+                                model.shapeSettings.endArrowhead = .arrow
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: kind.systemImage)
+                                .font(.system(size: 15.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? .white : .primary)
+                        )
+                    )
+                }
+
+                items.append(
+                    SlotSpec(
+                        id: "shapeStyle",
+                        label: "Style",
+                        detail: model.shapeSettings.kind.isLineLike ? "Caps & Line" : "Width & Fill",
+                        tooltip: model.shapeSettings.kind.isLineLike ? "Connector Style & Caps" : "Stroke Width & Fill",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: { navigate(to: .shapeStyle, direction: .forward) },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(.primary)
+                        )
+                    )
+                )
+
+                items.append(colorTriggerSlot(returnTo: .toolOptions(.shape), tooltip: "Colors"))
+                return (items, true)
+
+            case .text:
+                let labels = ["S", "M", "L", "XL"]
+                let sizes = Array(model.textSettings.sizeOptions.prefix(4))
+                var items: [SlotSpec] = sizes.enumerated().map { idx, sz in
+                    let isSelected = abs(model.activeTextFontSize - sz) < 0.5
+                    let lbl = idx < labels.count ? labels[idx] : "\(Int(sz))"
+                    return SlotSpec(
+                        id: "txt-\(Int(sz))",
+                        label: "Size \(lbl)",
+                        detail: "\(Int(sz)) pt",
+                        tooltip: "Font Size \(Int(sz)) pt",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.setTextFontSize(sz)
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Text(lbl)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(isSelected ? .white : .primary)
+                        )
+                    )
+                }
+
+                let isBold = model.activeTextIsBold && model.editingTextSelection.length == 0
+                items.append(
+                    SlotSpec(
+                        id: "bold",
+                        label: "Bold",
+                        detail: isBold ? "On" : "Off",
+                        tooltip: "Bold",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isBold,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.toggleTextBold()
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "bold")
+                                .font(.system(size: 15.5, weight: isBold ? .semibold : .medium))
+                                .foregroundColor(isBold ? .white : .primary)
+                        )
+                    )
+                )
+
+                items.append(
+                    SlotSpec(
+                        id: "italic",
+                        label: "Italic",
+                        detail: "Format",
+                        tooltip: "Italic",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.applyTextFormat(open: "*", close: "*")
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "italic")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(.primary)
+                        )
+                    )
+                )
+
+                items.append(
+                    SlotSpec(
+                        id: "underline",
+                        label: "Underline",
+                        detail: "Format",
+                        tooltip: "Underline",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.applyTextFormat(open: "<u>", close: "</u>")
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "underline")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(.primary)
+                        )
+                    )
+                )
+
+                items.append(colorTriggerSlot(returnTo: .toolOptions(.text), tooltip: "Text Colors"))
+                return (items, true)
+
+            case .eraser:
+                let sizes = [10, 20, 30, 40, 60]
+                let isPartial = model.eraserSettings.mode == .partial
+                let isFull = model.eraserSettings.mode == .full
+                let targetIcon: String = {
+                    switch model.eraserSettings.eraseTarget {
+                    case .all: return "square.stack.3d.up"
+                    case .pen: return "pencil.tip"
+                    case .sharpie: return "highlighter"
+                    case .fill: return "paint.bucket.classic"
+                    }
+                }()
+                let targetActive = model.eraserSettings.eraseTarget != .all
+
+                var items: [SlotSpec] = [
+                    SlotSpec(
+                        id: "partial",
+                        label: "Partial",
+                        detail: "Erase mode",
+                        tooltip: "Partial Erase",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isPartial,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.eraserSettings.mode = .partial
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "circle.dotted")
+                                .font(.system(size: 15.5, weight: isPartial ? .semibold : .medium))
+                                .foregroundColor(isPartial ? .white : .primary)
+                        )
+                    ),
+                    SlotSpec(
+                        id: "full",
+                        label: "Full Stroke",
+                        detail: "Erase mode",
+                        tooltip: "Full Stroke Erase",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: isFull,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.eraserSettings.mode = .full
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "circle.fill")
+                                .font(.system(size: 15.5, weight: isFull ? .semibold : .medium))
+                                .foregroundColor(isFull ? .white : .primary)
+                        )
+                    ),
+                    SlotSpec(
+                        id: "target",
+                        label: "Target",
+                        detail: model.eraserSettings.eraseTarget.rawValue,
+                        tooltip: "Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: targetActive,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            let all = EraseTarget.allCases
+                            if let idx = all.firstIndex(of: model.eraserSettings.eraseTarget) {
+                                model.eraserSettings.eraseTarget = all[(idx + 1) % all.count]
+                            } else {
+                                model.eraserSettings.eraseTarget = .all
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: targetIcon)
+                                .font(.system(size: 15.5, weight: targetActive ? .semibold : .medium))
+                                .foregroundColor(targetActive ? .white : .primary)
+                        )
+                    ),
+                ]
+
+                for s in sizes {
+                    let isSelected = abs(Int(model.eraserSettings.size) - s) <= 5
+                    let dotSize = min(26, CGFloat(s) * 0.34 + 6)
+                    items.append(
+                        SlotSpec(
+                            id: "er-\(s)",
+                            label: "Eraser",
+                            detail: "\(s) px",
+                            tooltip: "Eraser Size \(s)",
+                            previewColor: nil,
+                            previewDotSize: dotSize,
+                            isActive: isSelected,
+                            isEnabled: true,
+                            isDestructive: false,
+                            onActivate: {
+                                model.eraserSettings.size = CGFloat(s)
+                                RadialHaptics.tick()
+                            },
+                            onLongPress: nil,
+                            content: AnyView(
+                                Circle()
+                                    .fill(isSelected ? Color.white : Color.primary.opacity(0.65))
+                                    .frame(width: dotSize, height: dotSize)
+                            )
+                        )
+                    )
+                }
+                return (items, false)
+
+            case .pointer, .select:
+                let hasSelection = model.hasSelectedItems
+                let canRecolor = !model.selectedStrokeIds.isEmpty || !model.selectedFillIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty
+
+                let items: [SlotSpec] = [
+                    SlotSpec(
+                        id: "copy",
+                        label: "Copy",
+                        detail: "Selection",
+                        tooltip: "Copy",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.copySelected()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "doc.on.doc").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "paste",
+                        label: "Paste",
+                        detail: "Clipboard",
+                        tooltip: "Paste",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.paste()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "doc.on.clipboard").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "duplicate",
+                        label: "Duplicate",
+                        detail: "Selection",
+                        tooltip: "Duplicate",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.duplicateSelected()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "plus.square.on.square").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "enlarge",
+                        label: "Enlarge",
+                        detail: "+15%",
+                        tooltip: "Enlarge Selection",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.transformSelected(scale: 1.15, rotation: 0)
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "plus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "delete",
+                        label: "Delete",
+                        detail: "Selection",
+                        tooltip: "Delete Selection",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: true,
+                        onActivate: {
+                            model.deleteSelected()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "trash").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "shrink",
+                        label: "Shrink",
+                        detail: "-15%",
+                        tooltip: "Shrink Selection",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.transformSelected(scale: 0.85, rotation: 0)
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "minus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "rotate",
+                        label: "Rotate",
+                        detail: "+15°",
+                        tooltip: "Rotate +15°",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.transformSelected(scale: 1.0, rotation: .pi / 12)
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "rotate.right").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "recolor",
+                        label: "Recolor",
+                        detail: "Swatches",
+                        tooltip: "Recolor Selection",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: canRecolor,
+                        isDestructive: false,
+                        onActivate: {
+                            navigate(to: .colors(returnTo: .toolOptions(.select)), direction: .forward)
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "paintpalette").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                ]
+                return (items, true)
+            }
+        }
+    }
+
+    // MARK: - Body
+
     var body: some View {
-        VStack(spacing: 10) {
+        let spec = currentRingSpec
+        let slots = spec.slots
+        let sectors = Self.computeSectors(count: slots.count, pinLastToColorSlot: spec.pinLastToColorSlot)
+        let activeHighlightIdx: Int? = {
+            if let drag = model.radialDragOffset {
+                return Self.hitTestSector(dx: drag.width, dy: drag.height, sectors: sectors)
+            }
+            return hoveredSlotIndex
+        }()
+
+        ZStack {
+            // Integrated Curved Satellite Undo & Redo Wings
+            satelliteWings
+
+            // Main Liquid Glass Donut Ring
             ZStack {
-                // Circular Liquid Glass Donut Ring
                 donutBackdrop
 
-                switch ringMode {
-                case .tools:
-                    toolsRingContent
-                case .colors(let returnTo):
-                    colorRingContent(returnTo: returnTo)
-                case .shapeStyle:
-                    shapeStyleRingContent
-                case .toolOptions(let tool):
-                    toolOptionsRingContent(for: tool)
+                // Pie-Wedge Hit Targets + Sector Highlights + Icons
+                ZStack {
+                    ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
+                        if idx < sectors.count {
+                            let sec = sectors[idx]
+                            let isHighlighted = activeHighlightIdx == idx
+                            let wedge = AnnularWedgeShape(
+                                innerRadius: Self.innerRadius + 2,
+                                outerRadius: Self.outerRadius - 2,
+                                startAngle: sec.startAngle,
+                                endAngle: sec.endAngle
+                            )
+
+                            ZStack {
+                                // Wedge sector background
+                                wedge
+                                    .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
+                                    .overlay(
+                                        wedge.stroke(
+                                            isHighlighted && slot.isEnabled ? Color.primary.opacity(0.14) : Color.clear,
+                                            lineWidth: 1
+                                        )
+                                    )
+                                    .contentShape(wedge)
+                                    .onHover { hovering in
+                                        if hovering {
+                                            if hoveredSlotIndex != idx {
+                                                hoveredSlotIndex = idx
+                                                if slot.isEnabled { RadialHaptics.tick() }
+                                            }
+                                        } else if hoveredSlotIndex == idx {
+                                            hoveredSlotIndex = nil
+                                        }
+                                    }
+                                    .onTapGesture {
+                                        guard slot.isEnabled else { return }
+                                        slot.onActivate()
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.32) {
+                                        guard slot.isEnabled, let lp = slot.onLongPress else { return }
+                                        lp()
+                                    }
+                                    .help(slot.tooltip)
+                                    .pointingHand()
+
+                                // Slot Icon / Swatch / Width Dot centered in wedge
+                                slot.content
+                                    .frame(width: 38, height: 38)
+                                    .foregroundColor(
+                                        !slot.isEnabled
+                                            ? .secondary.opacity(0.35)
+                                            : (slot.isDestructive ? .red : (slot.isActive ? .white : .primary))
+                                    )
+                                    .background(
+                                        slot.isDestructive && slot.isEnabled
+                                            ? Color.red.opacity(0.12)
+                                            : (slot.isActive && slot.isEnabled ? Color.accentColor : Color.clear)
+                                    )
+                                    .clipShape(Circle())
+                                    .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
+                                    .animation(.easeOut(duration: 0.12), value: isHighlighted)
+                                    .offset(sec.offset)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
                 }
+                .id(ringMode.key)
+                .transition(directionalTransition)
+
+                // Live Context-Aware Center Hub
+                centerHub(
+                    hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
+                )
             }
             .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-
-            undoRedoCapsule
         }
-        .fixedSize(horizontal: true, vertical: true)
-        .onTapGesture { } // prevent click-through to canvas
-    }
-
-    // MARK: - Ring Mode 1: Tools
-
-    @ViewBuilder
-    private var toolsRingContent: some View {
-        ForEach(Self.toolSlots, id: \.index) { item in
-            let isSelected = model.currentTool == item.tool
-            let offset = slotOffset(index: item.index)
-            Button {
-                handleToolTap(item.tool)
-            } label: {
-                ZStack {
-                    Image(systemName: item.icon)
-                        .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
-                        .frame(width: 38, height: 38)
-                        .background(isSelected ? Color.accentColor : Color.clear)
-                        .foregroundColor(isSelected ? .white : .primary)
-                        .clipShape(Circle())
-
-                    // Subtle indicator dot when an extra tap opens this tool's radial options ring
-                    if isSelected {
-                        Circle()
-                            .fill(Color.white.opacity(0.9))
-                            .frame(width: 4, height: 4)
-                            .offset(y: 13)
+        .frame(width: Self.shellSize, height: Self.shellSize)
+        .popover(isPresented: $showCustomColorPopover) {
+            VStack(spacing: 10) {
+                ColorPicker("Custom Swatch", selection: $customColorDraft, supportsOpacity: false)
+                    .labelsHidden()
+                Button("Apply") {
+                    if let idx = editingColorSwatchIndex {
+                        updateCurrentToolPresetColor(at: idx, to: customColorDraft)
                     }
+                    showCustomColorPopover = false
                 }
-                .contentShape(Circle())
-                .pencilHoverEffect()
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.plain)
-            .help(isSelected ? "\(item.title) (tap again for options)" : item.title)
-            .offset(offset)
-            .pointingHand()
+            .padding(12)
         }
-
-        // Slot 7 (Top-Left): Active Color Swatch -> opens radial Color Wheel
-        colorWheelTriggerSlot(
-            index: 7,
-            total: 8,
-            returnTo: .tools,
-            tooltip: model.currentTool == .select && model.hasSelectedItems ? "Recolor Selection" : "Colors"
-        )
-
-        // Center hub: subtle dismiss button right over the squeeze point
-        Button(action: onDismiss) {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.secondary)
-                .frame(width: 44, height: 44)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(Circle())
-                .contentShape(Circle())
-                .pencilHoverEffect()
+        .onAppear {
+            // Selection-aware opening: jump straight to Select actions when items are selected
+            ringMode = model.hasSelectedItems ? .toolOptions(.select) : .tools
+            navDir = .none
+            hoveredSlotIndex = nil
+            hoveredSatellite = nil
+            scrubReadout = nil
+            installMacEventMonitor()
         }
-        .buttonStyle(.plain)
-        .help("Dismiss Palette")
-        .pointingHand()
-    }
-
-    // MARK: - Ring Mode 2: Colors
-
-    @ViewBuilder
-    private func colorRingContent(returnTo: RingMode) -> some View {
-        let presets = Array(activeToolPresets.prefix(8))
-        ForEach(Array(presets.enumerated()), id: \.offset) { idx, color in
-            let isSelected = model.currentTool != .select && activePresetIndex == idx
-            let offset = slotOffset(index: idx, total: max(presets.count, 1))
-            Button {
-                selectPreset(idx)
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                    ringMode = returnTo
-                }
-            } label: {
-                Circle()
-                    .fill(color)
-                    .frame(width: 26, height: 26)
-                    .overlay(
-                        Circle()
-                            .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
-                            .padding(isSelected ? -3.5 : 0)
-                    )
-                    .frame(width: 38, height: 38)
-                    .contentShape(Circle())
-                    .pencilHoverEffect()
+        .onDisappear {
+            removeMacEventMonitor()
+        }
+        .onChange(of: model.radialDragOffset) { _, newOffset in
+            guard let off = newOffset else { return }
+            let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors)
+            if idx != hoveredSlotIndex {
+                hoveredSlotIndex = idx
+                if idx != nil { RadialHaptics.tick() }
             }
-            .buttonStyle(.plain)
-            .offset(offset)
-            .pointingHand()
         }
-
-        centerBackHub(title: backLabel(for: returnTo)) {
-            ringMode = returnTo
+        .onChange(of: model.radialDragCommitNonce) { _, _ in
+            guard let off = model.radialDragOffset else { return }
+            model.radialDragOffset = nil
+            if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
+               slots.indices.contains(idx),
+               slots[idx].isEnabled {
+                slots[idx].onActivate()
+            }
         }
     }
 
-    // MARK: - Ring Mode 3: Tool Options Dispatcher
-
-    @ViewBuilder
-    private func toolOptionsRingContent(for tool: Tool) -> some View {
-        switch tool {
-        case .pen:
-            strokeWidthOptionsRing(
-                widths: model.penSettings.widthOptions,
-                currentWidth: model.penSettings.thickness,
-                returnTo: .toolOptions(.pen),
-                onSelectWidth: { model.penSettings.thickness = $0 }
+    private var directionalTransition: AnyTransition {
+        switch navDir {
+        case .forward:
+            return .asymmetric(
+                insertion: .scale(scale: 0.84).combined(with: .opacity),
+                removal: .scale(scale: 1.12).combined(with: .opacity)
             )
-        case .sharpie:
-            strokeWidthOptionsRing(
-                widths: model.sharpieSettings.widthOptions,
-                currentWidth: model.sharpieSettings.thickness,
-                returnTo: .toolOptions(.sharpie),
-                onSelectWidth: { model.sharpieSettings.thickness = $0 }
+        case .back:
+            return .asymmetric(
+                insertion: .scale(scale: 1.12).combined(with: .opacity),
+                removal: .scale(scale: 0.84).combined(with: .opacity)
             )
-        case .fill:
-            fillOptionsRingContent
-        case .shape:
-            shapeOptionsRingContent
-        case .text:
-            textOptionsRingContent
-        case .eraser:
-            eraserOptionsRingContent
-        case .pointer, .select:
-            selectOptionsRingContent
+        case .none:
+            return .opacity
         }
     }
 
-    // MARK: - Pen / Sharpie Options Ring (5 Widths + Colors = 6 radial slots)
-
-    @ViewBuilder
-    private func strokeWidthOptionsRing(
-        widths: [CGFloat],
-        currentWidth: CGFloat,
-        returnTo: RingMode,
-        onSelectWidth: @escaping (CGFloat) -> Void
-    ) -> some View {
-        let total = widths.count + 1
-        ForEach(Array(widths.enumerated()), id: \.offset) { idx, w in
-            let isSelected = abs(currentWidth - w) < 0.01
-            let dotSize = min(22, 5 + w * 3.5)
-            Button {
-                onSelectWidth(w)
-            } label: {
-                Circle()
-                    .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
-                    .frame(width: dotSize, height: dotSize)
-                    .frame(width: 38, height: 38)
-                    .background(isSelected ? Color.accentColor : Color.clear)
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .help("Width \(String(format: "%g", w)) pt")
-            .offset(slotOffset(index: idx, total: total))
-            .pointingHand()
+    private func wedgeFillColor(slot: SlotSpec, isHighlighted: Bool) -> Color {
+        guard slot.isEnabled else { return .clear }
+        if slot.isDestructive && isHighlighted {
+            return Color.red.opacity(0.18)
         }
+        if slot.isActive {
+            return Color.accentColor.opacity(isHighlighted ? 0.26 : 0.14)
+        }
+        if isHighlighted {
+            return Color.primary.opacity(model.appSettings.isDarkMode ? 0.14 : 0.08)
+        }
+        return .clear
+    }
 
-        colorWheelTriggerSlot(index: widths.count, total: total, returnTo: returnTo, tooltip: "Colors")
+    // MARK: - Live Center Hub
 
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
+    private var centerBackText: String? {
+        switch ringMode {
+        case .tools: return nil
+        case .colors(let ret): return backLabel(for: ret)
+        case .shapeStyle: return "Shapes"
+        case .toolOptions: return "Tools"
         }
     }
 
-    // MARK: - Fill Options Ring (4 Opacities + Gap + Blend + Colors = 7 radial slots)
-
-    @ViewBuilder
-    private var fillOptionsRingContent: some View {
-        let opacities = model.fillSettings.opacityOptions
-        let total = opacities.count + 3
-
-        ForEach(Array(opacities.enumerated()), id: \.offset) { idx, op in
-            let isSelected = abs(model.fillSettings.opacity - op) < 0.02
-            let pct = Int((op * 100).rounded())
-            Button {
-                model.fillSettings.opacity = op
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: 28, height: 28)
-                    Circle()
-                        .fill(model.fillColor.opacity(op))
-                        .frame(width: 24, height: 24)
-                    Text("\(pct)")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundColor(op > 0.55 ? .white : .primary)
-                        .shadow(color: Color.black.opacity(op > 0.55 ? 0.35 : 0), radius: 1)
-                }
-                .overlay(
-                    Circle()
-                        .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
-                        .frame(width: 30, height: 30)
-                )
-                .frame(width: 38, height: 38)
-                .contentShape(Circle())
-                .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .help("Opacity \(pct)%")
-            .offset(slotOffset(index: idx, total: total))
-            .pointingHand()
-        }
-
-        // Gap Closing cycle (Strict -> Auto -> Wide)
-        let gapIcon: String = {
-            if model.fillSettings.gapTolerance < 1.0 { return "lock.fill" }
-            if model.fillSettings.gapTolerance < 4.0 { return "wand.and.stars" }
-            return "arrow.left.and.right"
-        }()
-        let gapLabel: String = {
-            if model.fillSettings.gapTolerance < 1.0 { return "Strict" }
-            if model.fillSettings.gapTolerance < 4.0 { return "Auto" }
-            return "Wide"
-        }()
-        radialIconSlot(
-            index: opacities.count,
-            total: total,
-            icon: gapIcon,
-            title: "Gap Closing: \(gapLabel) (tap to cycle)",
-            isActive: model.fillSettings.gapTolerance >= 4.0
-        ) {
-            if model.fillSettings.gapTolerance < 1.0 {
-                model.fillSettings.gapTolerance = 2.5
-            } else if model.fillSettings.gapTolerance < 4.0 {
-                model.fillSettings.gapTolerance = 5.0
-            } else {
-                model.fillSettings.gapTolerance = 0
-            }
-        }
-
-        // Replace / Blend toggle
-        let isBlend = model.fillSettings.overlapMode == .blend
-        radialIconSlot(
-            index: opacities.count + 1,
-            total: total,
-            icon: isBlend ? "square.on.square" : "square.filled.on.square",
-            title: isBlend ? "Blend Mode (tap for Replace)" : "Replace Mode (tap for Blend)",
-            isActive: isBlend
-        ) {
-            model.fillSettings.overlapMode = isBlend ? .replace : .blend
-        }
-
-        colorWheelTriggerSlot(index: opacities.count + 2, total: total, returnTo: .toolOptions(.fill), tooltip: "Colors")
-
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
+    private func handleCenterTap() {
+        switch ringMode {
+        case .tools:
+            onDismiss()
+        case .colors(let ret):
+            navigate(to: ret, direction: .back)
+        case .shapeStyle:
+            navigate(to: .toolOptions(.shape), direction: .back)
+        case .toolOptions:
+            navigate(to: .tools, direction: .back)
         }
     }
 
-    // MARK: - Shape Options Ring (6 Shapes + Style Sub-Ring + Colors = 8 radial slots)
-
     @ViewBuilder
-    private var shapeOptionsRingContent: some View {
-        let kinds = ShapeKind.allCases
-        let total = kinds.count + 2
+    private func centerHub(hoveredSlot: SlotSpec?) -> some View {
+        let isExpanded = centerBackText != nil || hoveredSlot != nil || hoveredSatellite != nil || scrubReadout != nil
+        let hubSize: CGFloat = isExpanded ? 72 : 48
 
-        ForEach(Array(kinds.enumerated()), id: \.element.id) { idx, kind in
-            let isSelected = model.shapeSettings.kind == kind
-            radialIconSlot(
-                index: idx,
-                total: total,
-                icon: kind.systemImage,
-                title: kind.title,
-                isActive: isSelected
-            ) {
-                model.shapeSettings.kind = kind
-                if kind == .line {
-                    model.shapeSettings.startArrowhead = .none
-                    model.shapeSettings.endArrowhead = .none
-                } else if kind == .arrow {
-                    if model.shapeSettings.startArrowhead == .none && model.shapeSettings.endArrowhead == .none {
-                        model.shapeSettings.endArrowhead = .arrow
+        Button(action: handleCenterTap) {
+            Group {
+                if let scrub = scrubReadout {
+                    VStack(spacing: 2) {
+                        if let ds = scrub.dotSize {
+                            Circle()
+                                .fill(scrub.color ?? Color.primary)
+                                .frame(width: min(18, ds), height: min(18, ds))
+                        }
+                        Text(scrub.detail)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
                     }
+                } else if let sat = hoveredSatellite {
+                    VStack(spacing: 1) {
+                        Text(sat == "undo" ? "Undo" : "Redo")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.primary)
+                        Text(sat == "undo" ? (model.canUndo ? "Step back" : "Empty") : (model.canRedo ? "Step fwd" : "Empty"))
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                    }
+                } else if let slot = hoveredSlot {
+                    VStack(spacing: 1.5) {
+                        if centerBackText != nil {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        if let dotSize = slot.previewDotSize {
+                            Circle()
+                                .fill(slot.previewColor ?? Color.primary)
+                                .frame(width: min(15, dotSize * 0.78), height: min(15, dotSize * 0.78))
+                        } else if let c = slot.previewColor {
+                            Circle()
+                                .fill(c)
+                                .frame(width: 12, height: 12)
+                                .overlay(Circle().stroke(Color.primary.opacity(0.2), lineWidth: 0.75))
+                        }
+                        Text(slot.label)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        if let detail = slot.detail {
+                            Text(detail)
+                                .font(.system(size: 8.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                } else if let back = centerBackText {
+                    VStack(spacing: 2) {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(back)
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundColor(.primary)
+                } else {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.secondary)
                 }
             }
-        }
-
-        // Slot 6: Shape / Connector Style sub-ring
-        radialIconSlot(
-            index: kinds.count,
-            total: total,
-            icon: "slider.horizontal.3",
-            title: model.shapeSettings.kind.isLineLike ? "Connector Style & Caps" : "Stroke Width & Fill"
-        ) {
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                ringMode = .shapeStyle
-            }
-        }
-
-        // Slot 7: Colors
-        colorWheelTriggerSlot(index: kinds.count + 1, total: total, returnTo: .toolOptions(.shape), tooltip: "Colors")
-
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
-        }
-    }
-
-    // MARK: - Shape Style Sub-Ring
-
-    @ViewBuilder
-    private var shapeStyleRingContent: some View {
-        if model.shapeSettings.kind.isLineLike {
-            // 8 radial slots for line/arrow connectors: 3 routing styles + start cap + swap + end cap + dash + width cycle
-            let styles = ConnectorStyle.allCases
-            ForEach(Array(styles.enumerated()), id: \.element.id) { idx, style in
-                radialIconSlot(
-                    index: idx,
-                    total: 8,
-                    icon: style.systemImage,
-                    title: "\(style.title) Connector",
-                    isActive: model.shapeSettings.connectorStyle == style
-                ) {
-                    model.shapeSettings.connectorStyle = style
-                }
-            }
-
-            radialIconSlot(
-                index: 3,
-                total: 8,
-                icon: model.shapeSettings.startArrowhead.startSystemImage,
-                title: "Start Cap: \(model.shapeSettings.startArrowhead.title) (tap to cycle)",
-                isActive: model.shapeSettings.startArrowhead != .none
-            ) {
-                model.shapeSettings.startArrowhead = model.shapeSettings.startArrowhead.next
-            }
-
-            radialIconSlot(
-                index: 4,
-                total: 8,
-                icon: "arrow.left.arrow.right",
-                title: "Swap Start & End Caps"
-            ) {
-                let tmp = model.shapeSettings.startArrowhead
-                model.shapeSettings.startArrowhead = model.shapeSettings.endArrowhead
-                model.shapeSettings.endArrowhead = tmp
-            }
-
-            radialIconSlot(
-                index: 5,
-                total: 8,
-                icon: model.shapeSettings.endArrowhead.systemImage,
-                title: "End Cap: \(model.shapeSettings.endArrowhead.title) (tap to cycle)",
-                isActive: model.shapeSettings.endArrowhead != .none
-            ) {
-                model.shapeSettings.endArrowhead = model.shapeSettings.endArrowhead.next
-            }
-
-            radialIconSlot(
-                index: 6,
-                total: 8,
-                icon: model.shapeSettings.strokeDash.systemImage,
-                title: "Line Style: \(model.shapeSettings.strokeDash.title) (tap to cycle)",
-                isActive: model.shapeSettings.strokeDash != .solid
-            ) {
-                model.shapeSettings.strokeDash = model.shapeSettings.strokeDash.next
-            }
-
-            // Slot 7: Cycle stroke width
-            let currentW = model.shapeSettings.lineWidth
-            Button {
-                let opts = model.shapeSettings.widthOptions
-                if let idx = opts.firstIndex(where: { abs($0 - currentW) < 0.01 }) {
-                    model.shapeSettings.lineWidth = opts[(idx + 1) % opts.count]
-                } else if let first = opts.first {
-                    model.shapeSettings.lineWidth = first
-                }
-            } label: {
-                Circle()
-                    .fill(Color.primary.opacity(0.75))
-                    .frame(width: min(20, 5 + currentW * 3.5), height: min(20, 5 + currentW * 3.5))
-                    .frame(width: 38, height: 38)
-                    .contentShape(Circle())
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .help("Stroke Width: \(String(format: "%g", currentW)) pt (tap to cycle)")
-            .offset(slotOffset(index: 7, total: 8))
-            .pointingHand()
-        } else {
-            // Closed shapes: 5 widths + Fill/Outline toggle + Colors = 7 slots
-            let widths = model.shapeSettings.widthOptions
-            let total = widths.count + 2
-            ForEach(Array(widths.enumerated()), id: \.offset) { idx, w in
-                let isSelected = abs(model.shapeSettings.lineWidth - w) < 0.01
-                let dotSize = min(22, 5 + w * 3.5)
-                Button {
-                    model.shapeSettings.lineWidth = w
-                } label: {
-                    Circle()
-                        .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
-                        .frame(width: dotSize, height: dotSize)
-                        .frame(width: 38, height: 38)
-                        .background(isSelected ? Color.accentColor : Color.clear)
-                        .clipShape(Circle())
-                        .contentShape(Circle())
-                        .pencilHoverEffect()
-                }
-                .buttonStyle(.plain)
-                .help("Stroke Width \(String(format: "%g", w)) pt")
-                .offset(slotOffset(index: idx, total: total))
-                .pointingHand()
-            }
-
-            radialIconSlot(
-                index: widths.count,
-                total: total,
-                icon: model.shapeSettings.isFilled ? "square.fill" : "square",
-                title: model.shapeSettings.isFilled ? "Filled Shape (tap for Outline)" : "Outline Only (tap for Fill)",
-                isActive: model.shapeSettings.isFilled
-            ) {
-                model.shapeSettings.isFilled.toggle()
-            }
-
-            colorWheelTriggerSlot(index: widths.count + 1, total: total, returnTo: .shapeStyle, tooltip: "Colors")
-        }
-
-        centerBackHub(title: "Shapes") {
-            ringMode = .toolOptions(.shape)
-        }
-    }
-
-    // MARK: - Text Options Ring (S/M/L/XL + Bold + Italic + Underline + Colors = 8 radial slots)
-
-    @ViewBuilder
-    private var textOptionsRingContent: some View {
-        let labels = ["S", "M", "L", "XL"]
-        let sizes = Array(model.textSettings.sizeOptions.prefix(4))
-
-        ForEach(Array(sizes.enumerated()), id: \.offset) { idx, sz in
-            let isSelected = abs(model.activeTextFontSize - sz) < 0.5
-            Button {
-                model.setTextFontSize(sz)
-            } label: {
-                Text(idx < labels.count ? labels[idx] : "\(Int(sz))")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 38, height: 38)
-                    .background(isSelected ? Color.accentColor : Color.clear)
-                    .foregroundColor(isSelected ? .white : .primary)
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .help("Font Size \(Int(sz)) pt")
-            .offset(slotOffset(index: idx, total: 8))
-            .pointingHand()
-        }
-
-        radialIconSlot(
-            index: 4,
-            total: 8,
-            icon: "bold",
-            title: "Bold",
-            isActive: model.activeTextIsBold && model.editingTextSelection.length == 0
-        ) {
-            model.toggleTextBold()
-        }
-
-        radialIconSlot(index: 5, total: 8, icon: "italic", title: "Italic") {
-            model.applyTextFormat(open: "*", close: "*")
-        }
-
-        radialIconSlot(index: 6, total: 8, icon: "underline", title: "Underline") {
-            model.applyTextFormat(open: "<u>", close: "</u>")
-        }
-
-        colorWheelTriggerSlot(index: 7, total: 8, returnTo: .toolOptions(.text), tooltip: "Text Colors")
-
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
-        }
-    }
-
-    // MARK: - Eraser Options Ring (Partial + Full + Target + 5 Sizes = 8 radial slots)
-
-    @ViewBuilder
-    private var eraserOptionsRingContent: some View {
-        let sizes = [10, 20, 30, 40, 60]
-
-        radialIconSlot(
-            index: 0,
-            total: 8,
-            icon: "circle.dotted",
-            title: "Partial Erase",
-            isActive: model.eraserSettings.mode == .partial
-        ) {
-            model.eraserSettings.mode = .partial
-        }
-
-        radialIconSlot(
-            index: 1,
-            total: 8,
-            icon: "circle.fill",
-            title: "Full Stroke Erase",
-            isActive: model.eraserSettings.mode == .full
-        ) {
-            model.eraserSettings.mode = .full
-        }
-
-        let targetIcon: String = {
-            switch model.eraserSettings.eraseTarget {
-            case .all: return "square.stack.3d.up"
-            case .pen: return "pencil.tip"
-            case .sharpie: return "highlighter"
-            case .fill: return "paint.bucket.classic"
-            }
-        }()
-        radialIconSlot(
-            index: 2,
-            total: 8,
-            icon: targetIcon,
-            title: "Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle)",
-            isActive: model.eraserSettings.eraseTarget != .all
-        ) {
-            let all = EraseTarget.allCases
-            if let idx = all.firstIndex(of: model.eraserSettings.eraseTarget) {
-                model.eraserSettings.eraseTarget = all[(idx + 1) % all.count]
-            } else {
-                model.eraserSettings.eraseTarget = .all
-            }
-        }
-
-        ForEach(Array(sizes.enumerated()), id: \.offset) { idx, s in
-            let isSelected = abs(Int(model.eraserSettings.size) - s) <= 5
-            let dotSize = min(26, CGFloat(s) * 0.34 + 6)
-            Button {
-                model.eraserSettings.size = CGFloat(s)
-            } label: {
-                Circle()
-                    .fill(isSelected ? Color.white : Color.primary.opacity(0.65))
-                    .frame(width: dotSize, height: dotSize)
-                    .frame(width: 38, height: 38)
-                    .background(isSelected ? Color.accentColor : Color.clear)
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .help("Eraser Size \(s)")
-            .offset(slotOffset(index: 3 + idx, total: 8))
-            .pointingHand()
-        }
-
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
-        }
-    }
-
-    // MARK: - Select Options Ring (8 radial slots)
-
-    @ViewBuilder
-    private var selectOptionsRingContent: some View {
-        let hasSelection = model.hasSelectedItems
-        let canRecolor = !model.selectedStrokeIds.isEmpty || !model.selectedFillIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty
-
-        // 0 (Top): Copy
-        radialIconSlot(index: 0, total: 8, icon: "doc.on.doc", title: "Copy", enabled: hasSelection) {
-            model.copySelected()
-        }
-        // 1 (Top-Right): Paste
-        radialIconSlot(index: 1, total: 8, icon: "doc.on.clipboard", title: "Paste", enabled: true) {
-            model.paste()
-            onDismiss()
-        }
-        // 2 (Right): Duplicate
-        radialIconSlot(index: 2, total: 8, icon: "plus.square.on.square", title: "Duplicate", enabled: hasSelection) {
-            model.duplicateSelected()
-        }
-        // 3 (Bottom-Right): Grow (+15%)
-        radialIconSlot(index: 3, total: 8, icon: "plus.magnifyingglass", title: "Enlarge Selection", enabled: hasSelection) {
-            model.transformSelected(scale: 1.15, rotation: 0)
-        }
-        // 4 (Bottom): Delete
-        radialIconSlot(index: 4, total: 8, icon: "trash", title: "Delete Selection", enabled: hasSelection, destructive: true) {
-            model.deleteSelected()
-            onDismiss()
-        }
-        // 5 (Bottom-Left): Shrink (-15%)
-        radialIconSlot(index: 5, total: 8, icon: "minus.magnifyingglass", title: "Shrink Selection", enabled: hasSelection) {
-            model.transformSelected(scale: 0.85, rotation: 0)
-        }
-        // 6 (Left): Rotate +15°
-        radialIconSlot(index: 6, total: 8, icon: "rotate.right", title: "Rotate +15°", enabled: hasSelection) {
-            model.transformSelected(scale: 1.0, rotation: .pi / 12)
-        }
-        // 7 (Top-Left): Recolor (opens Color Ring)
-        radialIconSlot(index: 7, total: 8, icon: "paintpalette", title: "Recolor Selection", enabled: canRecolor) {
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                ringMode = .colors(returnTo: .toolOptions(.select))
-            }
-        }
-
-        centerBackHub(title: "Tools") {
-            ringMode = .tools
-        }
-    }
-
-    // MARK: - Shared Radial Slot Helpers
-
-    private func colorWheelTriggerSlot(
-        index: Int,
-        total: Int,
-        returnTo: RingMode,
-        tooltip: String
-    ) -> some View {
-        Button {
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                ringMode = .colors(returnTo: returnTo)
-            }
-        } label: {
-            Circle()
-                .fill(activeToolColor)
-                .frame(width: 24, height: 24)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            AngularGradient(
-                                colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
-                                center: .center
-                            ),
-                            lineWidth: 2.5
-                        )
-                        .frame(width: 32, height: 32)
-                )
-                .frame(width: 38, height: 38)
-                .contentShape(Circle())
-                .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .help(tooltip)
-        .offset(slotOffset(index: index, total: total))
-        .pointingHand()
-    }
-
-    private func radialIconSlot(
-        index: Int,
-        total: Int,
-        icon: String,
-        title: String,
-        isActive: Bool = false,
-        enabled: Bool = true,
-        destructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15.5, weight: isActive ? .semibold : .medium))
-                .frame(width: 38, height: 38)
-                .foregroundColor(
-                    !enabled
-                        ? .secondary.opacity(0.35)
-                        : (destructive ? .red : (isActive ? .white : .primary))
-                )
-                .background(
-                    destructive && enabled
-                        ? Color.red.opacity(0.12)
-                        : (isActive && enabled ? Color.accentColor : Color.clear)
-                )
-                .clipShape(Circle())
-                .contentShape(Circle())
-                .pencilHoverEffect()
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .help(title)
-        .offset(slotOffset(index: index, total: total))
-        .pointingHand()
-    }
-
-    private func centerBackHub(title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                action()
-            }
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 9.5, weight: .semibold))
-            }
-            .foregroundColor(.primary)
-            .frame(width: 56, height: 56)
+            .frame(width: hubSize, height: hubSize)
             .background(Color.primary.opacity(0.07))
             .clipShape(Circle())
             .contentShape(Circle())
             .pencilHoverEffect()
+            .animation(.spring(response: 0.2, dampingFraction: 0.82), value: isExpanded)
         }
         .buttonStyle(.plain)
-        .help("Back to \(title)")
+        .help(centerBackText.map { "Back to \($0)" } ?? "Dismiss Palette")
         .pointingHand()
     }
 
-    // MARK: - Bottom Undo / Redo Capsule
+    // MARK: - Integrated Curved Satellite Undo / Redo Wings
 
-    private var undoRedoCapsule: some View {
-        HStack(spacing: 4) {
-            Button {
+    private var satelliteWings: some View {
+        let isDark = model.appSettings.isDarkMode
+        let satRadius: CGFloat = 130
+        let undoAngle = 135.0 * .pi / 180.0
+        let redoAngle = 45.0 * .pi / 180.0
+        let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
+        let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
+
+        return ZStack {
+            // Undo satellite wing (bottom-left)
+            satelliteWingButton(
+                id: "undo",
+                startDegrees: 118,
+                endDegrees: 152,
+                radius: satRadius,
+                icon: "arrow.uturn.backward",
+                iconOffset: undoOffset,
+                tooltip: "Undo",
+                enabled: model.canUndo,
+                isDark: isDark
+            ) {
                 model.undo()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 32, height: 28)
-                    .foregroundColor(model.canUndo ? .primary : .secondary.opacity(0.38))
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+                RadialHaptics.tick()
             }
-            .buttonStyle(.plain)
-            .disabled(!model.canUndo)
-            .help("Undo")
-            .pointingHand()
 
-            Divider().frame(height: 16)
-
-            Button {
+            // Redo satellite wing (bottom-right)
+            satelliteWingButton(
+                id: "redo",
+                startDegrees: 28,
+                endDegrees: 62,
+                radius: satRadius,
+                icon: "arrow.uturn.forward",
+                iconOffset: redoOffset,
+                tooltip: "Redo",
+                enabled: model.canRedo,
+                isDark: isDark
+            ) {
                 model.redo()
-            } label: {
-                Image(systemName: "arrow.uturn.forward")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 32, height: 28)
-                    .foregroundColor(model.canRedo ? .primary : .secondary.opacity(0.38))
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+                RadialHaptics.tick()
             }
-            .buttonStyle(.plain)
-            .disabled(!model.canRedo)
-            .help("Redo")
-            .pointingHand()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .liquidGlassCapsule()
-        .shadow(color: Color.black.opacity(model.appSettings.isDarkMode ? 0.45 : 0.14), radius: 10, x: 0, y: 4)
+        .frame(width: Self.shellSize, height: Self.shellSize)
     }
+
+    private func satelliteWingButton(
+        id: String,
+        startDegrees: Double,
+        endDegrees: Double,
+        radius: CGFloat,
+        icon: String,
+        iconOffset: CGSize,
+        tooltip: String,
+        enabled: Bool,
+        isDark: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let arc = SatelliteArcShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees)
+        let isHov = hoveredSatellite == id
+        let strokeColor: Color = isDark
+            ? Color(white: isHov && enabled ? 0.24 : 0.17).opacity(enabled ? 0.92 : 0.48)
+            : Color(white: isHov && enabled ? 0.94 : 0.98).opacity(enabled ? 0.94 : 0.55)
+
+        return ZStack {
+            arc
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: 26, lineCap: .round))
+                .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.14), radius: 8, y: 4)
+                .contentShape(arc.stroke(style: StrokeStyle(lineWidth: 28, lineCap: .round)))
+                .onHover { hovering in
+                    if hovering {
+                        hoveredSatellite = id
+                    } else if hoveredSatellite == id {
+                        hoveredSatellite = nil
+                    }
+                }
+                .onTapGesture {
+                    guard enabled else { return }
+                    action()
+                }
+                .help(tooltip)
+                .pointingHand()
+
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.36))
+                .scaleEffect(isHov && enabled ? 1.08 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHov)
+                .offset(iconOffset)
+                .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: - macOS Scroll Scrubbing & Keyboard Shortcuts Monitor
+
+    private func installMacEventMonitor() {
+        #if os(macOS)
+        removeMacEventMonitor()
+        macEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { event in
+            guard model.showPencilSqueezePalette else { return event }
+
+            if event.type == .scrollWheel {
+                let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+                    ? event.scrollingDeltaY
+                    : event.scrollingDeltaX
+                guard abs(delta) >= 0.5 else { return nil }
+                let dir: CGFloat = delta > 0 ? 1 : -1
+                scrubActiveTool(direction: dir)
+                return nil
+            }
+
+            if event.type == .keyDown {
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if event.keyCode == 53 { // Escape
+                    onDismiss()
+                    return nil
+                }
+                if event.keyCode == 51 || event.keyCode == 123 { // Backspace or Left Arrow
+                    handleCenterTap()
+                    return nil
+                }
+                if flags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "z" {
+                    if flags.contains(.shift) { model.redo() } else { model.undo() }
+                    return nil
+                }
+                if flags.isEmpty, let ch = event.charactersIgnoringModifiers, let num = Int(ch), num >= 1, num <= 9 {
+                    let slots = currentRingSpec.slots
+                    let idx = num - 1
+                    if slots.indices.contains(idx), slots[idx].isEnabled {
+                        slots[idx].onActivate()
+                        return nil
+                    }
+                }
+            }
+            return event
+        }
+        #endif
+    }
+
+    private func removeMacEventMonitor() {
+        #if os(macOS)
+        if let monitor = macEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            macEventMonitor = nil
+        }
+        #endif
+    }
+
+    private func scrubActiveTool(direction dir: CGFloat) {
+        switch model.currentTool {
+        case .pen:
+            let next = (min(20, max(0.5, model.penSettings.thickness + dir * 0.5)) * 2).rounded() / 2
+            model.penSettings.thickness = next
+            showScrub(ScrubReadout(label: "Pen", detail: "\(String(format: "%g", next)) pt", dotSize: min(22, 5 + next * 3), color: model.penColor))
+        case .sharpie:
+            let next = (min(24, max(1, model.sharpieSettings.thickness + dir * 1)) * 2).rounded() / 2
+            model.sharpieSettings.thickness = next
+            showScrub(ScrubReadout(label: "Sharpie", detail: "\(String(format: "%g", next)) pt", dotSize: min(22, 5 + next * 1.5), color: model.sharpieColor))
+        case .eraser:
+            let next = min(80, max(6, (model.eraserSettings.size + dir * 4).rounded()))
+            model.eraserSettings.size = next
+            showScrub(ScrubReadout(label: "Eraser", detail: "\(Int(next)) px", dotSize: min(24, next * 0.32 + 6), color: nil))
+        case .fill:
+            let next = (min(1.0, max(0.1, model.fillSettings.opacity + dir * 0.05)) * 20).rounded() / 20
+            model.fillSettings.opacity = next
+            showScrub(ScrubReadout(label: "Opacity", detail: "\(Int((next * 100).rounded()))%", dotSize: 16, color: model.fillColor.opacity(next)))
+        case .shape:
+            let next = (min(20, max(0.5, model.shapeSettings.lineWidth + dir * 0.5)) * 2).rounded() / 2
+            model.shapeSettings.lineWidth = next
+            showScrub(ScrubReadout(label: "Shape", detail: "\(String(format: "%g", next)) pt", dotSize: min(22, 5 + next * 3), color: model.shapeColor))
+        case .text:
+            let next = min(72, max(10, (model.activeTextFontSize + dir * 2).rounded()))
+            model.setTextFontSize(next)
+            showScrub(ScrubReadout(label: "Font", detail: "\(Int(next)) pt", dotSize: nil, color: nil))
+        default:
+            break
+        }
+    }
+
+    // MARK: - Glass Donut Backdrop
 
     private var donutBackdrop: some View {
         let isDark = model.appSettings.isDarkMode

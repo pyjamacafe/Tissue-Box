@@ -332,7 +332,7 @@ interface CanvasStageProps {
   onAutoCollapsePDFSidebar?: () => void;
   onBeginDraw?: () => void;
   onEditImageCaption?: () => void;
-  onOpenRadialPalette?: (pos: { x: number; y: number }) => void;
+  onOpenRadialPalette?: (pos: { x: number; y: number; flickGesture?: boolean }) => void;
   onDropPDFFile?: (file: File) => void;
   onDropWBFile?: (file: File) => void;
   onDropMarkdownFile?: (file: File) => void;
@@ -2468,8 +2468,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     if (
       !state.isEditingText &&
+      !pdfReadingModeRef.current &&
       (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
     ) {
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if not captured
+      }
+      onOpenRadialPalette?.({ x: e.clientX, y: e.clientY, flickGesture: true });
       return;
     }
 
@@ -2996,7 +3003,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       !isPDFReading &&
       (e.button === 2 || (e.pointerType === 'mouse' && e.ctrlKey && e.button === 0))
     ) {
-      onOpenRadialPalette?.({ x: e.clientX, y: e.clientY });
       return;
     }
     if (e.pointerType === 'pen') {
