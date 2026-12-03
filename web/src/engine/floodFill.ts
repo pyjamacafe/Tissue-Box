@@ -1,5 +1,6 @@
-import type { CanvasShape, Point, Rect, Stroke } from '../types/model';
+import type { CanvasShape, FillShape, Point, Rect, Stroke } from '../types/model';
 import {
+  fillBoundingBox,
   isLineLikeShape,
   pointSegmentDistanceSquared,
   rectContainsPoint,
@@ -254,6 +255,134 @@ export function computeFillContours(
   }
 
   return contours.length === 0 ? null : contours;
+}
+
+/**
+ * Subtracts `cut` from `existing` (`existing \ cut`) using an exact scanline even-odd
+ * bitmap difference + contour vectorization. Used in Replace fill mode so re-coloring
+ * an overlapping sub-region never double-blends and never deletes the outer shape.
+ * Returns `null` when `existing` is completely covered by `cut`.
+ */
+export function subtractFillContours(existing: FillShape, cut: FillShape): Point[][] | null {
+  const oldBox = fillBoundingBox(existing);
+  const cutBox = fillBoundingBox(cut);
+  if (!oldBox || !cutBox || !rectsIntersect(oldBox, cutBox)) {
+    return existing.contours;
+  }
+
+  const region = rectInset(oldBox, -4, -4);
+  const maxDim = Math.max(region.width, region.height);
+  if (maxDim <= 0.5) return null;
+
+  const gridScale = Math.min(2.0, 640 / maxDim);
+  const w = Math.max(4, Math.ceil(region.width * gridScale));
+  const h = Math.max(4, Math.ceil(region.height * gridScale));
+  const pw = w + 2;
+  const ph = h + 2;
+  const mask = new Uint8Array(pw * ph);
+
+  rasterizeEvenOddPolygons(existing.contours, mask, pw, w, h, region.x, region.y, gridScale, 1);
+  rasterizeEvenOddPolygons(cut.contours, mask, pw, w, h, region.x, region.y, gridScale, 0);
+
+  let remainingPixels = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === 1) remainingPixels++;
+  }
+  if (remainingPixels < 4) return null;
+
+  const gridLoops = traceContours(mask, pw, ph);
+  if (gridLoops.length === 0) return null;
+
+  const invScale = 1.0 / gridScale;
+  const originX = region.x - invScale;
+  const originY = region.y - invScale;
+  const contours: Point[][] = [];
+
+  for (const loop of gridLoops) {
+    let pts: Point[] = loop.map(([gx, gy]) => ({
+      x: originX + gx * invScale,
+      y: originY + gy * invScale,
+    }));
+    if (pts.length >= 4) {
+      pts = chaikinClosed(pts, 0.5 * invScale);
+    }
+    if (pts.length > 4) {
+      const closed = [...pts, pts[0]];
+      const simplified = simplifyRDP(closed, Math.max(0.45, 0.7 * invScale));
+      if (
+        simplified.length > 1 &&
+        simplified[simplified.length - 1].x === simplified[0].x &&
+        simplified[simplified.length - 1].y === simplified[0].y
+      ) {
+        simplified.pop();
+      }
+      pts = simplified;
+    }
+    if (pts.length >= 3) {
+      contours.push(pts);
+    }
+  }
+
+  return contours.length === 0 ? null : contours;
+}
+
+function rasterizeEvenOddPolygons(
+  contours: Point[][],
+  mask: Uint8Array,
+  pw: number,
+  w: number,
+  h: number,
+  originX: number,
+  originY: number,
+  gridScale: number,
+  fillValue: number
+): void {
+  // Pre-convert contour segments into grid space
+  const edges: Array<{ x0: number; y0: number; x1: number; y1: number; minY: number; maxY: number }> = [];
+  for (const loop of contours) {
+    if (loop.length < 3) continue;
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      const x0 = (a.x - originX) * gridScale;
+      const y0 = (a.y - originY) * gridScale;
+      const x1 = (b.x - originX) * gridScale;
+      const y1 = (b.y - originY) * gridScale;
+      if (y0 === y1) continue;
+      edges.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        minY: Math.min(y0, y1),
+        maxY: Math.max(y0, y1),
+      });
+    }
+  }
+  if (edges.length === 0) return;
+
+  const xs: number[] = [];
+  for (let y = 0; y < h; y++) {
+    const sy = y + 0.5;
+    xs.length = 0;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (sy >= e.minY && sy < e.maxY) {
+        const t = (sy - e.y0) / (e.y1 - e.y0);
+        xs.push(e.x0 + t * (e.x1 - e.x0));
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort((a, b) => a - b);
+    const dstRow = (y + 1) * pw + 1;
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const xStart = Math.max(0, Math.floor(xs[i]));
+      const xEnd = Math.min(w - 1, Math.ceil(xs[i + 1]) - 1);
+      for (let x = xStart; x <= xEnd; x++) {
+        mask[dstRow + x] = fillValue;
+      }
+    }
+  }
 }
 
 function shapeBarrierPolylines(shape: CanvasShape): Point[][] {

@@ -4015,25 +4015,7 @@ final class DrawingModel {
             presetIndex: fillPresetIndex
         )
         if fillSettings.overlapMode == .replace {
-            let newBox = shape.boundingBox()
-            let expandedNewBox = newBox.insetBy(dx: -8, dy: -8)
-            let newArea = Self.fillApproxArea(shape)
-            fills.removeAll { existing in
-                let oldBox = existing.boundingBox()
-                guard !oldBox.isNull, oldBox.intersects(newBox) else { return false }
-                guard existing.makeCGPath().contains(point, using: .evenOdd) else { return false }
-                let oldArea = Self.fillApproxArea(existing)
-                if expandedNewBox.contains(oldBox) && newArea >= oldArea * 0.8 {
-                    return true
-                }
-                let inter = oldBox.intersection(newBox)
-                let interArea = max(0, inter.width) * max(0, inter.height)
-                let unionArea = oldBox.width * oldBox.height + newBox.width * newBox.height - interArea
-                let boxIoU = unionArea > 0 ? (interArea / unionArea) : 0
-                let maxArea = max(oldArea, newArea, 1)
-                let areaRatio = min(oldArea, newArea) / maxArea
-                return boxIoU > 0.75 && areaRatio > 0.8
-            }
+            applyReplaceFillSubtraction(for: shape)
         }
         fills.append(shape)
         updateUndoRedo()
@@ -4041,22 +4023,26 @@ final class DrawingModel {
         return true
     }
 
-    /// Approximate polygon area of a `FillShape` (largest outer contour minus any interior holes).
-    private static func fillApproxArea(_ fill: FillShape) -> CGFloat {
-        var areas: [CGFloat] = []
-        areas.reserveCapacity(fill.contours.count)
-        for contour in fill.contours where contour.count >= 3 {
-            var sum: CGFloat = 0
-            for i in 0..<contour.count {
-                let a = contour[i]
-                let b = contour[(i + 1) % contour.count]
-                sum += a.x * b.y - b.x * a.y
+    /// In Replace mode, subtracts `incoming` from any intersecting existing fills so the overlapping
+    /// region takes the new color cleanly (zero double-blending) while preserving all non-overlapping
+    /// parts of existing fills. Completely covered fills are removed.
+    private func applyReplaceFillSubtraction(for incoming: FillShape) {
+        let newBox = incoming.boundingBox()
+        guard !newBox.isNull else { return }
+        var updated: [FillShape] = []
+        updated.reserveCapacity(fills.count)
+        for var existing in fills {
+            let oldBox = existing.boundingBox()
+            guard !oldBox.isNull, oldBox.intersects(newBox) else {
+                updated.append(existing)
+                continue
             }
-            areas.append(abs(sum) * 0.5)
+            if let remaining = FloodFillEngine.subtractFill(existing, removing: incoming) {
+                existing.contours = remaining
+                updated.append(existing)
+            }
         }
-        guard let outer = areas.max() else { return 0 }
-        let total = areas.reduce(0, +)
-        return max(0, outer - (total - outer))
+        fills = updated
     }
 
     // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)
@@ -4134,6 +4120,9 @@ final class DrawingModel {
             opacity: fillSettings.opacity,
             presetIndex: fillPresetIndex
         )
+        if fillSettings.overlapMode == .replace {
+            applyReplaceFillSubtraction(for: fillShape)
+        }
         fills.append(fillShape)
 
         if fillSettings.drawOutline {
@@ -5018,10 +5007,54 @@ final class DrawingModel {
         selectedImageIds = hitImages
         selectedShapeIds = hitShapes
         selectedTextIds = hitTexts
-        selectionBoundary = selectionLasso
+        if let box = selectionBoundsRect(
+            strokeIds: hitStrokes,
+            fillIds: hitFills,
+            imageIds: hitImages,
+            shapeIds: hitShapes,
+            textIds: hitTexts,
+            padding: 8
+        ) {
+            selectionBoundary = paddedBoundingPolygon(for: box)
+        } else {
+            selectionBoundary = selectionLasso
+        }
         selectionLasso = []
         resetSelectionRotationTracking()
         updateUndoRedo()
+    }
+
+    private func selectionBoundsRect(
+        strokeIds: Set<UUID>,
+        fillIds: Set<UUID>,
+        imageIds: Set<UUID>,
+        shapeIds: Set<UUID>,
+        textIds: Set<UUID>,
+        padding: CGFloat = 8
+    ) -> CGRect? {
+        var box = CGRect.null
+        for s in strokes where strokeIds.contains(s.id) {
+            let b = GeometryEngine.boundingBox(of: [s], images: [], fills: [], padding: 0) ?? .null
+            if !b.isNull { box = box.isNull ? b : box.union(b) }
+        }
+        for f in fills where fillIds.contains(f.id) {
+            let b = f.boundingBox()
+            if !b.isNull { box = box.isNull ? b : box.union(b) }
+        }
+        for img in placedImages where imageIds.contains(img.id) {
+            let b = img.rotatedBoundingBox()
+            if !b.isNull { box = box.isNull ? b : box.union(b) }
+        }
+        for sh in shapes where shapeIds.contains(sh.id) {
+            let b = sh.rotatedBoundingBox()
+            if !b.isNull { box = box.isNull ? b : box.union(b) }
+        }
+        for lbl in textLabels where textIds.contains(lbl.id) {
+            let b = lbl.rotatedBoundingBox()
+            if !b.isNull { box = box.isNull ? b : box.union(b) }
+        }
+        guard !box.isNull else { return nil }
+        return box.insetBy(dx: -padding, dy: -padding)
     }
 
     /// Hit-tests top-to-bottom (text labels → strokes → shapes → fills → placed images) to check whether any
@@ -5298,12 +5331,18 @@ final class DrawingModel {
         selectedTextIds = hitTexts
         selectedPDFRedactionId = nil
         selectedPDFLoupeId = nil
-        selectionBoundary = [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY),
-        ]
+        if let box = selectionBoundsRect(
+            strokeIds: hitStrokes,
+            fillIds: hitFills,
+            imageIds: hitImages,
+            shapeIds: hitShapes,
+            textIds: hitTexts,
+            padding: 8
+        ) {
+            selectionBoundary = paddedBoundingPolygon(for: box)
+        } else {
+            selectionBoundary = paddedBoundingPolygon(for: rect)
+        }
         resetSelectionRotationTracking()
         updateUndoRedo()
     }

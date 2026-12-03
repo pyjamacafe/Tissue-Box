@@ -92,6 +92,7 @@ import {
   pointInPolygon,
   pointSegmentDistanceSquared,
   recognizeShape,
+  rectsIntersect,
   resizedFreeRect,
   resizedRect,
   rotatePoint,
@@ -112,7 +113,7 @@ import {
   textLabelRotatedCorners,
   textLabelSize,
 } from '../engine/geometry';
-import { computeFillContours } from '../engine/floodFill';
+import { computeFillContours, subtractFillContours } from '../engine/floodFill';
 import {
   clampPDFPageIndex,
   pdfOwningPageIndex,
@@ -4270,37 +4271,7 @@ export class DrawingStore {
 
     let nextFills = this.state.fills;
     if (this.state.fillSettings.overlapMode === 'replace') {
-      const newBox = fillBoundingBox(newFill);
-      const newArea = this.fillApproxArea(newFill);
-      if (newBox) {
-        nextFills = nextFills.filter((existing) => {
-          const oldBox = fillBoundingBox(existing);
-          if (!oldBox) return true;
-          const interX1 = Math.max(oldBox.x, newBox.x);
-          const interY1 = Math.max(oldBox.y, newBox.y);
-          const interX2 = Math.min(oldBox.x + oldBox.width, newBox.x + newBox.width);
-          const interY2 = Math.min(oldBox.y + oldBox.height, newBox.y + newBox.height);
-          if (interX2 <= interX1 || interY2 <= interY1) return true;
-          if (!fillContainsPoint(existing, tapPoint)) return true;
-
-          const oldArea = this.fillApproxArea(existing);
-          const expandedContains =
-            oldBox.x >= newBox.x - 8 &&
-            oldBox.y >= newBox.y - 8 &&
-            oldBox.x + oldBox.width <= newBox.x + newBox.width + 8 &&
-            oldBox.y + oldBox.height <= newBox.y + newBox.height + 8;
-          if (expandedContains && newArea >= oldArea * 0.8) {
-            return false;
-          }
-
-          const interArea = (interX2 - interX1) * (interY2 - interY1);
-          const unionArea =
-            oldBox.width * oldBox.height + newBox.width * newBox.height - interArea;
-          const boxIoU = unionArea > 0 ? interArea / unionArea : 0;
-          const areaRatio = Math.min(oldArea, newArea) / Math.max(oldArea, newArea, 1);
-          return !(boxIoU > 0.75 && areaRatio > 0.8);
-        });
-      }
+      nextFills = this.applyReplaceFillSubtraction(nextFills, newFill);
     }
 
     this.emit({ fills: [...nextFills, newFill], ...this.syncUndoFlags() }, true);
@@ -4308,22 +4279,25 @@ export class DrawingStore {
     return true;
   }
 
-  private fillApproxArea(fill: FillShape): number {
-    let maxArea = 0;
-    let total = 0;
-    for (const contour of fill.contours) {
-      if (contour.length < 3) continue;
-      let sum = 0;
-      for (let i = 0; i < contour.length; i++) {
-        const a = contour[i];
-        const b = contour[(i + 1) % contour.length];
-        sum += a.x * b.y - b.x * a.y;
+  private applyReplaceFillSubtraction(
+    existingFills: FillShape[],
+    incoming: FillShape
+  ): FillShape[] {
+    const newBox = fillBoundingBox(incoming);
+    if (!newBox) return existingFills;
+    const out: FillShape[] = [];
+    for (const existing of existingFills) {
+      const oldBox = fillBoundingBox(existing);
+      if (!oldBox || !rectsIntersect(oldBox, newBox)) {
+        out.push(existing);
+        continue;
       }
-      const area = Math.abs(sum) * 0.5;
-      if (area > maxArea) maxArea = area;
-      total += area;
+      const remaining = subtractFillContours(existing, incoming);
+      if (remaining && remaining.length > 0) {
+        out.push({ ...existing, contours: remaining });
+      }
     }
-    return Math.max(0, maxArea - (total - maxArea));
+    return out;
   }
 
   // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)
@@ -4396,6 +4370,11 @@ export class DrawingStore {
       presetIndex: this.state.fillPresetIndex,
     };
 
+    const baseFills =
+      this.state.fillSettings.overlapMode === 'replace'
+        ? this.applyReplaceFillSubtraction(this.state.fills, newFill)
+        : this.state.fills;
+
     const drawOutline = this.state.fillSettings.drawOutline !== false;
     if (drawOutline) {
       const outlineStroke: Stroke = {
@@ -4410,14 +4389,14 @@ export class DrawingStore {
       };
       this.emit(
         {
-          fills: [...this.state.fills, newFill],
+          fills: [...baseFills, newFill],
           strokes: [...this.state.strokes, outlineStroke],
           ...this.syncUndoFlags(),
         },
         true
       );
     } else {
-      this.emit({ fills: [...this.state.fills, newFill], ...this.syncUndoFlags() }, true);
+      this.emit({ fills: [...baseFills, newFill], ...this.syncUndoFlags() }, true);
     }
 
     this.scheduleAutoSave();
@@ -4525,6 +4504,15 @@ export class DrawingStore {
       return;
     }
 
+    const bounds = this.selectionBoundsRect(
+      hitStrokes,
+      hitFills,
+      hitImages,
+      hitShapes,
+      hitTexts,
+      8
+    );
+
     this.recordUndo();
     this.resetSelectionRotationTracking();
     this.emit({
@@ -4533,10 +4521,61 @@ export class DrawingStore {
       selectedImageIds: hitImages,
       selectedShapeIds: hitShapes,
       selectedTextIds: hitTexts,
-      selectionBoundary: lasso,
+      selectionBoundary: bounds ? paddedBoundingPolygon(bounds) : lasso,
       selectionLasso: [],
       ...this.syncUndoFlags(),
     });
+  }
+
+  private selectionBoundsRect(
+    strokeIds: string[],
+    fillIds: string[],
+    imageIds: string[],
+    shapeIds: string[],
+    textIds: string[],
+    padding = 8
+  ): Rect | null {
+    const sSet = new Set(strokeIds);
+    const fSet = new Set(fillIds);
+    const iSet = new Set(imageIds);
+    const shSet = new Set(shapeIds);
+    const tSet = new Set(textIds);
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const include = (r: Rect | null) => {
+      if (!r || r.width < 0 || r.height < 0) return;
+      if (r.x < minX) minX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.x + r.width > maxX) maxX = r.x + r.width;
+      if (r.y + r.height > maxY) maxY = r.y + r.height;
+    };
+
+    for (const s of this.state.strokes) {
+      if (sSet.has(s.id)) include(strokeBounds(s));
+    }
+    for (const f of this.state.fills) {
+      if (fSet.has(f.id)) include(fillBoundingBox(f));
+    }
+    for (const img of this.state.placedImages) {
+      if (iSet.has(img.id)) include(imageRotatedBoundingBox(img));
+    }
+    for (const sh of this.state.shapes) {
+      if (shSet.has(sh.id)) include(shapeRotatedBoundingBox(sh));
+    }
+    for (const lbl of this.state.textLabels) {
+      if (tSet.has(lbl.id)) include(textLabelRotatedBoundingBox(lbl));
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    return {
+      x: minX - padding,
+      y: minY - padding,
+      width: Math.max(1, maxX - minX + padding * 2),
+      height: Math.max(1, maxY - minY + padding * 2),
+    };
   }
 
   private hitTestStroke(point: Point, scale: number): Stroke | null {
@@ -4832,6 +4871,15 @@ export class DrawingStore {
       return;
     }
 
+    const bounds = this.selectionBoundsRect(
+      hitStrokes,
+      hitFills,
+      hitImages,
+      hitShapes,
+      hitTexts,
+      8
+    );
+
     this.recordUndo();
     this.resetSelectionRotationTracking();
     this.emit({
@@ -4842,12 +4890,7 @@ export class DrawingStore {
       selectedTextIds: hitTexts,
       selectedPDFRedactionId: null,
       selectedPDFLoupeId: null,
-      selectionBoundary: [
-        { x: rect.x, y: rect.y },
-        { x: rect.x + rect.width, y: rect.y },
-        { x: rect.x + rect.width, y: rect.y + rect.height },
-        { x: rect.x, y: rect.y + rect.height },
-      ],
+      selectionBoundary: paddedBoundingPolygon(bounds ?? rect),
       ...this.syncUndoFlags(),
     });
   }

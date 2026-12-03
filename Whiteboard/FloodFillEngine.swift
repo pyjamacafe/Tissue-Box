@@ -369,6 +369,100 @@ nonisolated enum FloodFillEngine {
         return contours.isEmpty ? nil : contours
     }
 
+    /// Subtracts `cut` from `existing` (`existing \ cut`) in Replace fill mode so that
+    /// re-coloring an overlapping sub-region replaces only the overlap without losing
+    /// the rest of `existing` and without translucent color double-blending.
+    /// Returns `nil` when `existing` is completely covered by `cut`.
+    static func subtractFill(_ existing: FillShape, removing cut: FillShape) -> [[CGPoint]]? {
+        let oldBox = existing.boundingBox()
+        let cutBox = cut.boundingBox()
+        guard !oldBox.isNull, !cutBox.isNull, oldBox.intersects(cutBox) else {
+            return existing.contours
+        }
+
+        let region = oldBox.insetBy(dx: -4, dy: -4)
+        let maxDim = max(region.width, region.height)
+        guard maxDim > 0.5 else { return nil }
+
+        let gridScale = min(2.0, 640.0 / maxDim)
+        let w = max(4, Int(ceil(region.width * gridScale)))
+        let h = max(4, Int(ceil(region.height * gridScale)))
+
+        var buf = [UInt8](repeating: 0, count: w * h)
+        let ok = buf.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let ptr = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: ptr,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w,
+                      space: CGColorSpaceCreateDeviceGray(),
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  ) else { return false }
+
+            ctx.setAllowsAntialiasing(false)
+            ctx.translateBy(x: -region.minX * gridScale, y: CGFloat(h) + region.minY * gridScale)
+            ctx.scaleBy(x: gridScale, y: -gridScale)
+
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            ctx.addPath(existing.makeCGPath())
+            ctx.fillPath(using: .evenOdd)
+
+            ctx.setFillColor(gray: 0.0, alpha: 1.0)
+            ctx.addPath(cut.makeCGPath())
+            ctx.fillPath(using: .evenOdd)
+            return true
+        }
+        guard ok else { return existing.contours }
+
+        let pw = w + 2
+        let ph = h + 2
+        var mask = [UInt8](repeating: 0, count: pw * ph)
+        var remainingPixels = 0
+        for y in 0..<h {
+            let srcRow = y * w
+            let dstRow = (y + 1) * pw + 1
+            for x in 0..<w {
+                if buf[srcRow + x] >= 128 {
+                    mask[dstRow + x] = 1
+                    remainingPixels += 1
+                }
+            }
+        }
+        guard remainingPixels >= 4 else { return nil }
+
+        let gridLoops = traceContours(mask: mask, width: pw, height: ph)
+        guard !gridLoops.isEmpty else { return nil }
+
+        let invScale = 1.0 / gridScale
+        let originX = region.minX - invScale
+        let originY = region.minY - invScale
+        var contours: [[CGPoint]] = []
+        contours.reserveCapacity(gridLoops.count)
+        for loop in gridLoops {
+            var pts = loop.map { gp in
+                CGPoint(x: originX + CGFloat(gp.x) * invScale, y: originY + CGFloat(gp.y) * invScale)
+            }
+            if pts.count >= 4 {
+                pts = chaikinClosed(pts, maxInset: 0.5 * invScale)
+            }
+            if pts.count > 4 {
+                var closed = pts
+                closed.append(pts[0])
+                var simplified = GeometryEngine.simplifyRDP(closed, tolerance: max(0.45, 0.7 * invScale))
+                if simplified.count > 1, simplified.last == simplified.first {
+                    simplified.removeLast()
+                }
+                pts = simplified
+            }
+            if pts.count >= 3 {
+                contours.append(pts)
+            }
+        }
+        return contours.isEmpty ? nil : contours
+    }
+
     // MARK: - Helpers
 
     private static func findOpenSeed(

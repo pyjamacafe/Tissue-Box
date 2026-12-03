@@ -287,9 +287,9 @@ describe('GeometryEngine', () => {
     expect(committed.points[committed.points.length - 1].y).toBeCloseTo(committed.points[0].y, 5);
   });
 
-  it('preserves outer fills when flood-filling the overlap of two colored shapes in replace mode', () => {
+  it('subtracts overlap without blending and preserves outer fills in replace mode', () => {
     const store = new DrawingStore(false);
-    // Draw two overlapping rectangles using the Fill tool (with outline) so both are colored
+    // Draw two overlapping rectangles using the Fill tool (with outline)
     const drawRectFill = (x: number, y: number, w: number, h: number, presetIdx: number) => {
       store.selectFillPreset(presetIdx);
       store.beginFillDraw({ x, y });
@@ -300,18 +300,56 @@ describe('GeometryEngine', () => {
     };
 
     drawRectFill(0, 0, 120, 120, 1);    // Shape A: [0..120, 0..120]
-    drawRectFill(60, 0, 120, 120, 2);   // Shape B: [60..180, 0..120], overlap is [60..120, 0..120]
+    drawRectFill(60, 0, 120, 120, 2);   // Shape B: [60..180, 0..120] (replaces overlap in A)
     expect(store.getSnapshot().fills.length).toBe(2);
 
     // Tap inside the overlapping region [60..120, 0..120] with a 3rd color in replace mode
     store.selectFillPreset(3);
     expect(store.floodFill({ x: 90, y: 60 })).toBe(true);
-    expect(store.getSnapshot().fills.length).toBe(3);
+    const fillsAfter = store.getSnapshot().fills;
+    expect(fillsAfter.length).toBe(3);
 
-    // Re-tapping the same overlapping region replaces only the overlap fill (not A or B)
+    // Every point should belong to exactly ONE fill (zero double-blending, no outer fill lost)
+    const countAt = (pt: { x: number; y: number }) =>
+      fillsAfter.filter((f) => fillContainsPoint(f, pt)).length;
+    expect(countAt({ x: 25, y: 60 })).toBe(1);   // Left crescent of A preserved
+    expect(countAt({ x: 155, y: 60 })).toBe(1);  // Right crescent of B preserved
+    expect(countAt({ x: 90, y: 60 })).toBe(1);   // Common region has ONLY the new fill (no blend)
+
+    // Re-tapping the same overlapping region replaces only the overlap fill
     store.selectFillPreset(4);
     expect(store.floodFill({ x: 90, y: 60 })).toBe(true);
     expect(store.getSnapshot().fills.length).toBe(3);
+  });
+
+  it('builds a rectangular selection boundary around lassoed items instead of the raw lasso arc', () => {
+    const store = new DrawingStore(false);
+    store.beginStroke({ x: 50, y: 50 }, false);
+    store.addStrokePoint({ x: 150, y: 50 });
+    store.addStrokePoint({ x: 150, y: 150 });
+    store.addStrokePoint({ x: 50, y: 150 });
+    store.endStroke(1);
+
+    // Draw a wide semicircular lasso enclosing the stroke
+    store.beginLasso({ x: 0, y: 180 });
+    for (let i = 1; i <= 16; i++) {
+      const a = Math.PI - (i / 16) * Math.PI;
+      store.addLassoPoint({ x: 100 + Math.cos(a) * 140, y: 180 - Math.sin(a) * 180 });
+    }
+    store.endLasso(1);
+
+    const snap = store.getSnapshot();
+    expect(snap.selectedStrokeIds.length).toBe(1);
+    // Rounded-rectangle paddedBoundingPolygon has 9 vertices tightly wrapping [50..150, 50..150]
+    expect(snap.selectionBoundary.length).toBe(9);
+    const minX = Math.min(...snap.selectionBoundary.map((p) => p.x));
+    const maxX = Math.max(...snap.selectionBoundary.map((p) => p.x));
+    const minY = Math.min(...snap.selectionBoundary.map((p) => p.y));
+    const maxY = Math.max(...snap.selectionBoundary.map((p) => p.y));
+    expect(minX).toBeGreaterThan(30);
+    expect(maxX).toBeLessThan(170);
+    expect(minY).toBeGreaterThan(30);
+    expect(maxY).toBeLessThan(170);
   });
 
   it('handles cardinal magnetic snap and 15-degree step snap', () => {
