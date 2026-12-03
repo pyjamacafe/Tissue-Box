@@ -211,6 +211,7 @@ export interface DrawingState {
   editingShapeLabelId: string | null;
 
   selectionLasso: Point[];
+  fillDrawPoints: Point[];
   selectionBoundary: Point[];
   selectedStrokeIds: string[];
   selectedImageIds: string[];
@@ -357,6 +358,7 @@ export class DrawingStore {
       editingTextSelectionRevision: 0,
       editingShapeLabelId: null,
       selectionLasso: [],
+      fillDrawPoints: [],
       selectionBoundary: [],
       selectedStrokeIds: [],
       selectedImageIds: [],
@@ -520,6 +522,7 @@ export class DrawingStore {
         editingTextDraft: '',
         editingShapeLabelId: null,
         selectionLasso: [],
+        fillDrawPoints: [],
         selectionBoundary: [],
         selectedStrokeIds: [],
         selectedImageIds: [],
@@ -2171,6 +2174,18 @@ export class DrawingStore {
     this.persistSettings();
   }
 
+  toggleFillAutoClose(): void {
+    const cur = this.state.fillSettings.autoCloseDrawnShape !== false;
+    this.emit({ fillSettings: { ...this.state.fillSettings, autoCloseDrawnShape: !cur } });
+    this.persistSettings();
+  }
+
+  toggleFillDrawOutline(): void {
+    const cur = this.state.fillSettings.drawOutline !== false;
+    this.emit({ fillSettings: { ...this.state.fillSettings, drawOutline: !cur } });
+    this.persistSettings();
+  }
+
   setFillSettings(patch: Partial<FillSettings>): void {
     this.emit({ fillSettings: { ...this.state.fillSettings, ...patch } }, true);
     this.persistSettings();
@@ -3583,6 +3598,8 @@ export class DrawingStore {
         opacity: s.fillSettings.opacity,
         gapTolerance: s.fillSettings.gapTolerance,
         overlapMode: s.fillSettings.overlapMode,
+        autoCloseDrawnShape: s.fillSettings.autoCloseDrawnShape !== false,
+        drawOutline: s.fillSettings.drawOutline !== false,
         presetIndex: s.fillPresetIndex,
         lightPresets: s.fillSettings.lightPresets,
         darkPresets: s.fillSettings.darkPresets,
@@ -3811,6 +3828,8 @@ export class DrawingStore {
         const om = f.overlapMode.toLowerCase();
         if (om === 'replace' || om === 'blend') nextFill.overlapMode = om;
       }
+      if (typeof f.autoCloseDrawnShape === 'boolean') nextFill.autoCloseDrawnShape = f.autoCloseDrawnShape;
+      if (typeof f.drawOutline === 'boolean') nextFill.drawOutline = f.drawOutline;
       if (typeof f.presetIndex === 'number' && f.presetIndex >= 0 && f.presetIndex < nextFill.lightPresets.length) {
         nextFillIdx = Math.floor(f.presetIndex);
       }
@@ -4247,6 +4266,104 @@ export class DrawingStore {
     };
 
     this.emit({ fills: [...nextFills, newFill], ...this.syncUndoFlags() }, true);
+    this.scheduleAutoSave();
+    return true;
+  }
+
+  // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)
+
+  fillLoopCloseThreshold(scale = 1): number {
+    return Math.max(24 / Math.max(scale, 0.25), 18);
+  }
+
+  beginFillDraw(point: Point): void {
+    if (this.state.pdfDocument) {
+      const pageIdx = pdfPageIndexAtPoint(
+        this.state.pdfDocument,
+        point,
+        this.state.currentPDFPageIndex
+      );
+      if (pageIdx === null) {
+        this.emit({ fillDrawPoints: [], activeDrawingPDFPageIndex: null });
+        return;
+      }
+      this.emit({ fillDrawPoints: [point], activeDrawingPDFPageIndex: pageIdx });
+      return;
+    }
+    this.emit({ fillDrawPoints: [point] });
+  }
+
+  addFillDrawPoint(point: Point): void {
+    const cur = this.state.fillDrawPoints;
+    if (cur.length === 0) return;
+    if (distanceSquared(cur[cur.length - 1], point) < 4) return;
+    this.emit({ fillDrawPoints: [...cur, point] });
+  }
+
+  cancelFillDraw(): void {
+    if (this.state.fillDrawPoints.length === 0) return;
+    this.emit({ fillDrawPoints: [], activeDrawingPDFPageIndex: null });
+  }
+
+  endFillDraw(scale = 1): boolean {
+    const pts = this.state.fillDrawPoints;
+    if (pts.length === 0) return false;
+    this.emit({ fillDrawPoints: [], activeDrawingPDFPageIndex: null });
+
+    const first = pts[0];
+    const tapThreshold = 7 / Math.max(scale, 0.25);
+    let maxDistSq = 0;
+    for (const p of pts) {
+      const d2 = distanceSquared(first, p);
+      if (d2 > maxDistSq) maxDistSq = d2;
+    }
+
+    if (pts.length < 3 || maxDistSq < tapThreshold * tapThreshold) {
+      return this.floodFill(first);
+    }
+
+    const last = pts[pts.length - 1];
+    const endDist = Math.hypot(last.x - first.x, last.y - first.y);
+    const autoClose = this.state.fillSettings.autoCloseDrawnShape !== false;
+    if (!autoClose && endDist > this.fillLoopCloseThreshold(scale)) {
+      return false;
+    }
+
+    const contour = endDist > 1.5 ? [...pts, first] : [...pts];
+    this.recordUndo();
+
+    const newFill: FillShape = {
+      id: generateId(),
+      contours: [contour],
+      color: this.activeFillColor,
+      opacity: this.state.fillSettings.opacity,
+      presetIndex: this.state.fillPresetIndex,
+    };
+
+    const drawOutline = this.state.fillSettings.drawOutline !== false;
+    if (drawOutline) {
+      const outlineStroke: Stroke = {
+        id: generateId(),
+        points: contour,
+        color: this.activePenColor,
+        lineWidth: this.state.penSettings.thickness,
+        isEraser: false,
+        presetIndex: this.state.penPresetIndex,
+        isCatmullRom: true,
+        isSharpie: false,
+      };
+      this.emit(
+        {
+          fills: [...this.state.fills, newFill],
+          strokes: [...this.state.strokes, outlineStroke],
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+    } else {
+      this.emit({ fills: [...this.state.fills, newFill], ...this.syncUndoFlags() }, true);
+    }
+
     this.scheduleAutoSave();
     return true;
   }

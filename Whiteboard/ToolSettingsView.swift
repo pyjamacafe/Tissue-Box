@@ -249,6 +249,46 @@ struct ToolSettingsView: View {
                   ? "Replace Mode: refilling replaces the existing color (tap to switch to Blend)"
                   : "Blend Mode: refilling layers colors together (tap to switch to Replace)")
             .pointingHand()
+
+            Divider().frame(height: 24)
+
+            // Toggle: Auto-Close drawn fill shape vs. Require Closed Loop
+            Button(action: {
+                model.fillSettings.autoCloseDrawnShape.toggle()
+            }) {
+                Image(systemName: model.fillSettings.autoCloseDrawnShape ? "circle.inset.filled" : "circle.dashed")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 26, height: 26)
+                    .background(model.fillSettings.autoCloseDrawnShape ? Color.accentColor : Color.primary.opacity(0.08))
+                    .foregroundColor(model.fillSettings.autoCloseDrawnShape ? .white : .primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .help(model.fillSettings.autoCloseDrawnShape
+                  ? "Drawn Fill: Auto-Close on release (tap to require closed loop)"
+                  : "Drawn Fill: Require Closed Loop (tap to auto-close on release)")
+            .pointingHand()
+
+            // Toggle: Outline border (in Pen color & width) on drawn fill shape
+            Button(action: {
+                model.fillSettings.drawOutline.toggle()
+            }) {
+                Image(systemName: model.fillSettings.drawOutline ? "square" : "square.dashed")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(model.fillSettings.drawOutline ? Color.accentColor : Color.primary.opacity(0.08))
+                    .foregroundColor(model.fillSettings.drawOutline ? .white : .primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .help(model.fillSettings.drawOutline
+                  ? "Outline: On (uses Pen color & width — tap for fill only)"
+                  : "Outline: Off (fill only — tap to draw Pen-colored border)")
+            .pointingHand()
         }
     }
 

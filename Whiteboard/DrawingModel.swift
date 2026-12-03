@@ -1842,6 +1842,11 @@ struct FillSettings {
     let opacityOptions: [Double] = [0.25, 0.5, 0.75, 1.0]
     var gapTolerance: CGFloat = 2.5
     var overlapMode: FillOverlapMode = .replace
+    /// When true, lifting after drawing with the Fill tool auto-closes the path back to the start point.
+    /// When false, the shape only fills if the end point lands near the start point.
+    var autoCloseDrawnShape: Bool = true
+    /// When true, drawing a shape with the Fill tool also draws a closed outline in the Pen tool's color & width.
+    var drawOutline: Bool = true
     var lightPresets: [Color] = [
         Color(red: 0.05, green: 0.05, blue: 0.05),
         Color(red: 1.0, green: 0.1491, blue: 0.0),
@@ -2169,6 +2174,8 @@ final class DrawingModel {
     }
 
     var selectionLasso: [CGPoint] = []
+    /// Live freehand points collected while dragging with the Fill tool.
+    var fillDrawPoints: [CGPoint] = []
     var selectionBoundary: [CGPoint] = []
     var selectedStrokeIds: Set<UUID> = []
     var selectedImageIds: Set<UUID> = []
@@ -2601,6 +2608,8 @@ final class DrawingModel {
         var opacity: Double?
         var gapTolerance: CGFloat?
         var overlapMode: String?
+        var autoCloseDrawnShape: Bool?
+        var drawOutline: Bool?
         var presetIndex: Int?
         var lightPresets: [CodableColor]?
         var darkPresets: [CodableColor]?
@@ -2769,6 +2778,8 @@ final class DrawingModel {
                 opacity: fillSettings.opacity,
                 gapTolerance: fillSettings.gapTolerance,
                 overlapMode: overlapStr,
+                autoCloseDrawnShape: fillSettings.autoCloseDrawnShape,
+                drawOutline: fillSettings.drawOutline,
                 presetIndex: fillPresetIndex,
                 lightPresets: fillSettings.lightPresets.map { CodableColor($0) },
                 darkPresets: fillSettings.darkPresets.map { CodableColor($0) }
@@ -2946,6 +2957,8 @@ final class DrawingModel {
             if let omRaw = fill.overlapMode, let om = Self.parseFillOverlapMode(omRaw) {
                 fillSettings.overlapMode = om
             }
+            if let ac = fill.autoCloseDrawnShape { fillSettings.autoCloseDrawnShape = ac }
+            if let doOutline = fill.drawOutline { fillSettings.drawOutline = doOutline }
             if let idx = fill.presetIndex, fillSettings.lightPresets.indices.contains(idx) {
                 fillPresetIndex = idx
             }
@@ -4015,6 +4028,101 @@ final class DrawingModel {
             }
         }
         fills.append(shape)
+        updateUndoRedo()
+        scheduleAutoSave()
+        return true
+    }
+
+    // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)
+
+    func beginFillDraw(at point: CGPoint) {
+        if let pdf = pdfDocument {
+            guard let pageIdx = pdf.pageIndex(at: point, activeSinglePage: currentPDFPageIndex) else {
+                activeDrawingPDFPageIndex = nil
+                fillDrawPoints = []
+                return
+            }
+            activeDrawingPDFPageIndex = pageIdx
+        }
+        fillDrawPoints = [point]
+    }
+
+    func addFillDrawPoint(_ point: CGPoint) {
+        guard let last = fillDrawPoints.last else { return }
+        let dx = point.x - last.x
+        let dy = point.y - last.y
+        if dx * dx + dy * dy < 4 { return }
+        fillDrawPoints.append(point)
+    }
+
+    func cancelFillDraw() {
+        fillDrawPoints = []
+        activeDrawingPDFPageIndex = nil
+    }
+
+    /// Distance threshold (in canvas units) for considering a drawn Fill loop "closed" when Auto-Close is off.
+    func fillLoopCloseThreshold(scale: CGFloat = 1.0) -> CGFloat {
+        max(24.0 / max(scale, 0.25), 18.0)
+    }
+
+    /// Finishes a Fill gesture: a short tap runs `floodFill(at:)`; a drag fills the drawn shape
+    /// (respecting `fillSettings.autoCloseDrawnShape` and `fillSettings.drawOutline`).
+    @discardableResult
+    func endFillDraw(scale: CGFloat = 1.0) -> Bool {
+        let pts = fillDrawPoints
+        fillDrawPoints = []
+        activeDrawingPDFPageIndex = nil
+        guard let first = pts.first else { return false }
+
+        let tapThreshold = 7.0 / max(scale, 0.25)
+        var maxDistSq: CGFloat = 0
+        for p in pts {
+            let dx = p.x - first.x
+            let dy = p.y - first.y
+            let d2 = dx * dx + dy * dy
+            if d2 > maxDistSq { maxDistSq = d2 }
+        }
+
+        if pts.count < 3 || maxDistSq < tapThreshold * tapThreshold {
+            return floodFill(at: first)
+        }
+
+        guard let last = pts.last else { return false }
+        let endDist = hypot(last.x - first.x, last.y - first.y)
+        if !fillSettings.autoCloseDrawnShape {
+            let closeThreshold = fillLoopCloseThreshold(scale: scale)
+            if endDist > closeThreshold {
+                return false
+            }
+        }
+
+        var contour = pts
+        if endDist > 1.5 {
+            contour.append(first)
+        }
+
+        saveState()
+        let fillShape = FillShape(
+            contours: [contour],
+            color: fillColor,
+            opacity: fillSettings.opacity,
+            presetIndex: fillPresetIndex
+        )
+        fills.append(fillShape)
+
+        if fillSettings.drawOutline {
+            let outlineStroke = Stroke(
+                points: contour,
+                color: penColor,
+                lineWidth: penSettings.thickness,
+                isEraser: false,
+                presetIndex: penPresetIndex,
+                isCatmullRom: true,
+                isSharpie: false
+            )
+            strokes.append(outlineStroke)
+        }
+
         updateUndoRedo()
         scheduleAutoSave()
         return true

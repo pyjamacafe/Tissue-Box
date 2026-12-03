@@ -435,6 +435,52 @@ class LiveOverlayView: UIView {
             ctx.restoreGState()
         }
 
+        if model.fillDrawPoints.count >= 2 {
+            let pts = model.fillDrawPoints
+            let first = pts[0]
+            let last = pts[pts.count - 1]
+            let endDist = hypot(last.x - first.x, last.y - first.y)
+            let isReadyToFill = model.fillSettings.autoCloseDrawnShape || endDist <= model.fillLoopCloseThreshold(scale: scale)
+
+            ctx.saveGState()
+            if pts.count >= 3 && isReadyToFill {
+                let fillPath = CGMutablePath()
+                fillPath.move(to: first)
+                for p in pts.dropFirst() { fillPath.addLine(to: p) }
+                fillPath.closeSubpath()
+                ctx.addPath(fillPath)
+                ctx.setFillColor(UIColor(model.fillColor).withAlphaComponent(model.fillSettings.opacity).cgColor)
+                ctx.fillPath()
+            }
+
+            let strokePath = CGMutablePath()
+            strokePath.move(to: first)
+            for p in pts.dropFirst() { strokePath.addLine(to: p) }
+            ctx.addPath(strokePath)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            if model.fillSettings.drawOutline {
+                ctx.setStrokeColor(UIColor(model.penColor).cgColor)
+                ctx.setLineWidth(model.penSettings.thickness)
+                ctx.strokePath()
+                if model.fillSettings.autoCloseDrawnShape && endDist > 4 / scale {
+                    ctx.setStrokeColor(UIColor(model.penColor).withAlphaComponent(0.45).cgColor)
+                    ctx.setLineWidth(max(1.2 / scale, model.penSettings.thickness * 0.7))
+                    ctx.setLineDash(phase: 0, lengths: [5 / scale, 4 / scale])
+                    ctx.beginPath()
+                    ctx.move(to: last)
+                    ctx.addLine(to: first)
+                    ctx.strokePath()
+                }
+            } else {
+                ctx.setStrokeColor(UIColor(model.fillColor).withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(1.5 / scale)
+                ctx.setLineDash(phase: 0, lengths: [6 / scale, 4 / scale])
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
+
         if !model.selectionLasso.isEmpty {
             drawDashedPolygon(model.selectionLasso, close: false, color: UIColor.systemBlue.withAlphaComponent(0.6), in: ctx)
         }
@@ -2072,9 +2118,8 @@ class DrawingCanvasView: UIView {
         }
 
         if model.currentTool == .fill {
-            if model.floodFill(at: toCanvas(touch.location(in: self))) {
-                committedLayer.setNeedsDisplay()
-            }
+            model.beginFillDraw(at: toCanvas(touch.location(in: self)))
+            liveOverlay.setNeedsDisplay()
             return
         }
 
@@ -2224,7 +2269,11 @@ class DrawingCanvasView: UIView {
         guard !pencilModeActive || touch.type == .pencil || model.currentTool.isSelectionTool || model.currentTool == .text else { return }
         #endif
 
-        if model.currentTool == .fill { return }
+        if model.currentTool == .fill {
+            model.addFillDrawPoint(toCanvas(touch.location(in: self)))
+            liveOverlay.setNeedsDisplay()
+            return
+        }
 
         if model.currentTool == .text {
             if model.isRotating {
@@ -2379,7 +2428,15 @@ class DrawingCanvasView: UIView {
             liveOverlay.setNeedsDisplay()
             return
         }
-        if model?.currentTool == .fill || model?.currentTool == .text {
+        if model?.currentTool == .fill {
+            if model?.endFillDraw(scale: scale) == true {
+                committedLayer.setNeedsDisplay()
+            }
+            hideHoverIndicator()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
+        if model?.currentTool == .text {
             hideHoverIndicator()
             return
         }
@@ -2434,7 +2491,15 @@ class DrawingCanvasView: UIView {
             liveOverlay.setNeedsDisplay()
             return
         }
-        if model?.currentTool == .fill || model?.currentTool == .text {
+        if model?.currentTool == .fill {
+            if model?.endFillDraw(scale: scale) == true {
+                committedLayer.setNeedsDisplay()
+            }
+            hideHoverIndicator()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
+        if model?.currentTool == .text {
             hideHoverIndicator()
             return
         }
@@ -3131,6 +3196,44 @@ private struct LiveInteractionCanvas: View {
                         let dotRect = CGRect(x: ap.x - r, y: ap.y - r, width: r * 2, height: r * 2)
                         context.fill(Path(ellipseIn: dotRect), with: .color(isSnapped ? .blue : .white))
                         context.stroke(Path(ellipseIn: dotRect), with: .color(isSnapped ? .white : .blue), lineWidth: 1.75)
+                    }
+                }
+
+                if model.fillDrawPoints.count >= 2 {
+                    let pts = model.fillDrawPoints
+                    let first = pts[0]
+                    let last = pts[pts.count - 1]
+                    let endDist = hypot(last.x - first.x, last.y - first.y)
+                    let isReadyToFill = model.fillSettings.autoCloseDrawnShape || endDist <= model.fillLoopCloseThreshold(scale: safeScale)
+
+                    if pts.count >= 3 && isReadyToFill {
+                        let fillPath = smoothPolygonPath(pts, close: true, transform: tf)
+                        context.fill(fillPath, with: .color(model.fillColor.opacity(model.fillSettings.opacity)))
+                    }
+
+                    let openPath = smoothPolygonPath(pts, close: false, transform: tf)
+                    if model.fillSettings.drawOutline {
+                        context.stroke(
+                            openPath,
+                            with: .color(model.penColor),
+                            style: StrokeStyle(lineWidth: model.penSettings.thickness * safeScale, lineCap: .round, lineJoin: .round)
+                        )
+                        if model.fillSettings.autoCloseDrawnShape && endDist > 4 / safeScale {
+                            var closeGuide = Path()
+                            closeGuide.move(to: last.applying(tf))
+                            closeGuide.addLine(to: first.applying(tf))
+                            context.stroke(
+                                closeGuide,
+                                with: .color(model.penColor.opacity(0.45)),
+                                style: StrokeStyle(lineWidth: max(1.2, model.penSettings.thickness * safeScale * 0.7), lineCap: .round, dash: [5, 4])
+                            )
+                        }
+                    } else {
+                        context.stroke(
+                            openPath,
+                            with: .color(model.fillColor.opacity(0.75)),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round, dash: [6, 4])
+                        )
                     }
                 }
 
@@ -5325,7 +5428,9 @@ struct CanvasPointerHandler {
 
         if model.currentTool == .fill {
             if drawing {
-                model.floodFill(at: canvas)
+                model.beginFillDraw(at: canvas)
+            } else {
+                model.addFillDrawPoint(canvas)
             }
             return
         }
@@ -5401,7 +5506,10 @@ struct CanvasPointerHandler {
     }
 
     func onEnd() {
-        if model.currentTool == .fill { return }
+        if model.currentTool == .fill {
+            model.endFillDraw(scale: scale)
+            return
+        }
         if model.currentTool == .text {
             if model.isRotating {
                 model.commitRotate()

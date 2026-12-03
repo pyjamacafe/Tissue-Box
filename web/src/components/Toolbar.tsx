@@ -100,6 +100,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   const state = useDrawingState();
   const [draggedItem, setDraggedItem] = useState<ToolbarItemID | null>(null);
   const [trayDropActive, setTrayDropActive] = useState(false);
+  const [activeMoreTab, setActiveMoreTab] = useState<'tools' | 'actions' | 'export' | 'config'>('tools');
   const [isEditingPageNum, setIsEditingPageNum] = useState(false);
   const [pageNumDraft, setPageNumDraft] = useState('');
   const pageInputRef = useRef<HTMLInputElement>(null);
@@ -1382,12 +1383,9 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         );
       })()}
 
-      {/* More Popover (Tissue/Canvas mode only; skipped in PDF view) */}
+      {/* Tabbed More Sub-Toolbar (Tissue/Canvas mode only; skipped in PDF view) */}
       {!isPDFMode && props.showMore && !props.isCustomizing && (() => {
         const unpinnedSet = new Set<ToolbarItemID>(unpinned);
-        const actionItems: ToolbarItemID[] = (
-          ['copy', 'paste', 'center', 'fitContent', 'openFile', 'renameTissue'] as ToolbarItemID[]
-        ).filter((id) => unpinnedSet.has(id));
         const toolItems: ToolbarItemID[] = (
           [
             'pen',
@@ -1405,6 +1403,9 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             'importImage',
           ] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
+        const actionItems: ToolbarItemID[] = (
+          ['copy', 'paste', 'center', 'fitContent', 'openFile', 'renameTissue'] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
         const exportItems: ToolbarItemID[] = (
           ['exportWB', 'exportPNG', 'exportJPEG', 'exportPDF'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
@@ -1415,115 +1416,183 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           unpinnedSet.has(id)
         );
 
-        const renderTile = (item: ToolbarItemID) => {
+        const tabs: Array<{ id: 'tools' | 'actions' | 'export' | 'config'; label: string; icon: IconName }> = [
+          ...(toolItems.length > 0 ? [{ id: 'tools' as const, label: 'Tools', icon: 'scribble' as IconName }] : []),
+          ...(actionItems.length > 0 ? [{ id: 'actions' as const, label: 'Actions', icon: 'wand' as IconName }] : []),
+          ...(exportItems.length > 0 ? [{ id: 'export' as const, label: 'Export', icon: 'upload' as IconName }] : []),
+          { id: 'config', label: 'Config', icon: 'settings' },
+        ];
+
+        const effectiveTab = tabs.some((t) => t.id === activeMoreTab)
+          ? activeMoreTab
+          : tabs[0].id;
+
+        const renderIconBtn = (item: ToolbarItemID) => {
+          const label = getMoreLabel(item);
           const sc = getShortcut(item);
+          const active = isActive(item);
           return (
             <button
               key={item}
               type="button"
-              className={`more-tile ${isActive(item) ? 'active' : ''} ${
+              className={`toolbar-btn ${active ? 'subtle-active' : ''} ${
                 item === 'clear' ? 'destructive' : ''
               }`}
               disabled={isDisabled(item)}
+              data-tooltip={label}
+              data-shortcut={sc}
+              aria-label={sc ? `${label} (${sc})` : label}
+              aria-pressed={active || undefined}
               onClick={() => performAction(item, true)}
             >
-              <Icon name={getIcon(item)} size={15} className="more-tile-icon" />
-              <span className="more-tile-text">{getMoreLabel(item)}</span>
-              {sc && <span className="more-tile-key">{sc}</span>}
+              <Icon name={getIcon(item)} size={16} />
+            </button>
+          );
+        };
+
+        const dockEdgeLabel =
+          state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() +
+          state.appSettings.toolbarDockEdge.slice(1);
+
+        const renderConfigOptionBtn = (item: ToolbarItemID) => {
+          const label = getMoreLabel(item);
+          const sc = getShortcut(item);
+          const active = isActive(item);
+          return (
+            <button
+              key={item}
+              type="button"
+              className={`more-config-btn ${active ? 'active' : ''}`}
+              disabled={isDisabled(item)}
+              aria-pressed={active || undefined}
+              onClick={() => performAction(item, true)}
+            >
+              <Icon name={getIcon(item)} size={15} className="more-config-btn-icon" />
+              <span className="more-config-btn-label">{label}</span>
+              {sc && <span className="more-config-btn-key">{sc}</span>}
             </button>
           );
         };
 
         return (
-          <div className="glass-surface more-popover" onPointerDown={(e) => e.stopPropagation()}>
-            {actionItems.length > 0 && (
-              <div className="more-section">
-                <span className="more-section-label">Actions</span>
-                <div className="more-grid">
-                  {actionItems.map(renderTile)}
-                </div>
+          <>
+            <div
+              className={`glass-surface pdf-annotation-subbar more-subbar ${isVertical ? 'vertical' : ''}`}
+              role="toolbar"
+              aria-label="More Tools & Settings"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="more-subbar-tabs" role="tablist" aria-label="More categories">
+                {tabs.map((tab) => {
+                  const selected = effectiveTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      aria-label={tab.label}
+                      data-tooltip={tab.label}
+                      className={`more-subbar-tab ${selected ? 'active' : ''}`}
+                      onClick={() => setActiveMoreTab(tab.id)}
+                    >
+                      <Icon name={tab.icon} size={14} />
+                      {!isVertical && <span className="more-subbar-tab-label">{tab.label}</span>}
+                    </button>
+                  );
+                })}
               </div>
-            )}
 
-            {toolItems.length > 0 && (
-              <div className="more-section">
-                <span className="more-section-label">Tools</span>
-                <div className="more-grid">{toolItems.map(renderTile)}</div>
-              </div>
-            )}
-
-            {exportItems.length > 0 && (
-              <div className="more-section">
-                <span className="more-section-label">Export</span>
-                <div className="more-grid">{exportItems.map(renderTile)}</div>
-              </div>
-            )}
-
-            <div className="more-section">
-              <span className="more-section-label">Configuration</span>
-              {configTopItems.length > 0 && (
-                <div className="more-grid">{configTopItems.map(renderTile)}</div>
+              {effectiveTab !== 'config' && (
+                <>
+                  <div className="toolbar-divider" />
+                  <div className="more-subbar-items" role="tabpanel">
+                    {effectiveTab === 'tools' && toolItems.map(renderIconBtn)}
+                    {effectiveTab === 'actions' && actionItems.map(renderIconBtn)}
+                    {effectiveTab === 'export' && exportItems.map(renderIconBtn)}
+                  </div>
+                </>
               )}
+            </div>
 
-              {!isPDFMode && (
-                <div className="more-subgroup">
-                  <span className="more-sub-label">Background</span>
-                  <div className="bg-picker-row">
-                    {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => (
-                      <button
-                        key={bg}
-                        type="button"
-                        className={`bg-chip ${state.appSettings.canvasBackground === bg ? 'active' : ''}`}
-                        onClick={() => drawingStore.setCanvasBackground(bg)}
-                      >
-                        <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
-                        <span>{bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1)}</span>
-                      </button>
-                    ))}
+            {effectiveTab === 'config' && (
+              <div
+                className="glass-surface more-config-modal"
+                role="tabpanel"
+                aria-label="Configuration Options"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {configTopItems.length > 0 && (
+                  <div className="more-config-section">
+                    <span className="more-config-section-label">Options</span>
+                    <div className="more-config-grid">
+                      {configTopItems.map(renderConfigOptionBtn)}
+                    </div>
+                  </div>
+                )}
+
+                <div className="more-config-section">
+                  <span className="more-config-section-label">Background</span>
+                  <div className="more-config-bg-grid">
+                    {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => {
+                      const bgLabel = bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1);
+                      const active = state.appSettings.canvasBackground === bg;
+                      return (
+                        <button
+                          key={bg}
+                          type="button"
+                          className={`more-config-bg-chip ${active ? 'active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => drawingStore.setCanvasBackground(bg)}
+                        >
+                          <Icon name={bg === 'none' ? 'plain' : bg} size={15} />
+                          <span>{bgLabel}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              )}
 
-              <div className="more-grid">
-                <button
-                  type="button"
-                  className="more-tile"
-                  onClick={() => {
-                    props.setShowMore(false);
-                    props.onShowSettings();
-                  }}
-                >
-                  <Icon name="settings" size={15} className="more-tile-icon" />
-                  <span className="more-tile-text">Settings</span>
-                  <span className="more-tile-key">{modKey},</span>
-                </button>
-                <button
-                  type="button"
-                  className="more-tile"
-                  onClick={() => {
-                    props.setShowMore(false);
-                    props.setIsCustomizing(true);
-                  }}
-                >
-                  <Icon name="sliders" size={15} className="more-tile-icon" />
-                  <span className="more-tile-text">Customize Toolbar</span>
-                </button>
-                <button
-                  type="button"
-                  className="more-tile"
-                  onClick={() => drawingStore.cycleToolbarDockEdge()}
-                >
-                  <Icon name="dock" size={15} className="more-tile-icon" />
-                  <span className="more-tile-text">
-                    Dock:{' '}
-                    {state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() +
-                      state.appSettings.toolbarDockEdge.slice(1)}
-                  </span>
-                </button>
-                {configInfoItems.map(renderTile)}
+                <div className="more-config-section more-config-divider">
+                  <span className="more-config-section-label">Workspace</span>
+                  <div className="more-config-grid">
+                    <button
+                      type="button"
+                      className="more-config-btn"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        props.onShowSettings();
+                      }}
+                    >
+                      <Icon name="settings" size={15} className="more-config-btn-icon" />
+                      <span className="more-config-btn-label">Settings</span>
+                      <span className="more-config-btn-key">{modKey},</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="more-config-btn"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        props.setIsCustomizing(true);
+                      }}
+                    >
+                      <Icon name="sliders" size={15} className="more-config-btn-icon" />
+                      <span className="more-config-btn-label">Customize Toolbar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="more-config-btn"
+                      onClick={() => drawingStore.cycleToolbarDockEdge()}
+                    >
+                      <Icon name="dock" size={15} className="more-config-btn-icon" />
+                      <span className="more-config-btn-label">Dock: {dockEdgeLabel}</span>
+                    </button>
+                    {configInfoItems.map(renderConfigOptionBtn)}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            )}
+          </>
         );
       })()}
 

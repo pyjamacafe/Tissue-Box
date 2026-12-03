@@ -31,6 +31,14 @@ import {
 import { Icon, type IconName } from './Icons';
 
 type PaletteTool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
+type SettingsTabId = 'appearance' | 'tools' | 'palettes' | 'pdf' | 'backup' | 'diagnostics' | 'updates';
+
+interface SettingsTabDef {
+  id: SettingsTabId;
+  label: string;
+  subtitle: string;
+  icon: IconName;
+}
 
 const PALETTE_TOOLS: { tool: PaletteTool; label: string; icon: IconName }[] = [
   { tool: 'pen', label: 'Pen', icon: 'pen' },
@@ -47,6 +55,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const state = useDrawingState();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
   const [banner, setBanner] = useState<{ message: string; isError: boolean } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [paletteDark, setPaletteDark] = useState(state.appSettings.isDarkMode);
@@ -170,6 +179,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     }
   };
 
+  const tabs: SettingsTabDef[] = [
+    {
+      id: 'appearance',
+      label: 'Appearance',
+      subtitle: 'Theme, canvas paper, background, and toolbar dock.',
+      icon: 'sun',
+    },
+    {
+      id: 'tools',
+      label: 'Tools & Input',
+      subtitle: 'Default tool, stroke widths, shapes, fill, and eraser.',
+      icon: 'pen',
+    },
+    {
+      id: 'palettes',
+      label: 'Color Palettes',
+      subtitle: 'Customize the 8 preset swatches for Light and Dark mode.',
+      icon: 'fill',
+    },
+    {
+      id: 'pdf',
+      label: 'PDF Reader',
+      subtitle: 'Default layout, fitment, appearance, and sidebar for PDFs.',
+      icon: 'pages',
+    },
+    {
+      id: 'backup',
+      label: 'Backup & Restore',
+      subtitle: 'Export, import, or reset all Tissue Box preferences.',
+      icon: 'download',
+    },
+    {
+      id: 'diagnostics',
+      label: 'Diagnostics',
+      subtitle: 'Local troubleshooting logs (never leave your device).',
+      icon: 'sliders',
+    },
+    ...(desktop
+      ? [
+          {
+            id: 'updates' as const,
+            label: 'Updates',
+            subtitle: 'Installed desktop build and automatic release checks.',
+            icon: 'restore' as IconName,
+          },
+        ]
+      : []),
+  ];
+
+  const currentTab = tabs.find((t) => t.id === activeTab) ?? tabs[0];
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="glass-surface modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
@@ -185,702 +245,770 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
           }}
         />
 
-        <div className="modal-header">
-          <div className="modal-brand">
-            <div className="settings-header-icon">
-              <Icon name="settings" size={18} />
-            </div>
-            <div>
+        <div className="settings-split-layout">
+          <aside className="settings-sidebar" aria-label="Settings categories">
+            <div className="settings-sidebar-header">
+              <div className="settings-header-icon">
+                <Icon name="settings" size={16} />
+              </div>
               <h2>Settings</h2>
-              <p>Global defaults, tool preferences, and portable backup.</p>
             </div>
-          </div>
-          <button type="button" className="primary-pill-btn" onClick={onClose}>
-            Done
-          </button>
-        </div>
 
-        <div className="modal-body">
-          {banner && (
-            <div className={`settings-banner ${banner.isError ? 'error' : 'success'}`}>
-              <span>{banner.message}</span>
-              <button
-                type="button"
-                className="row-icon-btn"
-                onClick={() => setBanner(null)}
-                aria-label="Dismiss message"
-              >
-                <Icon name="close" size={13} />
-              </button>
-            </div>
-          )}
-
-          <section className="help-section">
-            <h3>Appearance &amp; Canvas</h3>
-            <div className="help-card settings-card">
-              <label className="settings-row">
-                <span>Theme</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.themeMode}
-                  onChange={(e) => drawingStore.setThemeMode(e.target.value as ThemeMode)}
-                >
-                  <option value="light">Light</option>
-                  <option value="dark">Dark</option>
-                  <option value="system">System</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Warm Paper</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={state.appSettings.isWarmPaper && !state.appSettings.isDarkMode}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      isWarmPaper: e.target.checked,
-                      ...(e.target.checked && state.appSettings.isDarkMode
-                        ? { themeMode: 'light', isDarkMode: false }
-                        : {}),
-                    })
-                  }
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>Canvas Background</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.canvasBackground}
-                  onChange={(e) => drawingStore.setCanvasBackground(e.target.value as CanvasBackground)}
-                >
-                  <option value="none">Plain</option>
-                  <option value="grid">Grid</option>
-                  <option value="dots">Dots</option>
-                  <option value="ruled">Ruled</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Toolbar Position</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.toolbarDockEdge}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({ toolbarDockEdge: e.target.value as ToolbarDockEdge })
-                  }
-                >
-                  <option value="top">Top</option>
-                  <option value="bottom">Bottom</option>
-                  <option value="left">Left</option>
-                  <option value="right">Right</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Export Theme</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.exportThemeMode ?? 'matchTheme'}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      exportThemeMode: e.target.value as 'matchTheme' | 'alwaysLight',
-                    })
-                  }
-                >
-                  <option value="matchTheme">Match Theme</option>
-                  <option value="alwaysLight">Always Light</option>
-                </select>
-              </label>
-            </div>
-          </section>
-
-          <section className="help-section">
-            <h3>PDF Reader</h3>
-            <div className="help-card settings-card">
-              <label className="settings-row">
-                <span>Default Page Layout</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.defaultPDFScrollMode ?? 'continuous'}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      defaultPDFScrollMode: e.target.value as PDFScrollMode,
-                    })
-                  }
-                >
-                  <option value="continuous">Continuous (Vertical)</option>
-                  <option value="continuousHorizontal">Continuous (Horizontal)</option>
-                  <option value="twoPage">Two Page</option>
-                  <option value="singlePage">Single Page</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Default Page Fitment</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.defaultPDFZoomMode ?? 'fitWidth'}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      defaultPDFZoomMode: e.target.value as PDFZoomMode,
-                    })
-                  }
-                >
-                  <option value="fitWidth">Fit Width</option>
-                  <option value="fitHeight">Fit Height</option>
-                  <option value="free">Free Zoom (100%)</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Default Page Appearance</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.defaultPDFAppearance ?? 'original'}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      defaultPDFAppearance: e.target.value as PDFPageAppearance,
-                    })
-                  }
-                >
-                  <option value="original">Original</option>
-                  <option value="dim">Dim</option>
-                  <option value="smartInvert">Smart Invert</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Page Edge Style</span>
-                <select
-                  className="settings-select"
-                  value={state.appSettings.showPDFPageShadow !== false ? 'shadow' : 'border'}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({
-                      showPDFPageShadow: e.target.value === 'shadow',
-                    })
-                  }
-                >
-                  <option value="shadow">Drop Shadow</option>
-                  <option value="border">Crisp Border</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Lock Zoom by Default</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={Boolean(state.appSettings.defaultPDFZoomLocked)}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({ defaultPDFZoomLocked: e.target.checked })
-                  }
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>Show Sidebar When Opening PDFs</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={Boolean(state.appSettings.defaultShowPDFSidebar)}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({ defaultShowPDFSidebar: e.target.checked })
-                  }
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="help-section">
-            <h3>Tools &amp; Input</h3>
-            <div className="help-card settings-card">
-              <label className="settings-row">
-                <span>Default Tool</span>
-                <select
-                  className="settings-select"
-                  value={state.currentTool}
-                  onChange={(e) => drawingStore.selectTool(e.target.value as Tool)}
-                >
-                  <option value="pen">Pen</option>
-                  <option value="sharpie">Sharpie</option>
-                  <option value="fill">Fill</option>
-                  <option value="shape">Shapes</option>
-                  <option value="text">Text</option>
-                  <option value="select">Select</option>
-                  <option value="eraser">Eraser</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Reveal Tool Options on Single Tap</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={state.appSettings.revealSettingsOnSingleTap}
-                  onChange={(e) =>
-                    drawingStore.setAppSettings({ revealSettingsOnSingleTap: e.target.checked })
-                  }
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>Stylus / Pencil Only</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={state.appSettings.pencilOnly}
-                  onChange={(e) => drawingStore.setAppSettings({ pencilOnly: e.target.checked })}
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>Pen Width</span>
-                <select
-                  className="settings-select"
-                  value={state.penSettings.thickness}
-                  onChange={(e) => drawingStore.setPenThickness(Number(e.target.value))}
-                >
-                  {state.penSettings.widthOptions.map((w) => (
-                    <option key={w} value={w}>
-                      {w} pt
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Sharpie Width</span>
-                <select
-                  className="settings-select"
-                  value={state.sharpieSettings.thickness}
-                  onChange={(e) => drawingStore.setSharpieThickness(Number(e.target.value))}
-                >
-                  {state.sharpieSettings.widthOptions.map((w) => (
-                    <option key={w} value={w}>
-                      {w} pt
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Shape Style</span>
-                <select
-                  className="settings-select"
-                  value={state.shapeSettings.kind}
-                  onChange={(e) => drawingStore.setShapeKind(e.target.value as ShapeKind)}
-                >
-                  <option value="rectangle">Rectangle</option>
-                  <option value="ellipse">Ellipse</option>
-                  <option value="triangle">Triangle</option>
-                  <option value="diamond">Diamond</option>
-                  <option value="line">Line</option>
-                  <option value="arrow">Arrow</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Filled Shapes by Default</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={state.shapeSettings.isFilled}
-                  onChange={(e) => drawingStore.setShapeSettings({ isFilled: e.target.checked })}
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>Text Font Size</span>
-                <select
-                  className="settings-select"
-                  value={state.textSettings.fontSize}
-                  onChange={(e) => drawingStore.setTextFontSize(Number(e.target.value))}
-                >
-                  {state.textSettings.sizeOptions.map((size) => (
-                    <option key={size} value={size}>
-                      {size} pt
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Fill Overlap Mode</span>
-                <select
-                  className="settings-select"
-                  value={state.fillSettings.overlapMode}
-                  onChange={(e) =>
-                    drawingStore.setFillSettings({ overlapMode: e.target.value as FillOverlapMode })
-                  }
-                >
-                  <option value="replace">Replace</option>
-                  <option value="blend">Blend</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Eraser Mode</span>
-                <select
-                  className="settings-select"
-                  value={state.eraserSettings.mode}
-                  onChange={(e) => drawingStore.setEraserMode(e.target.value as EraserMode)}
-                >
-                  <option value="full">Full Stroke</option>
-                  <option value="partial">Partial</option>
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>Eraser Target</span>
-                <select
-                  className="settings-select"
-                  value={state.eraserSettings.eraseTarget}
-                  onChange={(e) =>
-                    drawingStore.setEraserSettings({ eraseTarget: e.target.value as EraseTarget })
-                  }
-                >
-                  <option value="all">All</option>
-                  <option value="pen">Pen</option>
-                  <option value="sharpie">Sharpie</option>
-                  <option value="fill">Fill</option>
-                </select>
-              </label>
-
-              <div className="settings-row">
-                <span>Toolbar Layout</span>
-                <button
-                  type="button"
-                  className="secondary-pill-btn settings-inline-btn"
-                  onClick={() => {
-                    drawingStore.resetToolbarLayout();
-                    setBanner({ message: 'Toolbar layout reset to defaults.', isError: false });
-                  }}
-                >
-                  <Icon name="restore" size={13} />
-                  <span>Reset Toolbar</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="help-section">
-            <h3>Color Palettes</h3>
-            <div className="help-card settings-card">
-              <div className="settings-row">
-                <span>Palette Theme</span>
-                <div className="settings-segmented">
-                  <button
-                    type="button"
-                    className={`settings-seg-btn ${!paletteDark ? 'active' : ''}`}
-                    onClick={() => setPaletteDark(false)}
-                  >
-                    Light Mode
-                  </button>
-                  <button
-                    type="button"
-                    className={`settings-seg-btn ${paletteDark ? 'active' : ''}`}
-                    onClick={() => setPaletteDark(true)}
-                  >
-                    Dark Mode
-                  </button>
-                </div>
-              </div>
-
-              {PALETTE_TOOLS.map(({ tool, label, icon }) => {
-                const presets = getPresetsFor(tool);
+            <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+              {tabs.map((tab) => {
+                const selected = currentTab.id === tab.id;
                 return (
-                  <div key={tool} className="settings-palette-row">
-                    <span className="settings-palette-title">
-                      <Icon name={icon} size={14} />
-                      <span>{label}</span>
-                    </span>
-                    <div className="settings-palette-swatches">
-                      {presets.map((c, idx) => (
-                        <label
-                          key={idx}
-                          className="settings-swatch-picker"
-                          title={`${label} color ${idx + 1} (${colorToHex(c)})`}
-                          style={{ backgroundColor: colorToHex(c) }}
-                        >
-                          <input
-                            type="color"
-                            value={colorToHex(c)}
-                            onChange={(e) =>
-                              drawingStore.updateToolPresetColor(
-                                tool,
-                                idx,
-                                paletteDark,
-                                hexToColor(e.target.value)
-                              )
-                            }
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      className="row-icon-btn settings-palette-reset-btn"
-                      title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
-                      aria-label={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
-                      onClick={() => {
-                        drawingStore.resetToolPresets(tool, paletteDark);
-                        setBanner({
-                          message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
-                          isError: false,
-                        });
-                      }}
-                    >
-                      <Icon name="restore" size={13} />
-                    </button>
-                  </div>
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`settings-nav-btn ${selected ? 'active' : ''}`}
+                    onClick={() => setActiveTab(tab.id)}
+                  >
+                    <Icon name={tab.icon} size={15} className="settings-nav-icon" />
+                    <span>{tab.label}</span>
+                  </button>
                 );
               })}
+            </nav>
+          </aside>
 
-              <p className="settings-footnote">
-                Click any swatch to customize its color for Light or Dark mode. Custom palettes are saved automatically and included in exported settings files.
-              </p>
-            </div>
-          </section>
-
-          <section className="help-section">
-            <h3>Backup &amp; Restore</h3>
-            <div className="help-card settings-card">
-              <div className="settings-actions-row">
-                <button type="button" className="secondary-pill-btn settings-action-btn" onClick={handleExport}>
-                  <Icon name="upload" size={14} />
-                  <span>Export Settings…</span>
-                </button>
-                <button
-                  type="button"
-                  className="secondary-pill-btn settings-action-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Icon name="download" size={14} />
-                  <span>Import Settings…</span>
-                </button>
+          <div className="settings-main">
+            <div className="modal-header settings-pane-header">
+              <div className="modal-brand">
+                <div className="settings-header-icon">
+                  <Icon name={currentTab.icon} size={17} />
+                </div>
+                <div>
+                  <h2>{currentTab.label}</h2>
+                  <p>{currentTab.subtitle}</p>
+                </div>
               </div>
+              <button type="button" className="primary-pill-btn" onClick={onClose}>
+                Done
+              </button>
+            </div>
 
-              {!confirmReset ? (
-                <button
-                  type="button"
-                  className="settings-reset-btn"
-                  onClick={() => setConfirmReset(true)}
-                >
-                  <Icon name="restore" size={14} />
-                  <span>Reset All Settings to Factory Defaults</span>
-                </button>
-              ) : (
-                <div className="settings-reset-confirm">
-                  <span>Restore all settings and toolbar layout? Your tissues will not be affected.</span>
-                  <div className="settings-reset-confirm-actions">
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-inline-btn"
-                      onClick={() => setConfirmReset(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="danger-pill-btn settings-inline-btn"
-                      onClick={() => {
-                        drawingStore.resetAllSettingsToFactory();
-                        setConfirmReset(false);
-                        setBanner({ message: 'Settings reset to factory defaults.', isError: false });
-                      }}
-                    >
-                      Reset
-                    </button>
-                  </div>
+            <div className="modal-body settings-pane-body" role="tabpanel">
+              {banner && (
+                <div className={`settings-banner ${banner.isError ? 'error' : 'success'}`}>
+                  <span>{banner.message}</span>
+                  <button
+                    type="button"
+                    className="row-icon-btn"
+                    onClick={() => setBanner(null)}
+                    aria-label="Dismiss message"
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
                 </div>
               )}
 
-              <p className="settings-footnote">
-                Exported settings files (.json) include appearance, canvas defaults, tool preferences,
-                color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.
-              </p>
-            </div>
-          </section>
+              {currentTab.id === 'appearance' && (
+                <section className="help-section">
+                  <h3>Appearance &amp; Canvas</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>Theme</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.themeMode}
+                        onChange={(e) => drawingStore.setThemeMode(e.target.value as ThemeMode)}
+                      >
+                        <option value="light">Light</option>
+                        <option value="dark">Dark</option>
+                        <option value="system">System</option>
+                      </select>
+                    </label>
 
-          <section className="help-section">
-            <h3>Diagnostics &amp; Troubleshooting</h3>
-            <div className="help-card settings-card">
-              <label className="settings-row">
-                <span>Enable Diagnostic Logs</span>
-                <input
-                  type="checkbox"
-                  className="settings-switch"
-                  checked={
-                    desktop && diagStatus
-                      ? diagStatus.enabled
-                      : Boolean(state.appSettings.enableDiagnosticLogs)
-                  }
-                  onChange={(e) => void handleToggleDiagnostics(e.target.checked)}
-                />
-              </label>
+                    <label className="settings-row">
+                      <span>Warm Paper</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.isWarmPaper && !state.appSettings.isDarkMode}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            isWarmPaper: e.target.checked,
+                            ...(e.target.checked && state.appSettings.isDarkMode
+                              ? { themeMode: 'light', isDarkMode: false }
+                              : {}),
+                          })
+                        }
+                      />
+                    </label>
 
-              {desktop ? (
-                <>
-                  <div className="settings-row settings-diag-path-row">
-                    <span>Log File</span>
-                    <code className="settings-diag-path" title={diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}>
-                      {diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}
-                    </code>
+                    <label className="settings-row">
+                      <span>Canvas Background</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.canvasBackground}
+                        onChange={(e) => drawingStore.setCanvasBackground(e.target.value as CanvasBackground)}
+                      >
+                        <option value="none">Plain</option>
+                        <option value="grid">Grid</option>
+                        <option value="dots">Dots</option>
+                        <option value="ruled">Ruled</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Toolbar Position</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.toolbarDockEdge}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ toolbarDockEdge: e.target.value as ToolbarDockEdge })
+                        }
+                      >
+                        <option value="top">Top</option>
+                        <option value="bottom">Bottom</option>
+                        <option value="left">Left</option>
+                        <option value="right">Right</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Export Theme</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.exportThemeMode ?? 'matchTheme'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            exportThemeMode: e.target.value as 'matchTheme' | 'alwaysLight',
+                          })
+                        }
+                      >
+                        <option value="matchTheme">Match Theme</option>
+                        <option value="alwaysLight">Always Light</option>
+                      </select>
+                    </label>
                   </div>
-                  <div className="settings-actions-row">
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-action-btn"
-                      onClick={() => void desktop.revealDiagnosticLog?.()}
-                    >
-                      <Icon name="folder" size={14} />
-                      <span>Reveal Log File</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-action-btn"
-                      disabled={!diagStatus?.exists}
-                      onClick={() => void handleClearDiagnosticLog()}
-                    >
-                      <Icon name="trash" size={14} />
-                      <span>Clear Log</span>
-                    </button>
-                  </div>
-                  <p className="settings-footnote">
-                    Disabled by default. Turn this on when Tissue Box is misbehaving to record errors
-                    and troubleshooting details locally in your home directory (never uploaded anywhere).
-                  </p>
-                </>
-              ) : (
-                <>
-                  <div className="settings-actions-row">
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-action-btn"
-                      disabled={
-                        !state.appSettings.enableDiagnosticLogs &&
-                        diagnosticsLogger.getBufferedLineCount() === 0
-                      }
-                      onClick={() => {
-                        diagnosticsLogger.downloadBufferedLogs();
-                        setBanner({
-                          message: `Downloaded ${DIAGNOSTIC_LOG_FILENAME}.`,
-                          isError: false,
-                        });
-                      }}
-                    >
-                      <Icon name="download" size={14} />
-                      <span>Download Log File</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-action-btn"
-                      disabled={diagnosticsLogger.getBufferedLineCount() === 0}
-                      onClick={() => void handleClearDiagnosticLog()}
-                    >
-                      <Icon name="trash" size={14} />
-                      <span>Clear Log</span>
-                    </button>
-                  </div>
-                  <p className="settings-footnote">
-                    Disabled by default. Turn this on when Tissue Box is misbehaving to collect local
-                    diagnostic logs in memory, then download <code>{DIAGNOSTIC_LOG_FILENAME}</code> to
-                    attach to a bug report. In the Desktop and macOS apps, logs are saved directly in
-                    your home directory.
-                  </p>
-                </>
+                </section>
               )}
-            </div>
-          </section>
 
-          {desktop && (
-            <section className="help-section">
-              <h3>Desktop App &amp; Updates</h3>
-              <div className="help-card settings-card">
-                <div className="settings-row">
-                  <span>Installed Build</span>
-                  <span className="settings-muted-value">
-                    v{desktop.version || __APP_VERSION__} · {formatDesktopPlatformLabel(desktop)}
-                  </span>
-                </div>
+              {currentTab.id === 'pdf' && (
+                <section className="help-section">
+                  <h3>PDF Reader</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>Default Page Layout</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.defaultPDFScrollMode ?? 'continuous'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            defaultPDFScrollMode: e.target.value as PDFScrollMode,
+                          })
+                        }
+                      >
+                        <option value="continuous">Continuous (Vertical)</option>
+                        <option value="continuousHorizontal">Continuous (Horizontal)</option>
+                        <option value="twoPage">Two Page</option>
+                        <option value="singlePage">Single Page</option>
+                      </select>
+                    </label>
 
-                <label className="settings-row">
-                  <span>Automatic Updates</span>
-                  <input
-                    type="checkbox"
-                    className="settings-switch"
-                    checked={updateSettings.autoCheck}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      void desktop
-                        .setUpdateSettings({ autoCheck: enabled, autoDownload: enabled })
-                        .then(setUpdateSettings);
-                    }}
-                  />
-                </label>
+                    <label className="settings-row">
+                      <span>Default Page Fitment</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.defaultPDFZoomMode ?? 'fitWidth'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            defaultPDFZoomMode: e.target.value as PDFZoomMode,
+                          })
+                        }
+                      >
+                        <option value="fitWidth">Fit Width</option>
+                        <option value="fitHeight">Fit Height</option>
+                        <option value="free">Free Zoom (100%)</option>
+                      </select>
+                    </label>
 
-                <div className="settings-row">
-                  <span className="settings-update-status">
-                    {updateStatus.state === 'checking' && 'Checking for updates…'}
-                    {updateStatus.state === 'downloading' &&
-                      `Downloading v${updateStatus.version ?? ''}… ${updateStatus.percent ?? 0}%`}
-                    {updateStatus.state === 'downloaded' &&
-                      `Version ${updateStatus.version ?? ''} is ready to install.`}
-                    {updateStatus.state === 'available' &&
-                      `Version ${updateStatus.version ?? ''} is available.`}
-                    {updateStatus.state === 'not-available' &&
-                      `Up to date (v${desktop.version || __APP_VERSION__}).`}
-                    {updateStatus.state === 'error' &&
-                      (updateStatus.message || 'Update check failed.')}
-                    {updateStatus.state === 'unsupported' &&
-                      (updateStatus.message || 'Updates are enabled in packaged releases.')}
-                    {updateStatus.state === 'idle' && 'Checks GitHub Releases only — never uploads files.'}
-                  </span>
+                    <label className="settings-row">
+                      <span>Default Page Appearance</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.defaultPDFAppearance ?? 'original'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            defaultPDFAppearance: e.target.value as PDFPageAppearance,
+                          })
+                        }
+                      >
+                        <option value="original">Original</option>
+                        <option value="dim">Dim</option>
+                        <option value="smartInvert">Smart Invert</option>
+                      </select>
+                    </label>
 
-                  {updateStatus.state === 'downloaded' ? (
-                    <button
-                      type="button"
-                      className="primary-pill-btn settings-inline-btn"
-                      onClick={() => void desktop.quitAndInstallUpdate()}
-                    >
-                      <span>Restart &amp; Update</span>
-                    </button>
-                  ) : updateStatus.state === 'available' ? (
-                    <button
-                      type="button"
-                      className="primary-pill-btn settings-inline-btn"
-                      onClick={() => void desktop.downloadUpdate()}
-                    >
-                      <Icon name="download" size={13} />
-                      <span>Download</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="secondary-pill-btn settings-inline-btn"
-                      disabled={
-                        updateStatus.state === 'checking' ||
-                        updateStatus.state === 'downloading'
-                      }
-                      onClick={() => void desktop.checkForUpdates()}
-                    >
-                      <Icon name="restore" size={13} />
-                      <span>
-                        {updateStatus.state === 'checking' ? 'Checking…' : 'Check Now'}
+                    <label className="settings-row">
+                      <span>Page Edge Style</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.showPDFPageShadow !== false ? 'shadow' : 'border'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            showPDFPageShadow: e.target.value === 'shadow',
+                          })
+                        }
+                      >
+                        <option value="shadow">Drop Shadow</option>
+                        <option value="border">Crisp Border</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Lock Zoom by Default</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={Boolean(state.appSettings.defaultPDFZoomLocked)}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ defaultPDFZoomLocked: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Show Sidebar When Opening PDFs</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={Boolean(state.appSettings.defaultShowPDFSidebar)}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ defaultShowPDFSidebar: e.target.checked })
+                        }
+                      />
+                    </label>
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'tools' && (
+                <section className="help-section">
+                  <h3>Tools &amp; Input</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>Default Tool</span>
+                      <select
+                        className="settings-select"
+                        value={state.currentTool}
+                        onChange={(e) => drawingStore.selectTool(e.target.value as Tool)}
+                      >
+                        <option value="pen">Pen</option>
+                        <option value="sharpie">Sharpie</option>
+                        <option value="fill">Fill</option>
+                        <option value="shape">Shapes</option>
+                        <option value="text">Text</option>
+                        <option value="select">Select</option>
+                        <option value="eraser">Eraser</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Reveal Tool Options on Single Tap</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.revealSettingsOnSingleTap}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ revealSettingsOnSingleTap: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Stylus / Pencil Only</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.pencilOnly}
+                        onChange={(e) => drawingStore.setAppSettings({ pencilOnly: e.target.checked })}
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Pen Width</span>
+                      <select
+                        className="settings-select"
+                        value={state.penSettings.thickness}
+                        onChange={(e) => drawingStore.setPenThickness(Number(e.target.value))}
+                      >
+                        {state.penSettings.widthOptions.map((w) => (
+                          <option key={w} value={w}>
+                            {w} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Sharpie Width</span>
+                      <select
+                        className="settings-select"
+                        value={state.sharpieSettings.thickness}
+                        onChange={(e) => drawingStore.setSharpieThickness(Number(e.target.value))}
+                      >
+                        {state.sharpieSettings.widthOptions.map((w) => (
+                          <option key={w} value={w}>
+                            {w} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Shape Style</span>
+                      <select
+                        className="settings-select"
+                        value={state.shapeSettings.kind}
+                        onChange={(e) => drawingStore.setShapeKind(e.target.value as ShapeKind)}
+                      >
+                        <option value="rectangle">Rectangle</option>
+                        <option value="ellipse">Ellipse</option>
+                        <option value="triangle">Triangle</option>
+                        <option value="diamond">Diamond</option>
+                        <option value="line">Line</option>
+                        <option value="arrow">Arrow</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Filled Shapes by Default</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.shapeSettings.isFilled}
+                        onChange={(e) => drawingStore.setShapeSettings({ isFilled: e.target.checked })}
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Text Font Size</span>
+                      <select
+                        className="settings-select"
+                        value={state.textSettings.fontSize}
+                        onChange={(e) => drawingStore.setTextFontSize(Number(e.target.value))}
+                      >
+                        {state.textSettings.sizeOptions.map((size) => (
+                          <option key={size} value={size}>
+                            {size} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Fill Overlap Mode</span>
+                      <select
+                        className="settings-select"
+                        value={state.fillSettings.overlapMode}
+                        onChange={(e) =>
+                          drawingStore.setFillSettings({ overlapMode: e.target.value as FillOverlapMode })
+                        }
+                      >
+                        <option value="replace">Replace</option>
+                        <option value="blend">Blend</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Auto-Close Drawn Fill Shapes</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.fillSettings.autoCloseDrawnShape !== false}
+                        onChange={(e) =>
+                          drawingStore.setFillSettings({ autoCloseDrawnShape: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Draw Outline on Fill Shapes (Pen Color)</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.fillSettings.drawOutline !== false}
+                        onChange={(e) =>
+                          drawingStore.setFillSettings({ drawOutline: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Eraser Mode</span>
+                      <select
+                        className="settings-select"
+                        value={state.eraserSettings.mode}
+                        onChange={(e) => drawingStore.setEraserMode(e.target.value as EraserMode)}
+                      >
+                        <option value="full">Full Stroke</option>
+                        <option value="partial">Partial</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Eraser Target</span>
+                      <select
+                        className="settings-select"
+                        value={state.eraserSettings.eraseTarget}
+                        onChange={(e) =>
+                          drawingStore.setEraserSettings({ eraseTarget: e.target.value as EraseTarget })
+                        }
+                      >
+                        <option value="all">All</option>
+                        <option value="pen">Pen</option>
+                        <option value="sharpie">Sharpie</option>
+                        <option value="fill">Fill</option>
+                      </select>
+                    </label>
+
+                    <div className="settings-row">
+                      <span>Toolbar Layout</span>
+                      <button
+                        type="button"
+                        className="secondary-pill-btn settings-inline-btn"
+                        onClick={() => {
+                          drawingStore.resetToolbarLayout();
+                          setBanner({ message: 'Toolbar layout reset to defaults.', isError: false });
+                        }}
+                      >
+                        <Icon name="restore" size={13} />
+                        <span>Reset Toolbar</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'palettes' && (
+                <section className="help-section">
+                  <h3>Color Palettes</h3>
+                  <div className="help-card settings-card">
+                    <div className="settings-row">
+                      <span>Palette Theme</span>
+                      <div className="settings-segmented">
+                        <button
+                          type="button"
+                          className={`settings-seg-btn ${!paletteDark ? 'active' : ''}`}
+                          onClick={() => setPaletteDark(false)}
+                        >
+                          Light Mode
+                        </button>
+                        <button
+                          type="button"
+                          className={`settings-seg-btn ${paletteDark ? 'active' : ''}`}
+                          onClick={() => setPaletteDark(true)}
+                        >
+                          Dark Mode
+                        </button>
+                      </div>
+                    </div>
+
+                    {PALETTE_TOOLS.map(({ tool, label, icon }) => {
+                      const presets = getPresetsFor(tool);
+                      return (
+                        <div key={tool} className="settings-palette-row">
+                          <span className="settings-palette-title">
+                            <Icon name={icon} size={14} />
+                            <span>{label}</span>
+                          </span>
+                          <div className="settings-palette-swatches">
+                            {presets.map((c, idx) => (
+                              <label
+                                key={idx}
+                                className="settings-swatch-picker"
+                                title={`${label} color ${idx + 1} (${colorToHex(c)})`}
+                                style={{ backgroundColor: colorToHex(c) }}
+                              >
+                                <input
+                                  type="color"
+                                  value={colorToHex(c)}
+                                  onChange={(e) =>
+                                    drawingStore.updateToolPresetColor(
+                                      tool,
+                                      idx,
+                                      paletteDark,
+                                      hexToColor(e.target.value)
+                                    )
+                                  }
+                                />
+                              </label>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            className="row-icon-btn settings-palette-reset-btn"
+                            title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                            aria-label={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                            onClick={() => {
+                              drawingStore.resetToolPresets(tool, paletteDark);
+                              setBanner({
+                                message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
+                                isError: false,
+                              });
+                            }}
+                          >
+                            <Icon name="restore" size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    <p className="settings-footnote">
+                      Click any swatch to customize its color for Light or Dark mode. Custom palettes are saved automatically and included in exported settings files.
+                    </p>
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'backup' && (
+                <section className="help-section">
+                  <h3>Backup &amp; Restore</h3>
+                  <div className="help-card settings-card">
+                    <div className="settings-actions-row">
+                      <button type="button" className="secondary-pill-btn settings-action-btn" onClick={handleExport}>
+                        <Icon name="upload" size={14} />
+                        <span>Export Settings…</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-pill-btn settings-action-btn"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Icon name="download" size={14} />
+                        <span>Import Settings…</span>
+                      </button>
+                    </div>
+
+                    {!confirmReset ? (
+                      <button
+                        type="button"
+                        className="settings-reset-btn"
+                        onClick={() => setConfirmReset(true)}
+                      >
+                        <Icon name="restore" size={14} />
+                        <span>Reset All Settings to Factory Defaults</span>
+                      </button>
+                    ) : (
+                      <div className="settings-reset-confirm">
+                        <span>Restore all settings and toolbar layout? Your tissues will not be affected.</span>
+                        <div className="settings-reset-confirm-actions">
+                          <button
+                            type="button"
+                            className="secondary-pill-btn settings-inline-btn"
+                            onClick={() => setConfirmReset(false)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="danger-pill-btn settings-inline-btn"
+                            onClick={() => {
+                              drawingStore.resetAllSettingsToFactory();
+                              setConfirmReset(false);
+                              setBanner({ message: 'Settings reset to factory defaults.', isError: false });
+                            }}
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <p className="settings-footnote">
+                      Exported settings files (.json) include appearance, canvas defaults, tool preferences,
+                      color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.
+                    </p>
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'diagnostics' && (
+                <section className="help-section">
+                  <h3>Diagnostics &amp; Troubleshooting</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>Enable Diagnostic Logs</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={
+                          desktop && diagStatus
+                            ? diagStatus.enabled
+                            : Boolean(state.appSettings.enableDiagnosticLogs)
+                        }
+                        onChange={(e) => void handleToggleDiagnostics(e.target.checked)}
+                      />
+                    </label>
+
+                    {desktop ? (
+                      <>
+                        <div className="settings-row settings-diag-path-row">
+                          <span>Log File</span>
+                          <code className="settings-diag-path" title={diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}>
+                            {diagStatus?.logPath || `~/${DIAGNOSTIC_LOG_FILENAME}`}
+                          </code>
+                        </div>
+                        <div className="settings-actions-row">
+                          <button
+                            type="button"
+                            className="secondary-pill-btn settings-action-btn"
+                            onClick={() => void desktop.revealDiagnosticLog?.()}
+                          >
+                            <Icon name="folder" size={14} />
+                            <span>Reveal Log File</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-pill-btn settings-action-btn"
+                            disabled={!diagStatus?.exists}
+                            onClick={() => void handleClearDiagnosticLog()}
+                          >
+                            <Icon name="trash" size={14} />
+                            <span>Clear Log</span>
+                          </button>
+                        </div>
+                        <p className="settings-footnote">
+                          Disabled by default. Turn this on when Tissue Box is misbehaving to record errors
+                          and troubleshooting details locally in your home directory (never uploaded anywhere).
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="settings-actions-row">
+                          <button
+                            type="button"
+                            className="secondary-pill-btn settings-action-btn"
+                            disabled={
+                              !state.appSettings.enableDiagnosticLogs &&
+                              diagnosticsLogger.getBufferedLineCount() === 0
+                            }
+                            onClick={() => {
+                              diagnosticsLogger.downloadBufferedLogs();
+                              setBanner({
+                                message: `Downloaded ${DIAGNOSTIC_LOG_FILENAME}.`,
+                                isError: false,
+                              });
+                            }}
+                          >
+                            <Icon name="download" size={14} />
+                            <span>Download Log File</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-pill-btn settings-action-btn"
+                            disabled={diagnosticsLogger.getBufferedLineCount() === 0}
+                            onClick={() => void handleClearDiagnosticLog()}
+                          >
+                            <Icon name="trash" size={14} />
+                            <span>Clear Log</span>
+                          </button>
+                        </div>
+                        <p className="settings-footnote">
+                          Disabled by default. Turn this on when Tissue Box is misbehaving to collect local
+                          diagnostic logs in memory, then download <code>{DIAGNOSTIC_LOG_FILENAME}</code> to
+                          attach to a bug report. In the Desktop and macOS apps, logs are saved directly in
+                          your home directory.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'updates' && desktop && (
+                <section className="help-section">
+                  <h3>Desktop App &amp; Updates</h3>
+                  <div className="help-card settings-card">
+                    <div className="settings-row">
+                      <span>Installed Build</span>
+                      <span className="settings-muted-value">
+                        v{desktop.version || __APP_VERSION__} · {formatDesktopPlatformLabel(desktop)}
                       </span>
-                    </button>
-                  )}
-                </div>
+                    </div>
 
-                <p className="settings-footnote">
-                  Your canvas and PDF viewer are strictly isolated from the network. Turning off Automatic
-                  Updates keeps the desktop app 100% air-gapped.
-                </p>
-              </div>
-            </section>
-          )}
+                    <label className="settings-row">
+                      <span>Automatic Updates</span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={updateSettings.autoCheck}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          void desktop
+                            .setUpdateSettings({ autoCheck: enabled, autoDownload: enabled })
+                            .then(setUpdateSettings);
+                        }}
+                      />
+                    </label>
+
+                    <div className="settings-row">
+                      <span className="settings-update-status">
+                        {updateStatus.state === 'checking' && 'Checking for updates…'}
+                        {updateStatus.state === 'downloading' &&
+                          `Downloading v${updateStatus.version ?? ''}… ${updateStatus.percent ?? 0}%`}
+                        {updateStatus.state === 'downloaded' &&
+                          `Version ${updateStatus.version ?? ''} is ready to install.`}
+                        {updateStatus.state === 'available' &&
+                          `Version ${updateStatus.version ?? ''} is available.`}
+                        {updateStatus.state === 'not-available' &&
+                          `Up to date (v${desktop.version || __APP_VERSION__}).`}
+                        {updateStatus.state === 'error' &&
+                          (updateStatus.message || 'Update check failed.')}
+                        {updateStatus.state === 'unsupported' &&
+                          (updateStatus.message || 'Updates are enabled in packaged releases.')}
+                        {updateStatus.state === 'idle' && 'Checks GitHub Releases only — never uploads files.'}
+                      </span>
+
+                      {updateStatus.state === 'downloaded' ? (
+                        <button
+                          type="button"
+                          className="primary-pill-btn settings-inline-btn"
+                          onClick={() => void desktop.quitAndInstallUpdate()}
+                        >
+                          <span>Restart &amp; Update</span>
+                        </button>
+                      ) : updateStatus.state === 'available' ? (
+                        <button
+                          type="button"
+                          className="primary-pill-btn settings-inline-btn"
+                          onClick={() => void desktop.downloadUpdate()}
+                        >
+                          <Icon name="download" size={13} />
+                          <span>Download</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="secondary-pill-btn settings-inline-btn"
+                          disabled={
+                            updateStatus.state === 'checking' ||
+                            updateStatus.state === 'downloading'
+                          }
+                          onClick={() => void desktop.checkForUpdates()}
+                        >
+                          <Icon name="restore" size={13} />
+                          <span>
+                            {updateStatus.state === 'checking' ? 'Checking…' : 'Check Now'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="settings-footnote">
+                      Your canvas and PDF viewer are strictly isolated from the network. Turning off Automatic
+                      Updates keeps the desktop app 100% air-gapped.
+                    </p>
+                  </div>
+                </section>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

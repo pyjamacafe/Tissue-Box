@@ -514,6 +514,8 @@ export interface FillSettings {
   opacityOptions: number[];
   gapTolerance: number;
   overlapMode: FillOverlapMode;
+  autoCloseDrawnShape: boolean;
+  drawOutline: boolean;
   lightPresets: CodableColor[];
   darkPresets: CodableColor[];
 }
@@ -672,6 +674,8 @@ export function defaultFillSettings(): FillSettings {
     opacityOptions: [0.25, 0.5, 0.75, 1.0],
     gapTolerance: 2.5,
     overlapMode: 'replace',
+    autoCloseDrawnShape: true,
+    drawOutline: true,
     lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
     darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
   };

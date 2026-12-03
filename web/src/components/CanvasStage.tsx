@@ -1599,6 +1599,51 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
       const phase = dashPhaseRef.current;
 
+      // Active freehand Fill draw preview
+      if (state.fillDrawPoints.length >= 2) {
+        const pts = state.fillDrawPoints;
+        const first = pts[0];
+        const last = pts[pts.length - 1];
+        const endDist = Math.hypot(last.x - first.x, last.y - first.y);
+        const autoClose = state.fillSettings.autoCloseDrawnShape !== false;
+        const drawOutline = state.fillSettings.drawOutline !== false;
+        const isReadyToFill = autoClose || endDist <= drawingStore.fillLoopCloseThreshold(safeScale);
+        const screenPts = pts.map(toScreen);
+
+        ctx.save();
+        if (screenPts.length >= 3 && isReadyToFill) {
+          drawSmoothPolygon(ctx, screenPts, true);
+          ctx.fillStyle = colorToCss(drawingStore.activeFillColor, state.fillSettings.opacity);
+          ctx.fill();
+        }
+
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (drawOutline) {
+          drawSmoothPolygon(ctx, screenPts, false);
+          ctx.strokeStyle = colorToCss(drawingStore.activePenColor, 1);
+          ctx.lineWidth = state.penSettings.thickness * safeScale;
+          ctx.stroke();
+
+          if (autoClose && endDist > 4 / safeScale) {
+            ctx.beginPath();
+            ctx.moveTo(screenPts[screenPts.length - 1].x, screenPts[screenPts.length - 1].y);
+            ctx.lineTo(screenPts[0].x, screenPts[0].y);
+            ctx.strokeStyle = colorToCss(drawingStore.activePenColor, 0.45);
+            ctx.lineWidth = Math.max(1.2, state.penSettings.thickness * safeScale * 0.7);
+            ctx.setLineDash([5, 4]);
+            ctx.stroke();
+          }
+        } else {
+          drawSmoothPolygon(ctx, screenPts, false);
+          ctx.strokeStyle = colorToCss(drawingStore.activeFillColor, 0.75);
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 4]);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // Active lasso drawing
       if (state.selectionLasso.length > 1) {
         ctx.save();
@@ -1922,6 +1967,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     state.activeDrawingPDFPageIndex,
     state.activeSnapTarget,
     state.isQuickConnecting,
+    state.fillDrawPoints,
+    state.fillSettings.autoCloseDrawnShape,
+    state.fillSettings.drawOutline,
+    state.fillSettings.opacity,
+    state.fillPresetIndex,
+    state.penPresetIndex,
+    state.penSettings.thickness,
     state.selectionLasso,
     state.selectionBoundary,
     state.selectionMarqueeRect,
@@ -2209,6 +2261,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const abortActiveGesture = (revertPan = false) => {
     clearShapeHold();
+    drawingStore.cancelFillDraw();
     const wasFast = isPDFScrollingFastRef.current;
     stopScrollInertia();
     if (isPanning.current) {
@@ -2670,7 +2723,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     if (state.currentTool === 'fill') {
-      drawingStore.floodFill(cp);
+      drawingStore.beginFillDraw(cp);
       return;
     }
 
@@ -2955,7 +3008,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.currentTool === 'fill') return;
+    if (state.currentTool === 'fill') {
+      drawingStore.addFillDrawPoint(cp);
+      return;
+    }
 
     if (state.currentTool === 'shape') {
       drawingStore.updateShape(cp, e.shiftKey, scale);
@@ -3087,7 +3143,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.currentTool !== 'fill') {
+    if (state.currentTool === 'fill') {
+      drawingStore.endFillDraw(scale);
+    } else {
       drawingStore.endStroke(scale);
     }
   };

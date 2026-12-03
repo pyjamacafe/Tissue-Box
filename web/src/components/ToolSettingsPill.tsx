@@ -223,6 +223,39 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
           >
             <Icon name={state.fillSettings.overlapMode === 'replace' ? 'replace' : 'blend'} size={14} />
           </button>
+          <div className="pill-divider" />
+          <button
+            type="button"
+            className={`mini-icon-btn ${state.fillSettings.autoCloseDrawnShape !== false ? 'active' : ''}`}
+            title={
+              state.fillSettings.autoCloseDrawnShape !== false
+                ? 'Drawn Fill: Auto-Close on release (click to require closed loop)'
+                : 'Drawn Fill: Require Closed Loop (click to auto-close on release)'
+            }
+            aria-pressed={state.fillSettings.autoCloseDrawnShape !== false}
+            onClick={() => drawingStore.toggleFillAutoClose()}
+          >
+            <Icon
+              name={state.fillSettings.autoCloseDrawnShape !== false ? 'circleFull' : 'circleDotted'}
+              size={14}
+            />
+          </button>
+          <button
+            type="button"
+            className={`mini-icon-btn ${state.fillSettings.drawOutline !== false ? 'active' : ''}`}
+            title={
+              state.fillSettings.drawOutline !== false
+                ? 'Outline: On (uses Pen color & width — click for fill only)'
+                : 'Outline: Off (fill only — click to draw Pen-colored border)'
+            }
+            aria-pressed={state.fillSettings.drawOutline !== false}
+            onClick={() => drawingStore.toggleFillDrawOutline()}
+          >
+            <Icon
+              name={state.fillSettings.drawOutline !== false ? 'rectShape' : 'dashDashed'}
+              size={14}
+            />
+          </button>
         </>
       )}
 
