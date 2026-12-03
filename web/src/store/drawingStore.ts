@@ -4106,6 +4106,7 @@ export class DrawingStore {
       ? this.state.sharpiePresetIndex
       : this.state.penPresetIndex;
 
+    this.isCurrentStrokeSnapped = false;
     this.emit({
       activeDrawingPDFPageIndex: activePageIdx,
       currentStroke: {
@@ -4122,7 +4123,10 @@ export class DrawingStore {
     });
   }
 
+  private isCurrentStrokeSnapped = false;
+
   addStrokePoint(point: Point): void {
+    if (this.isCurrentStrokeSnapped) return;
     const cur = this.state.currentStroke;
     if (!cur) return;
     const last = cur.points[cur.points.length - 1];
@@ -4132,10 +4136,12 @@ export class DrawingStore {
   }
 
   snapCurrentStrokeToShape(): boolean {
+    if (this.isCurrentStrokeSnapped) return false;
     const cur = this.state.currentStroke;
     if (!cur || cur.isEraser) return false;
     const snapped = recognizeShape(cur.points);
     if (!snapped) return false;
+    this.isCurrentStrokeSnapped = true;
     this.emit({
       currentStroke: { ...cur, points: snapped, isCatmullRom: false },
     });
@@ -4143,6 +4149,7 @@ export class DrawingStore {
   }
 
   endStroke(viewScale = 1): void {
+    this.isCurrentStrokeSnapped = false;
     const stroke = this.state.currentStroke;
     if (!stroke) return;
 
@@ -4252,10 +4259,6 @@ export class DrawingStore {
     if (!contours || contours.length === 0) return false;
 
     this.recordUndo();
-    let nextFills = this.state.fills;
-    if (this.state.fillSettings.overlapMode === 'replace') {
-      nextFills = nextFills.filter((f) => !fillContainsPoint(f, tapPoint));
-    }
 
     const newFill: FillShape = {
       id: generateId(),
@@ -4265,9 +4268,62 @@ export class DrawingStore {
       presetIndex: this.state.fillPresetIndex,
     };
 
+    let nextFills = this.state.fills;
+    if (this.state.fillSettings.overlapMode === 'replace') {
+      const newBox = fillBoundingBox(newFill);
+      const newArea = this.fillApproxArea(newFill);
+      if (newBox) {
+        nextFills = nextFills.filter((existing) => {
+          const oldBox = fillBoundingBox(existing);
+          if (!oldBox) return true;
+          const interX1 = Math.max(oldBox.x, newBox.x);
+          const interY1 = Math.max(oldBox.y, newBox.y);
+          const interX2 = Math.min(oldBox.x + oldBox.width, newBox.x + newBox.width);
+          const interY2 = Math.min(oldBox.y + oldBox.height, newBox.y + newBox.height);
+          if (interX2 <= interX1 || interY2 <= interY1) return true;
+          if (!fillContainsPoint(existing, tapPoint)) return true;
+
+          const oldArea = this.fillApproxArea(existing);
+          const expandedContains =
+            oldBox.x >= newBox.x - 8 &&
+            oldBox.y >= newBox.y - 8 &&
+            oldBox.x + oldBox.width <= newBox.x + newBox.width + 8 &&
+            oldBox.y + oldBox.height <= newBox.y + newBox.height + 8;
+          if (expandedContains && newArea >= oldArea * 0.8) {
+            return false;
+          }
+
+          const interArea = (interX2 - interX1) * (interY2 - interY1);
+          const unionArea =
+            oldBox.width * oldBox.height + newBox.width * newBox.height - interArea;
+          const boxIoU = unionArea > 0 ? interArea / unionArea : 0;
+          const areaRatio = Math.min(oldArea, newArea) / Math.max(oldArea, newArea, 1);
+          return !(boxIoU > 0.75 && areaRatio > 0.8);
+        });
+      }
+    }
+
     this.emit({ fills: [...nextFills, newFill], ...this.syncUndoFlags() }, true);
     this.scheduleAutoSave();
     return true;
+  }
+
+  private fillApproxArea(fill: FillShape): number {
+    let maxArea = 0;
+    let total = 0;
+    for (const contour of fill.contours) {
+      if (contour.length < 3) continue;
+      let sum = 0;
+      for (let i = 0; i < contour.length; i++) {
+        const a = contour[i];
+        const b = contour[(i + 1) % contour.length];
+        sum += a.x * b.y - b.x * a.y;
+      }
+      const area = Math.abs(sum) * 0.5;
+      if (area > maxArea) maxArea = area;
+      total += area;
+    }
+    return Math.max(0, maxArea - (total - maxArea));
   }
 
   // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)

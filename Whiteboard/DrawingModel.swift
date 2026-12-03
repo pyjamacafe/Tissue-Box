@@ -2248,6 +2248,7 @@ final class DrawingModel {
     var imageOverlayRevision: Int = 0
 
     @ObservationIgnored var currentStroke: Stroke?
+    @ObservationIgnored private var isCurrentStrokeSnapped: Bool = false
     @ObservationIgnored var previousTool: Tool = .pen
     @ObservationIgnored var lastCanvasTapLocation: CGPoint = .zero
     @ObservationIgnored var currentViewportCenter: CGPoint = .zero
@@ -4016,21 +4017,46 @@ final class DrawingModel {
         if fillSettings.overlapMode == .replace {
             let newBox = shape.boundingBox()
             let expandedNewBox = newBox.insetBy(dx: -8, dy: -8)
+            let newArea = Self.fillApproxArea(shape)
             fills.removeAll { existing in
                 let oldBox = existing.boundingBox()
                 guard !oldBox.isNull, oldBox.intersects(newBox) else { return false }
                 guard existing.makeCGPath().contains(point, using: .evenOdd) else { return false }
-                if expandedNewBox.contains(oldBox) { return true }
+                let oldArea = Self.fillApproxArea(existing)
+                if expandedNewBox.contains(oldBox) && newArea >= oldArea * 0.8 {
+                    return true
+                }
                 let inter = oldBox.intersection(newBox)
                 let interArea = max(0, inter.width) * max(0, inter.height)
                 let unionArea = oldBox.width * oldBox.height + newBox.width * newBox.height - interArea
-                return unionArea > 0 && (interArea / unionArea) > 0.7
+                let boxIoU = unionArea > 0 ? (interArea / unionArea) : 0
+                let maxArea = max(oldArea, newArea, 1)
+                let areaRatio = min(oldArea, newArea) / maxArea
+                return boxIoU > 0.75 && areaRatio > 0.8
             }
         }
         fills.append(shape)
         updateUndoRedo()
         scheduleAutoSave()
         return true
+    }
+
+    /// Approximate polygon area of a `FillShape` (largest outer contour minus any interior holes).
+    private static func fillApproxArea(_ fill: FillShape) -> CGFloat {
+        var areas: [CGFloat] = []
+        areas.reserveCapacity(fill.contours.count)
+        for contour in fill.contours where contour.count >= 3 {
+            var sum: CGFloat = 0
+            for i in 0..<contour.count {
+                let a = contour[i]
+                let b = contour[(i + 1) % contour.count]
+                sum += a.x * b.y - b.x * a.y
+            }
+            areas.append(abs(sum) * 0.5)
+        }
+        guard let outer = areas.max() else { return 0 }
+        let total = areas.reduce(0, +)
+        return max(0, outer - (total - outer))
     }
 
     // MARK: - Freehand Fill Draw (Tap to Flood-Fill, Drag to Draw & Fill)
@@ -4788,6 +4814,7 @@ final class DrawingModel {
         if isEraser { pIdx = -1 }
         else if isSharpie { pIdx = sharpiePresetIndex }
         else { pIdx = penPresetIndex }
+        isCurrentStrokeSnapped = false
         currentStroke = Stroke(
             points: [point],
             color: isEraser ? .white : isSharpie ? sharpieColor : penColor,
@@ -4800,6 +4827,7 @@ final class DrawingModel {
     }
 
     func addPoint(_ point: CGPoint) {
+        guard !isCurrentStrokeSnapped else { return }
         guard let last = currentStroke?.points.last else {
             currentStroke?.points.append(point)
             return
@@ -4815,6 +4843,7 @@ final class DrawingModel {
     /// when the user pauses briefly ("Draw & Hold"). Returns `true` if snapped.
     @discardableResult
     func snapCurrentStrokeToShape() -> Bool {
+        guard !isCurrentStrokeSnapped else { return false }
         guard var stroke = currentStroke, !stroke.isEraser else { return false }
         guard let snapped = GeometryEngine.recognizeShape(from: stroke.points) else { return false }
         stroke = Stroke(
@@ -4827,12 +4856,14 @@ final class DrawingModel {
             isCatmullRom: false,
             isSharpie: stroke.isSharpie
         )
+        isCurrentStrokeSnapped = true
         currentStroke = stroke
         return true
     }
 
     func endStroke() {
         activeDrawingPDFPageIndex = nil
+        isCurrentStrokeSnapped = false
         guard let stroke = currentStroke else { return }
         currentStroke = nil
 

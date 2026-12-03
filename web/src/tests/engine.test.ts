@@ -262,6 +262,58 @@ describe('GeometryEngine', () => {
     expect(snappedCircle?.length).toBe(65);
   });
 
+  it('ignores trailing pointer moves after Draw & Hold snaps a loop to a circle (no extra chord)', () => {
+    const store = new DrawingStore(false);
+    // Draw a loop starting & ending at 12-o'clock (top of circle)
+    const loopPts = Array.from({ length: 33 }, (_, i) => {
+      const a = -Math.PI / 2 + (i / 32) * Math.PI * 2;
+      return { x: 100 + Math.cos(a) * 50, y: 100 + Math.sin(a) * 50 };
+    });
+    store.beginStroke(loopPts[0], false);
+    for (let i = 1; i < loopPts.length; i++) {
+      store.addStrokePoint(loopPts[i]);
+    }
+    expect(store.snapCurrentStrokeToShape()).toBe(true);
+    const snappedLen = store.getSnapshot().currentStroke!.points.length;
+
+    // Simulate cursor nudge at 12-o'clock before release (far from circle's 3-o'clock end point)
+    store.addStrokePoint({ x: 102, y: 49 });
+    store.addStrokePoint({ x: 104, y: 50 });
+    store.endStroke(1);
+
+    const committed = store.getSnapshot().strokes[0];
+    expect(committed.points.length).toBe(snappedLen);
+    expect(committed.points[committed.points.length - 1].x).toBeCloseTo(committed.points[0].x, 5);
+    expect(committed.points[committed.points.length - 1].y).toBeCloseTo(committed.points[0].y, 5);
+  });
+
+  it('preserves outer fills when flood-filling the overlap of two colored shapes in replace mode', () => {
+    const store = new DrawingStore(false);
+    // Draw two overlapping rectangles using the Fill tool (with outline) so both are colored
+    const drawRectFill = (x: number, y: number, w: number, h: number, presetIdx: number) => {
+      store.selectFillPreset(presetIdx);
+      store.beginFillDraw({ x, y });
+      store.addFillDrawPoint({ x: x + w, y });
+      store.addFillDrawPoint({ x: x + w, y: y + h });
+      store.addFillDrawPoint({ x, y: y + h });
+      store.endFillDraw(1);
+    };
+
+    drawRectFill(0, 0, 120, 120, 1);    // Shape A: [0..120, 0..120]
+    drawRectFill(60, 0, 120, 120, 2);   // Shape B: [60..180, 0..120], overlap is [60..120, 0..120]
+    expect(store.getSnapshot().fills.length).toBe(2);
+
+    // Tap inside the overlapping region [60..120, 0..120] with a 3rd color in replace mode
+    store.selectFillPreset(3);
+    expect(store.floodFill({ x: 90, y: 60 })).toBe(true);
+    expect(store.getSnapshot().fills.length).toBe(3);
+
+    // Re-tapping the same overlapping region replaces only the overlap fill (not A or B)
+    store.selectFillPreset(4);
+    expect(store.floodFill({ x: 90, y: 60 })).toBe(true);
+    expect(store.getSnapshot().fills.length).toBe(3);
+  });
+
   it('handles cardinal magnetic snap and 15-degree step snap', () => {
     const near90 = ((90 - 2.5) * Math.PI) / 180;
     const s90 = snapRotationAngle(near90, false);
