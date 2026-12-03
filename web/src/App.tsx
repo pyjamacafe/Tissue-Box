@@ -2709,19 +2709,6 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {!state.isToolbarVisible && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  className="toolbar-restore-hint"
-                  aria-label="Show Toolbar (Tab)"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => drawingStore.toggleToolbarVisibility()}
-                >
-                  Press <kbd>Tab</kbd> to show toolbar
-                </button>
-              )}
-
               {state.pdfDocument &&
                 state.showPDFJumpHistoryPill &&
                 (state.pdfBackStack.length > 0 || state.pdfForwardStack.length > 0) && (
