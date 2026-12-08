@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import {
   canvasBackgroundFill,
   drawBackgroundGrid,
@@ -333,9 +334,7 @@ interface CanvasStageProps {
   onBeginDraw?: () => void;
   onEditImageCaption?: () => void;
   onOpenRadialPalette?: (pos: { x: number; y: number; flickGesture?: boolean }) => void;
-  onDropPDFFile?: (file: File) => void;
-  onDropWBFile?: (file: File) => void;
-  onDropMarkdownFile?: (file: File) => void;
+  onDropFiles?: (dataTransfer: DataTransfer, canvasDropPoint: { x: number; y: number }) => void;
 }
 
 function resizeCssCursor(corner: number, rotation: number): string {
@@ -371,9 +370,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onBeginDraw,
   onEditImageCaption,
   onOpenRadialPalette,
-  onDropPDFFile,
-  onDropWBFile,
-  onDropMarkdownFile,
+  onDropFiles,
 }) => {
   const state = useDrawingState();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -3168,52 +3165,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   };
 
-  // Drag-and-drop images onto canvas
+  // Drag-and-drop files & images onto canvas
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (Array.from(e.dataTransfer.types).includes('Files')) {
+    if (isExternalFileDrag(e.dataTransfer)) {
       e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
     }
   };
 
-  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
-    const allFiles = Array.from(e.dataTransfer.files);
-    if (allFiles.length === 0) return;
-
-    const wbFile = allFiles.find((f) => f.name.toLowerCase().endsWith('.wb'));
-    if (wbFile && onDropWBFile) {
-      e.preventDefault();
-      onDropWBFile(wbFile);
-      return;
-    }
-
-    const pdfFile = allFiles.find(
-      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-    );
-    if (pdfFile && onDropPDFFile) {
-      e.preventDefault();
-      onDropPDFFile(pdfFile);
-      return;
-    }
-
-    const mdFile = allFiles.find(
-      (f) =>
-        f.type === 'text/markdown' ||
-        f.name.toLowerCase().endsWith('.md') ||
-        f.name.toLowerCase().endsWith('.markdown')
-    );
-    if (mdFile && onDropMarkdownFile) {
-      e.preventDefault();
-      onDropMarkdownFile(mdFile);
-      return;
-    }
-
-    const imageFiles = allFiles.filter((f) => f.type.startsWith('image/'));
-    if (imageFiles.length === 0) return;
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
+    e.stopPropagation();
+    markDropEventHandled(e.nativeEvent);
     const dropPt = toCanvas(e.clientX, e.clientY);
-    for (let i = 0; i < imageFiles.length; i++) {
-      await drawingStore.addImageFromBlob(imageFiles[i], i, dropPt);
-    }
+    onDropFiles?.(e.dataTransfer, dropPt);
   };
 
   return (

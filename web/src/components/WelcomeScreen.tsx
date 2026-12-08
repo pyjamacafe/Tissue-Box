@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
+import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import { ConfirmModal, PromptModal } from './Modals';
 import { DownloadAppModal } from './DownloadAppModal';
 import { isDesktopApp } from '../utils/desktopBridge';
@@ -64,9 +65,7 @@ interface WelcomeScreenProps {
   onCreateMarkdown: (folderId?: string) => void;
   onOpenBoard: (id: string) => void;
   onOpenWBFile: () => void;
-  onDropWBFile: (file: File) => void;
-  onDropPDFFile: (file: File) => void;
-  onDropMarkdownFile: (file: File) => void;
+  onDropFiles: (dataTransfer: DataTransfer, folderId?: string) => void;
   onRenameBoard: (id: string, name: string) => void;
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
@@ -744,34 +743,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       onClick={closeContextMenu}
       onContextMenu={closeContextMenu}
       onDragOver={(e) => {
-        if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
+        if (isExternalFileDrag(e.dataTransfer)) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
       }}
       onDrop={(e) => {
-        const files = Array.from(e.dataTransfer.files);
-        const wb = files.find((f) => f.name.toLowerCase().endsWith('.wb'));
-        if (wb) {
-          e.preventDefault();
-          props.onDropWBFile(wb);
-          return;
-        }
-        const pdf = files.find(
-          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-        );
-        if (pdf) {
-          e.preventDefault();
-          props.onDropPDFFile(pdf);
-          return;
-        }
-        const md = files.find(
-          (f) =>
-            f.type === 'text/markdown' ||
-            f.name.toLowerCase().endsWith('.md') ||
-            f.name.toLowerCase().endsWith('.markdown')
-        );
-        if (md) {
-          e.preventDefault();
-          props.onDropMarkdownFile(md);
-        }
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        markDropEventHandled(e.nativeEvent);
+        setDropTargetKey(null);
+        const activeFolderId = section.kind === 'folder' ? section.id : undefined;
+        props.onDropFiles(e.dataTransfer, activeFolderId);
       }}
     >
       {/* Sidebar */}
@@ -813,10 +796,22 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               if (draggedBoardIds.length > 0) {
                 e.preventDefault();
                 setDropTargetKey('all');
+              } else if (isExternalFileDrag(e.dataTransfer)) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+                setDropTargetKey('all');
               }
             }}
             onDragLeave={() => setDropTargetKey(null)}
-            onDrop={() => {
+            onDrop={(e) => {
+              if (isExternalFileDrag(e.dataTransfer)) {
+                e.preventDefault();
+                e.stopPropagation();
+                markDropEventHandled(e.nativeEvent);
+                setDropTargetKey(null);
+                props.onDropFiles(e.dataTransfer, undefined);
+                return;
+              }
               for (const id of draggedBoardIds) props.onMoveBoardToFolder(id, null);
               setDraggedBoardIds([]);
               setDropTargetKey(null);
@@ -891,10 +886,22 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     if (draggedBoardIds.length > 0) {
                       e.preventDefault();
                       setDropTargetKey(folder.id);
+                    } else if (isExternalFileDrag(e.dataTransfer)) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                      setDropTargetKey(folder.id);
                     }
                   }}
                   onDragLeave={() => setDropTargetKey(null)}
-                  onDrop={() => {
+                  onDrop={(e) => {
+                    if (isExternalFileDrag(e.dataTransfer)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      markDropEventHandled(e.nativeEvent);
+                      setDropTargetKey(null);
+                      props.onDropFiles(e.dataTransfer, folder.id);
+                      return;
+                    }
                     for (const id of draggedBoardIds) props.onMoveBoardToFolder(id, folder.id);
                     setDraggedBoardIds([]);
                     setDropTargetKey(null);
@@ -1412,12 +1419,24 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                           if (draggedBoardIds.length > 0) {
                             e.preventDefault();
                             setDropTargetKey(dropKey);
+                          } else if (isExternalFileDrag(e.dataTransfer)) {
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'copy';
+                            setDropTargetKey(dropKey);
                           }
                         }}
                         onDragLeave={() => {
                           if (dropTargetKey === dropKey) setDropTargetKey(null);
                         }}
-                        onDrop={() => {
+                        onDrop={(e) => {
+                          if (isExternalFileDrag(e.dataTransfer)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            markDropEventHandled(e.nativeEvent);
+                            setDropTargetKey(null);
+                            props.onDropFiles(e.dataTransfer, group.folderId ?? undefined);
+                            return;
+                          }
                           for (const id of draggedBoardIds) {
                             props.onMoveBoardToFolder(id, group.folderId);
                           }

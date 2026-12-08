@@ -51,6 +51,13 @@ import {
   type WebFileSystemFileHandle,
 } from './utils/markdownFileHandles';
 import {
+  extractDroppedEntries,
+  isDropEventHandled,
+  isExternalFileDrag,
+  markDropEventHandled,
+  type ExtractedDropBatch,
+} from './utils/fileDrop';
+import {
   downloadBlob,
   exportAnnotatedPDFBytes,
   exportCanvasPDFBytes,
@@ -208,6 +215,8 @@ export const App: React.FC = () => {
   const [showHelp, setShowHelp] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [isExternalFileDragActive, setIsExternalFileDragActive] = useState(false);
+  const fileDropQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [showZoomPill, setShowZoomPill] = useState(false);
   const [libraryReady, setLibraryReady] = useState(false);
   const [desktopUpdateStatus, setDesktopUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
@@ -1259,12 +1268,12 @@ export const App: React.FC = () => {
 
   // MARK: - Import / Export (.wb, PNG, Vector PDF, Scenes PDF)
 
-  const handleImportWBFile = async (file: File) => {
+  const handleImportWBFile = async (file: File, folderId?: string) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const decoded = await decodeWBFile(bytes);
       const baseName = file.name.replace(/\.wb$/i, '');
-      await createBoard(undefined, decoded, baseName);
+      await createBoard(folderId, decoded, baseName);
     } catch {
       drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
     }
@@ -1273,7 +1282,8 @@ export const App: React.FC = () => {
   const finishImportPDFBytes = async (
     bytes: Uint8Array,
     fileName: string,
-    sessionPassword?: string
+    sessionPassword?: string,
+    folderId?: string
   ) => {
     const pdfHash = await computePDFContentHash(bytes);
     const existingMatch = await boardStore.findExistingPDFBoardByHash(pdfHash, bytes.byteLength);
@@ -1282,10 +1292,22 @@ export const App: React.FC = () => {
         setPDFSessionPassword(bytesToBase64(bytes), sessionPassword);
       }
       const freshIndex = await boardStore.loadIndex();
+      let nextFolders = freshIndex.folders;
+      if (folderId) {
+        const target = nextFolders.find((f) => f.id === folderId);
+        if (target && !target.boardIds.includes(existingMatch.id)) {
+          nextFolders = nextFolders.map((f) =>
+            f.id === folderId
+              ? { ...f, boardIds: [existingMatch.id, ...f.boardIds] }
+              : { ...f, boardIds: f.boardIds.filter((bid) => bid !== existingMatch.id) }
+          );
+          await persistIndex(freshIndex.boards, nextFolders);
+        }
+      }
       setBoards(freshIndex.boards);
-      setFolders(freshIndex.folders);
+      setFolders(nextFolders);
       boardsRef.current = freshIndex.boards;
-      foldersRef.current = freshIndex.folders;
+      foldersRef.current = nextFolders;
       await openBoard(existingMatch.id);
       return;
     }
@@ -1366,7 +1388,7 @@ export const App: React.FC = () => {
     };
     const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Tissue';
     await createBoard(
-      undefined,
+      folderId,
       {
         strokes: [],
         placedImages: [],
@@ -1381,7 +1403,7 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleImportPDFFile = async (file: File) => {
+  const handleImportPDFFile = async (file: File, folderId?: string) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       diagnosticsLogger.log('info', 'pdf:open', `Opening PDF (${bytes.byteLength} bytes)`);
@@ -1397,7 +1419,7 @@ export const App: React.FC = () => {
         drawingStore.setError(check.message || 'Could not read PDF file.');
         return;
       }
-      await finishImportPDFBytes(check.bytes, file.name);
+      await finishImportPDFBytes(check.bytes, file.name, undefined, folderId);
       diagnosticsLogger.log('info', 'pdf:open', `Opened PDF successfully (${check.pageCount} pages)`);
     } catch (err) {
       diagnosticsLogger.log(
@@ -1442,7 +1464,8 @@ export const App: React.FC = () => {
   const handleImportMarkdownFile = async (
     file: File,
     linkedFilePath?: string,
-    webHandle?: WebFileSystemFileHandle
+    webHandle?: WebFileSystemFileHandle,
+    folderId?: string
   ) => {
     try {
       const text = await file.text();
@@ -1456,6 +1479,17 @@ export const App: React.FC = () => {
               ...loaded,
               markdownDocument: { ...loaded.markdownDocument, source: text, linkedFilePath },
             });
+          }
+        }
+        if (folderId) {
+          const target = foldersRef.current.find((f) => f.id === folderId);
+          if (target && !target.boardIds.includes(existing.id)) {
+            const nextFolders = foldersRef.current.map((f) =>
+              f.id === folderId
+                ? { ...f, boardIds: [existing.id, ...f.boardIds] }
+                : { ...f, boardIds: f.boardIds.filter((bid) => bid !== existing.id) }
+            );
+            await persistIndex(boardsRef.current, nextFolders);
           }
         }
         if (webHandle) registerMarkdownWebHandle(existing.id, webHandle);
@@ -1476,7 +1510,7 @@ export const App: React.FC = () => {
         ...(linkedFilePath ? { linkedFilePath } : {}),
       };
       const newId = await createBoard(
-        undefined,
+        folderId,
         {
           strokes: [],
           placedImages: [],
@@ -1502,42 +1536,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleOpenMarkdownAsAnnotatablePDF = async (pdfBytes: Uint8Array, suggestedName: string) => {
-    try {
-      const pageSizes = await extractPDFPageSizes(pdfBytes);
-      if (pageSizes.length === 0) {
-        drawingStore.setError('Generated PDF contains no pages.');
-        return;
-      }
-      const pdfDataBase64 = bytesToBase64(pdfBytes);
-      const pdfHash = await computePDFContentHash(pdfBytes);
-      const appSettings = drawingStore.getSnapshot().appSettings;
-      const pdfDocument: PDFCanvasDocument = {
-        pdfDataBase64,
-        pageSizes,
-        pageGap: PDF_DEFAULT_PAGE_GAP,
-        scrollMode: appSettings.defaultPDFScrollMode ?? 'continuous',
-        appearance: appSettings.defaultPDFAppearance ?? 'original',
-      };
-      await createBoard(
-        undefined,
-        {
-          strokes: [],
-          placedImages: [],
-          fills: [],
-          shapes: [],
-          textLabels: [],
-          scenes: [],
-          pdfDocument,
-        },
-        suggestedName,
-        { sourcePDFHash: pdfHash }
-      );
-    } catch {
-      drawingStore.setError('Could not open converted Markdown as an annotatable PDF.');
-    }
-  };
-
   const handleImportWBFileRef = useRef(handleImportWBFile);
   handleImportWBFileRef.current = handleImportWBFile;
   const handleImportPDFFileRef = useRef(handleImportPDFFile);
@@ -1546,6 +1544,163 @@ export const App: React.FC = () => {
   handleImportMarkdownFileRef.current = handleImportMarkdownFile;
   const handleCreateMarkdownRef = useRef(handleCreateMarkdown);
   handleCreateMarkdownRef.current = handleCreateMarkdown;
+  const selectedTrashIdRef = useRef(selectedTrashId);
+  selectedTrashIdRef.current = selectedTrashId;
+  const libraryReadyRef = useRef(libraryReady);
+  libraryReadyRef.current = libraryReady;
+
+  const enqueueDroppedBatch = useCallback(
+    (
+      batch: ExtractedDropBatch,
+      options?: { folderId?: string; canvasDropPoint?: { x: number; y: number } }
+    ) => {
+      const run = async () => {
+        if (batch.entries.length === 0) {
+          if (batch.skippedDirectories > 0) {
+            drawingStore.setError(
+              'Folders cannot be dropped directly. Drop .wb, .pdf, .md, or image files.'
+            );
+          }
+          return;
+        }
+
+        const docEntries = batch.entries.filter(
+          (entry) => entry.kind === 'wb' || entry.kind === 'pdf' || entry.kind === 'markdown'
+        );
+        const imageEntries = batch.entries.filter((entry) => entry.kind === 'image');
+        const unsupportedEntries = batch.entries.filter((entry) => entry.kind === 'unsupported');
+
+        const canPlaceImagesBefore =
+          !showWelcomeRef.current &&
+          currentBoardIdRef.current !== null &&
+          selectedTrashIdRef.current === null &&
+          !drawingStore.getSnapshot().markdownDocument;
+
+        for (const entry of docEntries) {
+          if (entry.kind === 'wb') {
+            await handleImportWBFileRef.current(entry.file, options?.folderId);
+          } else if (entry.kind === 'pdf') {
+            await handleImportPDFFileRef.current(entry.file, options?.folderId);
+          } else if (entry.kind === 'markdown') {
+            const webHandle = entry.webHandlePromise ? await entry.webHandlePromise : undefined;
+            await handleImportMarkdownFileRef.current(
+              entry.file,
+              entry.linkedFilePath,
+              webHandle,
+              options?.folderId
+            );
+          }
+        }
+
+        let placedImageCount = 0;
+        if (imageEntries.length > 0 && docEntries.length === 0 && canPlaceImagesBefore) {
+          for (let i = 0; i < imageEntries.length; i++) {
+            await drawingStore.addImageFromBlob(
+              imageEntries[i].file,
+              i,
+              options?.canvasDropPoint
+            );
+            placedImageCount += 1;
+          }
+        } else if (imageEntries.length > 0 && docEntries.length === 0) {
+          drawingStore.setError(
+            'Open a Tissue or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.'
+          );
+          return;
+        }
+
+        if (unsupportedEntries.length > 0 || batch.skippedDirectories > 0) {
+          if (docEntries.length === 0 && placedImageCount === 0) {
+            drawingStore.setError(
+              'Unsupported file type. Drop .wb, .pdf, .md, or image files.'
+            );
+          } else {
+            drawingStore.setError(
+              'Skipped unsupported item(s). Supported types: .wb, .pdf, .md, and images.'
+            );
+          }
+        }
+      };
+
+      fileDropQueueRef.current = fileDropQueueRef.current.then(run, run);
+    },
+    []
+  );
+
+  const handleDropExternalFiles = useCallback(
+    (
+      dataTransfer: DataTransfer | null | undefined,
+      options?: { folderId?: string; canvasDropPoint?: { x: number; y: number } }
+    ) => {
+      if (!libraryReadyRef.current) return;
+      const batch = extractDroppedEntries(dataTransfer);
+      enqueueDroppedBatch(batch, options);
+    },
+    [enqueueDroppedBatch]
+  );
+
+  // Window-wide drag-and-drop support (Web/PWA + Electron Desktop) across every workspace & screen
+  useEffect(() => {
+    let dragDepth = 0;
+    const clearDragState = () => {
+      dragDepth = 0;
+      setIsExternalFileDragActive(false);
+    };
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      dragDepth += 1;
+      setIsExternalFileDragActive(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+      setIsExternalFileDragActive(true);
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (dragDepth > 0) dragDepth -= 1;
+      if (dragDepth === 0 || !e.relatedTarget) {
+        setIsExternalFileDragActive(false);
+      }
+    };
+
+    const onDropCapture = (e: DragEvent) => {
+      if (isExternalFileDrag(e.dataTransfer)) {
+        e.preventDefault();
+      }
+      clearDragState();
+    };
+
+    const onDropBubble = (e: DragEvent) => {
+      if (isDropEventHandled(e)) return;
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      markDropEventHandled(e);
+      handleDropExternalFiles(e.dataTransfer);
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDropCapture, { capture: true });
+    window.addEventListener('drop', onDropBubble);
+    window.addEventListener('dragend', clearDragState);
+    window.addEventListener('blur', clearDragState);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDropCapture, { capture: true });
+      window.removeEventListener('drop', onDropBubble);
+      window.removeEventListener('dragend', clearDragState);
+      window.removeEventListener('blur', clearDragState);
+    };
+  }, [handleDropExternalFiles]);
 
   // Desktop OS file-open integration (double-click / Open With / CLI args for .wb, .pdf, & .md)
   // and PWA Launch Handler (`window.launchQueue`) integration once IndexedDB library is ready.
@@ -2810,9 +2965,7 @@ export const App: React.FC = () => {
           onCreateMarkdown={(folderId) => void handleCreateMarkdown(folderId)}
           onOpenBoard={(id) => openBoard(id)}
           onOpenWBFile={() => void handleOpenFilePicker()}
-          onDropWBFile={handleImportWBFile}
-          onDropPDFFile={handleImportPDFFile}
-          onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
+          onDropFiles={(dt, folderId) => handleDropExternalFiles(dt, { folderId })}
           onRenameBoard={renameBoard}
           onTogglePinBoard={togglePinBoard}
           onMoveBoardToFolder={moveBoardToFolder}
@@ -2870,7 +3023,6 @@ export const App: React.FC = () => {
                 doubleClickToEdit={state.appSettings.markdownDoubleClickToEdit !== false}
                 onClose={() => closeBoard()}
                 onExportWB={() => void handleExportWB()}
-                onAnnotateAsPDF={handleOpenMarkdownAsAnnotatablePDF}
                 onOpenFilePicker={() => void handleOpenFilePicker()}
                 onRenameBoard={() => setShowRenameTissue(true)}
               />
@@ -2904,9 +3056,9 @@ export const App: React.FC = () => {
                   setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
                 }}
                 onEditImageCaption={() => setShowImageCaptionModal(true)}
-                onDropPDFFile={handleImportPDFFile}
-                onDropWBFile={handleImportWBFile}
-                onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
+                onDropFiles={(dt, dropPt) =>
+                  handleDropExternalFiles(dt, { canvasDropPoint: dropPt })
+                }
                 onOpenRadialPalette={(pos) => {
                   if (state.pdfDocument && !state.isPDFAnnotationMode) return;
                   setShowScenes(false);
@@ -3293,9 +3445,7 @@ export const App: React.FC = () => {
             onCreateBoard={(folderId) => void createBoard(folderId)}
             onCreateMarkdown={(folderId) => void handleCreateMarkdown(folderId)}
             onOpenWBFile={() => void handleOpenFilePicker()}
-            onDropWBFile={handleImportWBFile}
-            onDropPDFFile={handleImportPDFFile}
-            onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
+            onDropFiles={(dt, folderId) => handleDropExternalFiles(dt, { folderId })}
             onRenameBoard={renameBoard}
             onTogglePinBoard={togglePinBoard}
             onMoveBoardToFolder={moveBoardToFolder}
@@ -3522,6 +3672,24 @@ export const App: React.FC = () => {
             </div>
           );
         })()}
+
+      {isExternalFileDragActive && (
+        <div className="window-file-drop-overlay" aria-hidden="true">
+          <div className="window-file-drop-frame">
+            <div className="glass-surface window-file-drop-pill">
+              <Icon name="upload" size={20} />
+              <div className="window-file-drop-copy">
+                <div className="window-file-drop-title">Drop files to open</div>
+                <div className="window-file-drop-subtitle">
+                  {!showWelcome && currentBoardId && selectedTrashId === null && !state.markdownDocument
+                    ? 'Supports .wb, .pdf, .md, and images onto canvas'
+                    : 'Supports .wb, .pdf, and .md files'}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <FastTooltipLayer />
     </div>

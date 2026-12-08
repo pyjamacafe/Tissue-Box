@@ -1053,21 +1053,51 @@ export async function generateMarkdownPDFBytes(opts: MarkdownExportOptions): Pro
   });
 }
 
-export async function exportMarkdownAsPDF(opts: MarkdownExportOptions): Promise<void> {
+export function sanitizeMarkdownExportFilename(title: string, extension: string): string {
+  const base =
+    (title || 'Document')
+      .replace(/\.(md|markdown)$/i, '')
+      .replace(/[/\\:*?"<>|]/g, '-')
+      .trim() || 'Document';
+  const cleanExt = extension.replace(/^\.+/, '');
+  return `${base}.${cleanExt}`;
+}
+
+export async function exportMarkdownAsPDF(
+  opts: MarkdownExportOptions
+): Promise<'saved' | 'canceled'> {
   const bytes = await generateMarkdownPDFBytes(opts);
-  const safeName = (opts.title || 'Document').replace(/\.(md|markdown)$/i, '');
-  downloadBlob(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), `${safeName}.pdf`);
+  const filename = sanitizeMarkdownExportFilename(opts.title, 'pdf');
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    const result = await desktop.saveFile({
+      defaultName: filename,
+      bytes: new Uint8Array(bytes),
+      mimeType: 'application/pdf',
+    });
+    if (result.canceled) return 'canceled';
+    if (!result.saved) {
+      throw new Error(result.error || 'Could not save PDF file.');
+    }
+    return 'saved';
+  }
+  downloadBlob(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), filename);
+  return 'saved';
 }
 
 export function exportMarkdownAsHTML(opts: MarkdownExportOptions): void {
   const html = buildMarkdownExportHTML(opts);
-  const safeName = (opts.title || 'Document').replace(/\.(md|markdown)$/i, '');
-  downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), `${safeName}.html`);
+  downloadBlob(
+    new Blob([html], { type: 'text/html;charset=utf-8' }),
+    sanitizeMarkdownExportFilename(opts.title, 'html')
+  );
 }
 
 export function exportMarkdownAsMD(source: string, title: string): void {
-  const safeName = (title || 'Document').replace(/\.(md|markdown)$/i, '');
-  downloadBlob(new Blob([source], { type: 'text/markdown;charset=utf-8' }), `${safeName}.md`);
+  downloadBlob(
+    new Blob([source], { type: 'text/markdown;charset=utf-8' }),
+    sanitizeMarkdownExportFilename(title, 'md')
+  );
 }
 
 export async function printMarkdownDocument(opts: MarkdownExportOptions): Promise<boolean> {

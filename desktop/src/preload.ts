@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   DesktopDiagnosticLogEntry,
   DesktopDiagnosticsStatus,
@@ -191,6 +191,14 @@ const desktopApi = {
 
   closeCurrentWindow(): Promise<boolean> {
     return ipcRenderer.invoke('desktop:close-current-window');
+  },
+
+  getPathForFile(file: File): string {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
   },
 };
 

@@ -15,7 +15,6 @@ import {
   exportMarkdownAsHTML,
   exportMarkdownAsMD,
   exportMarkdownAsPDF,
-  generateMarkdownPDFBytes,
   printMarkdownDocument,
 } from '../engine/markdownExport';
 import type { MermaidTheme } from '../engine/mermaidRenderer';
@@ -32,7 +31,6 @@ interface MarkdownWorkspaceProps {
   doubleClickToEdit?: boolean;
   onClose: () => void;
   onExportWB: () => void;
-  onAnnotateAsPDF: (pdfBytes: Uint8Array, suggestedName: string) => Promise<void>;
   onOpenFilePicker: () => void;
   onRenameBoard: () => void;
 }
@@ -130,7 +128,6 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   doubleClickToEdit = true,
   onClose,
   onExportWB,
-  onAnnotateAsPDF,
   onOpenFilePicker,
   onRenameBoard,
 }) => {
@@ -197,7 +194,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   const [diskConflictContent, setDiskConflictContent] = useState<string | null>(null);
   const [isWatchingDisk, setIsWatchingDisk] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
-  const [isAnnotatingPDF, setIsAnnotatingPDF] = useState(false);
+  const [isSavingPDF, setIsSavingPDF] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
   const webHandle = useMemo(() => getMarkdownWebHandle(boardId), [boardId]);
@@ -600,18 +597,22 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     }
   }, [buildExportOpts]);
 
-  const handleAnnotateAsPDF = useCallback(async () => {
-    if (isAnnotatingPDF) return;
-    setIsAnnotatingPDF(true);
+  const handleSaveAsPDF = useCallback(async () => {
+    if (isSavingPDF) return;
+    setIsSavingPDF(true);
     try {
-      const pdfBytes = await generateMarkdownPDFBytes(buildExportOpts());
-      await onAnnotateAsPDF(pdfBytes, `${boardName} (Annotated)`);
-    } catch {
-      drawingStore.setError('Could not convert Markdown to PDF for annotation.');
+      const outcome = await exportMarkdownAsPDF(buildExportOpts());
+      if (outcome === 'saved') {
+        showToast('Saved PDF');
+      }
+    } catch (err) {
+      drawingStore.setError(
+        err instanceof Error ? err.message : 'Could not save Markdown as PDF.'
+      );
     } finally {
-      setIsAnnotatingPDF(false);
+      setIsSavingPDF(false);
     }
-  }, [isAnnotatingPDF, buildExportOpts, onAnnotateAsPDF, boardName]);
+  }, [isSavingPDF, buildExportOpts, showToast]);
 
   // Preview interaction delegation (task checkbox toggle, code copy, anchors, external links)
   const handlePreviewClick = useCallback(
@@ -1523,17 +1524,18 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 </button>
               )}
 
-              {/* Annotate as PDF */}
+              {/* Save as PDF */}
               <button
                 type="button"
                 className="md-tb-chip-btn"
-                disabled={isAnnotatingPDF}
-                title="Convert to multi-page PDF and open in Tissue Box annotator"
-                onClick={() => void handleAnnotateAsPDF()}
+                disabled={isSavingPDF}
+                title="Save or download document as a PDF"
+                aria-label="Save as PDF"
+                onClick={() => void handleSaveAsPDF()}
               >
-                <Icon name="scribble" size={14} />
+                <Icon name="exportPDF" size={14} />
                 <span className="md-tb-chip-label">
-                  {isAnnotatingPDF ? 'Converting…' : 'Annotate as PDF'}
+                  {isSavingPDF ? 'Saving…' : 'Save as PDF'}
                 </span>
               </button>
 
@@ -1566,13 +1568,14 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                   <div className="glass-surface md-popover md-export-menu">
                     <button
                       type="button"
+                      disabled={isSavingPDF}
                       onClick={() => {
                         setShowExportMenu(false);
-                        void exportMarkdownAsPDF(buildExportOpts());
+                        void handleSaveAsPDF();
                       }}
                     >
                       <Icon name="exportPDF" size={14} />
-                      <span>Export PDF</span>
+                      <span>Save as PDF</span>
                     </button>
                     <button
                       type="button"

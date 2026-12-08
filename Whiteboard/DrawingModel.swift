@@ -2170,7 +2170,7 @@ final class DrawingModel {
     var markdownPendingExportHTMLTrigger: Int = 0
     var markdownPendingExportMDTrigger: Int = 0
     var markdownPendingExportWBTrigger: Int = 0
-    var markdownPendingAnnotatePDFTrigger: Int = 0
+    var isExternalFileDragTargeted: Bool = false
     @ObservationIgnored private var markdownWatcher = MarkdownFileWatcher()
     @ObservationIgnored private var markdownToastWorkItem: DispatchWorkItem?
     var canGoBackPDFHistory: Bool { !pdfBackStack.isEmpty }
@@ -8655,6 +8655,7 @@ final class DrawingModel {
         }
         invalidateThumbnail(for: meta.id)
 
+        selectedTabbedTrashId = nil
         showWelcome = false
         updateUndoRedo()
         return true
@@ -8729,6 +8730,7 @@ final class DrawingModel {
         }
         saveBoards()
 
+        selectedTabbedTrashId = nil
         currentBoardId = id
         openFileURL = store.boardURL(for: id)
         resetCanvasState()
@@ -8793,6 +8795,7 @@ final class DrawingModel {
                 scheduleAutoSave()
                 startMarkdownFileWatcherIfLinked()
             }
+            selectedTabbedTrashId = nil
             showWelcome = false
             return true
         }
@@ -8863,6 +8866,7 @@ final class DrawingModel {
         }
         saveBoards()
 
+        selectedTabbedTrashId = nil
         currentBoardId = id
         openFileURL = store.boardURL(for: id)
         resetCanvasState()
@@ -9001,11 +9005,6 @@ final class DrawingModel {
             markdownWatcher.acknowledgeDiskState(content: incoming)
         }
         markdownDiskConflictContent = nil
-    }
-
-    func openMarkdownAsAnnotatablePDF(pdfData: Data, title: String) {
-        let annotatedTitle = "\(title) (Annotated)"
-        _ = importPDFFile(data: pdfData, suggestedName: annotatedTitle)
     }
 
     func showMarkdownToast(_ message: String) {
@@ -9230,6 +9229,7 @@ final class DrawingModel {
             try store.saveBoardSync(id: meta.id, saveData: persisted)
             invalidateThumbnail(for: meta.id)
 
+            selectedTabbedTrashId = nil
             showWelcome = false
             if pdfDocument != nil {
                 applyUniversalPDFDefaultsOnOpen()
@@ -9245,14 +9245,15 @@ final class DrawingModel {
     }
 
     /// Opens a `.wb` file, `.pdf` file, `.md`/`.markdown` file, or image from an external file URL (Finder, Open dialog, drag & drop).
-    func openExternalFile(url: URL) {
+    func openExternalFile(url: URL, folderId: String? = nil) {
+        selectedTabbedTrashId = nil
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" || UTType(filenameExtension: ext)?.conforms(to: .pdf) == true {
-            _ = importPDFFile(url: url)
+            _ = importPDFFile(url: url, folderId: folderId)
             return
         }
         if ext == "md" || ext == "markdown" {
-            _ = importMarkdownFile(url: url)
+            _ = importMarkdownFile(url: url, folderId: folderId)
             return
         }
 
@@ -9262,7 +9263,7 @@ final class DrawingModel {
         if ext != "wb",
            let utType = UTType(filenameExtension: ext),
            utType.conforms(to: .image) {
-            if !showWelcome {
+            if !showWelcome && !isMarkdownMode {
                 addImage(url: url)
             }
             return
@@ -9271,9 +9272,96 @@ final class DrawingModel {
         do {
             let data = try Data(contentsOf: url)
             let name = url.deletingPathExtension().lastPathComponent
-            _ = importWBFile(data: data, suggestedName: name)
+            _ = importWBFile(data: data, suggestedName: name, folderId: folderId)
         } catch {
             reportError("Could not open file: \(error.localizedDescription)")
+        }
+    }
+
+    /// Imports or places one or more dropped external files (from Finder, Files.app, or drag & drop).
+    func handleDroppedFiles(
+        _ payloads: [DroppedFilePayload],
+        unsupportedCount: Int = 0,
+        folderId: String? = nil,
+        allowImages: Bool = false
+    ) {
+        isExternalFileDragTargeted = false
+        defer {
+            for payload in payloads {
+                ExternalFileDrop.cleanupTemporaryCopyIfNeeded(payload)
+            }
+        }
+
+        let docPayloads = payloads.filter { $0.kind == .wb || $0.kind == .pdf || $0.kind == .markdown }
+        let imagePayloads = payloads.filter { $0.kind == .image }
+
+        var handledDocs = 0
+        for payload in docPayloads {
+            guard let url = payload.url else { continue }
+            selectedTabbedTrashId = nil
+            switch payload.kind {
+            case .pdf:
+                if importPDFFile(url: url, folderId: folderId) {
+                    handledDocs += 1
+                }
+            case .markdown:
+                if payload.isTemporaryCopy {
+                    if let source = MarkdownFileWatcher.readText(at: url) {
+                        let suggested = url.deletingPathExtension().lastPathComponent
+                        if importMarkdownContent(
+                            source,
+                            suggestedName: suggested,
+                            linkedURL: nil,
+                            bookmarkData: nil,
+                            folderId: folderId
+                        ) {
+                            handledDocs += 1
+                        }
+                    } else {
+                        reportError("Could not read Markdown file: \(url.lastPathComponent)")
+                    }
+                } else if importMarkdownFile(url: url, folderId: folderId) {
+                    handledDocs += 1
+                }
+            case .wb:
+                let shouldStop = url.startAccessingSecurityScopedResource()
+                defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let name = url.deletingPathExtension().lastPathComponent
+                    if importWBFile(data: data, suggestedName: name, folderId: folderId) {
+                        handledDocs += 1
+                    }
+                } catch {
+                    reportError("Could not open file: \(error.localizedDescription)")
+                }
+            case .image:
+                break
+            }
+        }
+
+        var placedImages = 0
+        if docPayloads.isEmpty && !imagePayloads.isEmpty {
+            if allowImages && !showWelcome && !isMarkdownMode && selectedTabbedTrashId == nil {
+                for (idx, payload) in imagePayloads.enumerated() {
+                    if let data = payload.imageData {
+                        addImage(data: data, staggerIndex: idx)
+                        placedImages += 1
+                    } else if let url = payload.url {
+                        let shouldStop = url.startAccessingSecurityScopedResource()
+                        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+                        addImage(url: url, staggerIndex: idx)
+                        placedImages += 1
+                    }
+                }
+            } else {
+                reportError("Open a Tissue or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.")
+                return
+            }
+        }
+
+        if unsupportedCount > 0 && handledDocs == 0 && placedImages == 0 && docPayloads.isEmpty {
+            reportError("Unsupported file type. Drop .wb, .pdf, .md, or image files.")
         }
     }
 

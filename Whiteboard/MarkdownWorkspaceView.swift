@@ -113,6 +113,8 @@ final class MarkdownWebViewController {
     var onHeadingNavigated: ((String) -> Void)?
     var onScrollRatio: ((Double) -> Void)?
     var onDoubleClickPreview: (() -> Void)?
+    var onDropFilePayloads: (([DroppedFilePayload], Int) -> Void)?
+    var onFileDragHover: ((Bool) -> Void)?
 
     func clearSelection() {
         webView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges();", completionHandler: nil)
@@ -706,6 +708,61 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 // MARK: - Cross-Platform WKWebView Preview Wrapper
 
 #if os(macOS)
+private final class MarkdownDroppableWKWebView: WKWebView {
+    var onDropFileURLs: (([URL], Int) -> Void)?
+    var onFileDragHover: ((Bool) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            onFileDragHover?(!supported.isEmpty)
+            return supported.isEmpty ? [] : .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            onFileDragHover?(!supported.isEmpty)
+            return supported.isEmpty ? [] : .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onFileDragHover?(false)
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onFileDragHover?(false)
+        super.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            return !ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard).isEmpty
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            onFileDragHover?(false)
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            let unsupported = max(0, allFiles.count - supported.count)
+            onDropFileURLs?(supported, unsupported)
+            return !supported.isEmpty
+        }
+        return super.performDragOperation(sender)
+    }
+}
+
 private struct MarkdownWebPreview: NSViewRepresentable {
     let html: String
     let baseURL: URL?
@@ -720,9 +777,11 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         let userContent = WKUserContentController()
         userContent.add(WeakScriptMessageHandler(target: context.coordinator), name: "tissueMarkdown")
         config.userContentController = userContent
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = MarkdownDroppableWKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
+        webView.registerForDraggedTypes([.fileURL])
+        wireDropCallbacks(on: webView)
         controller.webView = webView
         context.coordinator.lastLoadedHTML = html
         webView.loadHTMLString(html, baseURL: baseURL)
@@ -731,6 +790,9 @@ private struct MarkdownWebPreview: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         controller.webView = webView
+        if let droppable = webView as? MarkdownDroppableWKWebView {
+            wireDropCallbacks(on: droppable)
+        }
         guard context.coordinator.lastLoadedHTML != html else { return }
         context.coordinator.lastLoadedHTML = html
         controller.captureScrollPosition { savedY in
@@ -739,7 +801,21 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         }
     }
 
+    private func wireDropCallbacks(on webView: MarkdownDroppableWKWebView) {
+        webView.onFileDragHover = { [weak controller] hovering in
+            controller?.onFileDragHover?(hovering)
+        }
+        webView.onDropFileURLs = { [weak controller] urls, unsupported in
+            let payloads = urls.compactMap { url -> DroppedFilePayload? in
+                guard let kind = ExternalFileDrop.classify(url: url) else { return nil }
+                return DroppedFilePayload(kind: kind, url: url, imageData: nil, isTemporaryCopy: false)
+            }
+            controller?.onDropFilePayloads?(payloads, unsupported)
+        }
+    }
+
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.controller.onFileDragHover?(false)
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "tissueMarkdown")
         nsView.navigationDelegate = nil
     }
@@ -767,9 +843,19 @@ private struct MarkdownWebPreview: NSViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
-            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                if let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https" || scheme == "mailto") {
+            if let url = navigationAction.request.url {
+                if navigationAction.navigationType == .linkActivated,
+                   let scheme = url.scheme?.lowercased(),
+                   (scheme == "http" || scheme == "https" || scheme == "mailto") {
                     NSWorkspace.shared.open(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+                if url.isFileURL,
+                   ExternalFileDrop.documentExtensions.contains(url.pathExtension.lowercased()),
+                   let kind = ExternalFileDrop.classify(url: url) {
+                    let payload = DroppedFilePayload(kind: kind, url: url.standardizedFileURL, imageData: nil, isTemporaryCopy: false)
+                    controller.onDropFilePayloads?([payload], 0)
                     decisionHandler(.cancel)
                     return
                 }
@@ -822,6 +908,7 @@ private struct MarkdownWebPreview: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
+        webView.addInteraction(UIDropInteraction(delegate: context.coordinator))
         controller.webView = webView
         context.coordinator.lastLoadedHTML = html
         webView.loadHTMLString(html, baseURL: baseURL)
@@ -844,13 +931,41 @@ private struct MarkdownWebPreview: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIDropInteractionDelegate {
         let controller: MarkdownWebViewController
         var lastLoadedHTML: String = ""
         var pendingRestoreScrollY: Double = 0
 
         init(controller: MarkdownWebViewController) {
             self.controller = controller
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+            ExternalFileDrop.hasSupportedDocumentProvider(session.items.map(\.itemProvider))
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
+            controller.onFileDragHover?(true)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
+            UIDropProposal(operation: .copy)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession) {
+            controller.onFileDragHover?(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession) {
+            controller.onFileDragHover?(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+            controller.onFileDragHover?(false)
+            let providers = session.items.map(\.itemProvider)
+            _ = ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { [weak controller] payloads, unsupported in
+                controller?.onDropFilePayloads?(payloads, unsupported)
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -909,6 +1024,64 @@ private struct MarkdownWebPreview: UIViewRepresentable {
 #if os(macOS)
 private final class MarkdownNSTextView: NSTextView {
     var onEscapeKey: (() -> Bool)?
+    var onDropFileURLs: (([URL], Int) -> Void)?
+    var onFileDragHover: ((Bool) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            if !supported.isEmpty {
+                onFileDragHover?(true)
+                return .copy
+            }
+            return []
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            if !supported.isEmpty {
+                onFileDragHover?(true)
+                return .copy
+            }
+            return []
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onFileDragHover?(false)
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onFileDragHover?(false)
+        super.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            return !ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard).isEmpty
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let allFiles = ExternalFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        if !allFiles.isEmpty {
+            onFileDragHover?(false)
+            let supported = ExternalFileDrop.extractSupportedDocumentURLs(from: sender.draggingPasteboard)
+            let unsupported = max(0, allFiles.count - supported.count)
+            onDropFileURLs?(supported, unsupported)
+            return !supported.isEmpty
+        }
+        return super.performDragOperation(sender)
+    }
 
     override func keyDown(with event: NSEvent) {
         let disallowed: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
@@ -937,6 +1110,8 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
     let controller: MarkdownEditorController
     let onScrollRatio: (Double) -> Void
     let onEscapeKey: () -> Bool
+    let onDropFilePayloads: ([DroppedFilePayload], Int) -> Void
+    let onFileDragHover: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -952,6 +1127,14 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
 
         let textView = MarkdownNSTextView()
         textView.onEscapeKey = onEscapeKey
+        textView.onFileDragHover = onFileDragHover
+        textView.onDropFileURLs = { urls, unsupported in
+            let payloads = urls.compactMap { url -> DroppedFilePayload? in
+                guard let kind = ExternalFileDrop.classify(url: url) else { return nil }
+                return DroppedFilePayload(kind: kind, url: url, imageData: nil, isTemporaryCopy: false)
+            }
+            onDropFilePayloads(payloads, unsupported)
+        }
         textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -991,6 +1174,14 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         if let mdTextView = textView as? MarkdownNSTextView {
             mdTextView.onEscapeKey = onEscapeKey
+            mdTextView.onFileDragHover = onFileDragHover
+            mdTextView.onDropFileURLs = { urls, unsupported in
+                let payloads = urls.compactMap { url -> DroppedFilePayload? in
+                    guard let kind = ExternalFileDrop.classify(url: url) else { return nil }
+                    return DroppedFilePayload(kind: kind, url: url, imageData: nil, isTemporaryCopy: false)
+                }
+                onDropFilePayloads(payloads, unsupported)
+            }
         }
         controller.textView = textView
         controller.scrollView = scrollView
@@ -1086,6 +1277,8 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
     let controller: MarkdownEditorController
     let onScrollRatio: (Double) -> Void
     let onEscapeKey: () -> Bool
+    let onDropFilePayloads: ([DroppedFilePayload], Int) -> Void
+    let onFileDragHover: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -1102,6 +1295,8 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 20, left: 20, bottom: 80, right: 20)
         tv.alwaysBounceVertical = true
         tv.delegate = context.coordinator
+        tv.textDropDelegate = context.coordinator
+        tv.addInteraction(UIDropInteraction(delegate: context.coordinator))
         tv.text = text
         applyTheme(to: tv)
         controller.textView = tv
@@ -1141,12 +1336,51 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIDropInteractionDelegate {
         var parent: MarkdownCodeEditor
         var isUpdatingFromTextView = false
 
         init(parent: MarkdownCodeEditor) {
             self.parent = parent
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: any UITextDropRequest) -> UITextDropProposal {
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            if ExternalFileDrop.hasSupportedDocumentProvider(providers) {
+                let proposal = UITextDropProposal(operation: .copy)
+                proposal.dropPerformer = .view
+                return proposal
+            }
+            return UITextDropProposal(operation: drop.isSameView ? .move : .copy)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+            ExternalFileDrop.hasSupportedDocumentProvider(session.items.map(\.itemProvider))
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
+            parent.onFileDragHover(true)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
+            UIDropProposal(operation: .copy)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession) {
+            parent.onFileDragHover(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession) {
+            parent.onFileDragHover(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+            parent.onFileDragHover(false)
+            let providers = session.items.map(\.itemProvider)
+            let onDrop = parent.onDropFilePayloads
+            _ = ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                onDrop(payloads, unsupported)
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -1390,7 +1624,7 @@ struct MarkdownWorkspaceView: View {
         }
         .onChange(of: model.markdownPendingExportPDFTrigger) { _, _ in
             guard model.markdownPendingExportPDFTrigger > 0 else { return }
-            exportAsPDF(annotateAfter: false)
+            exportAsPDF()
         }
         .onChange(of: model.markdownPendingExportHTMLTrigger) { _, _ in
             guard model.markdownPendingExportHTMLTrigger > 0 else { return }
@@ -1404,10 +1638,6 @@ struct MarkdownWorkspaceView: View {
             guard model.markdownPendingExportWBTrigger > 0 else { return }
             exportAsWB()
         }
-        .onChange(of: model.markdownPendingAnnotatePDFTrigger) { _, _ in
-            guard model.markdownPendingAnnotatePDFTrigger > 0 else { return }
-            exportAsPDF(annotateAfter: true)
-        }
         .fileExporter(
             isPresented: $showingFileExporter,
             document: exportDoc,
@@ -1420,7 +1650,7 @@ struct MarkdownWorkspaceView: View {
                     isLinkingExportedMD = false
                     model.linkMarkdownToURL(savedURL)
                 } else {
-                    model.showMarkdownToast("Exported \(savedURL.lastPathComponent)")
+                    model.showMarkdownToast("Saved \(savedURL.lastPathComponent)")
                 }
             case .failure(let error):
                 isLinkingExportedMD = false
@@ -1511,6 +1741,12 @@ struct MarkdownWorkspaceView: View {
             },
             onEscapeKey: {
                 handleEscapeKey()
+            },
+            onDropFilePayloads: { payloads, unsupported in
+                model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
+            },
+            onFileDragHover: { hovering in
+                model.isExternalFileDragTargeted = hovering
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1612,7 +1848,7 @@ struct MarkdownWorkspaceView: View {
 
             Divider().frame(height: 18).opacity(0.5)
 
-            // Right group: Heading Back/Forward | Bookmark | Live Reload / Save | Annotate as PDF | Print | Export | Close
+            // Right group: Heading Back/Forward | Bookmark | Live Reload / Save | Save as PDF | Print | Export | Close
             HStack(spacing: 4) {
                 if !isCompact {
                     toolbarIconButton(
@@ -1664,15 +1900,15 @@ struct MarkdownWorkspaceView: View {
                 .help(saveTooltip)
                 .pointingHand()
 
-                // Annotate as PDF (Primary bridge to Tissue Box PDF Canvas!)
+                // Save as PDF
                 Button {
-                    exportAsPDF(annotateAfter: true)
+                    exportAsPDF()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "pencil.tip.crop.circle")
+                        Image(systemName: "doc.richtext")
                             .font(.system(size: 13, weight: .semibold))
                         if !isCompact {
-                            Text("Annotate as PDF")
+                            Text(isExportingPDF ? "Saving…" : "Save as PDF")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                     }
@@ -1684,7 +1920,8 @@ struct MarkdownWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isExportingPDF)
-                .help("Render & open as an annotatable PDF in Tissue Box")
+                .help("Save document as a paginated PDF file")
+                .accessibilityLabel("Save as PDF")
                 .pointingHand()
 
                 if !isCompact {
@@ -1698,8 +1935,8 @@ struct MarkdownWorkspaceView: View {
                 }
 
                 Menu {
-                    Button { exportAsPDF(annotateAfter: false) } label: {
-                        Label("Export PDF…", systemImage: "doc.richtext")
+                    Button { exportAsPDF() } label: {
+                        Label("Save as PDF…", systemImage: "doc.richtext")
                     }
                     Button { exportAsHTML() } label: {
                         Label("Export HTML…", systemImage: "globe")
@@ -2519,6 +2756,12 @@ struct MarkdownWorkspaceView: View {
             model.updateMarkdownDocument { $0.viewMode = .edit }
             editorController.requestFocus()
         }
+        webController.onDropFilePayloads = { payloads, unsupported in
+            model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
+        }
+        webController.onFileDragHover = { hovering in
+            model.isExternalFileDragTargeted = hovering
+        }
     }
 
     @discardableResult
@@ -2665,13 +2908,22 @@ struct MarkdownWorkspaceView: View {
         webController.printCurrentDocument(html: built.html, baseURL: baseDirectoryURL, title: currentBoardName)
     }
 
-    private func exportAsPDF(annotateAfter: Bool) {
+    private func exportAsPDF() {
         guard !isExportingPDF else { return }
         isExportingPDF = true
-        let safeBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        let rawBase = currentBoardName.replacingOccurrences(of: "/", with: "-")
+        let strippedBase: String
+        if rawBase.lowercased().hasSuffix(".markdown") {
+            strippedBase = String(rawBase.dropLast(9))
+        } else if rawBase.lowercased().hasSuffix(".md") {
+            strippedBase = String(rawBase.dropLast(3))
+        } else {
+            strippedBase = rawBase
+        }
+        let safeBase = strippedBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Document" : strippedBase
         let printOptions = MarkdownRenderOptions(
             isDarkMode: false,
-            warmPaper: doc.warmPaper && !annotateAfter,
+            warmPaper: doc.warmPaper,
             fontSize: doc.fontSize,
             fontFamily: doc.fontFamily,
             pageWidth: .comfortable,
@@ -2689,15 +2941,11 @@ struct MarkdownWorkspaceView: View {
                 model.lastErrorMessage = "Failed to generate PDF from Markdown document."
                 return
             }
-            if annotateAfter {
-                model.openMarkdownAsAnnotatablePDF(pdfData: pdfData, title: currentBoardName)
-            } else {
-                isLinkingExportedMD = false
-                exportDoc = ExportDocument(data: pdfData)
-                exportContentType = .pdf
-                exportFilename = "\(safeBase).pdf"
-                showingFileExporter = true
-            }
+            isLinkingExportedMD = false
+            exportDoc = ExportDocument(data: pdfData)
+            exportContentType = .pdf
+            exportFilename = "\(safeBase).pdf"
+            showingFileExporter = true
         }
     }
 

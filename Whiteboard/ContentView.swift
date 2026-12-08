@@ -62,6 +62,13 @@ struct ContentView: View {
     @State private var exportData: Data?
     @State private var exportName = "Untitled"
     @State private var exportType: UTType = .data
+    @State private var isRootFileDragTargeted = false
+    @State private var isCanvasFileDragTargeted = false
+    @State private var isMarkdownFileDragTargeted = false
+
+    private var isAnyFileDragTargeted: Bool {
+        isRootFileDragTargeted || isCanvasFileDragTargeted || isMarkdownFileDragTargeted || model.isExternalFileDragTargeted
+    }
 
     enum ExportFormat: String { case wb, png, jpeg, pdf, scenesPDF, singleScenePDF }
     enum ActivePDFSubBar: Equatable { case none, pages, viewOptions }
@@ -257,21 +264,10 @@ struct ContentView: View {
                 MarkdownWorkspaceView(model: model)
                     .id(model.currentBoardId ?? "markdown")
                     .navigationTitle(canvasWindowTitle)
-                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                        var handled = false
-                        for provider in providers where provider.canLoadObject(ofClass: URL.self) {
-                            handled = true
-                            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                                guard let url else { return }
-                                let ext = url.pathExtension.lowercased()
-                                if ext == "md" || ext == "markdown" || ext == "pdf" || ext == "wb" {
-                                    Task { @MainActor in
-                                        model.openExternalFile(url: url)
-                                    }
-                                }
-                            }
+                    .onDrop(of: ExternalFileDrop.documentDropUTTypes, isTargeted: $isMarkdownFileDragTargeted) { providers in
+                        ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                            model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
                         }
-                        return handled
                     }
             } else {
                 ZStack {
@@ -594,7 +590,7 @@ struct ContentView: View {
                         WalkthroughOverlayView(mode: .canvas, model: model, anchors: anchors)
                     }
                 }
-                .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
+                .onDrop(of: ExternalFileDrop.canvasDropUTTypes, isTargeted: $isCanvasFileDragTargeted) { providers in
                     handleImageDrop(providers: providers)
                 }
             }
@@ -705,6 +701,47 @@ struct ContentView: View {
         }
 
         return content
+            .overlay {
+                if isAnyFileDragTargeted {
+                    ZStack {
+                        Color.accentColor.opacity(0.08)
+                            .ignoresSafeArea()
+                        RoundedRectangle(cornerRadius: 18)
+                            .strokeBorder(
+                                Color.accentColor.opacity(0.72),
+                                style: StrokeStyle(lineWidth: 2, dash: [8, 6])
+                            )
+                            .padding(14)
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.doc.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Drop files to open")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                Text(!model.showWelcome && model.currentBoardId != nil && model.selectedTabbedTrashId == nil && !model.isMarkdownMode
+                                     ? "Supports .wb, .pdf, .md, and images onto canvas"
+                                     : "Supports .wb, .pdf, and .md files")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .liquidGlassSurface(cornerRadius: 16)
+                        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .animation(.easeOut(duration: 0.14), value: isAnyFileDragTargeted)
+                }
+            }
+            .onDrop(of: ExternalFileDrop.documentDropUTTypes, isTargeted: $isRootFileDragTargeted) { providers in
+                ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                    model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
+                }
+            }
             .preferredColorScheme(model.appSettings.preferredColorScheme)
             .onChange(of: systemColorScheme) { _, newScheme in
                 if model.appSettings.themeMode == .system {
@@ -4236,38 +4273,9 @@ struct ContentView: View {
     }
 
     private func handleImageDrop(providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for (idx, provider) in providers.enumerated() {
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                accepted = true
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                    guard let data else { return }
-                    Task { @MainActor in
-                        model.addImage(data: data, staggerIndex: idx)
-                    }
-                }
-            } else if provider.canLoadObject(ofClass: URL.self) {
-                accepted = true
-                _ = provider.loadObject(ofClass: URL.self) { fileURL, _ in
-                    guard let fileURL else { return }
-                    let ext = fileURL.pathExtension.lowercased()
-                    if ext == "wb" || ext == "pdf" {
-                        Task { @MainActor in
-                            model.openExternalFile(url: fileURL)
-                        }
-                        return
-                    }
-                    guard let utType = UTType(filenameExtension: fileURL.pathExtension),
-                          utType.conforms(to: .image) else { return }
-                    Task { @MainActor in
-                        let shouldStop = fileURL.startAccessingSecurityScopedResource()
-                        defer { if shouldStop { fileURL.stopAccessingSecurityScopedResource() } }
-                        model.addImage(url: fileURL, staggerIndex: idx)
-                    }
-                }
-            }
+        ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: true) { payloads, unsupported in
+            model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: true)
         }
-        return accepted
     }
 
     private func handlePencilSqueeze(_ phase: PencilSqueezeGesturePhase) {

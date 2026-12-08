@@ -178,6 +178,8 @@ export interface TissueBoxDesktopBridge {
   // Multi-window support for Tabbed view dedicated board windows
   openBoardWindow?: (boardId: string) => Promise<boolean>;
   closeCurrentWindow?: () => Promise<boolean>;
+  // Local filesystem path lookup for dragged-and-dropped File objects (Electron 32+ sandbox-safe)
+  getPathForFile?: (file: File) => string;
 }
 
 declare global {

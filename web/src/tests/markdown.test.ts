@@ -10,7 +10,9 @@ import {
 import { renderMermaidToSVG } from '../engine/mermaidRenderer';
 import {
   buildMarkdownExportHTML,
+  exportMarkdownAsPDF,
   exportMarkdownToPDFBytes,
+  sanitizeMarkdownExportFilename,
 } from '../engine/markdownExport';
 import {
   decodeWBBinary,
@@ -361,6 +363,51 @@ describe('Library Kind Labels, Sorting, and Markdown Export', () => {
     expect(pdfBytes.byteLength).toBeGreaterThan(500);
     const header = new TextDecoder('ascii').decode(pdfBytes.subarray(0, 5));
     expect(header).toBe('%PDF-');
+  });
+
+  it('sanitizes Save as PDF filenames and handles desktop save / cancel outcomes', async () => {
+    expect(sanitizeMarkdownExportFilename('Roadmap.md', 'pdf')).toBe('Roadmap.pdf');
+    expect(sanitizeMarkdownExportFilename('Notes.MARKDOWN', 'pdf')).toBe('Notes.pdf');
+    expect(sanitizeMarkdownExportFilename('Q1/Q2: Plan*', 'pdf')).toBe('Q1-Q2- Plan-.pdf');
+    expect(sanitizeMarkdownExportFilename('   ', 'pdf')).toBe('Document.pdf');
+
+    const globalWindow = globalThis as unknown as {
+      window?: { tissueBoxDesktop?: Record<string, unknown> };
+    };
+    const prevWindow = globalWindow.window;
+    try {
+      let savedReq: { defaultName?: string; mimeType?: string; bytes?: Uint8Array } | null = null;
+      globalWindow.window = {
+        tissueBoxDesktop: {
+          isDesktop: true,
+          saveFile: async (req: { defaultName: string; mimeType?: string; bytes: Uint8Array }) => {
+            savedReq = req;
+            return { saved: true, filePath: '/tmp/Spec.pdf' };
+          },
+        },
+      };
+      const savedOutcome = await exportMarkdownAsPDF({ source: '# Spec\n\nBody', title: 'Spec.md' });
+      expect(savedOutcome).toBe('saved');
+      expect(savedReq).not.toBeNull();
+      expect(savedReq!.defaultName).toBe('Spec.pdf');
+      expect(savedReq!.mimeType).toBe('application/pdf');
+      expect(new TextDecoder('ascii').decode(savedReq!.bytes!.subarray(0, 5))).toBe('%PDF-');
+
+      globalWindow.window = {
+        tissueBoxDesktop: {
+          isDesktop: true,
+          saveFile: async () => ({ saved: false, canceled: true }),
+        },
+      };
+      const canceledOutcome = await exportMarkdownAsPDF({ source: '# Spec', title: 'Spec' });
+      expect(canceledOutcome).toBe('canceled');
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalWindow.window;
+      } else {
+        globalWindow.window = prevWindow;
+      }
+    }
   });
 });
 

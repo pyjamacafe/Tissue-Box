@@ -367,30 +367,22 @@ struct WelcomeView: View {
                 WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            var handled = false
+        .onDrop(
+            of: ExternalFileDrop.documentDropUTTypes,
+            isTargeted: Binding(
+                get: { model.isExternalFileDragTargeted },
+                set: { model.isExternalFileDragTargeted = $0 }
+            )
+        ) { providers in
             let targetFolderId = activeFolderId
-            for provider in providers where provider.canLoadObject(ofClass: URL.self) {
-                handled = true
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    let ext = url.pathExtension.lowercased()
-                    if ext == "pdf" {
-                        Task { @MainActor in
-                            _ = model.importPDFFile(url: url, folderId: targetFolderId)
-                        }
-                    } else if ext == "md" || ext == "markdown" {
-                        Task { @MainActor in
-                            _ = model.importMarkdownFile(url: url, folderId: targetFolderId)
-                        }
-                    } else if ext == "wb" {
-                        Task { @MainActor in
-                            model.openExternalFile(url: url)
-                        }
-                    }
-                }
+            return ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                model.handleDroppedFiles(
+                    payloads,
+                    unsupportedCount: unsupported,
+                    folderId: targetFolderId,
+                    allowImages: false
+                )
             }
-            return handled
         }
         .onChange(of: selection) { _, newSelection in
             syncWelcomeFolderName(for: newSelection)
@@ -929,11 +921,36 @@ struct WelcomeView: View {
         .pointingHand()
 
         if acceptsDrop, let onDropBoardIds {
-            row.dropDestination(for: String.self) { ids, _ in
-                onDropBoardIds(ids)
-                return true
-            } isTargeted: { targeted in
-                dropTargetedFolder = targeted ? target : (dropTargetedFolder == target ? nil : dropTargetedFolder)
+            let targetFolderId: String? = {
+                if case .folder(let fid) = target { return fid }
+                return nil
+            }()
+            row.onDrop(
+                of: ExternalFileDrop.folderDropUTTypes,
+                isTargeted: Binding(
+                    get: { dropTargetedFolder == target },
+                    set: { targeted in
+                        dropTargetedFolder = targeted ? target : (dropTargetedFolder == target ? nil : dropTargetedFolder)
+                    }
+                )
+            ) { providers in
+                if ExternalFileDrop.hasSupportedDocumentProvider(providers) {
+                    return ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                        model.handleDroppedFiles(
+                            payloads,
+                            unsupportedCount: unsupported,
+                            folderId: targetFolderId,
+                            allowImages: false
+                        )
+                    }
+                }
+                return ExternalFileDrop.loadPlainTextStrings(from: providers) { items in
+                    let validIds = items
+                        .flatMap { $0.split(separator: "\n").map(String.init) }
+                        .filter { id in model.boards.contains(where: { $0.id == id }) }
+                    guard !validIds.isEmpty else { return }
+                    onDropBoardIds(validIds)
+                }
             }
         } else {
             row
@@ -1483,16 +1500,35 @@ struct WelcomeView: View {
         .padding(.top, isFirst ? 0 : 8)
         .padding(.bottom, 2)
         .pointingHand()
-        .dropDestination(for: String.self) { items, _ in
-            let unpacked = items.flatMap { $0.split(separator: "\n").map(String.init) }
-            guard !unpacked.isEmpty else { return false }
-            for boardId in unpacked {
-                model.moveBoard(boardId: boardId, toFolder: group.folderId)
-            }
+        .onDrop(
+            of: ExternalFileDrop.folderDropUTTypes,
+            isTargeted: Binding(
+                get: { draggedListGroupDropKey == group.id },
+                set: { targeted in
+                    draggedListGroupDropKey = targeted ? group.id : (draggedListGroupDropKey == group.id ? nil : draggedListGroupDropKey)
+                }
+            )
+        ) { providers in
             draggedListGroupDropKey = nil
-            return true
-        } isTargeted: { targeted in
-            draggedListGroupDropKey = targeted ? group.id : (draggedListGroupDropKey == group.id ? nil : draggedListGroupDropKey)
+            if ExternalFileDrop.hasSupportedDocumentProvider(providers) {
+                return ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                    model.handleDroppedFiles(
+                        payloads,
+                        unsupportedCount: unsupported,
+                        folderId: group.folderId,
+                        allowImages: false
+                    )
+                }
+            }
+            return ExternalFileDrop.loadPlainTextStrings(from: providers) { items in
+                let unpacked = items
+                    .flatMap { $0.split(separator: "\n").map(String.init) }
+                    .filter { id in model.boards.contains(where: { $0.id == id }) }
+                guard !unpacked.isEmpty else { return }
+                for boardId in unpacked {
+                    model.moveBoard(boardId: boardId, toFolder: group.folderId)
+                }
+            }
         }
     }
 

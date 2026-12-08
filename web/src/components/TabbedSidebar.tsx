@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
+import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import { ConfirmModal, PromptModal } from './Modals';
 import {
   defaultSortDirection,
@@ -41,9 +42,7 @@ export interface TabbedSidebarProps {
   onCreateBoard: (folderId?: string) => void;
   onCreateMarkdown: (folderId?: string) => void;
   onOpenWBFile: () => void;
-  onDropWBFile: (file: File) => void;
-  onDropPDFFile: (file: File) => void;
-  onDropMarkdownFile: (file: File) => void;
+  onDropFiles: (dataTransfer: DataTransfer, folderId?: string) => void;
   onRenameBoard: (id: string, name: string) => void;
   onTogglePinBoard: (id: string) => void;
   onMoveBoardToFolder: (boardId: string, folderId: string | null) => void;
@@ -262,26 +261,18 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     y: Math.max(8, Math.min(y, window.innerHeight - h - 8)),
   });
 
-  const handleExternalFileDrop = (e: React.DragEvent) => {
-    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
+  const handleExternalFileDrop = (e: React.DragEvent, folderId?: string) => {
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
+    markDropEventHandled(e.nativeEvent);
     setDropTargetKey(null);
-    for (const file of Array.from(e.dataTransfer.files)) {
-      const low = file.name.toLowerCase();
-      if (low.endsWith('.pdf') || file.type === 'application/pdf') {
-        props.onDropPDFFile(file);
-      } else if (low.endsWith('.md') || low.endsWith('.markdown') || file.type === 'text/markdown') {
-        props.onDropMarkdownFile(file);
-      } else if (low.endsWith('.wb') || low.endsWith('.json')) {
-        props.onDropWBFile(file);
-      }
-    }
+    props.onDropFiles(e.dataTransfer, folderId);
   };
 
   const handleGroupDrop = (e: React.DragEvent, folderId: string | null) => {
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleExternalFileDrop(e);
+    if (isExternalFileDrag(e.dataTransfer)) {
+      handleExternalFileDrop(e, folderId ?? undefined);
       return;
     }
     e.preventDefault();
@@ -392,9 +383,10 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           if (nextOpen !== open) setGroupOpen(opts.groupKey, nextOpen);
         }}
         onDragOver={(e) => {
-          if (!opts.acceptsDrop && !(e.dataTransfer.types?.includes('Files'))) return;
+          const isExternal = isExternalFileDrag(e.dataTransfer);
+          if (!opts.acceptsDrop && !isExternal) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
+          e.dataTransfer.dropEffect = isExternal ? 'copy' : 'move';
           if (opts.acceptsDrop && dropTargetKey !== opts.groupKey) {
             setDropTargetKey(opts.groupKey);
           }
@@ -512,11 +504,12 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
       style={props.isOverlay ? undefined : { width: `${clampTabbedSidebarWidth(props.width)}px` }}
       aria-label="Library"
       onDragOver={(e) => {
-        if (e.dataTransfer.types?.includes('Files')) {
+        if (isExternalFileDrag(e.dataTransfer)) {
           e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
         }
       }}
-      onDrop={handleExternalFileDrop}
+      onDrop={(e) => handleExternalFileDrop(e)}
     >
       {/* Header */}
       <div className="tabbed-sidebar-header">

@@ -411,9 +411,6 @@ struct TabbedLibrarySidebarView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
             }
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                handleExternalFileDrop(providers)
-            }
 
             Divider().opacity(isDark ? 0.28 : 0.45)
 
@@ -421,6 +418,15 @@ struct TabbedLibrarySidebarView: View {
         }
         .background(sidebarBackground)
         .foregroundColor(isDark ? .white : .primary)
+        .onDrop(
+            of: ExternalFileDrop.documentDropUTTypes,
+            isTargeted: Binding(
+                get: { model.isExternalFileDragTargeted },
+                set: { model.isExternalFileDragTargeted = $0 }
+            )
+        ) { providers in
+            handleExternalFileDrop(providers, folderId: nil)
+        }
         .onChange(of: searchFieldFocused) { _, focused in
             model.isSidebarTextInputFocused = focused
         }
@@ -811,17 +817,30 @@ struct TabbedLibrarySidebarView: View {
                 }
             }
         }
-        .dropDestination(for: String.self) { items, _ in
-            guard acceptsDrop else { return false }
-            let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
-            guard !ids.isEmpty else { return false }
-            for id in ids {
-                model.moveBoard(boardId: id, toFolder: folderId)
+        .onDrop(
+            of: ExternalFileDrop.folderDropUTTypes,
+            isTargeted: Binding(
+                get: { dropTargetedGroupKey == key },
+                set: { targeted in
+                    guard acceptsDrop else { return }
+                    dropTargetedGroupKey = targeted ? key : (dropTargetedGroupKey == key ? nil : dropTargetedGroupKey)
+                }
+            )
+        ) { providers in
+            dropTargetedGroupKey = nil
+            if ExternalFileDrop.hasSupportedDocumentProvider(providers) {
+                return handleExternalFileDrop(providers, folderId: acceptsDrop ? folderId : nil)
             }
-            return true
-        } isTargeted: { targeted in
-            guard acceptsDrop else { return }
-            dropTargetedGroupKey = targeted ? key : (dropTargetedGroupKey == key ? nil : dropTargetedGroupKey)
+            guard acceptsDrop else { return false }
+            return ExternalFileDrop.loadPlainTextStrings(from: providers) { items in
+                let ids = items
+                    .flatMap { $0.split(separator: "\n").map(String.init) }
+                    .filter { id in model.boards.contains(where: { $0.id == id }) }
+                guard !ids.isEmpty else { return }
+                for id in ids {
+                    model.moveBoard(boardId: id, toFolder: folderId)
+                }
+            }
         }
     }
 
@@ -1220,26 +1239,15 @@ struct TabbedLibrarySidebarView: View {
 
     // MARK: - Helpers
 
-    private func handleExternalFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for provider in providers where provider.canLoadObject(ofClass: URL.self) {
-            handled = true
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                let ext = url.pathExtension.lowercased()
-                Task { @MainActor in
-                    model.selectedTabbedTrashId = nil
-                    if ext == "pdf" {
-                        _ = model.importPDFFile(url: url, folderId: nil)
-                    } else if ext == "md" || ext == "markdown" {
-                        _ = model.importMarkdownFile(url: url, folderId: nil)
-                    } else if ext == "wb" {
-                        model.openExternalFile(url: url)
-                    }
-                }
-            }
+    private func handleExternalFileDrop(_ providers: [NSItemProvider], folderId: String? = nil) -> Bool {
+        ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+            model.handleDroppedFiles(
+                payloads,
+                unsupportedCount: unsupported,
+                folderId: folderId,
+                allowImages: false
+            )
         }
-        return handled
     }
 
     private func exportBoard(_ board: BoardMeta, kind: SidebarExportKind) {

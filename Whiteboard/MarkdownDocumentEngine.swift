@@ -63,7 +63,7 @@ nonisolated enum MarkdownDocumentEngine {
     Welcome to **Tissue Box Markdown** — write in clean Markdown with live preview, LaTeX math, and Mermaid diagrams.
 
     > [!TIP]
-    > Switch between **Read**, **Split**, and **Edit** modes in the top bar, or click **Annotate as PDF** to sketch and highlight directly on pages.
+    > Switch between **Read**, **Split**, and **Edit** modes in the top bar, or click **Save as PDF** to save a paginated PDF copy.
 
     ## Quick Reference
 

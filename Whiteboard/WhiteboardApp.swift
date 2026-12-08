@@ -405,8 +405,8 @@ private struct AppMenuCommands: Commands {
             }
             .disabled(!isActiveMarkdown)
             Divider()
-            Button("Annotate as PDF") {
-                activeModel?.markdownPendingAnnotatePDFTrigger &+= 1
+            Button("Save as PDF…") {
+                activeModel?.markdownPendingExportPDFTrigger &+= 1
             }
             .disabled(!isActiveMarkdown)
         }
