@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
 import { Icon } from './Icons';
 import { ConfirmModal, PromptModal } from './Modals';
@@ -494,7 +495,17 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     sections.unfiled.boards.length > 0 ||
     filteredTrash.length > 0;
 
-  return (
+  const portalHost =
+    typeof document !== 'undefined'
+      ? (rootRef.current?.closest('.app-root') ?? document.querySelector('.app-root') ?? document.body)
+      : null;
+
+  const boardSubmenuOpenLeft =
+    boardContextMenu !== null &&
+    typeof window !== 'undefined' &&
+    boardContextMenu.x + 224 + 180 > window.innerWidth;
+
+  const sidebarElement = (
     <aside
       ref={rootRef}
       className={`tabbed-sidebar${props.isOverlay ? ' is-overlay' : ''}`}
@@ -898,13 +909,18 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           </button>
         </div>
       </div>
+    </aside>
+  );
 
+  const portalOverlays = (
+    <>
       {/* Board Context Menu */}
       {boardContextMenu && (
         <div
           className="tabbed-context-menu"
           role="menu"
           style={{ left: boardContextMenu.x, top: boardContextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
         >
           <button
             type="button"
@@ -972,7 +988,10 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
               <Icon name="chevronRight" size={11} className="tabbed-menu-trailing" />
             </button>
             {activeSubmenu === 'folder' && (
-              <div className="tabbed-submenu" role="menu">
+              <div
+                className={`tabbed-submenu${boardSubmenuOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+              >
                 {props.folders.map((folder) => {
                   const inFolder = folder.boardIds.includes(boardContextMenu.board.id);
                   return (
@@ -1041,7 +1060,10 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
               <Icon name="chevronRight" size={11} className="tabbed-menu-trailing" />
             </button>
             {activeSubmenu === 'export' && (
-              <div className="tabbed-submenu" role="menu">
+              <div
+                className={`tabbed-submenu${boardSubmenuOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+              >
                 {boardContextMenu.board.isMarkdown ? (
                   <>
                     <button
@@ -1177,6 +1199,7 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           className="tabbed-context-menu"
           role="menu"
           style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
         >
           <button
             type="button"
@@ -1236,6 +1259,7 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           className="tabbed-context-menu"
           role="menu"
           style={{ left: trashContextMenu.x, top: trashContextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
         >
           {trashContextMenu.entry ? (
             <>
@@ -1356,7 +1380,14 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           onCancel={() => setPermDeleteTarget(null)}
         />
       )}
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {sidebarElement}
+      {portalHost ? createPortal(portalOverlays, portalHost) : portalOverlays}
+    </>
   );
 };
 

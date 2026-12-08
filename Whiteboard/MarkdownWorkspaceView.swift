@@ -1776,7 +1776,7 @@ struct MarkdownWorkspaceView: View {
     // MARK: - Floating Typography & Reading Theme Sub-Toolbar
 
     private var floatingTypographySubToolbar: some View {
-        HStack(spacing: 8) {
+        let barRow = HStack(spacing: 8) {
             // Theme pills: Light / Warm / Dark
             HStack(spacing: 2) {
                 themeSubToolbarButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
@@ -1907,6 +1907,12 @@ struct MarkdownWorkspaceView: View {
             .buttonStyle(.plain)
             .help("Hide Typography Bar")
             .pointingHand()
+        }
+        return ViewThatFits(in: .horizontal) {
+            barRow
+            ScrollView(.horizontal, showsIndicators: false) {
+                barRow
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)

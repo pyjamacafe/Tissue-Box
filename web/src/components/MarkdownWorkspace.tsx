@@ -236,9 +236,15 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     if (!showTypography && !showExportMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.md-popover-anchor')) return;
-      setShowTypography(false);
-      setShowExportMenu(false);
+      if (
+        showTypography &&
+        !target?.closest('.md-typography-bar, [data-md-typography-trigger]')
+      ) {
+        setShowTypography(false);
+      }
+      if (showExportMenu && !target?.closest('.md-popover-anchor')) {
+        setShowExportMenu(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
@@ -1386,6 +1392,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
               <button
                 type="button"
+                data-md-typography-trigger
                 className={`md-tb-btn ${showTypography ? 'active' : ''}`}
                 title="Typography & View Options"
                 aria-label="Typography and View Options"
@@ -1624,6 +1631,44 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                   role="toolbar"
                   aria-label="Typography and reading options"
                 >
+                  <div className="md-seg-control" role="group" aria-label="Reading theme">
+                    <button
+                      type="button"
+                      className={!isDarkMode && !warmPaper ? 'active' : ''}
+                      aria-pressed={!isDarkMode && !warmPaper}
+                      onClick={() => {
+                        drawingStore.setThemeMode('light');
+                        drawingStore.updateMarkdownSettings({ warmPaper: false });
+                      }}
+                    >
+                      Light
+                    </button>
+                    <button
+                      type="button"
+                      className={!isDarkMode && warmPaper ? 'active' : ''}
+                      aria-pressed={!isDarkMode && warmPaper}
+                      onClick={() => {
+                        drawingStore.setThemeMode('light');
+                        drawingStore.updateMarkdownSettings({ warmPaper: true });
+                      }}
+                    >
+                      Warm
+                    </button>
+                    <button
+                      type="button"
+                      className={isDarkMode ? 'active' : ''}
+                      aria-pressed={isDarkMode}
+                      onClick={() => {
+                        drawingStore.setThemeMode('dark');
+                        drawingStore.updateMarkdownSettings({ warmPaper: false });
+                      }}
+                    >
+                      Dark
+                    </button>
+                  </div>
+
+                  <div className="md-tb-divider" />
+
                   <div className="md-seg-control" role="group" aria-label="Font family">
                     {(['sans', 'serif', 'mono'] as const).map((ff) => (
                       <button
@@ -1671,29 +1716,13 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                         key={pw}
                         type="button"
                         className={pageWidth === pw ? 'active' : ''}
+                        aria-pressed={pageWidth === pw}
                         onClick={() => drawingStore.updateMarkdownSettings({ pageWidth: pw })}
                       >
                         {pw === 'narrow' ? 'Narrow' : pw === 'comfortable' ? 'Normal' : 'Wide'}
                       </button>
                     ))}
                   </div>
-
-                  {!isDarkMode && (
-                    <>
-                      <div className="md-tb-divider" />
-                      <button
-                        type="button"
-                        className={`md-warm-toggle-btn ${warmPaper ? 'active' : ''}`}
-                        aria-pressed={warmPaper}
-                        title="Toggle Warm Paper reading background"
-                        onClick={() =>
-                          drawingStore.updateMarkdownSettings({ warmPaper: !warmPaper })
-                        }
-                      >
-                        Warm
-                      </button>
-                    </>
-                  )}
 
                   <button
                     type="button"
@@ -1918,6 +1947,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               <textarea
                 ref={editorRef}
                 className="md-editor-textarea"
+                style={{ fontSize: `${Math.min(22, Math.max(12, fontSize - 1.5))}px` }}
                 spellCheck
                 value={mdDoc.source}
                 placeholder="Start writing Markdown…"

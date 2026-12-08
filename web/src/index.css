@@ -2422,7 +2422,7 @@ kbd {
   position: fixed;
   top: auto;
   right: auto;
-  z-index: 80;
+  z-index: 10000;
   min-width: 196px;
 }
 
@@ -2449,7 +2449,7 @@ kbd {
   left: calc(100% + 4px);
   right: auto;
   min-width: 178px;
-  z-index: 85;
+  z-index: 10010;
 }
 
 .context-submenu.open-left {
@@ -7039,7 +7039,7 @@ body.is-col-resizing * {
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  max-width: calc(100vw - 28px);
+  max-width: 100%;
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -8451,6 +8451,7 @@ body.is-col-resizing * {
 .tabbed-context-menu {
   position: fixed;
   min-inline-size: 204px;
+  z-index: 10000;
 }
 
 .tabbed-popover-menu button,
@@ -8514,6 +8515,12 @@ body.is-col-resizing * {
   min-inline-size: 168px;
   max-block-size: 260px;
   overflow-y: auto;
+  z-index: 10010;
+}
+
+.tabbed-submenu.open-left {
+  left: auto;
+  right: calc(100% + 4px);
 }
 
 .tabbed-submenu-label {
