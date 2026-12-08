@@ -73,6 +73,8 @@ final class ActiveWindowRegistry {
 
 @main
 struct WhiteboardApp: App {
+    static let dedicatedBoardWindowID = "dedicated-board"
+
     #if os(macOS)
     @State private var updater = UpdateManager()
     #endif
@@ -97,6 +99,18 @@ struct WhiteboardApp: App {
             AppMenuCommands()
             #endif
         }
+
+        WindowGroup("Tissue", id: Self.dedicatedBoardWindowID, for: String.self) { $boardId in
+            #if os(macOS)
+            WindowSessionView(updater: updater, initialDedicatedBoardId: boardId)
+            #else
+            WindowSessionView(initialDedicatedBoardId: boardId)
+            #endif
+        }
+        #if os(macOS)
+        .defaultSize(width: 1020, height: 700)
+        .windowToolbarStyle(.unified)
+        #endif
     }
 }
 
@@ -107,15 +121,20 @@ private struct WindowSessionView: View {
     @State private var sessionId = UUID()
     @State private var acceptsLaunchExternalURL = true
     @State private var hasHandledExternalURL = false
+    @State private var hasInitializedDedicatedBoard = false
     @State private var lastHandledURL: (path: String, date: Date)? = nil
 
     #if os(macOS)
     let updater: UpdateManager
     @State private var hostWindow: NSWindow?
     #endif
+    var initialDedicatedBoardId: String? = nil
 
     #if os(macOS)
     private var externalEventMatches: Set<String> {
+        if initialDedicatedBoardId != nil || model.isDedicatedWindow {
+            return []
+        }
         if model.showWelcome
             && !hasHandledExternalURL
             && acceptsLaunchExternalURL
@@ -141,10 +160,33 @@ private struct WindowSessionView: View {
                 setTitle()
             }
             .onChange(of: model.welcomeFolderName) { _, _ in setTitle() }
+            .onChange(of: model.isTabbedModeActive) { _, _ in setTitle() }
+            .onChange(of: model.selectedTabbedTrashId) { _, _ in setTitle() }
             .onAppear {
                 ActiveWindowRegistry.shared.register(id: sessionId, model: model)
                 ActiveWindowRegistry.shared.markActive(model)
-                if ActiveWindowRegistry.shared.windowCount > 1 {
+                if let dedicatedId = initialDedicatedBoardId, !hasInitializedDedicatedBoard {
+                    hasInitializedDedicatedBoard = true
+                    acceptsLaunchExternalURL = false
+                    model.isDedicatedWindow = true
+                    model.loadBoards()
+                    if model.boards.contains(where: { $0.id == dedicatedId }) {
+                        model.loadBoard(id: dedicatedId)
+                        model.showWelcome = false
+                    } else {
+                        model.isDedicatedWindow = false
+                        model.showWelcome = true
+                    }
+                    #if os(macOS)
+                    model.onRequestCloseDedicatedWindow = { [weak hostWindow] in
+                        let windowCount = ActiveWindowRegistry.shared.windowCount
+                        guard windowCount > 1 else { return false }
+                        let target = hostWindow ?? NSApp.keyWindow
+                        target?.performClose(nil)
+                        return target != nil
+                    }
+                    #endif
+                } else if ActiveWindowRegistry.shared.windowCount > 1 {
                     acceptsLaunchExternalURL = false
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -172,6 +214,14 @@ private struct WindowSessionView: View {
                     model: model,
                     onWindowResolved: { window in
                         hostWindow = window
+                        if model.isDedicatedWindow {
+                            model.onRequestCloseDedicatedWindow = { [weak window] in
+                                guard ActiveWindowRegistry.shared.windowCount > 1,
+                                      let window else { return false }
+                                window.performClose(nil)
+                                return true
+                            }
+                        }
                         setTitle(for: window)
                     }
                 )
@@ -200,8 +250,27 @@ private struct WindowSessionView: View {
 
     #if os(macOS)
     private func setTitle(for window: NSWindow? = nil) {
-        // On the Welcome screen, NavigationSplitView manages the unified titlebar
+        // In Grid/List Welcome screen, NavigationSplitView manages the unified titlebar
         // via .navigationTitle / .navigationSubtitle.
+        if model.isTabbedModeActive {
+            let t: String
+            if let trashId = model.selectedTabbedTrashId,
+               let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
+                t = "Tissue Box | \(entry.name) (Deleted)"
+            } else if !model.showWelcome,
+                      let id = model.currentBoardId,
+                      let board = model.boards.first(where: { $0.id == id }) {
+                t = "Tissue Box | \(board.name)"
+            } else {
+                t = "Tissue Box"
+            }
+            let targetWindow = window ?? hostWindow
+            DispatchQueue.main.async {
+                targetWindow?.title = t
+                targetWindow?.subtitle = ""
+            }
+            return
+        }
         guard !model.showWelcome else { return }
         let t: String
         if let id = model.currentBoardId,
@@ -213,6 +282,7 @@ private struct WindowSessionView: View {
         let targetWindow = window ?? hostWindow
         DispatchQueue.main.async {
             targetWindow?.title = t
+            targetWindow?.subtitle = ""
         }
     }
     #else
@@ -237,6 +307,10 @@ private struct AppMenuCommands: Commands {
         let isMarkdownMode = activeModel?.isMarkdownMode ?? false
         let isInWorkspace = !(activeModel?.showWelcome ?? true)
         let isActiveMarkdown = isMarkdownMode && isInWorkspace
+        let isTabbedModeActive = activeModel?.isTabbedModeActive ?? false
+        let isTabbedSidebarVisible = activeModel?.isTabbedSidebarVisible ?? true
+        let isSidebarTyping = activeModel?.isSidebarTextInputFocused ?? false
+        let disableCanvasTools = isActiveMarkdown || isSidebarTyping || !isInWorkspace
         let showPDFSidebar = activeModel?.showPDFSidebar ?? false
         let showMarkdownSidebar = activeModel?.showMarkdownSidebar ?? false
         let isCurrentBookmarked = activeModel?.isCurrentPDFPageBookmarked ?? false
@@ -257,7 +331,10 @@ private struct AppMenuCommands: Commands {
         }
         CommandGroup(after: .newItem) {
             Button("New Markdown") {
-                activeModel?.createNewMarkdownBoard()
+                guard let model = activeModel else { return }
+                model.selectedTabbedTrashId = nil
+                model.createNewMarkdownBoard()
+                model.showWelcome = false
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
         }
@@ -275,7 +352,15 @@ private struct AppMenuCommands: Commands {
                 .keyboardShortcut("o", modifiers: .command)
             Button("Close Tissue") {
                 guard let model = activeModel else { return }
-                if !model.showWelcome {
+                if model.isDedicatedWindow {
+                    #if os(macOS)
+                    if ActiveWindowRegistry.shared.windowCount > 1 {
+                        NSApp.keyWindow?.performClose(nil)
+                        return
+                    }
+                    #endif
+                    model.closeBoard()
+                } else if !model.showWelcome {
                     model.closeBoard()
                 } else {
                     #if os(macOS)
@@ -390,40 +475,60 @@ private struct AppMenuCommands: Commands {
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(!isPDFMode)
         }
+        CommandMenu("View") {
+            Button(isTabbedSidebarVisible ? "Hide Library Sidebar" : "Show Library Sidebar") {
+                activeModel?.toggleTabbedSidebar()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
+            .disabled(!isTabbedModeActive)
+            Divider()
+            Button("Grid View") {
+                UserDefaults.standard.set(WelcomeView.ViewMode.thumbnails.rawValue, forKey: "viewMode")
+            }
+            .disabled(activeModel?.isDedicatedWindow ?? false)
+            Button("List View") {
+                UserDefaults.standard.set(WelcomeView.ViewMode.list.rawValue, forKey: "viewMode")
+            }
+            .disabled(activeModel?.isDedicatedWindow ?? false)
+            Button("Tabbed View") {
+                UserDefaults.standard.set(WelcomeView.ViewMode.tabbed.rawValue, forKey: "viewMode")
+            }
+            .disabled(activeModel?.isDedicatedWindow ?? false)
+        }
         CommandMenu("Tools") {
             Button("Pen") { activeModel?.selectTool(.pen) }
                 .keyboardShortcut("p", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Sharpie") { activeModel?.selectTool(.sharpie) }
                 .keyboardShortcut("s", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Fill") { activeModel?.selectTool(.fill) }
                 .keyboardShortcut("f", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Shapes") { activeModel?.selectTool(.shape) }
                 .keyboardShortcut("r", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Text") { activeModel?.selectTool(.text) }
                 .keyboardShortcut("t", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Eraser") { activeModel?.selectTool(.eraser) }
                 .keyboardShortcut("e", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Pointer") { activeModel?.selectTool(.pointer) }
                 .keyboardShortcut("v", modifiers: [])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Button("Lasso") { activeModel?.selectTool(.select) }
                 .keyboardShortcut("s", modifiers: [.shift])
-                .disabled(isActiveMarkdown)
+                .disabled(disableCanvasTools)
             Divider()
             Button(isToolbarVisible ? "Hide Toolbar" : "Show Toolbar") {
                 guard let model = activeModel else { return }
-                if !model.isEditingText && !model.isMarkdownMode {
+                if !model.isEditingText && !model.isMarkdownMode && !model.isSidebarTextInputFocused {
                     model.isToolbarVisible.toggle()
                 }
             }
             .keyboardShortcut(.tab, modifiers: [])
-            .disabled(isActiveMarkdown)
+            .disabled(disableCanvasTools)
         }
     }
 }
@@ -523,6 +628,9 @@ private struct WindowAccessor: NSViewRepresentable {
                     && !(win is NSPanel)
             }
             if ActiveWindowRegistry.shared.windowCount > 1 || !otherVisibleWindows.isEmpty {
+                return true
+            }
+            if model.isTabbedModeActive {
                 return true
             }
             if !model.showWelcome {

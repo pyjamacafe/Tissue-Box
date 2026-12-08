@@ -19,7 +19,7 @@ struct WelcomeView: View {
         case folder(String)
     }
 
-    enum ViewMode: String, CaseIterable { case list, thumbnails }
+    enum ViewMode: String, CaseIterable { case list, thumbnails, tabbed }
     enum SortMode: String, CaseIterable {
         case name = "Name"
         case modified = "Date Modified"
@@ -1035,12 +1035,23 @@ struct WelcomeView: View {
 
             ToolbarItem(placement: .automatic) {
                 Picker("View", selection: $viewMode) {
-                    Image(systemName: "square.grid.2x2").tag(ViewMode.thumbnails)
-                    Image(systemName: "list.bullet").tag(ViewMode.list)
+                    Image(systemName: "square.grid.2x2")
+                        .tag(ViewMode.thumbnails)
+                        .accessibilityLabel("Grid View")
+                        .help("Grid View")
+                    Image(systemName: "list.bullet")
+                        .tag(ViewMode.list)
+                        .accessibilityLabel("List View")
+                        .help("List View")
+                    Image(systemName: "sidebar.left")
+                        .tag(ViewMode.tabbed)
+                        .accessibilityLabel("Tabbed View")
+                        .help("Tabbed View")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 78)
+                .frame(width: 112)
+                .help("View Mode (Grid · List · Tabbed)")
                 .pointingHand()
             }
         }

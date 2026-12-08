@@ -184,6 +184,14 @@ const desktopApi = {
       ipcRenderer.removeListener('desktop:markdown-file-changed', listener);
     };
   },
+
+  openBoardWindow(boardId: string): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:open-board-window', boardId);
+  },
+
+  closeCurrentWindow(): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:close-current-window');
+  },
 };
 
 contextBridge.exposeInMainWorld('tissueBoxDesktop', desktopApi);

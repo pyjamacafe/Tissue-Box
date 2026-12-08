@@ -175,6 +175,9 @@ export interface TissueBoxDesktopBridge {
   printHTMLToPDF?: (html: string, title?: string) => Promise<Uint8Array | null>;
   printHTML?: (html: string, title?: string) => Promise<boolean>;
   onMarkdownFileChanged?: (callback: (payload: DesktopMarkdownChangedPayload) => void) => () => void;
+  // Multi-window support for Tabbed view dedicated board windows
+  openBoardWindow?: (boardId: string) => Promise<boolean>;
+  closeCurrentWindow?: () => Promise<boolean>;
 }
 
 declare global {

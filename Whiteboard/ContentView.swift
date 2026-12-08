@@ -15,8 +15,15 @@ struct ContentView: View {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.openWindow) private var openWindow
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Environment(\.preferredPencilSqueezeAction) private var preferredPencilSqueezeAction
     @Environment(\.preferredPencilDoubleTapAction) private var preferredPencilDoubleTapAction
+    @AppStorage("viewMode") private var viewModeRaw: String = WelcomeView.ViewMode.list.rawValue
+    @AppStorage("tabbedLastBoardId") private var tabbedLastBoardId: String = ""
+    @AppStorage("tabbedSidebarWidth") private var tabbedSidebarWidth: Double = TabbedSidebarSpec.defaultWidth
     @State private var hoveredTool: String?
     @State private var settingsTool: Tool?
     @State private var showSettings: Bool = false
@@ -80,21 +87,175 @@ struct ContentView: View {
         }
     }
 
+    private var isTabbedMode: Bool {
+        !model.isDedicatedWindow && viewModeRaw == WelcomeView.ViewMode.tabbed.rawValue
+    }
+
+    private var isCompactTabbedOverlay: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
+
+    private func resetTransientWorkspaceOverlays() {
+        settingsTool = nil
+        showSettings = false
+        showScenes = false
+        activePDFSubBar = .none
+        isCustomizingToolbar = false
+        cancelPDFPageNumberInput()
+        model.dismissPencilSqueezePalette()
+    }
+
+    private func selectBoardInTabbedMode(_ board: BoardMeta) {
+        model.selectedTabbedTrashId = nil
+        if model.currentBoardId == board.id && !model.showWelcome {
+            if isCompactTabbedOverlay {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    model.setTabbedSidebarVisible(false)
+                }
+            }
+            return
+        }
+        resetTransientWorkspaceOverlays()
+        model.loadBoard(id: board.id)
+        model.showWelcome = false
+        tabbedLastBoardId = board.id
+        if isCompactTabbedOverlay {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                model.setTabbedSidebarVisible(false)
+            }
+        }
+    }
+
+    private func openBoardInDedicatedWindow(_ board: BoardMeta) {
+        model.flushAutoSave()
+        openWindow(id: WhiteboardApp.dedicatedBoardWindowID, value: board.id)
+    }
+
+    private func ensureTabbedModeSelection() {
+        model.loadTrash()
+        guard model.selectedTabbedTrashId == nil else { return }
+        if let cur = model.currentBoardId,
+           model.boards.contains(where: { $0.id == cur }),
+           !model.showWelcome {
+            tabbedLastBoardId = cur
+            return
+        }
+        let candidateId: String? = {
+            if !tabbedLastBoardId.isEmpty,
+               model.boards.contains(where: { $0.id == tabbedLastBoardId }) {
+                return tabbedLastBoardId
+            }
+            if let cur = model.currentBoardId,
+               model.boards.contains(where: { $0.id == cur }) {
+                return cur
+            }
+            return TabbedSidebarSpec.buildRecentBoards(
+                boards: model.boards,
+                recentFileURLs: model.recentFiles,
+                limit: 1
+            ).first?.id
+        }()
+        if let id = candidateId {
+            resetTransientWorkspaceOverlays()
+            model.loadBoard(id: id)
+            model.showWelcome = false
+            tabbedLastBoardId = id
+        } else {
+            model.currentBoardId = nil
+            model.showWelcome = true
+        }
+    }
+
     private var canvasWindowTitle: String {
         if let id = model.currentBoardId,
            let board = model.boards.first(where: { $0.id == id }) {
-            return "Tissue | \(board.name)"
+            return isTabbedMode ? "Tissue Box | \(board.name)" : "Tissue | \(board.name)"
         }
-        return "Tissue"
+        return isTabbedMode ? "Tissue Box" : "Tissue"
+    }
+
+    @ViewBuilder
+    private func tabbedSidebarView() -> some View {
+        TabbedLibrarySidebarView(
+            model: model,
+            viewModeRaw: $viewModeRaw,
+            onSelectBoard: { board in
+                selectBoardInTabbedMode(board)
+            },
+            onOpenInDedicatedWindow: { board in
+                openBoardInDedicatedWindow(board)
+            },
+            onCreateTissue: { folderId in
+                model.selectedTabbedTrashId = nil
+                resetTransientWorkspaceOverlays()
+                let newId = model.createQuickBoard(folderId: folderId)
+                model.showWelcome = false
+                if !newId.isEmpty { tabbedLastBoardId = newId }
+                if isCompactTabbedOverlay {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        model.setTabbedSidebarVisible(false)
+                    }
+                }
+            },
+            onCreateMarkdown: { folderId in
+                model.selectedTabbedTrashId = nil
+                resetTransientWorkspaceOverlays()
+                let newId = model.createNewMarkdownBoard(folderId: folderId)
+                model.showWelcome = false
+                if !newId.isEmpty { tabbedLastBoardId = newId }
+                if isCompactTabbedOverlay {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        model.setTabbedSidebarVisible(false)
+                    }
+                }
+            },
+            onOpenFile: {
+                showImporter = true
+            },
+            onHideSidebar: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    model.setTabbedSidebarVisible(false)
+                }
+            },
+            onSelectTrashEntry: { entry in
+                model.flushAutoSave()
+                resetTransientWorkspaceOverlays()
+                model.selectedTabbedTrashId = entry.id
+                model.showWelcome = true
+                if isCompactTabbedOverlay {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        model.setTabbedSidebarVisible(false)
+                    }
+                }
+            },
+            onBoardTrashed: { trashedId in
+                if model.currentBoardId == nil || model.currentBoardId == trashedId {
+                    if let nextId = TabbedSidebarSpec.nextBoardIdAfterTrashing(
+                        trashedId: trashedId,
+                        remainingBoards: model.boards,
+                        recentFileURLs: model.recentFiles
+                    ), let nextBoard = model.boards.first(where: { $0.id == nextId }) {
+                        selectBoardInTabbedMode(nextBoard)
+                    } else {
+                        model.currentBoardId = nil
+                        model.showWelcome = true
+                    }
+                }
+            }
+        )
     }
 
     var body: some View {
         @Bindable var model = model
-        let content = Group {
-            if model.showWelcome {
-                WelcomeView(model: model, onStart: { model.showWelcome = false })
-            } else if model.isMarkdownMode {
+        @ViewBuilder
+        func buildWorkspace() -> some View {
+            if model.isMarkdownMode {
                 MarkdownWorkspaceView(model: model)
+                    .id(model.currentBoardId ?? "markdown")
                     .navigationTitle(canvasWindowTitle)
                     .onDrop(of: [.fileURL], isTargeted: nil) { providers in
                         var handled = false
@@ -177,6 +338,7 @@ struct ContentView: View {
                                 isCustomizingToolbar = false
                                 model.dismissPencilSqueezePalette()
                             })
+                            .id(model.currentBoardId ?? "canvas")
                             .ignoresSafeArea()
                             .onPencilDoubleTap { value in
                                 handlePencilDoubleTap(value)
@@ -438,6 +600,110 @@ struct ContentView: View {
             }
         }
 
+        let content = Group {
+            if isTabbedMode {
+                let sidebarW = TabbedSidebarSpec.clampedWidth(tabbedSidebarWidth)
+                let detailPane = ZStack(alignment: .topLeading) {
+                    if let trashId = model.selectedTabbedTrashId,
+                       let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
+                        TabbedTrashDetailView(
+                            entry: entry,
+                            isDark: model.appSettings.isDarkMode,
+                            onRestore: {
+                                if model.restoreBoard(id: entry.id) {
+                                    model.selectedTabbedTrashId = nil
+                                    if let restored = model.boards.first {
+                                        selectBoardInTabbedMode(restored)
+                                    }
+                                }
+                            },
+                            onDeletePermanently: {
+                                model.selectedTabbedTrashId = nil
+                                model.permanentlyDeleteTrashedBoard(id: entry.id)
+                            }
+                        )
+                    } else if model.currentBoardId != nil && !model.showWelcome {
+                        buildWorkspace()
+                    } else {
+                        TabbedEmptyDetailView(
+                            isDark: model.appSettings.isDarkMode,
+                            hasBoards: !model.boards.isEmpty,
+                            onCreateTissue: {
+                                model.selectedTabbedTrashId = nil
+                                resetTransientWorkspaceOverlays()
+                                let newId = model.createQuickBoard(folderId: nil)
+                                model.showWelcome = false
+                                if !newId.isEmpty { tabbedLastBoardId = newId }
+                            },
+                            onCreateMarkdown: {
+                                model.selectedTabbedTrashId = nil
+                                resetTransientWorkspaceOverlays()
+                                let newId = model.createNewMarkdownBoard(folderId: nil)
+                                model.showWelcome = false
+                                if !newId.isEmpty { tabbedLastBoardId = newId }
+                            },
+                            onOpenFile: { showImporter = true }
+                        )
+                    }
+
+                    if !model.isTabbedSidebarVisible {
+                        TabbedCollapsedSidebarTogglePill {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                model.setTabbedSidebarVisible(true)
+                            }
+                        }
+                        .padding(.top, 12)
+                        .padding(.leading, 12)
+                        .zIndex(45)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+                if isCompactTabbedOverlay {
+                    ZStack(alignment: .leading) {
+                        detailPane
+                        if model.isTabbedSidebarVisible {
+                            Color.black.opacity(0.28)
+                                .ignoresSafeArea()
+                                .onTapGesture {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        model.setTabbedSidebarVisible(false)
+                                    }
+                                }
+                                .transition(.opacity)
+                                .zIndex(50)
+
+                            tabbedSidebarView()
+                                .frame(width: min(sidebarW, 300))
+                                .frame(maxHeight: .infinity)
+                                .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
+                                .transition(.move(edge: .leading))
+                                .zIndex(51)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        if model.isTabbedSidebarVisible {
+                            tabbedSidebarView()
+                                .frame(width: sidebarW)
+                                .frame(maxHeight: .infinity)
+                                .transition(.move(edge: .leading))
+                            TabbedSidebarResizeDivider(
+                                width: $tabbedSidebarWidth,
+                                isDark: model.appSettings.isDarkMode
+                            )
+                        }
+                        detailPane
+                    }
+                }
+            } else if model.showWelcome {
+                WelcomeView(model: model, onStart: { model.showWelcome = false })
+            } else {
+                buildWorkspace()
+            }
+        }
+
         return content
             .preferredColorScheme(model.appSettings.preferredColorScheme)
             .onChange(of: systemColorScheme) { _, newScheme in
@@ -447,6 +713,35 @@ struct ContentView: View {
             }
             .onAppear {
                 model.updateSystemDarkMode(AppSettings.detectSystemIsDark())
+                model.isTabbedModeActive = isTabbedMode
+                if isTabbedMode {
+                    ensureTabbedModeSelection()
+                }
+            }
+            .onChange(of: isTabbedMode) { _, active in
+                model.isTabbedModeActive = active
+                if active {
+                    model.setTabbedSidebarVisible(true)
+                    ensureTabbedModeSelection()
+                } else if !model.isDedicatedWindow {
+                    model.flushAutoSave()
+                    model.selectedTabbedTrashId = nil
+                    model.isSidebarTextInputFocused = false
+                    model.showWelcome = true
+                }
+            }
+            .onChange(of: model.currentBoardId) { _, newId in
+                if let newId, !newId.isEmpty {
+                    tabbedLastBoardId = newId
+                }
+            }
+            .onChange(of: model.boards) { _, updatedBoards in
+                if isTabbedMode,
+                   let cur = model.currentBoardId,
+                   !updatedBoards.contains(where: { $0.id == cur }) {
+                    model.currentBoardId = nil
+                    model.showWelcome = true
+                }
             }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             .statusBarHidden()
@@ -475,7 +770,9 @@ struct ContentView: View {
             }
             #if os(iOS)
             .background(Group {
-                if model.isMarkdownMode && !model.showWelcome {
+                if model.isSidebarTextInputFocused {
+                    EmptyView()
+                } else if model.isMarkdownMode && !model.showWelcome {
                     Group {
                         Button("") { model.markdownPendingSaveTrigger &+= 1 }
                             .keyboardShortcut("s", modifiers: .command)

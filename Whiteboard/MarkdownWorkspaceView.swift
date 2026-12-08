@@ -1083,6 +1083,7 @@ struct MarkdownWorkspaceView: View {
     @State private var renderDebounceWork: DispatchWorkItem?
     @State private var sidebarTab: SidebarTab = .outline
     @State private var outlineFilter: String = ""
+    @State private var mountedBoardId: String? = nil
     @State private var showTypographyPopover: Bool = false
     @State private var searchQuery: String = ""
     @State private var searchCurrent: Int = 0
@@ -1238,14 +1239,17 @@ struct MarkdownWorkspaceView: View {
         .colorScheme(isDark ? .dark : .light)
         .defaultPointerOnContainer()
         .onAppear {
+            mountedBoardId = model.currentBoardId
             wireWebControllerCallbacks()
             rebuildRenderedHTML(immediate: true)
             model.startMarkdownFileWatcherIfLinked()
         }
         .onDisappear {
             renderDebounceWork?.cancel()
-            model.stopMarkdownFileWatcher()
-            model.flushAutoSave()
+            if model.currentBoardId == mountedBoardId || model.showWelcome {
+                model.stopMarkdownFileWatcher()
+                model.flushAutoSave()
+            }
         }
         .onChange(of: doc.source) { _, _ in
             rebuildRenderedHTML(immediate: false)

@@ -38,19 +38,26 @@ import {
   type FinderListSelectionState,
 } from '../utils/finderListSelection';
 
+import {
+  isValidLibraryViewMode,
+  type LibraryViewMode,
+} from '../utils/tabbedSidebar';
+
 type SidebarSection =
   | { kind: 'all' }
   | { kind: 'recents' }
   | { kind: 'trash' }
   | { kind: 'folder'; id: string };
 
-type ViewMode = 'thumbnails' | 'list';
+type ViewMode = LibraryViewMode;
 
 interface WelcomeScreenProps {
   boards: BoardMeta[];
   folders: BoardFolder[];
   trashedBoards: TrashEntry[];
   thumbnails: Record<string, string>;
+  viewMode?: LibraryViewMode;
+  onChangeViewMode?: (mode: LibraryViewMode) => void;
   themeMode: ThemeMode;
   onCycleThemeMode: () => void;
   onCreateBoard: (folderId?: string) => void;
@@ -103,9 +110,15 @@ function formatFinderDate(ts: number): string {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const [section, setSection] = useState<SidebarSection>({ kind: 'recents' });
-  const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem('tissuebox.viewMode') as ViewMode) || 'list'
-  );
+  const [internalViewMode, setInternalViewMode] = useState<ViewMode>(() => {
+    const raw = localStorage.getItem('tissuebox.viewMode');
+    return isValidLibraryViewMode(raw) ? raw : 'list';
+  });
+  const viewMode: ViewMode = props.viewMode ?? internalViewMode;
+  const setViewMode = (next: ViewMode) => {
+    setInternalViewMode(next);
+    props.onChangeViewMode?.(next);
+  };
   const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
     const saved = localStorage.getItem('tissuebox.sortMode');
     if (saved === 'folder') return 'name';
@@ -1002,14 +1015,38 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   <option value="name">Name</option>
                   <option value="kind">Kind</option>
                 </select>
-                <button
-                  type="button"
-                  className="titlebar-icon-btn"
-                  title={viewMode === 'thumbnails' ? 'Switch to List View' : 'Switch to Grid View'}
-                  onClick={() => setViewMode((v) => (v === 'thumbnails' ? 'list' : 'thumbnails'))}
-                >
-                  <Icon name={viewMode === 'thumbnails' ? 'list' : 'thumbnails'} size={17} />
-                </button>
+                <div className="view-mode-segmented" role="group" aria-label="Library view mode">
+                  <button
+                    type="button"
+                    className={`view-mode-seg-btn${viewMode === 'thumbnails' ? ' active' : ''}`}
+                    aria-pressed={viewMode === 'thumbnails'}
+                    title="Grid View"
+                    aria-label="Grid View"
+                    onClick={() => setViewMode('thumbnails')}
+                  >
+                    <Icon name="thumbnails" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`view-mode-seg-btn${viewMode === 'list' ? ' active' : ''}`}
+                    aria-pressed={viewMode === 'list'}
+                    title="List View"
+                    aria-label="List View"
+                    onClick={() => setViewMode('list')}
+                  >
+                    <Icon name="list" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`view-mode-seg-btn${viewMode === 'tabbed' ? ' active' : ''}`}
+                    aria-pressed={viewMode === 'tabbed'}
+                    title="Tabbed View"
+                    aria-label="Tabbed View"
+                    onClick={() => setViewMode('tabbed')}
+                  >
+                    <Icon name="sidebarLeft" size={15} />
+                  </button>
+                </div>
               </>
             ) : (
               props.trashedBoards.length > 0 && (

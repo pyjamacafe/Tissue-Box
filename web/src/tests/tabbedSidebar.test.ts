@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import type { BoardFolder, BoardMeta } from '../types/model';
+import {
+  buildTabbedFolderSections,
+  buildTabbedRecentBoards,
+  clampTabbedSidebarWidth,
+  isValidLibraryViewMode,
+  nextBoardIdAfterTrashing,
+  TABBED_SIDEBAR_DEFAULT_WIDTH,
+  TABBED_SIDEBAR_MAX_WIDTH,
+  TABBED_SIDEBAR_MIN_WIDTH,
+} from '../utils/tabbedSidebar';
+import { buildBoardUrl, isDedicatedWindowFromLocation } from '../utils/boardUrl';
+
+describe('tabbedSidebar helpers', () => {
+  it('validates library view modes including tabbed', () => {
+    expect(isValidLibraryViewMode('thumbnails')).toBe(true);
+    expect(isValidLibraryViewMode('list')).toBe(true);
+    expect(isValidLibraryViewMode('tabbed')).toBe(true);
+    expect(isValidLibraryViewMode('invalid')).toBe(false);
+    expect(isValidLibraryViewMode(null)).toBe(false);
+  });
+
+  it('clamps sidebar widths safely', () => {
+    expect(clampTabbedSidebarWidth(100)).toBe(TABBED_SIDEBAR_MIN_WIDTH);
+    expect(clampTabbedSidebarWidth(900)).toBe(TABBED_SIDEBAR_MAX_WIDTH);
+    expect(clampTabbedSidebarWidth(299.6)).toBe(300);
+    expect(clampTabbedSidebarWidth(Number.NaN)).toBe(TABBED_SIDEBAR_DEFAULT_WIDTH);
+  });
+
+  it('builds folder sections including empty folders, unfiled, pins, and search filtering', () => {
+    const boards: BoardMeta[] = [
+      { id: 'b1', name: 'Design Doc', created: 100, modified: 500, isPinned: false, isMarkdown: true },
+      { id: 'b2', name: 'Sketch', created: 200, modified: 400, isPinned: false },
+      { id: 'b3', name: 'Quarterly PDF', created: 300, modified: 300, isPinned: false, isPDF: true, pdfPageCount: 8 },
+      { id: 'b4', name: 'Pinned Idea', created: 50, modified: 100, isPinned: true },
+    ];
+    const folders: BoardFolder[] = [
+      { id: 'f1', name: 'Work', boardIds: ['b1', 'b3'] },
+      { id: 'f2', name: 'Archive', boardIds: [] },
+    ];
+
+    const full = buildTabbedFolderSections(boards, folders, '', 'name', 'asc');
+    expect(full.folders.map((f) => f.name)).toEqual(['Archive', 'Work']);
+    expect(full.folders[0].boards).toEqual([]);
+    expect(full.folders[1].boards.map((b) => b.id)).toEqual(['b1', 'b3']);
+    expect(full.unfiled.boards.map((b) => b.id)).toEqual(['b4', 'b2']);
+
+    const filtered = buildTabbedFolderSections(boards, folders, 'pdf', 'modified', 'desc');
+    expect(filtered.folders.map((f) => f.folderId)).toEqual(['f1']);
+    expect(filtered.folders[0].boards.map((b) => b.id)).toEqual(['b3']);
+    expect(filtered.unfiled.boards).toEqual([]);
+  });
+
+  it('orders recent boards by max(modified, lastOpened) and selects next after trash', () => {
+    const boards: BoardMeta[] = [
+      { id: 'a', name: 'Old Opened Recently', created: 1, modified: 10, lastOpened: 900, isPinned: false },
+      { id: 'b', name: 'Fresh Edit', created: 1, modified: 500, isPinned: false },
+      { id: 'c', name: 'Older', created: 1, modified: 50, isPinned: false },
+    ];
+    expect(buildTabbedRecentBoards(boards, 2).map((b) => b.id)).toEqual(['a', 'b']);
+    expect(nextBoardIdAfterTrashing('a', boards.filter((x) => x.id !== 'a'))).toBe('b');
+    expect(nextBoardIdAfterTrashing('a', [])).toBeNull();
+  });
+
+  it('builds and parses dedicated window board URLs', () => {
+    const url = buildBoardUrl('https://example.com/app/', 'abc123', { dedicated: true });
+    expect(url).toBe('/app/?tissue=abc123&window=dedicated');
+    expect(isDedicatedWindowFromLocation('?tissue=abc123&window=dedicated')).toBe(true);
+    expect(isDedicatedWindowFromLocation('?tissue=abc123')).toBe(false);
+
+    const cleared = buildBoardUrl('https://example.com/app/?tissue=abc123&window=dedicated', null);
+    expect(cleared).toBe('/app/');
+  });
+});

@@ -2223,6 +2223,18 @@ final class DrawingModel {
     var canvasWalkthroughStep: Int = 0
     var isToolbarVisible: Bool = true
     var showWelcome: Bool = true
+    /// True when this window was explicitly opened for a single document (e.g. double-click in Tabbed view).
+    var isDedicatedWindow: Bool = false
+    /// Mirrors whether this window is actively hosting the 2-pane Tabbed view shell.
+    var isTabbedModeActive: Bool = false
+    /// Controls visibility of the left library sidebar in Tabbed view (persisted across launches).
+    var isTabbedSidebarVisible: Bool = true
+    /// Currently selected TrashEntry id when previewing a deleted item inside Tabbed view.
+    var selectedTabbedTrashId: String? = nil
+    /// True while a text input inside the Tabbed library sidebar (search / inline rename) has focus.
+    var isSidebarTextInputFocused: Bool = false
+    /// Hook set by macOS WindowSessionView to close a dedicated board window when other windows remain.
+    @ObservationIgnored var onRequestCloseDedicatedWindow: (() -> Bool)? = nil
     var needsRecenter: Bool = false
     var needsFitToContent: Bool = false
     var needsResetZoom: Bool = false
@@ -2296,6 +2308,7 @@ final class DrawingModel {
     #endif
 
     static let libraryDidChangeNotification = Notification.Name("com.tissuebox.libraryDidChange")
+    static let boardContentDidSaveNotification = Notification.Name("com.tissuebox.boardContentDidSave")
     static let recentsDidChangeNotification = Notification.Name("com.tissuebox.recentsDidChange")
     static let appSettingsDidChangeNotification = Notification.Name("com.tissuebox.appSettingsDidChange")
 
@@ -2349,6 +2362,9 @@ final class DrawingModel {
         loadToolbarLayout()
         loadRecents()
         loadBoards()
+        if userDefaults.object(forKey: "tabbedSidebarVisible") != nil {
+            isTabbedSidebarVisible = userDefaults.bool(forKey: "tabbedSidebarVisible")
+        }
         appSettings.applyAppearance()
         isInitializing = false
 
@@ -2374,6 +2390,21 @@ final class DrawingModel {
                 guard (note.userInfo?["baseDir"] as? String) == baseDirPath else { return }
                 self.loadBoards()
                 self.trashedBoards = self.store.loadTrash()
+                if let trashId = self.selectedTabbedTrashId,
+                   !self.trashedBoards.contains(where: { $0.id == trashId }) {
+                    self.selectedTabbedTrashId = nil
+                }
+            }
+        )
+        crossWindowObservers.append(
+            nc.addObserver(forName: Self.boardContentDidSaveNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                if let sender = note.object as AnyObject?, sender === self { return }
+                guard (note.userInfo?["baseDir"] as? String) == baseDirPath,
+                      let savedBoardId = note.userInfo?["boardId"] as? String,
+                      savedBoardId == self.currentBoardId,
+                      !self.showWelcome else { return }
+                self.reloadBoardContentFromExternalWindow(id: savedBoardId)
             }
         )
         crossWindowObservers.append(
@@ -3232,6 +3263,50 @@ final class DrawingModel {
         )
     }
 
+    private func notifyBoardContentDidSave(boardId: String) {
+        NotificationCenter.default.post(
+            name: Self.boardContentDidSaveNotification,
+            object: self,
+            userInfo: [
+                "baseDir": store.baseDirectory.path,
+                "boardId": boardId
+            ]
+        )
+    }
+
+    func setTabbedSidebarVisible(_ visible: Bool) {
+        guard isTabbedSidebarVisible != visible else { return }
+        isTabbedSidebarVisible = visible
+        userDefaults.set(visible, forKey: "tabbedSidebarVisible")
+    }
+
+    func toggleTabbedSidebar() {
+        setTabbedSidebarVisible(!isTabbedSidebarVisible)
+    }
+
+    private func reloadBoardContentFromExternalWindow(id: String) {
+        guard currentBoardId == id,
+              !isEditingText,
+              currentStroke == nil,
+              !isMoving,
+              !isResizing,
+              pendingAutoSaveBoardId != id,
+              saveWorkItem == nil else { return }
+        guard let save = try? store.loadBoard(id: id) else { return }
+        strokes = save.strokes
+        placedImages = save.placedImages
+        fills = save.fills
+        shapes = save.shapes
+        textLabels = save.textLabels
+        scenes = save.scenes
+        pdfDocument = save.pdfDocument
+        markdownDocument = save.markdownDocument
+        rebuildPDFCache()
+        migratePresetIndices()
+        spatialGrid.rebuild(with: strokes)
+        committedRevision &+= 1
+    }
+
     private func saveBoards() {
         do {
             try store.saveIndex(BoardIndex(boards: boards, folders: folders))
@@ -3554,7 +3629,10 @@ final class DrawingModel {
         }
 
         store.saveBoardAsync(id: boardId, saveData: snapshot) { [weak self] result in
-            if case .failure(let error) = result {
+            switch result {
+            case .success:
+                self?.notifyBoardContentDidSave(boardId: boardId)
+            case .failure(let error):
                 self?.reportError(error.localizedDescription)
             }
         }
@@ -3592,6 +3670,7 @@ final class DrawingModel {
             }
             do {
                 try store.saveBoardSync(id: boardId, saveData: snapshot)
+                notifyBoardContentDidSave(boardId: boardId)
             } catch {
                 reportError(error.localizedDescription)
             }
@@ -9214,8 +9293,25 @@ final class DrawingModel {
     func openCmd() { pendingAction = .open }
     func closeBoard() {
         flushAutoSave()
+        if isDedicatedWindow {
+            stopMarkdownFileWatcher()
+            showPencilSqueezePalette = false
+            if let closeDedicated = onRequestCloseDedicatedWindow, closeDedicated() {
+                return
+            }
+            isDedicatedWindow = false
+            showWelcome = true
+            return
+        }
+        if isTabbedModeActive && !isTabbedSidebarVisible {
+            setTabbedSidebarVisible(true)
+            return
+        }
         stopMarkdownFileWatcher()
         showPencilSqueezePalette = false
+        if isTabbedModeActive {
+            currentBoardId = nil
+        }
         showWelcome = true
     }
     func exportPNG() { pendingAction = .export(.png) }

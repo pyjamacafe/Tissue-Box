@@ -28,6 +28,13 @@ import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import {
+  TabbedCollapsedSidebarToggle,
+  TabbedEmptyDetail,
+  TabbedSidebar,
+  TabbedSidebarResizeHandle,
+  TabbedTrashDetail,
+} from './components/TabbedSidebar';
 import { MarkdownWorkspace } from './components/MarkdownWorkspace';
 import {
   computeMarkdownStats,
@@ -90,7 +97,26 @@ import { createStarterTissueSaveData } from './engine/starterTissue';
 import { base64ToBytes, bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore, computePDFContentHash } from './store/boardStore';
 import { drawingStore, useDrawingState } from './store/drawingStore';
-import { parseBoardIdFromLocation, syncBrowserBoardUrl } from './utils/boardUrl';
+import {
+  buildBoardUrl,
+  isDedicatedWindowFromLocation,
+  parseBoardIdFromLocation,
+  syncBrowserBoardUrl,
+} from './utils/boardUrl';
+import {
+  buildTabbedRecentBoards,
+  clampTabbedSidebarWidth,
+  loadLastTabbedBoardId,
+  loadLibraryViewMode,
+  loadTabbedSidebarVisible,
+  loadTabbedSidebarWidth,
+  nextBoardIdAfterTrashing,
+  saveLastTabbedBoardId,
+  saveLibraryViewMode,
+  saveTabbedSidebarVisible,
+  saveTabbedSidebarWidth,
+  type LibraryViewMode,
+} from './utils/tabbedSidebar';
 import { getDesktopBridge, type DesktopOpenFilePayload, type DesktopUpdateStatus } from './utils/desktopBridge';
 import { diagnosticsLogger } from './utils/diagnosticsLogger';
 import {
@@ -113,6 +139,21 @@ export const App: React.FC = () => {
   const state = useDrawingState();
 
   // Library state
+  const [viewMode, setViewMode] = useState<LibraryViewMode>(() => loadLibraryViewMode());
+  const [isDedicatedWindow, setIsDedicatedWindow] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isDedicatedWindowFromLocation(window.location.search) : false
+  );
+  const [tabbedSidebarVisible, setTabbedSidebarVisible] = useState<boolean>(() =>
+    loadTabbedSidebarVisible()
+  );
+  const [tabbedSidebarWidth, setTabbedSidebarWidth] = useState<number>(() =>
+    loadTabbedSidebarWidth()
+  );
+  const [selectedTrashId, setSelectedTrashId] = useState<string | null>(null);
+  const [isNarrowTabbedViewport, setIsNarrowTabbedViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 720px)').matches : false
+  );
+  const isTabbedMode = !isDedicatedWindow && viewMode === 'tabbed';
   const [showWelcome, setShowWelcome] = useState(true);
   const [isResolvingInitialUrl, setIsResolvingInitialUrl] = useState(() =>
     typeof window !== 'undefined'
@@ -189,6 +230,15 @@ export const App: React.FC = () => {
   const wbInputRef = useRef<HTMLInputElement>(null);
   const currentBoardIdRef = useRef<string | null>(null);
   currentBoardIdRef.current = currentBoardId;
+  const isTabbedModeRef = useRef<boolean>(isTabbedMode);
+  isTabbedModeRef.current = isTabbedMode;
+  const isDedicatedWindowRef = useRef<boolean>(isDedicatedWindow);
+  isDedicatedWindowRef.current = isDedicatedWindow;
+  const tabbedSidebarVisibleRef = useRef<boolean>(tabbedSidebarVisible);
+  tabbedSidebarVisibleRef.current = tabbedSidebarVisible;
+  const showWelcomeRef = useRef<boolean>(showWelcome);
+  showWelcomeRef.current = showWelcome;
+  const pendingLocalSaveAtRef = useRef<number>(0);
 
   const boardsRef = useRef(boards);
   boardsRef.current = boards;
@@ -440,10 +490,43 @@ export const App: React.FC = () => {
     };
   }, [showPDFInspector, state.pdfDocument?.pdfDataBase64, state.pdfDocument?.metadata]);
 
+  // Persist Tabbed view preferences & track narrow overlay breakpoint
+  useEffect(() => {
+    saveLibraryViewMode(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    saveTabbedSidebarVisible(tabbedSidebarVisible);
+  }, [tabbedSidebarVisible]);
+
+  useEffect(() => {
+    saveTabbedSidebarWidth(tabbedSidebarWidth);
+  }, [tabbedSidebarWidth]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 720px)');
+    const update = () => setIsNarrowTabbedViewport(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+
   // Sync document title
   useEffect(() => {
+    if (isTabbedMode) {
+      if (selectedTrashId) {
+        const trashed = trashedBoards.find((t) => t.id === selectedTrashId);
+        document.title = trashed ? `Tissue Box | ${trashed.name} (Deleted)` : 'Tissue Box';
+      } else if (!showWelcome && currentBoardId) {
+        document.title = `Tissue Box | ${currentBoardName}`;
+      } else {
+        document.title = 'Tissue Box';
+      }
+      return;
+    }
     document.title = showWelcome ? 'Tissue Box' : `Tissue | ${currentBoardName}`;
-  }, [showWelcome, currentBoardName]);
+  }, [isTabbedMode, selectedTrashId, trashedBoards, showWelcome, currentBoardId, currentBoardName]);
 
   // Initial library load from IndexedDB + deep-link URL resolution
   useEffect(() => {
@@ -476,6 +559,7 @@ export const App: React.FC = () => {
       setTrashedBoards(trash);
 
       const urlBoardId = parseBoardIdFromLocation(window.location.search, window.location.hash);
+      const urlDedicated = isDedicatedWindowFromLocation(window.location.search);
       if (urlBoardId) {
         const exists = initialBoards.some((b) => b.id === urlBoardId);
         if (exists) {
@@ -486,15 +570,46 @@ export const App: React.FC = () => {
             scenes: [],
           };
           setCurrentBoardId(urlBoardId);
+          saveLastTabbedBoardId(urlBoardId);
           drawingStore.loadSaveData(data);
           if (data.pdfDocument) {
             setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
           }
+          setIsDedicatedWindow(urlDedicated);
           setShowWelcome(false);
           drawingStore.requestRecenter();
-          syncBrowserBoardUrl(urlBoardId, 'replace');
+          syncBrowserBoardUrl(urlBoardId, 'replace', { dedicated: urlDedicated });
         } else {
-          syncBrowserBoardUrl(null, 'replace');
+          setIsDedicatedWindow(false);
+          syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+        }
+      } else if (!urlDedicated && loadLibraryViewMode() === 'tabbed' && initialBoards.length > 0) {
+        const lastId = loadLastTabbedBoardId();
+        const candidate =
+          (lastId && initialBoards.find((b) => b.id === lastId)) ||
+          buildTabbedRecentBoards(initialBoards, 1)[0];
+        if (candidate) {
+          const data = (await boardStore.loadBoard(candidate.id)) ?? {
+            strokes: [],
+            placedImages: [],
+            fills: [],
+            scenes: [],
+          };
+          if (!data.pdfDocument || data.pdfDocument.pdfDataBase64) {
+            setCurrentBoardId(candidate.id);
+            saveLastTabbedBoardId(candidate.id);
+            drawingStore.loadSaveData(data);
+            if (data.pdfDocument) {
+              setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
+              drawingStore.requestFitPDFPage();
+            } else if (data.scenes && data.scenes.length > 0) {
+              drawingStore.navigateToScene(data.scenes[0].id);
+            } else {
+              drawingStore.requestRecenter();
+            }
+            setShowWelcome(false);
+            syncBrowserBoardUrl(candidate.id, 'replace', { dedicated: false });
+          }
         }
       }
       setIsResolvingInitialUrl(false);
@@ -548,7 +663,7 @@ export const App: React.FC = () => {
     };
   }, [showWelcome, boards, state.appSettings.isDarkMode, state.appSettings.isWarmPaper]);
 
-  // Broadcast index changes across Electron windows / browser tabs
+  // Broadcast index / board content changes across Electron windows / browser tabs
   const broadcastIndexSync = useCallback(() => {
     const payload = {
       type: 'index-updated' as const,
@@ -567,8 +682,26 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Refresh local board list metadata when another window/tab creates, opens, or renames a board
-  // without disturbing this window's currently open document or viewport.
+  const broadcastBoardContentSync = useCallback((boardId: string) => {
+    const payload = {
+      type: 'board-updated' as const,
+      boardId,
+      sender: windowInstanceIdRef.current,
+      ts: Date.now(),
+    };
+    try {
+      syncChannelRef.current?.postMessage(payload);
+    } catch {
+      // ignore closed channel
+    }
+    try {
+      localStorage.setItem('tissuebox.sync.board', JSON.stringify(payload));
+    } catch {
+      // ignore storage quota/restricted contexts
+    }
+  }, []);
+
+  // Refresh local board list metadata (and active board content when saved in a sibling window)
   useEffect(() => {
     let active = true;
     const reloadLibraryMetadata = async () => {
@@ -578,6 +711,26 @@ export const App: React.FC = () => {
         setBoards(idx.boards);
         setFolders(idx.folders);
         setTrashedBoards(trash);
+        setSelectedTrashId((prev) => (prev && trash.some((t) => t.id === prev) ? prev : null));
+        const activeId = currentBoardIdRef.current;
+        if (activeId && !idx.boards.some((b) => b.id === activeId)) {
+          setCurrentBoardId(null);
+          setShowWelcome(true);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    const reloadActiveBoardIfMatching = async (boardId: string) => {
+      if (!boardId || currentBoardIdRef.current !== boardId || showWelcomeRef.current) return;
+      if (Date.now() - pendingLocalSaveAtRef.current < 450) return;
+      const snap = drawingStore.getSnapshot();
+      if (snap.isEditingText) return;
+      try {
+        const fresh = await boardStore.loadBoard(boardId);
+        if (!active || !fresh || currentBoardIdRef.current !== boardId) return;
+        drawingStore.loadSaveData(fresh);
       } catch {
         // non-fatal
       }
@@ -589,9 +742,12 @@ export const App: React.FC = () => {
         channel = new BroadcastChannel('tissue-box-sync');
         syncChannelRef.current = channel;
         channel.onmessage = (event: MessageEvent) => {
-          const msg = event.data as { type?: string; sender?: string } | null;
-          if (msg?.type === 'index-updated' && msg.sender !== windowInstanceIdRef.current) {
+          const msg = event.data as { type?: string; boardId?: string; sender?: string } | null;
+          if (!msg || msg.sender === windowInstanceIdRef.current) return;
+          if (msg.type === 'index-updated') {
             void reloadLibraryMetadata();
+          } else if (msg.type === 'board-updated' && typeof msg.boardId === 'string') {
+            void reloadActiveBoardIfMatching(msg.boardId);
           }
         };
       } catch {
@@ -600,14 +756,23 @@ export const App: React.FC = () => {
     }
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== 'tissuebox.sync.index' || !e.newValue) return;
-      try {
-        const parsed = JSON.parse(e.newValue) as { sender?: string };
-        if (parsed.sender === windowInstanceIdRef.current) return;
-      } catch {
-        // still reload on unrecognized token
+      if (e.key === 'tissuebox.sync.index' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue) as { sender?: string };
+          if (parsed.sender === windowInstanceIdRef.current) return;
+        } catch {
+          // still reload on unrecognized token
+        }
+        void reloadLibraryMetadata();
+      } else if (e.key === 'tissuebox.sync.board' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue) as { sender?: string; boardId?: string };
+          if (parsed.sender === windowInstanceIdRef.current || !parsed.boardId) return;
+          void reloadActiveBoardIfMatching(parsed.boardId);
+        } catch {
+          // ignore malformed payload
+        }
       }
-      void reloadLibraryMetadata();
     };
 
     window.addEventListener('storage', onStorage);
@@ -640,7 +805,11 @@ export const App: React.FC = () => {
       const id = currentBoardIdRef.current;
       if (!id) return;
       const now = Date.now();
-      boardStore.saveBoard(id, data).then(() => boardStore.invalidateThumbnails(id));
+      pendingLocalSaveAtRef.current = now;
+      void boardStore.saveBoard(id, data).then(() => {
+        void boardStore.invalidateThumbnails(id);
+        broadcastBoardContentSync(id);
+      });
       const updated = boardsRef.current
         .map((b) =>
           b.id === id
@@ -666,7 +835,7 @@ export const App: React.FC = () => {
       persistIndex(updated, foldersRef.current);
     });
     return () => drawingStore.setAutoSaveHook(null);
-  }, [persistIndex]);
+  }, [persistIndex, broadcastBoardContentSync]);
 
   // Flush auto-save before tab unload
   useEffect(() => {
@@ -748,7 +917,9 @@ export const App: React.FC = () => {
       : foldersRef.current;
     await persistIndex(nextBoards, nextFolders);
 
+    setSelectedTrashId(null);
     setCurrentBoardId(id);
+    saveLastTabbedBoardId(id);
     drawingStore.loadSaveData(saveData);
     if (pdfDoc) {
       setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
@@ -762,12 +933,19 @@ export const App: React.FC = () => {
     setActivePDFSubBar('none');
     setShowMore(false);
     setIsCustomizing(false);
-    syncBrowserBoardUrl(id, 'push');
+    if (isTabbedModeRef.current && window.matchMedia('(max-width: 720px)').matches) {
+      setTabbedSidebarVisible(false);
+    }
+    syncBrowserBoardUrl(id, isTabbedModeRef.current ? 'replace' : 'push', {
+      dedicated: isDedicatedWindowRef.current,
+    });
     drawingStore.notifyEnteredCanvasForWalkthrough();
     return id;
   };
 
   const openBoard = useCallback(async (id: string, syncUrl = true) => {
+    drawingStore.flushAutoSave();
+    setSelectedTrashId(null);
     const data = (await boardStore.loadBoard(id)) ?? {
       strokes: [],
       placedImages: [],
@@ -801,6 +979,7 @@ export const App: React.FC = () => {
     });
     void persistIndex(updatedBoards, currentFolders);
     setCurrentBoardId(id);
+    saveLastTabbedBoardId(id);
     drawingStore.loadSaveData(data);
     setShowWelcome(false);
     setSettingsTool(null);
@@ -808,6 +987,9 @@ export const App: React.FC = () => {
     setActivePDFSubBar('none');
     setShowMore(false);
     setIsCustomizing(false);
+    if (isTabbedModeRef.current && window.matchMedia('(max-width: 720px)').matches) {
+      setTabbedSidebarVisible(false);
+    }
     if (data.pdfDocument) {
       setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
       drawingStore.requestFitPDFPage();
@@ -817,10 +999,57 @@ export const App: React.FC = () => {
       drawingStore.requestRecenter();
     }
     if (syncUrl) {
-      syncBrowserBoardUrl(id, 'push');
+      syncBrowserBoardUrl(id, isTabbedModeRef.current ? 'replace' : 'push', {
+        dedicated: isDedicatedWindowRef.current,
+      });
     }
     drawingStore.notifyEnteredCanvasForWalkthrough();
   }, [persistIndex]);
+
+  const openBoardInDedicatedWindow = useCallback(async (id: string) => {
+    drawingStore.flushAutoSave();
+    const desktop = getDesktopBridge();
+    if (desktop?.openBoardWindow) {
+      await desktop.openBoardWindow(id);
+      return;
+    }
+    const url = buildBoardUrl(window.location.href, id, { dedicated: true });
+    const win = window.open(url, `tissuebox-board-${id}`);
+    win?.focus();
+  }, []);
+
+  const handleChangeViewMode = useCallback(
+    (nextMode: LibraryViewMode) => {
+      if (nextMode === viewMode) return;
+      if (nextMode === 'tabbed') {
+        setViewMode('tabbed');
+        setTabbedSidebarVisible(true);
+        setSelectedTrashId(null);
+        const curId = currentBoardIdRef.current;
+        if (curId && boardsRef.current.some((b) => b.id === curId) && !showWelcomeRef.current) {
+          return;
+        }
+        const lastId = loadLastTabbedBoardId();
+        const candidate =
+          (lastId && boardsRef.current.find((b) => b.id === lastId)) ||
+          (curId && boardsRef.current.find((b) => b.id === curId)) ||
+          buildTabbedRecentBoards(boardsRef.current, 1)[0];
+        if (candidate) {
+          void openBoard(candidate.id, true);
+        } else {
+          setCurrentBoardId(null);
+          setShowWelcome(true);
+        }
+      } else {
+        drawingStore.flushAutoSave();
+        setSelectedTrashId(null);
+        setViewMode(nextMode);
+        setShowWelcome(true);
+        syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+      }
+    },
+    [viewMode, openBoard]
+  );
 
   const handleFinishWelcomeWalkthrough = async () => {
     drawingStore.finishWelcomeWalkthroughForCanvas();
@@ -850,6 +1079,33 @@ export const App: React.FC = () => {
 
   const closeBoard = useCallback((syncUrl = true) => {
     drawingStore.flushAutoSave();
+    if (isDedicatedWindowRef.current) {
+      const desktop = getDesktopBridge();
+      if (desktop?.closeCurrentWindow) {
+        void desktop.closeCurrentWindow().then((closed) => {
+          if (!closed) {
+            setIsDedicatedWindow(false);
+            setShowWelcome(true);
+            syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+          }
+        });
+        return;
+      }
+      setIsDedicatedWindow(false);
+      setShowWelcome(true);
+      if (syncUrl) {
+        syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+      }
+      return;
+    }
+    if (isTabbedModeRef.current && !tabbedSidebarVisibleRef.current) {
+      setTabbedSidebarVisible(true);
+      return;
+    }
+    if (isTabbedModeRef.current) {
+      setCurrentBoardId(null);
+      setSelectedTrashId(null);
+    }
     setShowWelcome(true);
     setSettingsTool(null);
     setShowScenes(false);
@@ -858,7 +1114,9 @@ export const App: React.FC = () => {
     setIsCustomizing(false);
     setRadialPalette((p) => (p.open ? { ...p, open: false } : p));
     if (syncUrl) {
-      syncBrowserBoardUrl(null, 'push');
+      syncBrowserBoardUrl(null, isTabbedModeRef.current ? 'replace' : 'push', {
+        dedicated: false,
+      });
     }
   }, []);
 
@@ -914,13 +1172,24 @@ export const App: React.FC = () => {
     }));
     await persistIndex(nextBoards, nextFolders);
     if (currentBoardId === id) {
-      setCurrentBoardId(null);
-      setShowWelcome(true);
-      syncBrowserBoardUrl(null, 'replace');
+      if (isTabbedModeRef.current) {
+        const nextId = nextBoardIdAfterTrashing(id, nextBoards);
+        if (nextId) {
+          void openBoard(nextId, true);
+        } else {
+          setCurrentBoardId(null);
+          setShowWelcome(true);
+          syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+        }
+      } else {
+        setCurrentBoardId(null);
+        setShowWelcome(true);
+        syncBrowserBoardUrl(null, 'replace', { dedicated: false });
+      }
     }
   };
 
-  const restoreTrash = async (trashId: string) => {
+  const restoreTrash = async (trashId: string, openAfterRestore = false) => {
     const newId = generateId();
     const res = await boardStore.restoreBoard(trashId, newId);
     if (!res) return;
@@ -955,16 +1224,22 @@ export const App: React.FC = () => {
         : {}),
     };
     await persistIndex([meta, ...boardsRef.current], foldersRef.current);
+    setSelectedTrashId((prev) => (prev === trashId ? null : prev));
+    if (openAfterRestore) {
+      await openBoard(newId, true);
+    }
   };
 
   const permDeleteTrash = async (trashId: string) => {
     const remaining = await boardStore.permanentlyDeleteTrash(trashId);
     setTrashedBoards(remaining);
+    setSelectedTrashId((prev) => (prev === trashId ? null : prev));
   };
 
   const emptyTrash = async () => {
     const remaining = await boardStore.emptyTrash();
     setTrashedBoards(remaining);
+    setSelectedTrashId(null);
   };
 
   const createFolder = async (name: string) => {
@@ -1932,14 +2207,19 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('paste', onPaste);
   }, [showWelcome, state.markdownDocument]);
 
-  // Global Ctrl/⌘+, Settings shortcut & Ctrl/⌘+Shift+N New Markdown shortcut
+  // Global Ctrl/⌘+, Settings, Ctrl/⌘+Alt+S Toggle Library Sidebar & Ctrl/⌘+Shift+N New Markdown shortcuts
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') {
+      if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        if (isTabbedMode) {
+          e.preventDefault();
+          setTabbedSidebarVisible((v) => !v);
+        }
+      } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') {
         e.preventDefault();
         setShowSettings((prev) => !prev);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-        if (!showWelcome) {
+        if (!showWelcome || isTabbedMode) {
           e.preventDefault();
           void handleCreateMarkdownRef.current();
         }
@@ -1950,7 +2230,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [showSettings, showWelcome]);
+  }, [showSettings, showWelcome, isTabbedMode]);
 
   // Dedicated capture-phase Tab listener to hide/show toolbar cleanly in Web & WebView
   // before browser focus traversal or button handlers consume the Tab keypress.
@@ -1991,7 +2271,10 @@ export const App: React.FC = () => {
       const isTab = e.key === 'Tab' || e.code === 'Tab' || e.keyCode === 9;
       if (!isTab || e.metaKey || e.ctrlKey || e.altKey) return;
       if (drawingStore.getSnapshot().isEditingText) return;
+      const isInsideSidebar = (node: EventTarget | null): boolean =>
+        node instanceof HTMLElement && Boolean(node.closest('.tabbed-sidebar, .tabbed-resize-handle'));
       if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
+      if (isInsideSidebar(e.target) || isInsideSidebar(document.activeElement)) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -2057,6 +2340,9 @@ export const App: React.FC = () => {
     ) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (e.target instanceof HTMLElement && e.target.closest('.tabbed-sidebar, .tabbed-resize-handle')) {
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
@@ -2510,12 +2796,14 @@ export const App: React.FC = () => {
         }}
       />
 
-      {isResolvingInitialUrl ? null : showWelcome ? (
+      {isResolvingInitialUrl ? null : !isTabbedMode && showWelcome ? (
         <WelcomeScreen
           boards={boards}
           folders={folders}
           trashedBoards={trashedBoards}
           thumbnails={thumbnails}
+          viewMode={viewMode}
+          onChangeViewMode={handleChangeViewMode}
           themeMode={state.appSettings.themeMode}
           onCycleThemeMode={() => drawingStore.cycleThemeMode()}
           onCreateBoard={(folderId) => createBoard(folderId)}
@@ -2536,7 +2824,7 @@ export const App: React.FC = () => {
           onExportBoardHTML={(id) => void handleExportBoardHTML(id)}
           onExportBoardWB={(id) => handleExportWB(id)}
           onTrashBoard={trashBoard}
-          onRestoreTrash={restoreTrash}
+          onRestoreTrash={(tid) => void restoreTrash(tid)}
           onPermanentDeleteTrash={permDeleteTrash}
           onEmptyTrash={emptyTrash}
           onCreateFolder={createFolder}
@@ -2546,20 +2834,49 @@ export const App: React.FC = () => {
           onShowAbout={() => setShowAbout(true)}
           onShowSettings={() => setShowSettings(true)}
         />
-      ) : state.markdownDocument && currentBoardId ? (
-        <MarkdownWorkspace
-          boardId={currentBoardId}
-          boardName={currentBoardName}
-          document={state.markdownDocument}
-          isDarkMode={state.appSettings.isDarkMode}
-          onClose={() => closeBoard()}
-          onExportWB={() => void handleExportWB()}
-          onAnnotateAsPDF={handleOpenMarkdownAsAnnotatablePDF}
-          onOpenFilePicker={() => void handleOpenFilePicker()}
-          onRenameBoard={() => setShowRenameTissue(true)}
-        />
-      ) : (
-        <>
+      ) : (() => {
+        const selectedTrashEntry = selectedTrashId
+          ? trashedBoards.find((t) => t.id === selectedTrashId) ?? null
+          : null;
+
+        const renderWorkspaceDetail = () => {
+          if (isTabbedMode && selectedTrashEntry) {
+            return (
+              <TabbedTrashDetail
+                entry={selectedTrashEntry}
+                onRestore={() => void restoreTrash(selectedTrashEntry.id, true)}
+                onDeletePermanently={() => void permDeleteTrash(selectedTrashEntry.id)}
+              />
+            );
+          }
+          if (isTabbedMode && (showWelcome || !currentBoardId)) {
+            return (
+              <TabbedEmptyDetail
+                hasBoards={boards.length > 0}
+                onCreateBoard={() => void createBoard(undefined)}
+                onCreateMarkdown={() => void handleCreateMarkdown(undefined)}
+                onOpenFile={() => void handleOpenFilePicker()}
+              />
+            );
+          }
+          if (state.markdownDocument && currentBoardId) {
+            return (
+              <MarkdownWorkspace
+                key={currentBoardId}
+                boardId={currentBoardId}
+                boardName={currentBoardName}
+                document={state.markdownDocument}
+                isDarkMode={state.appSettings.isDarkMode}
+                onClose={() => closeBoard()}
+                onExportWB={() => void handleExportWB()}
+                onAnnotateAsPDF={handleOpenMarkdownAsAnnotatablePDF}
+                onOpenFilePicker={() => void handleOpenFilePicker()}
+                onRenameBoard={() => setShowRenameTissue(true)}
+              />
+            );
+          }
+          return (
+            <>
           <div className="canvas-workspace-shell">
             {state.pdfDocument && showPDFSidebar && (
               <PDFSidebar
@@ -2938,8 +3255,103 @@ export const App: React.FC = () => {
               />
             );
           })()}
-        </>
-      )}
+            </>
+          );
+        };
+
+        if (!isTabbedMode) {
+          return renderWorkspaceDetail();
+        }
+
+        const sidebarNode = (
+          <TabbedSidebar
+            boards={boards}
+            folders={folders}
+            trashedBoards={trashedBoards}
+            activeBoardId={showWelcome ? null : currentBoardId}
+            selectedTrashId={selectedTrashId}
+            viewMode={viewMode}
+            onChangeViewMode={handleChangeViewMode}
+            themeMode={state.appSettings.themeMode}
+            onCycleThemeMode={() => drawingStore.cycleThemeMode()}
+            onSelectBoard={(id) => {
+              if (currentBoardId === id && !showWelcome && selectedTrashId === null) {
+                if (isNarrowTabbedViewport) setTabbedSidebarVisible(false);
+                return;
+              }
+              void openBoard(id, true);
+            }}
+            onOpenBoardInDedicatedWindow={(id) => void openBoardInDedicatedWindow(id)}
+            onSelectTrash={(entry) => {
+              drawingStore.flushAutoSave();
+              setSelectedTrashId(entry.id);
+              setShowWelcome(true);
+              if (isNarrowTabbedViewport) setTabbedSidebarVisible(false);
+            }}
+            onHideSidebar={() => setTabbedSidebarVisible(false)}
+            onCreateBoard={(folderId) => void createBoard(folderId)}
+            onCreateMarkdown={(folderId) => void handleCreateMarkdown(folderId)}
+            onOpenWBFile={() => void handleOpenFilePicker()}
+            onDropWBFile={handleImportWBFile}
+            onDropPDFFile={handleImportPDFFile}
+            onDropMarkdownFile={(file) => void handleImportMarkdownFile(file)}
+            onRenameBoard={renameBoard}
+            onTogglePinBoard={togglePinBoard}
+            onMoveBoardToFolder={moveBoardToFolder}
+            onExportBoardPNG={(id) => handleExportPNG(id)}
+            onExportBoardJPEG={(id) => handleExportJPEG(id)}
+            onExportBoardPDF={(id) => handleExportPDF(id)}
+            onExportBoardScenesPDF={(id) => handleExportScenesPDF(id)}
+            onExportBoardMarkdown={(id) => void handleExportBoardMarkdown(id)}
+            onExportBoardHTML={(id) => void handleExportBoardHTML(id)}
+            onExportBoardWB={(id) => handleExportWB(id)}
+            onTrashBoard={trashBoard}
+            onRestoreTrash={(tid) => void restoreTrash(tid, true)}
+            onPermanentDeleteTrash={permDeleteTrash}
+            onEmptyTrash={emptyTrash}
+            onCreateFolder={createFolder}
+            onRenameFolder={renameFolder}
+            onDeleteFolder={deleteFolder}
+            onShowHelp={() => setShowHelp(true)}
+            onShowAbout={() => setShowAbout(true)}
+            onShowSettings={() => setShowSettings(true)}
+            width={tabbedSidebarWidth}
+            isOverlay={isNarrowTabbedViewport}
+          />
+        );
+
+        return (
+          <div className="tabbed-shell">
+            {tabbedSidebarVisible &&
+              (isNarrowTabbedViewport ? (
+                <>
+                  <div
+                    className="tabbed-overlay-backdrop"
+                    aria-hidden="true"
+                    onClick={() => setTabbedSidebarVisible(false)}
+                  />
+                  {sidebarNode}
+                </>
+              ) : (
+                <>
+                  {sidebarNode}
+                  <TabbedSidebarResizeHandle
+                    width={tabbedSidebarWidth}
+                    onChangeWidth={(w) => setTabbedSidebarWidth(clampTabbedSidebarWidth(w))}
+                  />
+                </>
+              ))}
+            <main className="tabbed-detail-pane" aria-label="Document workspace">
+              {renderWorkspaceDetail()}
+              {!tabbedSidebarVisible && (
+                <TabbedCollapsedSidebarToggle
+                  onShowSidebar={() => setTabbedSidebarVisible(true)}
+                />
+              )}
+            </main>
+          </div>
+        );
+      })()}
 
       {showHelp && (
         <HelpModal
@@ -2950,7 +3362,7 @@ export const App: React.FC = () => {
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 
-      {!isResolvingInitialUrl && showWelcome && state.showWelcomeWalkthrough && (
+      {!isResolvingInitialUrl && !isTabbedMode && showWelcome && state.showWelcomeWalkthrough && (
         <WalkthroughOverlay
           mode="welcome"
           stepIndex={state.welcomeWalkthroughStep}

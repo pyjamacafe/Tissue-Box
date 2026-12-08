@@ -230,6 +230,7 @@ if (!gotSingleInstanceLock) {
 }
 
 const openWindows = new Set<BrowserWindow>();
+const dedicatedBoardWindows = new Map<string, BrowserWindow>();
 const pendingFilesByWindow = new WeakMap<BrowserWindow, string[]>();
 const readyWindows = new WeakSet<BrowserWindow>();
 const windowLaunchTime = new WeakMap<BrowserWindow, number>();
@@ -642,6 +643,30 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle('desktop:open-board-window', (event, rawBoardId: string): boolean => {
+    if (typeof rawBoardId !== 'string') return false;
+    const boardId = rawBoardId.trim();
+    if (!boardId || boardId.length > 128) return false;
+    const existing = dedicatedBoardWindows.get(boardId);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return true;
+    }
+    const senderWin = BrowserWindow.fromWebContents(event.sender) ?? getAnchorWindow();
+    createMainWindow([], senderWin, { boardId, dedicated: true });
+    return true;
+  });
+
+  ipcMain.handle('desktop:close-current-window', (event): boolean => {
+    const senderWin = BrowserWindow.fromWebContents(event.sender);
+    if (!senderWin || senderWin.isDestroyed()) return false;
+    if (openWindows.size <= 1) return false;
+    senderWin.close();
+    return true;
+  });
+
   ipcMain.handle('desktop:get-update-status', () => updaterController.getStatus());
   ipcMain.handle('desktop:get-update-settings', () => updaterController.getSettings());
   ipcMain.handle('desktop:set-update-settings', (_event, patch: Partial<DesktopUpdateSettings>) =>
@@ -891,7 +916,8 @@ function registerIpcHandlers(): void {
 
 function createMainWindow(
   initialFiles: string[] = [],
-  cascadeFrom?: BrowserWindow | null
+  cascadeFrom?: BrowserWindow | null,
+  options?: { boardId?: string; dedicated?: boolean }
 ): BrowserWindow {
   const saved = loadWindowState();
   const isDev = Boolean(process.env.TISSUEBOX_DEV_URL);
@@ -949,6 +975,11 @@ function createMainWindow(
     windowHasAssignedFile.add(win);
   } else {
     pendingFilesByWindow.set(win, []);
+  }
+  const dedicatedBoardId = options?.dedicated && options.boardId ? options.boardId : null;
+  if (dedicatedBoardId) {
+    windowHasAssignedFile.add(win);
+    dedicatedBoardWindows.set(dedicatedBoardId, win);
   }
 
   if (shouldMaximize) {
@@ -1020,16 +1051,27 @@ function createMainWindow(
   win.on('closed', () => {
     unwatchMarkdownForWindow(win);
     openWindows.delete(win);
+    if (dedicatedBoardId && dedicatedBoardWindows.get(dedicatedBoardId) === win) {
+      dedicatedBoardWindows.delete(dedicatedBoardId);
+    }
     readyWindows.delete(win);
     pendingFilesByWindow.delete(win);
     windowLaunchTime.delete(win);
     windowHasAssignedFile.delete(win);
   });
 
-  if (process.env.TISSUEBOX_DEV_URL) {
-    void win.loadURL(process.env.TISSUEBOX_DEV_URL);
+  const baseUrl = process.env.TISSUEBOX_DEV_URL
+    ? process.env.TISSUEBOX_DEV_URL
+    : `${APP_ORIGIN}/index.html`;
+  if (options?.boardId) {
+    const targetUrl = new URL(baseUrl);
+    targetUrl.searchParams.set('tissue', options.boardId);
+    if (options.dedicated) {
+      targetUrl.searchParams.set('window', 'dedicated');
+    }
+    void win.loadURL(targetUrl.toString());
   } else {
-    void win.loadURL(`${APP_ORIGIN}/index.html`);
+    void win.loadURL(baseUrl);
   }
 
   return win;

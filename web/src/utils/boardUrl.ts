@@ -34,12 +34,31 @@ export function parseBoardIdFromLocation(search: string, hash: string): string |
   return null;
 }
 
-export function buildBoardUrl(currentHref: string, boardId: string | null): string {
+export function isDedicatedWindowFromLocation(search: string): boolean {
+  try {
+    const params = new URLSearchParams(search);
+    return params.get('window')?.trim().toLowerCase() === 'dedicated';
+  } catch {
+    return false;
+  }
+}
+
+export function buildBoardUrl(
+  currentHref: string,
+  boardId: string | null,
+  options?: { dedicated?: boolean }
+): string {
   const url = new URL(currentHref);
   if (boardId) {
     url.searchParams.set('tissue', boardId);
+    if (options?.dedicated === true) {
+      url.searchParams.set('window', 'dedicated');
+    } else if (options?.dedicated === false) {
+      url.searchParams.delete('window');
+    }
   } else {
     url.searchParams.delete('tissue');
+    url.searchParams.delete('window');
   }
   if (/^#\/?tissue(?:\/|=)/i.test(url.hash)) {
     url.hash = '';
@@ -47,10 +66,14 @@ export function buildBoardUrl(currentHref: string, boardId: string | null): stri
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-export function syncBrowserBoardUrl(boardId: string | null, mode: 'push' | 'replace' = 'push'): void {
+export function syncBrowserBoardUrl(
+  boardId: string | null,
+  mode: 'push' | 'replace' = 'push',
+  options?: { dedicated?: boolean }
+): void {
   if (typeof window === 'undefined') return;
   const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const nextRelative = buildBoardUrl(window.location.href, boardId);
+  const nextRelative = buildBoardUrl(window.location.href, boardId, options);
   if (nextRelative === currentRelative) return;
   if (mode === 'replace') {
     window.history.replaceState({ boardId }, '', nextRelative);
