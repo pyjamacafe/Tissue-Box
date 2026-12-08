@@ -13,6 +13,7 @@ struct SettingsView: View {
         case tools
         case palettes
         case pdf
+        case markdown
         case backup
         case diagnostics
         #if os(macOS)
@@ -27,6 +28,7 @@ struct SettingsView: View {
             case .tools: return "Tools & Input"
             case .palettes: return "Color Palettes"
             case .pdf: return "PDF Reader"
+            case .markdown: return "Markdown"
             case .backup: return "Backup & Restore"
             case .diagnostics: return "Diagnostics"
             #if os(macOS)
@@ -41,6 +43,7 @@ struct SettingsView: View {
             case .tools: return "Default tool, stroke widths, shapes, fill, and eraser."
             case .palettes: return "Customize the 8 preset swatches for Light and Dark mode."
             case .pdf: return "Default layout, fitment, appearance, and sidebar for PDFs."
+            case .markdown: return "Default view mode and quick edit shortcuts for Markdown files."
             case .backup: return "Export, import, or reset all Tissue Box preferences."
             case .diagnostics: return "Local troubleshooting logs (never leave your device)."
             #if os(macOS)
@@ -54,7 +57,8 @@ struct SettingsView: View {
             case .appearance: return "paintbrush"
             case .tools: return "pencil.and.outline"
             case .palettes: return "paintpalette"
-            case .pdf: return "doc.text"
+            case .pdf: return "doc.richtext"
+            case .markdown: return "doc.text"
             case .backup: return "externaldrive"
             case .diagnostics: return "stethoscope"
             #if os(macOS)
@@ -463,6 +467,24 @@ struct SettingsView: View {
                 Text("PDF Reader")
             } footer: {
                 Text("Applied automatically whenever you open a PDF document. You can still override view options per document from the PDF toolbar.")
+            }
+
+        case .markdown:
+            Section {
+                Picker("Default View", selection: $model.appSettings.defaultMarkdownViewMode) {
+                    Text("Read").tag(MarkdownViewMode.read)
+                    Text("Split").tag(MarkdownViewMode.split)
+                    Text("Edit").tag(MarkdownViewMode.edit)
+                }
+
+                Toggle(
+                    "Double-Click Read View to Edit (Esc to Exit)",
+                    isOn: $model.appSettings.markdownDoubleClickToEdit
+                )
+            } header: {
+                Text("Markdown")
+            } footer: {
+                Text("Applied automatically whenever you create or open a Markdown (.md) file. You can still switch between Read, Split, and Edit per file from the toolbar. When quick edit is enabled, double-clicking in Read view switches to Edit view and pressing Esc returns to Read view.")
             }
 
         case .backup:

@@ -112,6 +112,11 @@ final class MarkdownWebViewController {
     var onActiveHeading: ((String) -> Void)?
     var onHeadingNavigated: ((String) -> Void)?
     var onScrollRatio: ((Double) -> Void)?
+    var onDoubleClickPreview: (() -> Void)?
+
+    func clearSelection() {
+        webView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges();", completionHandler: nil)
+    }
 
     func scrollToHeading(_ id: String) {
         guard let escaped = jsonStringLiteral(id) else { return }
@@ -582,6 +587,54 @@ final class MarkdownEditorController {
     weak var textView: UITextView?
     #endif
     var isProgrammaticScroll = false
+    var shouldFocusOnAttach = false
+
+    func requestFocus() {
+        #if os(macOS)
+        if let tv = textView, let win = tv.window {
+            shouldFocusOnAttach = false
+            win.makeFirstResponder(tv)
+        } else {
+            shouldFocusOnAttach = true
+        }
+        #else
+        if let tv = textView, tv.window != nil {
+            shouldFocusOnAttach = false
+            tv.becomeFirstResponder()
+        } else {
+            shouldFocusOnAttach = true
+        }
+        #endif
+    }
+
+    func consumePendingFocusIfNeeded() {
+        guard shouldFocusOnAttach else { return }
+        #if os(macOS)
+        guard let tv = textView else { return }
+        shouldFocusOnAttach = false
+        DispatchQueue.main.async { [weak tv] in
+            guard let tv, let win = tv.window else { return }
+            win.makeFirstResponder(tv)
+        }
+        #else
+        guard let tv = textView else { return }
+        shouldFocusOnAttach = false
+        DispatchQueue.main.async { [weak tv] in
+            tv?.becomeFirstResponder()
+        }
+        #endif
+    }
+
+    func resignFocus() {
+        shouldFocusOnAttach = false
+        #if os(macOS)
+        if let tv = textView, let win = tv.window, win.firstResponder === tv {
+            win.makeFirstResponder(nil)
+        }
+        #else
+        textView?.resignFirstResponder()
+        #endif
+    }
 
     func applySnippet(_ snippet: MarkdownFormatSnippet) {
         #if os(macOS)
@@ -742,6 +795,8 @@ private struct MarkdownWebPreview: NSViewRepresentable {
                 let total = dict["total"] as? Int ?? 0
                 let current = dict["current"] as? Int ?? 0
                 controller.onSearchResult?(current, total)
+            case "doubleClickPreview":
+                controller.onDoubleClickPreview?()
             default:
                 break
             }
@@ -839,6 +894,8 @@ private struct MarkdownWebPreview: UIViewRepresentable {
                 let total = dict["total"] as? Int ?? 0
                 let current = dict["current"] as? Int ?? 0
                 controller.onSearchResult?(current, total)
+            case "doubleClickPreview":
+                controller.onDoubleClickPreview?()
             default:
                 break
             }
@@ -850,6 +907,28 @@ private struct MarkdownWebPreview: UIViewRepresentable {
 // MARK: - Cross-Platform Monospace Markdown Code Editor
 
 #if os(macOS)
+private final class MarkdownNSTextView: NSTextView {
+    var onEscapeKey: (() -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        let disallowed: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        if event.keyCode == 53,
+           event.modifierFlags.intersection(disallowed).isEmpty,
+           !hasMarkedText(),
+           onEscapeKey?() == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !hasMarkedText(), onEscapeKey?() == true {
+            return
+        }
+        super.cancelOperation(sender)
+    }
+}
+
 private struct MarkdownCodeEditor: NSViewRepresentable {
     @Binding var text: String
     let isDarkMode: Bool
@@ -857,6 +936,7 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
     let fontSize: Double
     let controller: MarkdownEditorController
     let onScrollRatio: (Double) -> Void
+    let onEscapeKey: () -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -870,7 +950,8 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
 
-        let textView = NSTextView()
+        let textView = MarkdownNSTextView()
+        textView.onEscapeKey = onEscapeKey
         textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -892,6 +973,7 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
 
         controller.textView = textView
         controller.scrollView = scrollView
+        controller.consumePendingFocusIfNeeded()
 
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
@@ -907,8 +989,12 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        if let mdTextView = textView as? MarkdownNSTextView {
+            mdTextView.onEscapeKey = onEscapeKey
+        }
         controller.textView = textView
         controller.scrollView = scrollView
+        controller.consumePendingFocusIfNeeded()
         applyTheme(to: textView, scrollView: scrollView)
         if textView.string != text && !context.coordinator.isUpdatingFromTextView {
             let sel = textView.selectedRange()
@@ -970,6 +1056,28 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
     }
 }
 #else
+private final class MarkdownUITextView: UITextView {
+    var onEscapeKey: (() -> Bool)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds = super.keyCommands ?? []
+        if markedTextRange == nil {
+            let esc = UIKeyCommand(
+                input: UIKeyCommand.inputEscape,
+                modifierFlags: [],
+                action: #selector(handleEscapeKeyCommand)
+            )
+            esc.wantsPriorityOverSystemBehavior = true
+            cmds.insert(esc, at: 0)
+        }
+        return cmds
+    }
+
+    @objc private func handleEscapeKeyCommand() {
+        _ = onEscapeKey?()
+    }
+}
+
 private struct MarkdownCodeEditor: UIViewRepresentable {
     @Binding var text: String
     let isDarkMode: Bool
@@ -977,13 +1085,15 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
     let fontSize: Double
     let controller: MarkdownEditorController
     let onScrollRatio: (Double) -> Void
+    let onEscapeKey: () -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+        let tv = MarkdownUITextView()
+        tv.onEscapeKey = onEscapeKey
         tv.autocorrectionType = .no
         tv.autocapitalizationType = .none
         tv.smartQuotesType = .no
@@ -995,12 +1105,17 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
         tv.text = text
         applyTheme(to: tv)
         controller.textView = tv
+        controller.consumePendingFocusIfNeeded()
         return tv
     }
 
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.parent = self
+        if let mdTextView = tv as? MarkdownUITextView {
+            mdTextView.onEscapeKey = onEscapeKey
+        }
         controller.textView = tv
+        controller.consumePendingFocusIfNeeded()
         applyTheme(to: tv)
         if tv.text != text && !context.coordinator.isUpdatingFromTextView {
             let sel = tv.selectedRange
@@ -1238,6 +1353,9 @@ struct MarkdownWorkspaceView: View {
         }
         .colorScheme(isDark ? .dark : .light)
         .defaultPointerOnContainer()
+        .onKeyPress(.escape) {
+            handleEscapeKey() ? .handled : .ignored
+        }
         .onAppear {
             mountedBoardId = model.currentBoardId
             wireWebControllerCallbacks()
@@ -1390,6 +1508,9 @@ struct MarkdownWorkspaceView: View {
                 if doc.viewMode == .split {
                     webController.scrollToRatio(ratio)
                 }
+            },
+            onEscapeKey: {
+                handleEscapeKey()
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2385,6 +2506,32 @@ struct MarkdownWorkspaceView: View {
             searchCurrent = current
             searchTotal = total
         }
+        webController.onDoubleClickPreview = {
+            guard model.appSettings.markdownDoubleClickToEdit,
+                  model.markdownDocument?.viewMode == .read else { return }
+            webController.clearSelection()
+            model.updateMarkdownDocument { $0.viewMode = .edit }
+            editorController.requestFocus()
+        }
+    }
+
+    @discardableResult
+    private func handleEscapeKey() -> Bool {
+        if model.showMarkdownSearch {
+            closeSearchBar()
+            return true
+        }
+        if showTypographyPopover {
+            showTypographyPopover = false
+            return true
+        }
+        if model.appSettings.markdownDoubleClickToEdit,
+           model.markdownDocument?.viewMode == .edit {
+            editorController.resignFocus()
+            model.updateMarkdownDocument { $0.viewMode = .read }
+            return true
+        }
+        return false
     }
 
     private func rebuildRenderedHTML(immediate: Bool) {

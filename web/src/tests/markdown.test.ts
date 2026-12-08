@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { drawingStore } from '../store/drawingStore';
+import { DEFAULT_APP_SETTINGS } from '../types/model';
 import {
   computeMarkdownStats,
   extractMarkdownTitle,
@@ -359,5 +361,70 @@ describe('Library Kind Labels, Sorting, and Markdown Export', () => {
     expect(pdfBytes.byteLength).toBeGreaterThan(500);
     const header = new TextDecoder('ascii').decode(pdfBytes.subarray(0, 5));
     expect(header).toBe('%PDF-');
+  });
+});
+
+describe('Markdown default settings & portable round-trip', () => {
+  it('defaults to read view with double-click-to-edit enabled, applies on load, preserves on sync, and round-trips settings JSON', () => {
+    expect(DEFAULT_APP_SETTINGS.defaultMarkdownViewMode).toBe('read');
+    expect(DEFAULT_APP_SETTINGS.markdownDoubleClickToEdit).toBe(true);
+
+    const prevAppSettings = { ...drawingStore.getSnapshot().appSettings };
+    try {
+      const sampleSave: SaveData = {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        scenes: [],
+        shapes: [],
+        textLabels: [],
+        markdownDocument: {
+          source: '# Hello',
+          fileName: 'hello.md',
+          viewMode: 'split',
+          fontSize: 16,
+          fontFamily: 'sans',
+          pageWidth: 'comfortable',
+          warmPaper: false,
+        },
+      };
+
+      drawingStore.setAppSettings({ defaultMarkdownViewMode: 'read' });
+      drawingStore.loadSaveData(sampleSave);
+      expect(drawingStore.getSnapshot().markdownDocument?.viewMode).toBe('read');
+
+      drawingStore.setAppSettings({ defaultMarkdownViewMode: 'edit' });
+      drawingStore.loadSaveData(sampleSave);
+      expect(drawingStore.getSnapshot().markdownDocument?.viewMode).toBe('edit');
+
+      // Cross-tab live sync preserves the local window's active view mode
+      drawingStore.setAppSettings({ defaultMarkdownViewMode: 'read' });
+      drawingStore.loadSaveData(
+        {
+          ...sampleSave,
+          markdownDocument: { ...sampleSave.markdownDocument!, source: '# Synced', viewMode: 'read' },
+        },
+        { preserveMarkdownViewMode: true }
+      );
+      expect(drawingStore.getSnapshot().markdownDocument?.source).toBe('# Synced');
+      expect(drawingStore.getSnapshot().markdownDocument?.viewMode).toBe('edit');
+
+      // Portable settings JSON round-trip
+      drawingStore.setAppSettings({
+        defaultMarkdownViewMode: 'split',
+        markdownDoubleClickToEdit: false,
+      });
+      const json = drawingStore.exportSettingsJson();
+
+      drawingStore.setAppSettings({
+        defaultMarkdownViewMode: 'read',
+        markdownDoubleClickToEdit: true,
+      });
+      drawingStore.importSettingsJson(json);
+      expect(drawingStore.getSnapshot().appSettings.defaultMarkdownViewMode).toBe('split');
+      expect(drawingStore.getSnapshot().appSettings.markdownDoubleClickToEdit).toBe(false);
+    } finally {
+      drawingStore.setAppSettings(prevAppSettings);
+    }
   });
 });

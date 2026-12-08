@@ -730,7 +730,7 @@ export const App: React.FC = () => {
       try {
         const fresh = await boardStore.loadBoard(boardId);
         if (!active || !fresh || currentBoardIdRef.current !== boardId) return;
-        drawingStore.loadSaveData(fresh);
+        drawingStore.loadSaveData(fresh, { preserveMarkdownViewMode: true });
       } catch {
         // non-fatal
       }
@@ -1418,7 +1418,7 @@ export const App: React.FC = () => {
     const mdDoc: MarkdownDocument = {
       source: starterSource,
       fileName: `${baseName}.md`,
-      viewMode: 'split',
+      viewMode: appSettings.defaultMarkdownViewMode ?? 'read',
       fontSize: 16,
       fontFamily: 'sans',
       pageWidth: 'comfortable',
@@ -1468,7 +1468,7 @@ export const App: React.FC = () => {
       const mdDoc: MarkdownDocument = {
         source: text,
         fileName: file.name,
-        viewMode: 'read',
+        viewMode: appSettings.defaultMarkdownViewMode ?? 'read',
         fontSize: 16,
         fontFamily: 'sans',
         pageWidth: 'comfortable',
@@ -2867,6 +2867,7 @@ export const App: React.FC = () => {
                 boardName={currentBoardName}
                 document={state.markdownDocument}
                 isDarkMode={state.appSettings.isDarkMode}
+                doubleClickToEdit={state.appSettings.markdownDoubleClickToEdit !== false}
                 onClose={() => closeBoard()}
                 onExportWB={() => void handleExportWB()}
                 onAnnotateAsPDF={handleOpenMarkdownAsAnnotatablePDF}

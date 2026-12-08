@@ -29,6 +29,7 @@ interface MarkdownWorkspaceProps {
   boardName: string;
   document: MarkdownDocument;
   isDarkMode: boolean;
+  doubleClickToEdit?: boolean;
   onClose: () => void;
   onExportWB: () => void;
   onAnnotateAsPDF: (pdfBytes: Uint8Array, suggestedName: string) => Promise<void>;
@@ -126,6 +127,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   boardName,
   document: mdDoc,
   isDarkMode,
+  doubleClickToEdit = true,
   onClose,
   onExportWB,
   onAnnotateAsPDF,
@@ -1047,13 +1049,32 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || e.isComposing) return;
+        if (
+          document.querySelector(
+            '.modal-backdrop, .tabbed-context-menu, .tabbed-popover-menu'
+          )
+        ) {
+          return;
+        }
+        if (
+          e.target instanceof HTMLElement &&
+          e.target.closest('.tabbed-sidebar, .tabbed-resize-handle')
+        ) {
+          return;
+        }
         if (showSearch) {
           e.preventDefault();
           setShowSearch(false);
           setSearchQuery('');
         } else if (showTypography || showExportMenu) {
+          e.preventDefault();
           setShowTypography(false);
           setShowExportMenu(false);
+        } else if (doubleClickToEdit && viewMode === 'edit') {
+          e.preventDefault();
+          editorRef.current?.blur();
+          drawingStore.updateMarkdownSettings({ viewMode: 'read' });
         }
       }
     };
@@ -1072,6 +1093,8 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     showSearch,
     showTypography,
     showExportMenu,
+    doubleClickToEdit,
+    viewMode,
   ]);
 
   // Active heading bookmark state
@@ -1924,6 +1947,22 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               ref={previewScrollRef}
               className="md-preview-pane"
               onScroll={handlePreviewScroll}
+              onDoubleClick={(e) => {
+                if (!doubleClickToEdit || viewMode !== 'read') return;
+                const target = e.target as HTMLElement | null;
+                if (
+                  target?.closest(
+                    'a, button, input, textarea, select, summary, label, .md-copy-btn, .md-task-checkbox, .md-frontmatter-bar, .md-frontmatter-toggle'
+                  )
+                ) {
+                  return;
+                }
+                window.getSelection()?.removeAllRanges();
+                drawingStore.updateMarkdownSettings({ viewMode: 'edit' });
+                requestAnimationFrame(() => {
+                  editorRef.current?.focus();
+                });
+              }}
               aria-label="Markdown preview"
             >
               <div

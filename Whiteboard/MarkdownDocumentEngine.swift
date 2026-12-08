@@ -2385,6 +2385,14 @@ nonisolated enum MarkdownDocumentEngine {
         }
       });
 
+      // Double-click to enter Edit view (handled natively only in Read view when enabled in Settings)
+      document.addEventListener('dblclick', function(e) {
+        if (e.target && e.target.closest && e.target.closest('a, button, input, textarea, select, summary, label, .md-copy-btn, .md-task-checkbox, .md-frontmatter-bar, .md-frontmatter-toggle')) {
+          return;
+        }
+        post({ type: 'doubleClickPreview' });
+      });
+
       // Heading scroll-spy & scroll ratio reporting
       var scrollTimer = null;
       var lastActiveHeading = '';

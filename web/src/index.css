@@ -3194,11 +3194,32 @@ body.is-col-resizing * {
   border-bottom: none;
 }
 
+.settings-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.settings-row-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
 .settings-switch {
   width: 16px;
   height: 16px;
+  flex-shrink: 0;
   accent-color: var(--accent);
   cursor: pointer;
+}
+
+.settings-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .settings-select {

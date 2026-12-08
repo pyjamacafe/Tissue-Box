@@ -483,14 +483,23 @@ export class DrawingStore {
     };
   }
 
-  loadSaveData(data: SaveData): void {
+  loadSaveData(data: SaveData, options?: { preserveMarkdownViewMode?: boolean }): void {
     this.history.clear();
     this.spatialGrid.rebuild(data.strokes);
     this.resetSelectionRotationTracking();
     this.pendingDeselectPoint = null;
     this.needsDefaultSceneCapture = false;
     const pdfDoc = data.pdfDocument ?? null;
-    const mdDoc = data.markdownDocument ?? null;
+    const rawMdDoc = data.markdownDocument ?? null;
+    const defaultMdViewMode = this.state.appSettings.defaultMarkdownViewMode ?? 'read';
+    const preservedMdViewMode =
+      options?.preserveMarkdownViewMode ? this.state.markdownDocument?.viewMode : undefined;
+    const mdDoc = rawMdDoc
+      ? {
+          ...rawMdDoc,
+          viewMode: preservedMdViewMode ?? defaultMdViewMode,
+        }
+      : null;
     const defaultZoomMode = this.state.appSettings.defaultPDFZoomMode ?? 'fitWidth';
     const defaultZoomLocked = Boolean(this.state.appSettings.defaultPDFZoomLocked);
     this.emit(
@@ -1682,6 +1691,16 @@ export class DrawingStore {
       typeof raw.defaultShowPDFSidebar === 'boolean'
         ? raw.defaultShowPDFSidebar
         : base.defaultShowPDFSidebar;
+    merged.defaultMarkdownViewMode =
+      raw.defaultMarkdownViewMode === 'read' ||
+      raw.defaultMarkdownViewMode === 'split' ||
+      raw.defaultMarkdownViewMode === 'edit'
+        ? raw.defaultMarkdownViewMode
+        : base.defaultMarkdownViewMode;
+    merged.markdownDoubleClickToEdit =
+      typeof raw.markdownDoubleClickToEdit === 'boolean'
+        ? raw.markdownDoubleClickToEdit
+        : base.markdownDoubleClickToEdit;
     merged.enableDiagnosticLogs =
       typeof raw.enableDiagnosticLogs === 'boolean'
         ? raw.enableDiagnosticLogs
@@ -3574,6 +3593,8 @@ export class DrawingStore {
         defaultPDFAppearance: s.appSettings.defaultPDFAppearance ?? 'original',
         defaultPDFZoomLocked: s.appSettings.defaultPDFZoomLocked ?? false,
         defaultShowPDFSidebar: s.appSettings.defaultShowPDFSidebar ?? false,
+        defaultMarkdownViewMode: s.appSettings.defaultMarkdownViewMode ?? 'read',
+        markdownDoubleClickToEdit: s.appSettings.markdownDoubleClickToEdit ?? true,
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
@@ -3764,6 +3785,16 @@ export class DrawingStore {
       }
       if (typeof a.defaultShowPDFSidebar === 'boolean') {
         nextApp.defaultShowPDFSidebar = a.defaultShowPDFSidebar;
+      }
+      if (
+        a.defaultMarkdownViewMode === 'read' ||
+        a.defaultMarkdownViewMode === 'split' ||
+        a.defaultMarkdownViewMode === 'edit'
+      ) {
+        nextApp.defaultMarkdownViewMode = a.defaultMarkdownViewMode;
+      }
+      if (typeof a.markdownDoubleClickToEdit === 'boolean') {
+        nextApp.markdownDoubleClickToEdit = a.markdownDoubleClickToEdit;
       }
       if (typeof a.enableDiagnosticLogs === 'boolean') {
         nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;

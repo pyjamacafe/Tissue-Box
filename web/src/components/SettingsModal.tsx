@@ -20,6 +20,7 @@ import {
   type EraserMode,
   type EraseTarget,
   type FillOverlapMode,
+  type MarkdownViewMode,
   type PDFPageAppearance,
   type PDFScrollMode,
   type PDFZoomMode,
@@ -31,7 +32,7 @@ import {
 import { Icon, type IconName } from './Icons';
 
 type PaletteTool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
-type SettingsTabId = 'appearance' | 'tools' | 'palettes' | 'pdf' | 'backup' | 'diagnostics' | 'updates';
+type SettingsTabId = 'appearance' | 'tools' | 'palettes' | 'pdf' | 'markdown' | 'backup' | 'diagnostics' | 'updates';
 
 interface SettingsTabDef {
   id: SettingsTabId;
@@ -203,6 +204,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
       label: 'PDF Reader',
       subtitle: 'Default layout, fitment, appearance, and sidebar for PDFs.',
       icon: 'pages',
+    },
+    {
+      id: 'markdown',
+      label: 'Markdown',
+      subtitle: 'Default view mode and quick edit shortcuts for Markdown files.',
+      icon: 'markdown',
     },
     {
       id: 'backup',
@@ -480,6 +487,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                         checked={Boolean(state.appSettings.defaultShowPDFSidebar)}
                         onChange={(e) =>
                           drawingStore.setAppSettings({ defaultShowPDFSidebar: e.target.checked })
+                        }
+                      />
+                    </label>
+                  </div>
+                </section>
+              )}
+
+              {currentTab.id === 'markdown' && (
+                <section className="help-section">
+                  <h3>Markdown</h3>
+                  <p className="settings-hint">
+                    Applied automatically whenever you create or open a Markdown (.md) file. You can
+                    still switch between Read, Split, and Edit per file from the toolbar.
+                  </p>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>Default View</span>
+                      <select
+                        className="settings-select"
+                        value={state.appSettings.defaultMarkdownViewMode ?? 'read'}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            defaultMarkdownViewMode: e.target.value as MarkdownViewMode,
+                          })
+                        }
+                      >
+                        <option value="read">Read</option>
+                        <option value="split">Split</option>
+                        <option value="edit">Edit</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>
+                        Double-Click Read View to Edit (Esc to Exit)
+                        <small className="settings-row-sub">
+                          Double-click a Markdown preview in Read view to edit; press Esc to return to Read view.
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="settings-switch"
+                        checked={state.appSettings.markdownDoubleClickToEdit !== false}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({
+                            markdownDoubleClickToEdit: e.target.checked,
+                          })
                         }
                       />
                     </label>

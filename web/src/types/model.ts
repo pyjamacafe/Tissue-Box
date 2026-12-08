@@ -495,6 +495,8 @@ export interface AppSettings {
   defaultPDFAppearance?: PDFPageAppearance;
   defaultPDFZoomLocked?: boolean;
   defaultShowPDFSidebar?: boolean;
+  defaultMarkdownViewMode?: MarkdownViewMode;
+  markdownDoubleClickToEdit?: boolean;
   enableDiagnosticLogs?: boolean;
 }
 
@@ -734,6 +736,8 @@ export function defaultAppSettings(): AppSettings {
     defaultPDFAppearance: 'original',
     defaultPDFZoomLocked: false,
     defaultShowPDFSidebar: false,
+    defaultMarkdownViewMode: 'read',
+    markdownDoubleClickToEdit: true,
     enableDiagnosticLogs: false,
   };
 }

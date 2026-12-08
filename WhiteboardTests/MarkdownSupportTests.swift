@@ -370,7 +370,8 @@ final class MarkdownSupportTests: XCTestCase {
         XCTAssertFalse(createdId.isEmpty)
         XCTAssertTrue(model.isMarkdownMode)
         XCTAssertFalse(model.showWelcome)
-        XCTAssertEqual(model.markdownDocument?.viewMode, .split)
+        XCTAssertEqual(model.markdownDocument?.viewMode, model.appSettings.defaultMarkdownViewMode)
+        XCTAssertEqual(model.markdownDocument?.viewMode, .read)
 
         let createdMeta = try XCTUnwrap(model.boards.first(where: { $0.id == createdId }))
         XCTAssertTrue(createdMeta.isMarkdown)
@@ -493,5 +494,70 @@ final class MarkdownSupportTests: XCTestCase {
 
         let outline = try XCTUnwrap(pdfDoc.outlineRoot)
         XCTAssertGreaterThan(outline.numberOfChildren, 0, "Exported PDF should include heading outline bookmarks")
+    }
+
+    // MARK: - 7. Default Markdown View Mode & Double-Click Quick Edit Settings
+
+    func testDefaultMarkdownSettingsAppliedOnCreateImportLoadAndPortableRoundTrip() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertEqual(model.appSettings.defaultMarkdownViewMode, .read)
+        XCTAssertTrue(model.appSettings.markdownDoubleClickToEdit)
+
+        // Creating & importing respect the configured default view mode
+        model.appSettings.defaultMarkdownViewMode = .edit
+        let editBoardId = model.createNewMarkdownBoard()
+        XCTAssertEqual(model.markdownDocument?.viewMode, .edit)
+
+        let mdURL = tempDir.appendingPathComponent("guide.md")
+        try "# Guide\n\nHello".write(to: mdURL, atomically: true, encoding: .utf8)
+        model.appSettings.defaultMarkdownViewMode = .split
+        XCTAssertTrue(model.importMarkdownFile(url: mdURL))
+        XCTAssertEqual(model.markdownDocument?.viewMode, .split)
+
+        // Opening an existing board applies the current default view mode
+        model.appSettings.defaultMarkdownViewMode = .read
+        model.loadBoard(id: editBoardId)
+        XCTAssertEqual(model.markdownDocument?.viewMode, .read)
+
+        // Cross-window sync preserves the sibling window's active view mode
+        let sibling = DrawingModel(store: store, userDefaults: testDefaults)
+        sibling.loadBoards()
+        sibling.loadBoard(id: editBoardId)
+        sibling.showWelcome = false
+        sibling.updateMarkdownDocument { $0.viewMode = .edit }
+        sibling.flushAutoSave(drainBackgroundQueue: true)
+        model.updateMarkdownDocument { $0.source = "# Updated from A" }
+        model.flushAutoSave(drainBackgroundQueue: true)
+        XCTAssertEqual(sibling.markdownDocument?.source, "# Updated from A")
+        XCTAssertEqual(sibling.markdownDocument?.viewMode, .edit)
+
+        // Portable settings export/import round-trips both Markdown settings
+        model.appSettings.defaultMarkdownViewMode = .split
+        model.appSettings.markdownDoubleClickToEdit = false
+        let exported = try XCTUnwrap(model.exportSettingsData())
+
+        let restoredSuite = "com.whiteboard.mdtests.restore.\(UUID().uuidString)"
+        let restoredDefaults = UserDefaults(suiteName: restoredSuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: restoredSuite) }
+        let restored = DrawingModel(store: store, userDefaults: restoredDefaults)
+        try restored.importSettingsData(exported)
+        XCTAssertEqual(restored.appSettings.defaultMarkdownViewMode, .split)
+        XCTAssertFalse(restored.appSettings.markdownDoubleClickToEdit)
+
+        // Interactive HTML includes the double-click preview bridge message
+        let built = MarkdownDocumentEngine.buildHTMLDocument(
+            source: "# Hello",
+            options: MarkdownRenderOptions(
+                isDarkMode: false,
+                warmPaper: false,
+                fontSize: 16,
+                fontFamily: .sans,
+                pageWidth: .comfortable,
+                interactive: true,
+                title: "Hello"
+            )
+        )
+        XCTAssertTrue(built.html.contains("doubleClickPreview"))
+        XCTAssertTrue(built.html.contains(".md-task-checkbox"))
     }
 }

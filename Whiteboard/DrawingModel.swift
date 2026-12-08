@@ -1653,6 +1653,8 @@ struct AppSettings: Codable, Equatable {
     var defaultPDFAppearance: PDFPageAppearance = .original
     var defaultPDFZoomLocked: Bool = false
     var defaultShowPDFSidebar: Bool = false
+    var defaultMarkdownViewMode: MarkdownViewMode = .read
+    var markdownDoubleClickToEdit: Bool = true
     var enableDiagnosticLogs: Bool = false
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
@@ -1665,7 +1667,9 @@ struct AppSettings: Codable, Equatable {
         case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
              toolbarDockEdge, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
-             defaultPDFZoomLocked, defaultShowPDFSidebar, enableDiagnosticLogs, themeMode
+             defaultPDFZoomLocked, defaultShowPDFSidebar,
+             defaultMarkdownViewMode, markdownDoubleClickToEdit,
+             enableDiagnosticLogs, themeMode
     }
 
     init() {}
@@ -1689,6 +1693,8 @@ struct AppSettings: Codable, Equatable {
         defaultPDFAppearance = try c.decodeIfPresent(PDFPageAppearance.self, forKey: .defaultPDFAppearance) ?? .original
         defaultPDFZoomLocked = try c.decodeIfPresent(Bool.self, forKey: .defaultPDFZoomLocked) ?? false
         defaultShowPDFSidebar = try c.decodeIfPresent(Bool.self, forKey: .defaultShowPDFSidebar) ?? false
+        defaultMarkdownViewMode = try c.decodeIfPresent(MarkdownViewMode.self, forKey: .defaultMarkdownViewMode) ?? .read
+        markdownDoubleClickToEdit = try c.decodeIfPresent(Bool.self, forKey: .markdownDoubleClickToEdit) ?? true
         enableDiagnosticLogs = try c.decodeIfPresent(Bool.self, forKey: .enableDiagnosticLogs) ?? false
         themeMode = try c.decodeIfPresent(ThemeMode.self, forKey: .themeMode) ?? .light
         systemIsDark = AppSettings.detectSystemIsDark()
@@ -1708,6 +1714,8 @@ struct AppSettings: Codable, Equatable {
         try c.encode(defaultPDFAppearance, forKey: .defaultPDFAppearance)
         try c.encode(defaultPDFZoomLocked, forKey: .defaultPDFZoomLocked)
         try c.encode(defaultShowPDFSidebar, forKey: .defaultShowPDFSidebar)
+        try c.encode(defaultMarkdownViewMode, forKey: .defaultMarkdownViewMode)
+        try c.encode(markdownDoubleClickToEdit, forKey: .markdownDoubleClickToEdit)
         try c.encode(enableDiagnosticLogs, forKey: .enableDiagnosticLogs)
         try c.encode(themeMode, forKey: .themeMode)
     }
@@ -1725,6 +1733,8 @@ struct AppSettings: Codable, Equatable {
             && lhs.defaultPDFAppearance == rhs.defaultPDFAppearance
             && lhs.defaultPDFZoomLocked == rhs.defaultPDFZoomLocked
             && lhs.defaultShowPDFSidebar == rhs.defaultShowPDFSidebar
+            && lhs.defaultMarkdownViewMode == rhs.defaultMarkdownViewMode
+            && lhs.markdownDoubleClickToEdit == rhs.markdownDoubleClickToEdit
             && lhs.enableDiagnosticLogs == rhs.enableDiagnosticLogs
             && lhs.themeMode == rhs.themeMode
     }
@@ -2622,6 +2632,8 @@ final class DrawingModel {
         var defaultPDFAppearance: String?
         var defaultPDFZoomLocked: Bool?
         var defaultShowPDFSidebar: Bool?
+        var defaultMarkdownViewMode: String?
+        var markdownDoubleClickToEdit: Bool?
         var enableDiagnosticLogs: Bool?
     }
 
@@ -2785,6 +2797,8 @@ final class DrawingModel {
                 defaultPDFAppearance: appSettings.defaultPDFAppearance.rawValue,
                 defaultPDFZoomLocked: appSettings.defaultPDFZoomLocked,
                 defaultShowPDFSidebar: appSettings.defaultShowPDFSidebar,
+                defaultMarkdownViewMode: appSettings.defaultMarkdownViewMode.rawValue,
+                markdownDoubleClickToEdit: appSettings.markdownDoubleClickToEdit,
                 enableDiagnosticLogs: appSettings.enableDiagnosticLogs
             ),
             currentTool: currentTool.rawValue,
@@ -2931,6 +2945,12 @@ final class DrawingModel {
             }
             if let showSidebar = app.defaultShowPDFSidebar {
                 appSettings.defaultShowPDFSidebar = showSidebar
+            }
+            if let mdModeRaw = app.defaultMarkdownViewMode, let mdMode = MarkdownViewMode(rawValue: mdModeRaw) {
+                appSettings.defaultMarkdownViewMode = mdMode
+            }
+            if let dblEdit = app.markdownDoubleClickToEdit {
+                appSettings.markdownDoubleClickToEdit = dblEdit
             }
             if let diagEnabled = app.enableDiagnosticLogs {
                 appSettings.enableDiagnosticLogs = diagEnabled
@@ -3293,6 +3313,7 @@ final class DrawingModel {
               pendingAutoSaveBoardId != id,
               saveWorkItem == nil else { return }
         guard let save = try? store.loadBoard(id: id) else { return }
+        let previousMarkdownViewMode = markdownDocument?.viewMode
         strokes = save.strokes
         placedImages = save.placedImages
         fills = save.fills
@@ -3300,7 +3321,12 @@ final class DrawingModel {
         textLabels = save.textLabels
         scenes = save.scenes
         pdfDocument = save.pdfDocument
-        markdownDocument = save.markdownDocument
+        if var reloadedMD = save.markdownDocument, let previousMarkdownViewMode {
+            reloadedMD.viewMode = previousMarkdownViewMode
+            markdownDocument = reloadedMD
+        } else {
+            markdownDocument = save.markdownDocument
+        }
         rebuildPDFCache()
         migratePresetIndices()
         spatialGrid.rebuild(with: strokes)
@@ -3516,7 +3542,12 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
-            markdownDocument = save.markdownDocument
+            if var md = save.markdownDocument {
+                md.viewMode = appSettings.defaultMarkdownViewMode
+                markdownDocument = md
+            } else {
+                markdownDocument = nil
+            }
             rebuildPDFCache()
             if let md = save.markdownDocument {
                 if let idx = boards.firstIndex(where: { $0.id == id }) {
@@ -8672,7 +8703,7 @@ final class DrawingModel {
         let mdDoc = MarkdownDocument(
             source: starter,
             fileName: "\(candidate).md",
-            viewMode: .split,
+            viewMode: appSettings.defaultMarkdownViewMode,
             fontSize: 16.0,
             fontFamily: .sans,
             pageWidth: .comfortable,
@@ -8803,7 +8834,7 @@ final class DrawingModel {
         let mdDoc = MarkdownDocument(
             source: source,
             fileName: fileName,
-            viewMode: .read,
+            viewMode: appSettings.defaultMarkdownViewMode,
             fontSize: 16.0,
             fontFamily: .sans,
             pageWidth: .comfortable,
@@ -9084,7 +9115,12 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
-            markdownDocument = save.markdownDocument
+            if var md = save.markdownDocument {
+                md.viewMode = appSettings.defaultMarkdownViewMode
+                markdownDocument = md
+            } else {
+                markdownDocument = nil
+            }
             rebuildPDFCache()
             if markdownDocument != nil {
                 startMarkdownFileWatcherIfLinked()
@@ -9163,7 +9199,12 @@ final class DrawingModel {
             textLabels = save.textLabels
             scenes = save.scenes
             pdfDocument = save.pdfDocument
-            markdownDocument = save.markdownDocument
+            if var md = save.markdownDocument {
+                md.viewMode = appSettings.defaultMarkdownViewMode
+                markdownDocument = md
+            } else {
+                markdownDocument = nil
+            }
             rebuildPDFCache()
             if markdownDocument != nil {
                 showMarkdownSidebar = true
