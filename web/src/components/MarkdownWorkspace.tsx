@@ -1066,7 +1066,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         }
         if (
           e.target instanceof HTMLElement &&
-          e.target.closest('.tabbed-sidebar, .tabbed-resize-handle')
+          e.target.closest('.tabbed-sidebar, .tabbed-resize-handle, .tabbed-divider-toggle')
         ) {
           return;
         }

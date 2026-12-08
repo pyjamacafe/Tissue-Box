@@ -2427,7 +2427,8 @@ export const App: React.FC = () => {
       if (!isTab || e.metaKey || e.ctrlKey || e.altKey) return;
       if (drawingStore.getSnapshot().isEditingText) return;
       const isInsideSidebar = (node: EventTarget | null): boolean =>
-        node instanceof HTMLElement && Boolean(node.closest('.tabbed-sidebar, .tabbed-resize-handle'));
+        node instanceof HTMLElement &&
+        Boolean(node.closest('.tabbed-sidebar, .tabbed-resize-handle, .tabbed-divider-toggle'));
       if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
       if (isInsideSidebar(e.target) || isInsideSidebar(document.activeElement)) return;
 
@@ -2495,7 +2496,10 @@ export const App: React.FC = () => {
     ) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-      if (e.target instanceof HTMLElement && e.target.closest('.tabbed-sidebar, .tabbed-resize-handle')) {
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.closest('.tabbed-sidebar, .tabbed-resize-handle, .tabbed-divider-toggle')
+      ) {
         return;
       }
       const mod = e.metaKey || e.ctrlKey;
@@ -3441,7 +3445,6 @@ export const App: React.FC = () => {
               setShowWelcome(true);
               if (isNarrowTabbedViewport) setTabbedSidebarVisible(false);
             }}
-            onHideSidebar={() => setTabbedSidebarVisible(false)}
             onCreateBoard={(folderId) => void createBoard(folderId)}
             onCreateMarkdown={(folderId) => void handleCreateMarkdown(folderId)}
             onOpenWBFile={() => void handleOpenFilePicker()}
@@ -3482,6 +3485,16 @@ export const App: React.FC = () => {
                     onClick={() => setTabbedSidebarVisible(false)}
                   />
                   {sidebarNode}
+                  <button
+                    type="button"
+                    className="tabbed-divider-toggle is-overlay"
+                    title="Hide Library Sidebar"
+                    aria-label="Hide Library Sidebar"
+                    aria-expanded={true}
+                    onClick={() => setTabbedSidebarVisible(false)}
+                  >
+                    <Icon name="chevronLeft" size={12} />
+                  </button>
                 </>
               ) : (
                 <>
@@ -3489,6 +3502,7 @@ export const App: React.FC = () => {
                   <TabbedSidebarResizeHandle
                     width={tabbedSidebarWidth}
                     onChangeWidth={(w) => setTabbedSidebarWidth(clampTabbedSidebarWidth(w))}
+                    onToggleSidebar={() => setTabbedSidebarVisible(false)}
                   />
                 </>
               ))}

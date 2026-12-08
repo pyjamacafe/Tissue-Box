@@ -38,7 +38,6 @@ export interface TabbedSidebarProps {
   onSelectBoard: (id: string) => void;
   onOpenBoardInDedicatedWindow: (id: string) => void;
   onSelectTrash: (entry: TrashEntry) => void;
-  onHideSidebar: () => void;
   onCreateBoard: (folderId?: string) => void;
   onCreateMarkdown: (folderId?: string) => void;
   onOpenWBFile: () => void;
@@ -517,15 +516,6 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           <img src="./logo.png" alt="" className="tabbed-brand-logo" />
           <span className="tabbed-brand-name">Tissue Box</span>
         </div>
-        <button
-          type="button"
-          className="tabbed-icon-btn"
-          title={`Hide Library Sidebar (${SIDEBAR_SHORTCUT_HINT})`}
-          aria-label="Hide Library Sidebar"
-          onClick={props.onHideSidebar}
-        >
-          <Icon name="sidebarLeft" size={15} />
-        </button>
       </div>
 
       {/* View Mode Switcher & Library Controls */}
@@ -1389,7 +1379,8 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
 export const TabbedSidebarResizeHandle: React.FC<{
   width: number;
   onChangeWidth: (width: number) => void;
-}> = ({ width, onChangeWidth }) => {
+  onToggleSidebar: () => void;
+}> = ({ width, onChangeWidth, onToggleSidebar }) => {
   const [dragging, setDragging] = useState(false);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1413,50 +1404,63 @@ export const TabbedSidebarResizeHandle: React.FC<{
   };
 
   return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize library sidebar"
-      aria-valuemin={TABBED_SIDEBAR_MIN_WIDTH}
-      aria-valuemax={TABBED_SIDEBAR_MAX_WIDTH}
-      aria-valuenow={Math.round(width)}
-      tabIndex={0}
-      className={`tabbed-resize-handle${dragging ? ' dragging' : ''}`}
-      title="Drag to resize sidebar · Double-click to reset"
-      onPointerDown={onPointerDown}
-      onDoubleClick={() => onChangeWidth(TABBED_SIDEBAR_DEFAULT_WIDTH)}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          onChangeWidth(clampTabbedSidebarWidth(width - 16));
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          onChangeWidth(clampTabbedSidebarWidth(width + 16));
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          onChangeWidth(TABBED_SIDEBAR_MIN_WIDTH);
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          onChangeWidth(TABBED_SIDEBAR_MAX_WIDTH);
-        }
-      }}
-    />
+    <div className="tabbed-divider-slot">
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize library sidebar"
+        aria-valuemin={TABBED_SIDEBAR_MIN_WIDTH}
+        aria-valuemax={TABBED_SIDEBAR_MAX_WIDTH}
+        aria-valuenow={Math.round(width)}
+        tabIndex={0}
+        className={`tabbed-resize-handle${dragging ? ' dragging' : ''}`}
+        title="Drag to resize sidebar · Double-click to reset"
+        onPointerDown={onPointerDown}
+        onDoubleClick={() => onChangeWidth(TABBED_SIDEBAR_DEFAULT_WIDTH)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            onChangeWidth(clampTabbedSidebarWidth(width - 16));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            onChangeWidth(clampTabbedSidebarWidth(width + 16));
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            onChangeWidth(TABBED_SIDEBAR_MIN_WIDTH);
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            onChangeWidth(TABBED_SIDEBAR_MAX_WIDTH);
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="tabbed-divider-toggle"
+        title={`Hide Library Sidebar (${SIDEBAR_SHORTCUT_HINT})`}
+        aria-label="Hide Library Sidebar"
+        aria-expanded={true}
+        onClick={onToggleSidebar}
+      >
+        <Icon name="chevronLeft" size={12} />
+      </button>
+    </div>
   );
 };
 
-// MARK: - Floating Collapsed Sidebar Toggle
+// MARK: - Mid-Edge Collapsed Sidebar Toggle
 
 export const TabbedCollapsedSidebarToggle: React.FC<{
   onShowSidebar: () => void;
 }> = ({ onShowSidebar }) => (
   <button
     type="button"
-    className="tabbed-floating-toggle glass-capsule"
+    className="tabbed-divider-toggle is-collapsed"
     title={`Show Library Sidebar (${SIDEBAR_SHORTCUT_HINT})`}
     aria-label="Show Library Sidebar"
+    aria-expanded={false}
     onClick={onShowSidebar}
   >
-    <Icon name="sidebarLeft" size={15} />
+    <Icon name="chevronRight" size={12} />
   </button>
 );
 

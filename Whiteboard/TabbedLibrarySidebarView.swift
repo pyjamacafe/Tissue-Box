@@ -211,7 +211,6 @@ struct TabbedLibrarySidebarView: View {
     let onCreateTissue: (String?) -> Void
     let onCreateMarkdown: (String?) -> Void
     let onOpenFile: () -> Void
-    let onHideSidebar: () -> Void
     let onSelectTrashEntry: (TrashEntry) -> Void
     let onBoardTrashed: (String) -> Void
 
@@ -335,7 +334,7 @@ struct TabbedLibrarySidebarView: View {
 
             Divider().opacity(isDark ? 0.28 : 0.45)
 
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     // 1. Recents (hidden during active search to prevent duplicate hits)
                     if !isSearching && !recentBoards.isEmpty {
@@ -411,12 +410,19 @@ struct TabbedLibrarySidebarView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
             }
+            .scrollIndicators(.hidden)
 
             Divider().opacity(isDark ? 0.28 : 0.45)
 
             footerBar
         }
         .background(sidebarBackground)
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08))
+                .frame(width: 1)
+                .allowsHitTesting(false)
+        }
         .foregroundColor(isDark ? .white : .primary)
         .onDrop(
             of: ExternalFileDrop.documentDropUTTypes,
@@ -528,18 +534,6 @@ struct TabbedLibrarySidebarView: View {
                 .font(.system(size: 14.5, weight: .bold, design: .rounded))
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button(action: onHideSidebar) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-            }
-            .buttonStyle(.plain)
-            .help("Hide Sidebar (⌥⌘S)")
-            .accessibilityLabel("Hide Library Sidebar")
-            .pointingHand()
         }
         .padding(.horizontal, 12)
         .padding(.top, 12)
@@ -1359,74 +1353,213 @@ struct TabbedLibrarySidebarView: View {
     }
 }
 
-// MARK: - Resizable Split Divider
+// MARK: - Resizable Split Divider & Centered Collapse Toggle
 
-struct TabbedSidebarResizeDivider: View {
-    @Binding var width: Double
+struct TabbedSidebarDividerToggleButton: View {
     let isDark: Bool
-    @State private var dragStartWidth: Double? = nil
+    let isExpanded: Bool
+    let action: () -> Void
     @State private var isHovering: Bool = false
 
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(
-                    isHovering || dragStartWidth != nil
-                        ? Color.accentColor.opacity(0.65)
-                        : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.1))
-                )
-                .frame(width: isHovering || dragStartWidth != nil ? 2 : 1)
+    private var fillColor: Color {
+        if isDark {
+            return isHovering
+                ? Color(red: 0.21, green: 0.215, blue: 0.24)
+                : Color(red: 0.145, green: 0.15, blue: 0.17)
+        } else {
+            return isHovering
+                ? Color.white
+                : Color(red: 0.975, green: 0.977, blue: 0.984)
         }
-        .frame(width: 6)
-        .frame(maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-            #if os(macOS)
-            if hovering {
-                NSCursor.resizeLeftRight.push()
-            } else {
-                NSCursor.pop()
-            }
-            #endif
-        }
-        .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    if dragStartWidth == nil {
-                        dragStartWidth = Double(TabbedSidebarSpec.clampedWidth(width))
-                    }
-                    let proposed = (dragStartWidth ?? TabbedSidebarSpec.defaultWidth) + Double(value.translation.width)
-                    width = Double(TabbedSidebarSpec.clampedWidth(proposed))
-                }
-                .onEnded { _ in
-                    dragStartWidth = nil
-                }
-        )
-        .onTapGesture(count: 2) {
-            withAnimation(.easeOut(duration: 0.16)) {
-                width = TabbedSidebarSpec.defaultWidth
-            }
-        }
-        .help("Drag to resize sidebar · Double-click to reset")
     }
-}
 
-// MARK: - Floating Toggle Pill When Sidebar Is Hidden
-
-struct TabbedCollapsedSidebarTogglePill: View {
-    let onShowSidebar: () -> Void
+    private var borderColor: Color {
+        if isDark {
+            return Color.white.opacity(isHovering ? 0.24 : 0.13)
+        } else {
+            return Color.black.opacity(isHovering ? 0.18 : 0.1)
+        }
+    }
 
     var body: some View {
-        Button(action: onShowSidebar) {
-            Image(systemName: "sidebar.left")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(.primary)
-                .frame(width: 32, height: 30)
+        Button(action: action) {
+            Image(systemName: isExpanded ? "chevron.left" : "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(isHovering ? .primary : .secondary)
+                .frame(width: 18, height: 42)
+                .background(
+                    Capsule()
+                        .fill(fillColor)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(borderColor, lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(isDark ? 0.34 : (isHovering ? 0.14 : 0.08)), radius: isHovering ? 5 : 3, y: 1)
+                .scaleEffect(isHovering ? 1.04 : 1.0)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .liquidGlassInteractiveCapsule()
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { isHovering = $0 }
+        .help(isExpanded ? "Hide Library Sidebar (⌥⌘S)" : "Show Library Sidebar (⌥⌘S)")
+        .accessibilityLabel(isExpanded ? "Hide Library Sidebar" : "Show Library Sidebar")
+        .pointingHand()
+    }
+}
+
+struct TabbedSidebarResizeDivider: View {
+    static let spanWidth: CGFloat = 20
+    static let halfSpan: CGFloat = 10
+
+    @Binding var width: Double
+    let isDark: Bool
+    let onToggleSidebar: () -> Void
+
+    @State private var dragStartWidth: Double? = nil
+    @State private var isHoveringTop: Bool = false
+    @State private var isHoveringBottom: Bool = false
+    @State private var cursorPushed: Bool = false
+
+    private var isResizeActive: Bool {
+        isHoveringTop || isHoveringBottom || dragStartWidth != nil
+    }
+
+    private func syncResizeCursor() {
+        #if os(macOS)
+        let wantResize = isHoveringTop || isHoveringBottom
+        if wantResize && !cursorPushed {
+            NSCursor.resizeLeftRight.push()
+            cursorPushed = true
+        } else if !wantResize && cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+        #endif
+    }
+
+    private func resizeSegment(isTop: Bool) -> some View {
+        Color.clear
+            .frame(width: 8)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if isTop {
+                    isHoveringTop = hovering
+                } else {
+                    isHoveringBottom = hovering
+                }
+                syncResizeCursor()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        if dragStartWidth == nil {
+                            dragStartWidth = Double(TabbedSidebarSpec.clampedWidth(width))
+                        }
+                        let proposed = (dragStartWidth ?? TabbedSidebarSpec.defaultWidth) + Double(value.translation.width)
+                        width = Double(TabbedSidebarSpec.clampedWidth(proposed))
+                    }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    width = TabbedSidebarSpec.defaultWidth
+                }
+            }
+            .help("Drag to resize sidebar · Double-click to reset")
+    }
+
+    var body: some View {
+        ZStack {
+            if isResizeActive {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.65))
+                    .frame(width: 2)
+                    .allowsHitTesting(false)
+            }
+
+            VStack(spacing: 0) {
+                resizeSegment(isTop: true)
+                TabbedSidebarDividerToggleButton(
+                    isDark: isDark,
+                    isExpanded: true,
+                    action: onToggleSidebar
+                )
+                .padding(.vertical, 4)
+                resizeSegment(isTop: false)
+            }
+        }
+        .frame(width: Self.spanWidth)
+        .frame(maxHeight: .infinity)
+        .onDisappear {
+            #if os(macOS)
+            if cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+            #endif
+        }
+    }
+}
+
+// MARK: - Mid-Edge Toggle Tab When Sidebar Is Hidden
+
+struct TabbedCollapsedSidebarTogglePill: View {
+    let isDark: Bool
+    let onShowSidebar: () -> Void
+    @State private var isHovering: Bool = false
+
+    private var tabShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 10,
+            topTrailingRadius: 10
+        )
+    }
+
+    private var fillColor: Color {
+        if isDark {
+            return isHovering
+                ? Color(red: 0.21, green: 0.215, blue: 0.24)
+                : Color(red: 0.145, green: 0.15, blue: 0.17).opacity(0.94)
+        } else {
+            return isHovering
+                ? Color.white
+                : Color(red: 0.975, green: 0.977, blue: 0.984).opacity(0.95)
+        }
+    }
+
+    private var borderColor: Color {
+        if isDark {
+            return Color.white.opacity(isHovering ? 0.24 : 0.13)
+        } else {
+            return Color.black.opacity(isHovering ? 0.18 : 0.1)
+        }
+    }
+
+    var body: some View {
+        Button(action: onShowSidebar) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(isHovering ? .primary : .secondary)
+                .frame(width: isHovering ? 20 : 18, height: 46)
+                .background(tabShape.fill(fillColor))
+                .overlay(
+                    tabShape
+                        .strokeBorder(borderColor, lineWidth: 0.75)
+                        .padding(.leading, -1)
+                        .clipped()
+                )
+                .shadow(color: .black.opacity(isDark ? 0.34 : (isHovering ? 0.14 : 0.08)), radius: isHovering ? 5 : 3, x: 1, y: 1)
+                .contentShape(tabShape)
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { isHovering = $0 }
         .help("Show Library Sidebar (⌥⌘S)")
         .accessibilityLabel("Show Library Sidebar")
         .pointingHand()

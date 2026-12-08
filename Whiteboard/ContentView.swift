@@ -223,11 +223,6 @@ struct ContentView: View {
             onOpenFile: {
                 showImporter = true
             },
-            onHideSidebar: {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    model.setTabbedSidebarVisible(false)
-                }
-            },
             onSelectTrashEntry: { entry in
                 model.flushAutoSave()
                 resetTransientWorkspaceOverlays()
@@ -641,22 +636,12 @@ struct ContentView: View {
                             onOpenFile: { showImporter = true }
                         )
                     }
-
-                    if !model.isTabbedSidebarVisible {
-                        TabbedCollapsedSidebarTogglePill {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                model.setTabbedSidebarVisible(true)
-                            }
-                        }
-                        .padding(.top, 12)
-                        .padding(.leading, 12)
-                        .zIndex(45)
-                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
 
                 if isCompactTabbedOverlay {
+                    let overlayWidth = min(sidebarW, 300)
                     ZStack(alignment: .leading) {
                         detailPane
                         if model.isTabbedSidebarVisible {
@@ -671,26 +656,65 @@ struct ContentView: View {
                                 .zIndex(50)
 
                             tabbedSidebarView()
-                                .frame(width: min(sidebarW, 300))
+                                .frame(width: overlayWidth)
                                 .frame(maxHeight: .infinity)
                                 .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
                                 .transition(.move(edge: .leading))
                                 .zIndex(51)
+
+                            TabbedSidebarDividerToggleButton(
+                                isDark: model.appSettings.isDarkMode,
+                                isExpanded: true
+                            ) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.setTabbedSidebarVisible(false)
+                                }
+                            }
+                            .padding(.leading, overlayWidth - 9)
+                            .transition(.opacity)
+                            .zIndex(52)
+                        } else {
+                            TabbedCollapsedSidebarTogglePill(isDark: model.appSettings.isDarkMode) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.setTabbedSidebarVisible(true)
+                                }
+                            }
+                            .transition(.opacity)
+                            .zIndex(45)
                         }
                     }
                 } else {
-                    HStack(spacing: 0) {
+                    ZStack(alignment: .leading) {
+                        HStack(spacing: 0) {
+                            if model.isTabbedSidebarVisible {
+                                tabbedSidebarView()
+                                    .frame(width: sidebarW)
+                                    .frame(maxHeight: .infinity)
+                                    .transition(.move(edge: .leading))
+                            }
+                            detailPane
+                        }
+
                         if model.isTabbedSidebarVisible {
-                            tabbedSidebarView()
-                                .frame(width: sidebarW)
-                                .frame(maxHeight: .infinity)
-                                .transition(.move(edge: .leading))
                             TabbedSidebarResizeDivider(
                                 width: $tabbedSidebarWidth,
-                                isDark: model.appSettings.isDarkMode
+                                isDark: model.appSettings.isDarkMode,
+                                onToggleSidebar: {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        model.setTabbedSidebarVisible(false)
+                                    }
+                                }
                             )
+                            .padding(.leading, sidebarW - TabbedSidebarResizeDivider.halfSpan)
+                            .zIndex(45)
+                        } else {
+                            TabbedCollapsedSidebarTogglePill(isDark: model.appSettings.isDarkMode) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.setTabbedSidebarVisible(true)
+                                }
+                            }
+                            .zIndex(45)
                         }
-                        detailPane
                     }
                 }
             } else if model.showWelcome {
