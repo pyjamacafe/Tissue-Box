@@ -106,12 +106,14 @@ enum MarkdownFormatSnippet: String, CaseIterable, Identifiable {
 final class MarkdownWebViewController {
     weak var webView: WKWebView?
     var lastScrollY: Double = 0
+    var pendingInitialRestore: FileLastLocation? = nil
     var onSearchResult: ((Int, Int) -> Void)?
     var onToggleTask: ((Int) -> Void)?
     var onCopyCode: ((Int) -> Void)?
     var onActiveHeading: ((String) -> Void)?
     var onHeadingNavigated: ((String) -> Void)?
     var onScrollRatio: ((Double) -> Void)?
+    var onScrollPosition: ((Double, Double, Double) -> Void)?
     var onDoubleClickPreview: (() -> Void)?
     var onTextSelection: ((String, CGFloat, CGFloat, CGFloat) -> Void)?
     var onClearSelection: (() -> Void)?
@@ -163,6 +165,16 @@ final class MarkdownWebViewController {
     func restoreScrollPosition(_ y: Double) {
         guard y > 0 else { return }
         webView?.evaluateJavaScript("window.scrollTo(0, \(y));", completionHandler: nil)
+    }
+
+    func restoreInitialLocation(_ loc: FileLastLocation) {
+        let ratio = min(max(loc.scrollRatio ?? 0, 0), 1)
+        let yArg = loc.scrollTop.map { String($0) } ?? "null"
+        let maxArg = loc.maxScroll.map { String($0) } ?? "null"
+        webView?.evaluateJavaScript(
+            "window.__tbRestoreScroll && window.__tbRestoreScroll(\(yArg), \(ratio), \(maxArg));",
+            completionHandler: nil
+        )
     }
 
     func printCurrentDocument(html: String, baseURL: URL?, title: String) {
@@ -833,7 +845,11 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if pendingRestoreScrollY > 0 {
+            if let initial = controller.pendingInitialRestore {
+                controller.pendingInitialRestore = nil
+                pendingRestoreScrollY = 0
+                controller.restoreInitialLocation(initial)
+            } else if pendingRestoreScrollY > 0 {
                 let y = pendingRestoreScrollY
                 pendingRestoreScrollY = 0
                 controller.restoreScrollPosition(y)
@@ -878,7 +894,13 @@ private struct MarkdownWebPreview: NSViewRepresentable {
             case "headingNavigated":
                 if let id = dict["id"] as? String { controller.onHeadingNavigated?(id) }
             case "scrollRatio":
-                if let ratio = dict["ratio"] as? Double { controller.onScrollRatio?(ratio) }
+                if let ratio = (dict["ratio"] as? NSNumber)?.doubleValue {
+                    let scrollY = (dict["scrollY"] as? NSNumber)?.doubleValue ?? 0
+                    let maxScroll = (dict["maxScroll"] as? NSNumber)?.doubleValue ?? 0
+                    controller.lastScrollY = scrollY
+                    controller.onScrollRatio?(ratio)
+                    controller.onScrollPosition?(ratio, scrollY, maxScroll)
+                }
             case "searchResult":
                 let total = dict["total"] as? Int ?? 0
                 let current = dict["current"] as? Int ?? 0
@@ -980,7 +1002,11 @@ private struct MarkdownWebPreview: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if pendingRestoreScrollY > 0 {
+            if let initial = controller.pendingInitialRestore {
+                controller.pendingInitialRestore = nil
+                pendingRestoreScrollY = 0
+                controller.restoreInitialLocation(initial)
+            } else if pendingRestoreScrollY > 0 {
                 let y = pendingRestoreScrollY
                 pendingRestoreScrollY = 0
                 controller.restoreScrollPosition(y)
@@ -1015,7 +1041,13 @@ private struct MarkdownWebPreview: UIViewRepresentable {
             case "headingNavigated":
                 if let id = dict["id"] as? String { controller.onHeadingNavigated?(id) }
             case "scrollRatio":
-                if let ratio = dict["ratio"] as? Double { controller.onScrollRatio?(ratio) }
+                if let ratio = (dict["ratio"] as? NSNumber)?.doubleValue {
+                    let scrollY = (dict["scrollY"] as? NSNumber)?.doubleValue ?? 0
+                    let maxScroll = (dict["maxScroll"] as? NSNumber)?.doubleValue ?? 0
+                    controller.lastScrollY = scrollY
+                    controller.onScrollRatio?(ratio)
+                    controller.onScrollPosition?(ratio, scrollY, maxScroll)
+                }
             case "searchResult":
                 let total = dict["total"] as? Int ?? 0
                 let current = dict["current"] as? Int ?? 0
@@ -1467,6 +1499,7 @@ struct MarkdownWorkspaceView: View {
     @State private var isLinkingExportedMD: Bool = false
     @State private var lastOuterWidth: CGFloat = 1120
     @State private var previewSelection: MarkdownPreviewSelection? = nil
+    @State private var latestMarkdownLocation: FileLastLocation? = nil
     #if os(iOS)
     @State private var dictionarySheetTerm: DictionaryLookupSheetTerm? = nil
     #endif
@@ -1615,13 +1648,28 @@ struct MarkdownWorkspaceView: View {
             handleEscapeKey() ? .handled : .ignored
         }
         .onAppear {
-            mountedBoardId = model.currentBoardId
+            let boardId = model.currentBoardId
+            mountedBoardId = boardId
             wireWebControllerCallbacks()
+            if let saved = model.fileLocationStore.location(for: boardId), saved.kind == .markdown {
+                latestMarkdownLocation = saved
+                webController.pendingInitialRestore = saved
+                if doc.viewMode == .edit || doc.viewMode == .split {
+                    let targetRatio = saved.editorScrollRatio ?? saved.scrollRatio ?? 0
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        editorController.scrollToRatio(targetRatio)
+                    }
+                }
+            }
             rebuildRenderedHTML(immediate: true)
             model.startMarkdownFileWatcherIfLinked()
         }
         .onDisappear {
             renderDebounceWork?.cancel()
+            if let loc = latestMarkdownLocation, let id = mountedBoardId {
+                model.fileLocationStore.save(loc, for: id)
+            }
+            model.fileLocationStore.flush()
             if model.currentBoardId == mountedBoardId || model.showWelcome {
                 model.stopMarkdownFileWatcher()
                 model.flushAutoSave()
@@ -1633,6 +1681,18 @@ struct MarkdownWorkspaceView: View {
         .onChange(of: doc.viewMode) { _, newMode in
             if newMode == .edit {
                 previewSelection = nil
+            }
+            if let latest = latestMarkdownLocation {
+                if newMode == .read || newMode == .split {
+                    webController.pendingInitialRestore = latest
+                    webController.restoreInitialLocation(latest)
+                }
+                if newMode == .edit || newMode == .split {
+                    let targetRatio = latest.editorScrollRatio ?? latest.scrollRatio ?? 0
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        editorController.scrollToRatio(targetRatio)
+                    }
+                }
             }
         }
         .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTML(immediate: true) }
@@ -1814,6 +1874,16 @@ struct MarkdownWorkspaceView: View {
             fontSize: doc.fontSize,
             controller: editorController,
             onScrollRatio: { ratio in
+                let boardId = mountedBoardId ?? model.currentBoardId
+                let prev = latestMarkdownLocation
+                let next = FileLastLocation.markdown(
+                    scrollRatio: doc.viewMode == .edit ? ratio : (prev?.scrollRatio ?? ratio),
+                    scrollTop: doc.viewMode == .edit ? nil : prev?.scrollTop,
+                    maxScroll: doc.viewMode == .edit ? nil : prev?.maxScroll,
+                    editorScrollRatio: ratio
+                )
+                latestMarkdownLocation = next
+                model.fileLocationStore.scheduleSave(next, for: boardId)
                 if doc.viewMode == .split {
                     webController.scrollToRatio(ratio)
                 }
@@ -2823,6 +2893,17 @@ struct MarkdownWorkspaceView: View {
             if doc.viewMode == .split {
                 editorController.scrollToRatio(ratio)
             }
+        }
+        webController.onScrollPosition = { ratio, scrollY, maxScroll in
+            let boardId = mountedBoardId ?? model.currentBoardId
+            let next = FileLastLocation.markdown(
+                scrollRatio: ratio,
+                scrollTop: scrollY,
+                maxScroll: maxScroll,
+                editorScrollRatio: latestMarkdownLocation?.editorScrollRatio
+            )
+            latestMarkdownLocation = next
+            model.fileLocationStore.scheduleSave(next, for: boardId)
         }
         webController.onSearchResult = { current, total in
             searchCurrent = current

@@ -24,6 +24,13 @@ import { getDesktopBridge } from '../utils/desktopBridge';
 import { getMarkdownWebHandle } from '../utils/markdownFileHandles';
 import { extractLookupTerm } from '../utils/dictionaryLookup';
 import {
+  computeRestoredMarkdownScrollTop,
+  loadFileLastLocation,
+  saveFileLastLocation,
+  scheduleSaveFileLastLocation,
+  type MarkdownFileLastLocation,
+} from '../utils/fileLastLocation';
+import {
   DictionaryLookupPopover,
   triggerDictionaryLookup,
   type LookupAnchorRect,
@@ -231,6 +238,10 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     source: null,
     until: 0,
   });
+  const latestLocationRef = useRef<MarkdownFileLastLocation | null>(null);
+  const hasRestoredScrollRef = useRef(false);
+  const boardIdRef = useRef(boardId);
+  boardIdRef.current = boardId;
 
   // Resolved local assets cache (Desktop relative images)
   const [resolvedLocalAssets, setResolvedLocalAssets] = useState<Record<string, string>>({});
@@ -941,14 +952,143 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     [searchMatchCount, viewMode, searchQuery.length, mdDoc.source]
   );
 
-  // Split view proportional scroll sync
+  // Restore remembered Markdown scroll position on open (and sync across view mode switches)
+  useEffect(() => {
+    const savedRaw = !hasRestoredScrollRef.current
+      ? loadFileLastLocation(boardId)
+      : latestLocationRef.current;
+    const saved = savedRaw?.kind === 'markdown' ? savedRaw : null;
+    if (saved) {
+      latestLocationRef.current = saved;
+    }
+
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    const applyRestore = () => {
+      if (!saved) {
+        hasRestoredScrollRef.current = true;
+        return;
+      }
+      const now = performance.now();
+      scrollSyncLockRef.current = { source: 'preview', until: now + 180 };
+      const pv = previewScrollRef.current;
+      if (pv) {
+        const curMax = Math.max(0, pv.scrollHeight - pv.clientHeight);
+        if (curMax > 0) {
+          pv.scrollTop = computeRestoredMarkdownScrollTop(saved, curMax);
+        }
+      }
+      const ed = editorRef.current;
+      if (ed) {
+        const edMax = Math.max(0, ed.scrollHeight - ed.clientHeight);
+        const edRatio = saved.editorScrollRatio ?? saved.scrollRatio;
+        if (edMax > 0) {
+          ed.scrollTop = Math.min(edMax, Math.max(0, edRatio * edMax));
+        }
+        if (
+          !hasRestoredScrollRef.current &&
+          typeof saved.editorSelectionStart === 'number' &&
+          document.activeElement !== ed
+        ) {
+          const clampedPos = Math.min(ed.value.length, Math.max(0, saved.editorSelectionStart));
+          try {
+            ed.setSelectionRange(clampedPos, clampedPos);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      hasRestoredScrollRef.current = true;
+    };
+
+    raf1 = requestAnimationFrame(() => {
+      applyRestore();
+      // Follow-up frame handles deferred KaTeX / layout expansion on initial render
+      raf2 = requestAnimationFrame(applyRestore);
+    });
+
+    return () => {
+      if (raf1 !== null) cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+    };
+  }, [boardId, viewMode]);
+
+  // Synchronously persist final Markdown scroll position on unmount, pagehide, or tab close
+  useEffect(() => {
+    const persistFinalMarkdownLocation = () => {
+      const id = boardIdRef.current;
+      if (!id || !hasRestoredScrollRef.current) return;
+      const pv = previewScrollRef.current;
+      const ed = editorRef.current;
+      const prev = latestLocationRef.current;
+      let scrollRatio = prev?.scrollRatio ?? 0;
+      let scrollTop = prev?.scrollTop;
+      let maxScroll = prev?.maxScroll;
+      let editorScrollRatio = prev?.editorScrollRatio;
+      let editorSelectionStart = prev?.editorSelectionStart;
+
+      if (pv) {
+        const pvMax = Math.max(0, pv.scrollHeight - pv.clientHeight);
+        scrollTop = pv.scrollTop;
+        maxScroll = pvMax;
+        scrollRatio = pvMax > 0 ? Math.min(1, Math.max(0, pv.scrollTop / pvMax)) : 0;
+      }
+      if (ed) {
+        const edMax = Math.max(0, ed.scrollHeight - ed.clientHeight);
+        editorScrollRatio = edMax > 0 ? Math.min(1, Math.max(0, ed.scrollTop / edMax)) : 0;
+        editorSelectionStart = ed.selectionStart;
+        if (!pv) {
+          scrollRatio = editorScrollRatio;
+        }
+      }
+
+      const next: MarkdownFileLastLocation = {
+        kind: 'markdown',
+        scrollRatio,
+        ...(scrollTop !== undefined ? { scrollTop } : {}),
+        ...(maxScroll !== undefined ? { maxScroll } : {}),
+        ...(editorScrollRatio !== undefined ? { editorScrollRatio } : {}),
+        ...(editorSelectionStart !== undefined ? { editorSelectionStart } : {}),
+        updatedAt: Date.now(),
+      };
+      latestLocationRef.current = next;
+      saveFileLastLocation(id, next);
+    };
+
+    window.addEventListener('pagehide', persistFinalMarkdownLocation);
+    window.addEventListener('beforeunload', persistFinalMarkdownLocation);
+    return () => {
+      window.removeEventListener('pagehide', persistFinalMarkdownLocation);
+      window.removeEventListener('beforeunload', persistFinalMarkdownLocation);
+      persistFinalMarkdownLocation();
+    };
+  }, []);
+
+  // Split view proportional scroll sync + last-location tracking
   const handleEditorScroll = useCallback(() => {
+    const ed = editorRef.current;
+    if (ed && hasRestoredScrollRef.current) {
+      const edMax = Math.max(0, ed.scrollHeight - ed.clientHeight);
+      const edRatio = edMax > 0 ? Math.min(1, Math.max(0, ed.scrollTop / edMax)) : 0;
+      const prev = latestLocationRef.current;
+      const next: MarkdownFileLastLocation = {
+        kind: 'markdown',
+        scrollRatio: viewMode === 'edit' ? edRatio : (prev?.scrollRatio ?? edRatio),
+        ...(prev?.scrollTop !== undefined && viewMode !== 'edit' ? { scrollTop: prev.scrollTop } : {}),
+        ...(prev?.maxScroll !== undefined && viewMode !== 'edit' ? { maxScroll: prev.maxScroll } : {}),
+        editorScrollRatio: edRatio,
+        editorSelectionStart: ed.selectionStart,
+        updatedAt: Date.now(),
+      };
+      latestLocationRef.current = next;
+      scheduleSaveFileLastLocation(boardIdRef.current, next);
+    }
+
     if (viewMode !== 'split') return;
     const now = performance.now();
     if (scrollSyncLockRef.current.source === 'preview' && now < scrollSyncLockRef.current.until) {
       return;
     }
-    const ed = editorRef.current;
     const pv = previewScrollRef.current;
     if (!ed || !pv) return;
     const edMax = ed.scrollHeight - ed.clientHeight;
@@ -960,13 +1100,30 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
   const handlePreviewScroll = useCallback(() => {
     setPreviewSelection((prev) => (prev ? null : prev));
+    const pv = previewScrollRef.current;
+    if (pv && hasRestoredScrollRef.current) {
+      const pvMax = Math.max(0, pv.scrollHeight - pv.clientHeight);
+      const ratio = pvMax > 0 ? Math.min(1, Math.max(0, pv.scrollTop / pvMax)) : 0;
+      const prev = latestLocationRef.current;
+      const next: MarkdownFileLastLocation = {
+        kind: 'markdown',
+        scrollRatio: ratio,
+        scrollTop: pv.scrollTop,
+        maxScroll: pvMax,
+        ...(prev?.editorScrollRatio !== undefined ? { editorScrollRatio: prev.editorScrollRatio } : {}),
+        ...(prev?.editorSelectionStart !== undefined ? { editorSelectionStart: prev.editorSelectionStart } : {}),
+        updatedAt: Date.now(),
+      };
+      latestLocationRef.current = next;
+      scheduleSaveFileLastLocation(boardIdRef.current, next);
+    }
+
     if (viewMode !== 'split') return;
     const now = performance.now();
     if (scrollSyncLockRef.current.source === 'editor' && now < scrollSyncLockRef.current.until) {
       return;
     }
     const ed = editorRef.current;
-    const pv = previewScrollRef.current;
     if (!ed || !pv) return;
     const edMax = ed.scrollHeight - ed.clientHeight;
     const pvMax = pv.scrollHeight - pv.clientHeight;

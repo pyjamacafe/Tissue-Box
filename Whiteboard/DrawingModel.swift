@@ -2361,6 +2361,9 @@ final class DrawingModel {
     @ObservationIgnored var currentViewportCenter: CGPoint = .zero
     @ObservationIgnored var currentViewportOffset: CGSize = .zero
     @ObservationIgnored var currentViewportScale: CGFloat = 1.0
+    @ObservationIgnored var pendingInitialPDFLocation: FileLastLocation? = nil
+    @ObservationIgnored var pendingInitialCanvasLocation: FileLastLocation? = nil
+    @ObservationIgnored var canRecordLastLocation: Bool = false
 
     var isImageOnlySelection: Bool {
         !selectedImageIds.isEmpty
@@ -2380,6 +2383,7 @@ final class DrawingModel {
     }
 
     @ObservationIgnored let store: BoardStore
+    @ObservationIgnored let fileLocationStore: FileLocationStore
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private var history = CanvasHistory(maxSnapshots: 100)
     @ObservationIgnored private var isInitializing = true
@@ -2451,6 +2455,9 @@ final class DrawingModel {
     init(store: BoardStore = BoardStore(), userDefaults: UserDefaults = .standard) {
         self.store = store
         self.userDefaults = userDefaults
+        self.fileLocationStore = (userDefaults === UserDefaults.standard)
+            ? .shared
+            : FileLocationStore(userDefaults: userDefaults)
         thumbnailCache.countLimit = 128
 
         loadDefaults()
@@ -3552,6 +3559,7 @@ final class DrawingModel {
         }
         boards.removeAll { $0.id == id }
         for fi in folders.indices { folders[fi].boardIds.removeAll { $0 == id } }
+        fileLocationStore.remove(for: id)
         invalidateThumbnail(for: id)
         saveBoards()
     }
@@ -3619,8 +3627,41 @@ final class DrawingModel {
         needsInitialPDFFitOverrideLock = true
     }
 
+    /// Records the active board's current PDF or Canvas viewport position so it resumes from the same spot next time.
+    func recordCurrentViewportLocation(immediate: Bool = false) {
+        guard canRecordLastLocation,
+              let boardId = currentBoardId,
+              !boardId.isEmpty,
+              !isMarkdownMode,
+              currentViewportScale > 0.05 else { return }
+        let loc: FileLastLocation
+        if let pdf = pdfDocument {
+            loc = .pdf(
+                pageIndex: pdf.clampedPageIndex(currentPDFPageIndex),
+                center: currentViewportCenter,
+                scale: currentViewportScale,
+                scrollMode: pdf.scrollMode,
+                zoomMode: pdfZoomMode
+            )
+        } else {
+            loc = .canvas(center: currentViewportCenter, scale: currentViewportScale)
+        }
+        if immediate {
+            fileLocationStore.save(loc, for: boardId)
+        } else {
+            fileLocationStore.scheduleSave(loc, for: boardId)
+        }
+    }
+
+    /// Synchronously captures and flushes any pending last-location updates.
+    func flushLastLocations() {
+        recordCurrentViewportLocation(immediate: true)
+        fileLocationStore.flush()
+    }
+
     func loadBoard(id: String) {
         if isEditingText { commitTextEditing() }
+        flushLastLocations()
         flushAutoSave()
         do {
             var save = try store.loadBoard(id: id)
@@ -3680,8 +3721,17 @@ final class DrawingModel {
                 startMarkdownFileWatcherIfLinked()
             }
             if let pdf = save.pdfDocument {
-                currentPDFPageIndex = 0
                 applyUniversalPDFDefaultsOnOpen()
+                if let saved = fileLocationStore.location(for: id), saved.kind == .pdf {
+                    currentPDFPageIndex = pdf.clampedPageIndex(saved.pageIndex ?? 0)
+                    if let savedZoom = saved.zoomMode {
+                        pdfZoomMode = savedZoom
+                    }
+                    pendingInitialPDFLocation = saved
+                } else {
+                    currentPDFPageIndex = 0
+                    pendingInitialPDFLocation = nil
+                }
                 if let idx = boards.firstIndex(where: { $0.id == id }) {
                     var changed = false
                     if boards[idx].pdfPageCount != pdf.pageCount {
@@ -3701,6 +3751,13 @@ final class DrawingModel {
                 }
                 if migratedLegacyPDF {
                     try? store.saveBoardSync(id: id, saveData: save)
+                }
+            } else if save.markdownDocument == nil {
+                if let saved = fileLocationStore.location(for: id), saved.kind == .canvas {
+                    pendingInitialCanvasLocation = saved
+                    needsRecenter = false
+                } else {
+                    pendingInitialCanvasLocation = nil
                 }
             }
             currentBoardId = id
@@ -3776,6 +3833,7 @@ final class DrawingModel {
 
     func flushAutoSave(drainBackgroundQueue: Bool = false) {
         if isEditingText { commitTextEditing() }
+        flushLastLocations()
         let boardId = pendingAutoSaveBoardId ?? (saveWorkItem != nil ? currentBoardId : nil)
         saveWorkItem?.cancel()
         saveWorkItem = nil
@@ -4421,6 +4479,9 @@ final class DrawingModel {
         pendingPDFZoomStep = nil
         needsPDFFit = false
         needsInitialPDFFitOverrideLock = false
+        pendingInitialPDFLocation = nil
+        pendingInitialCanvasLocation = nil
+        canRecordLastLocation = false
         isPDFScrollingFast = false
         pdfOutlineItems = []
         pdfBackStack.removeAll()
@@ -9526,6 +9587,7 @@ final class DrawingModel {
 
     func openCmd() { pendingAction = .open }
     func closeBoard() {
+        flushLastLocations()
         flushAutoSave()
         if isDedicatedWindow {
             stopMarkdownFileWatcher()

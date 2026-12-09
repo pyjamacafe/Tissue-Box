@@ -58,6 +58,11 @@ import {
   type ExtractedDropBatch,
 } from './utils/fileDrop';
 import {
+  flushPendingFileLocations,
+  loadFileLastLocation,
+  removeFileLastLocation,
+} from './utils/fileLastLocation';
+import {
   downloadBlob,
   exportAnnotatedPDFBytes,
   exportCanvasPDFBytes,
@@ -141,6 +146,29 @@ import {
   type Tool,
   type TrashEntry,
 } from './types/model';
+
+function applyInitialBoardViewportLocation(boardId: string, data: SaveData): void {
+  const saved = loadFileLastLocation(boardId);
+  if (data.pdfDocument) {
+    if (saved?.kind === 'pdf') {
+      drawingStore.requestRestorePDFLocation(saved);
+    } else {
+      drawingStore.requestFitPDFPage();
+    }
+    return;
+  }
+  if (data.markdownDocument) {
+    // MarkdownWorkspace restores preview & editor scroll from fileLastLocation directly
+    return;
+  }
+  if (saved?.kind === 'canvas') {
+    drawingStore.requestRestoreCanvasLocation(saved);
+  } else if (data.scenes && data.scenes.length > 0) {
+    drawingStore.navigateToScene(data.scenes[0].id);
+  } else {
+    drawingStore.requestRecenter();
+  }
+}
 
 export const App: React.FC = () => {
   const state = useDrawingState();
@@ -586,7 +614,7 @@ export const App: React.FC = () => {
           }
           setIsDedicatedWindow(urlDedicated);
           setShowWelcome(false);
-          drawingStore.requestRecenter();
+          applyInitialBoardViewportLocation(urlBoardId, data);
           syncBrowserBoardUrl(urlBoardId, 'replace', { dedicated: urlDedicated });
         } else {
           setIsDedicatedWindow(false);
@@ -610,12 +638,8 @@ export const App: React.FC = () => {
             drawingStore.loadSaveData(data);
             if (data.pdfDocument) {
               setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
-              drawingStore.requestFitPDFPage();
-            } else if (data.scenes && data.scenes.length > 0) {
-              drawingStore.navigateToScene(data.scenes[0].id);
-            } else {
-              drawingStore.requestRecenter();
             }
+            applyInitialBoardViewportLocation(candidate.id, data);
             setShowWelcome(false);
             syncBrowserBoardUrl(candidate.id, 'replace', { dedicated: false });
           }
@@ -953,6 +977,7 @@ export const App: React.FC = () => {
   };
 
   const openBoard = useCallback(async (id: string, syncUrl = true) => {
+    flushPendingFileLocations();
     drawingStore.flushAutoSave();
     setSelectedTrashId(null);
     const data = (await boardStore.loadBoard(id)) ?? {
@@ -1001,12 +1026,8 @@ export const App: React.FC = () => {
     }
     if (data.pdfDocument) {
       setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
-      drawingStore.requestFitPDFPage();
-    } else if (data.scenes && data.scenes.length > 0) {
-      drawingStore.navigateToScene(data.scenes[0].id);
-    } else {
-      drawingStore.requestRecenter();
     }
+    applyInitialBoardViewportLocation(id, data);
     if (syncUrl) {
       syncBrowserBoardUrl(id, isTabbedModeRef.current ? 'replace' : 'push', {
         dedicated: isDedicatedWindowRef.current,
@@ -1087,6 +1108,7 @@ export const App: React.FC = () => {
   }, []);
 
   const closeBoard = useCallback((syncUrl = true) => {
+    flushPendingFileLocations();
     drawingStore.flushAutoSave();
     if (isDedicatedWindowRef.current) {
       const desktop = getDesktopBridge();
@@ -1132,6 +1154,7 @@ export const App: React.FC = () => {
   // Browser Back / Forward navigation between Home and Tissues
   useEffect(() => {
     const onPopState = () => {
+      flushPendingFileLocations();
       drawingStore.flushAutoSave();
       const targetId = parseBoardIdFromLocation(window.location.search, window.location.hash);
       if (targetId && boardsRef.current.some((b) => b.id === targetId)) {
@@ -1172,6 +1195,7 @@ export const App: React.FC = () => {
     const target = boardsRef.current.find((b) => b.id === id);
     if (!target) return;
     unregisterMarkdownWebHandle(id);
+    removeFileLastLocation(id);
     const updatedTrash = await boardStore.trashBoard(id, target.name);
     setTrashedBoards(updatedTrash);
     const nextBoards = boardsRef.current.filter((b) => b.id !== id);
@@ -3048,6 +3072,7 @@ export const App: React.FC = () => {
             <div className="canvas-workspace-pane">
               <CanvasStage
                 key={currentBoardId ?? 'canvas'}
+                boardId={currentBoardId}
                 showPDFSidebar={showPDFSidebar}
                 onAutoCollapsePDFSidebar={() => setShowPDFSidebar(false)}
                 onBeginDraw={() => {

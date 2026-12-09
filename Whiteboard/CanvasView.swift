@@ -833,6 +833,7 @@ class DrawingCanvasView: UIView {
         )
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
+        model.recordCurrentViewportLocation(immediate: false)
         if model.isImageOnlySelection || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
@@ -873,7 +874,18 @@ class DrawingCanvasView: UIView {
                 model.needsPDFFit = false
                 let overrideLock = model.needsInitialPDFFitOverrideLock
                 model.needsInitialPDFFitOverrideLock = false
-                if model.isPDFZoomLocked && !overrideLock {
+                if let saved = model.pendingInitialPDFLocation {
+                    model.pendingInitialPDFLocation = nil
+                    let restored = saved.restoredPDFViewport(
+                        for: pdf,
+                        viewportSize: bounds.size,
+                        fallbackZoomMode: model.pdfZoomMode
+                    )
+                    model.currentPDFPageIndex = restored.pageIndex
+                    model.pdfZoomMode = restored.zoomMode
+                    scale = restored.scale
+                    offset = restored.offset
+                } else if model.isPDFZoomLocked && !overrideLock {
                     let target = pdf.viewportForPage(
                         model.currentPDFPageIndex,
                         scale: scale,
@@ -890,6 +902,7 @@ class DrawingCanvasView: UIView {
                     scale = target.scale
                     offset = target.offset
                 }
+                model.canRecordLastLocation = true
                 gridView.setNeedsDisplay()
                 committedLayer.setNeedsDisplay()
                 liveOverlay.setNeedsDisplay()
@@ -909,8 +922,33 @@ class DrawingCanvasView: UIView {
             } else {
                 applyPDFClampIfNeeded()
             }
+        } else if let model, model.pdfDocument == nil, bounds.width > 0, bounds.height > 0 {
+            applyInitialCanvasLocationIfNeeded()
         }
         reportViewport()
+    }
+
+    private func applyInitialCanvasLocationIfNeeded() {
+        guard let model, model.pdfDocument == nil, bounds.width > 0, bounds.height > 0 else { return }
+        if let saved = model.pendingInitialCanvasLocation,
+           let cx = saved.centerX, cx.isFinite,
+           let cy = saved.centerY, cy.isFinite,
+           let sc = saved.scale, sc.isFinite, sc > 0.05 {
+            model.pendingInitialCanvasLocation = nil
+            stopSceneAnimation()
+            let s = min(max(CGFloat(sc), 0.15), 5.0)
+            scale = s
+            offset = CGSize(
+                width: bounds.width / 2 - CGFloat(cx) * s,
+                height: bounds.height / 2 - CGFloat(cy) * s
+            )
+            model.canRecordLastLocation = true
+            gridView.setNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+        } else if !model.needsRecenter && model.pendingSceneNavigation == nil {
+            model.canRecordLastLocation = true
+        }
     }
 
     private func syncCurrentPDFPageImmediately() {
@@ -1090,6 +1128,7 @@ class DrawingCanvasView: UIView {
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil {
+            model?.flushLastLocations()
             stopDashAnimation()
             stopSceneAnimation()
             shapeHoldWorkItem?.cancel()
@@ -1208,7 +1247,18 @@ class DrawingCanvasView: UIView {
                 let overrideLock = model.needsInitialPDFFitOverrideLock
                 model.needsInitialPDFFitOverrideLock = false
                 stopSceneAnimation()
-                if zoomLocked && !overrideLock {
+                if let saved = model.pendingInitialPDFLocation {
+                    model.pendingInitialPDFLocation = nil
+                    let restored = saved.restoredPDFViewport(
+                        for: pdf,
+                        viewportSize: bounds.size,
+                        fallbackZoomMode: model.pdfZoomMode
+                    )
+                    model.currentPDFPageIndex = restored.pageIndex
+                    model.pdfZoomMode = restored.zoomMode
+                    scale = restored.scale
+                    offset = restored.offset
+                } else if zoomLocked && !overrideLock {
                     let target = pdf.viewportForPage(
                         model.currentPDFPageIndex,
                         scale: scale,
@@ -1225,6 +1275,7 @@ class DrawingCanvasView: UIView {
                     scale = target.scale
                     offset = target.offset
                 }
+                model.canRecordLastLocation = true
             }
             if let mode = model.pendingPDFZoomModeApply {
                 model.pendingPDFZoomModeApply = nil
@@ -1294,9 +1345,13 @@ class DrawingCanvasView: UIView {
                 }
             }
         }
+        if let model = model, model.pdfDocument == nil, bounds.width > 0, bounds.height > 0 {
+            applyInitialCanvasLocationIfNeeded()
+        }
         if let model = model, model.needsRecenter {
             centerOnContent()
             model.needsRecenter = false
+            model.canRecordLastLocation = true
         }
         if let model = model, model.needsResetZoom {
             model.needsResetZoom = false
@@ -1321,6 +1376,7 @@ class DrawingCanvasView: UIView {
         if let model = model, let targetScene = model.pendingSceneNavigation {
             model.pendingSceneNavigation = nil
             animateToScene(targetScene)
+            model.canRecordLastLocation = true
         }
         committedLayer.model = model
         liveOverlay.model = model
@@ -3667,6 +3723,8 @@ struct CanvasView: View {
         .onChange(of: viewSize) { _, newSize in
             if let size = newSize, model.needsPDFFit {
                 applyInitialMacPDFFit(size: size)
+            } else if let size = newSize, model.pdfDocument == nil {
+                applyInitialMacCanvasLocationIfNeeded(size: size)
             } else if let size = newSize, let pdf = model.pdfDocument, model.pdfZoomMode != .free, !model.isPDFZoomLocked {
                 let target = pdf.viewport(
                     for: model.pdfZoomMode,
@@ -3771,6 +3829,7 @@ struct CanvasView: View {
             if needs, let size = viewSize {
                 centerOnContent(canvasSize: size)
                 model.needsRecenter = false
+                model.canRecordLastLocation = true
             }
         }
         .onChange(of: model.needsResetZoom) { _, needs in
@@ -3800,16 +3859,22 @@ struct CanvasView: View {
             if let scene {
                 model.pendingSceneNavigation = nil
                 animateMacToScene(scene)
+                model.canRecordLastLocation = true
             }
         }
         .onAppear {
             installMonitors()
-            if let size = viewSize, model.needsPDFFit {
-                applyInitialMacPDFFit(size: size)
+            if let size = viewSize {
+                if model.needsPDFFit {
+                    applyInitialMacPDFFit(size: size)
+                } else if model.pdfDocument == nil {
+                    applyInitialMacCanvasLocationIfNeeded(size: size)
+                }
             }
             reportMacViewport()
         }
         .onDisappear {
+            model.flushLastLocations()
             sceneAnimTimer?.invalidate()
             sceneAnimTimer = nil
             scrollSettleWork?.cancel()
@@ -4373,6 +4438,27 @@ struct CanvasView: View {
         }
     }
 
+    private func applyInitialMacCanvasLocationIfNeeded(size: CGSize) {
+        guard model.pdfDocument == nil, size.width > 0, size.height > 0 else { return }
+        if let saved = model.pendingInitialCanvasLocation,
+           let cx = saved.centerX, cx.isFinite,
+           let cy = saved.centerY, cy.isFinite,
+           let sc = saved.scale, sc.isFinite, sc > 0.05 {
+            model.pendingInitialCanvasLocation = nil
+            sceneAnimTimer?.invalidate()
+            sceneAnimTimer = nil
+            let s = min(max(CGFloat(sc), 0.15), 5.0)
+            scale = s
+            offset = CGSize(
+                width: size.width / 2 - CGFloat(cx) * s,
+                height: size.height / 2 - CGFloat(cy) * s
+            )
+            model.canRecordLastLocation = true
+        } else if !model.needsRecenter && model.pendingSceneNavigation == nil {
+            model.canRecordLastLocation = true
+        }
+    }
+
     private func applyInitialMacPDFFit(size: CGSize) {
         guard let pdf = model.pdfDocument, size.width > 0, size.height > 0 else { return }
         model.needsPDFFit = false
@@ -4380,7 +4466,18 @@ struct CanvasView: View {
         model.needsInitialPDFFitOverrideLock = false
         sceneAnimTimer?.invalidate()
         sceneAnimTimer = nil
-        if model.isPDFZoomLocked && !overrideLock {
+        if let saved = model.pendingInitialPDFLocation {
+            model.pendingInitialPDFLocation = nil
+            let restored = saved.restoredPDFViewport(
+                for: pdf,
+                viewportSize: size,
+                fallbackZoomMode: model.pdfZoomMode
+            )
+            model.currentPDFPageIndex = restored.pageIndex
+            model.pdfZoomMode = restored.zoomMode
+            scale = restored.scale
+            offset = restored.offset
+        } else if model.isPDFZoomLocked && !overrideLock {
             let target = pdf.viewportForPage(
                 model.currentPDFPageIndex,
                 scale: scale,
@@ -4397,6 +4494,7 @@ struct CanvasView: View {
             scale = target.scale
             offset = target.offset
         }
+        model.canRecordLastLocation = true
     }
 
     private func syncMacCurrentPDFPage(size: CGSize? = nil) {
@@ -4506,6 +4604,7 @@ struct CanvasView: View {
         )
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
+        model.recordCurrentViewportLocation(immediate: false)
         if model.isImageOnlySelection || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }

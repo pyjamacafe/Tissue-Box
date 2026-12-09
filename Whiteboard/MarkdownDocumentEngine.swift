@@ -2470,9 +2470,10 @@ nonisolated enum MarkdownDocumentEngine {
           post({ type: 'activeHeading', id: active });
         }
         if (!isProgrammaticScroll) {
-          var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-          var ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-          post({ type: 'scrollRatio', ratio: ratio });
+          var maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          var scrollY = window.scrollY || 0;
+          var ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollY / maxScroll)) : 0;
+          post({ type: 'scrollRatio', ratio: ratio, scrollY: scrollY, maxScroll: maxScroll });
         }
       }
 
@@ -2499,6 +2500,20 @@ nonisolated enum MarkdownDocumentEngine {
         isProgrammaticScroll = true;
         window.scrollTo(0, ratio * maxScroll);
         setTimeout(function() { isProgrammaticScroll = false; }, 120);
+      };
+
+      window.__tbRestoreScroll = function(savedY, ratio, savedMax) {
+        var curMax = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (curMax <= 0) return;
+        var target = (typeof savedY === 'number' && typeof savedMax === 'number' && savedMax > 0 && Math.abs(curMax - savedMax) <= 60)
+          ? Math.min(curMax, Math.max(0, savedY))
+          : Math.min(curMax, Math.max(0, (ratio || 0) * curMax));
+        isProgrammaticScroll = true;
+        window.scrollTo(0, target);
+        setTimeout(function() {
+          isProgrammaticScroll = false;
+          updateScrollState();
+        }, 120);
       };
 
       // In-document search highlighter

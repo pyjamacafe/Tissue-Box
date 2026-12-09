@@ -810,6 +810,7 @@ struct ContentView: View {
             #endif
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase != .active {
+                    model.flushLastLocations()
                     model.flushAutoSave()
                 }
             }

@@ -156,7 +156,7 @@ export interface DrawingState {
   textLabels: TextLabel[];
   scenes: CanvasScene[];
   activeSceneId: string | null;
-  pendingSceneNavigation: CanvasScene | null;
+  pendingSceneNavigation: (CanvasScene & { immediate?: boolean }) | null;
   needsRecenter: boolean;
   needsFitToContent: boolean;
   needsResetZoom: boolean;
@@ -170,6 +170,13 @@ export interface DrawingState {
     fit: boolean;
     nonce: number;
     restoreViewport?: { offsetX: number; offsetY: number; scale: number };
+    restoreCenter?: {
+      centerX: number;
+      centerY: number;
+      scale: number;
+      scrollMode?: PDFScrollMode;
+      zoomMode?: PDFZoomMode;
+    };
   } | null;
   pendingPDFZoomStep: { factor: number; nonce: number } | null;
   pdfZoomMode: PDFZoomMode;
@@ -4103,6 +4110,49 @@ export class DrawingStore {
       return;
     }
     this.emit({ needsRecenter: true });
+  }
+  requestRestorePDFLocation(loc: {
+    pageIndex: number;
+    centerX: number;
+    centerY: number;
+    scale: number;
+    scrollMode?: PDFScrollMode;
+    zoomMode?: PDFZoomMode;
+  }): void {
+    const doc = this.state.pdfDocument;
+    if (!doc || doc.pageSizes.length === 0) return;
+    const clampedPage = clampPDFPageIndex(doc, loc.pageIndex);
+    const nextZoomMode = loc.zoomMode ?? this.state.pdfZoomMode;
+    this.emit({
+      currentPDFPageIndex: clampedPage,
+      pdfZoomMode: nextZoomMode,
+      pendingPDFPageJump: {
+        pageIndex: clampedPage,
+        fit: false,
+        nonce: ++this.pdfJumpCounter,
+        restoreCenter: {
+          centerX: loc.centerX,
+          centerY: loc.centerY,
+          scale: loc.scale,
+          scrollMode: loc.scrollMode,
+          zoomMode: nextZoomMode,
+        },
+      },
+    });
+  }
+  requestRestoreCanvasLocation(loc: { centerX: number; centerY: number; scale: number }): void {
+    if (this.state.pdfDocument) return;
+    this.emit({
+      needsRecenter: false,
+      pendingSceneNavigation: {
+        id: '__restore_last_location__',
+        name: 'Last Location',
+        centerX: loc.centerX,
+        centerY: loc.centerY,
+        scale: loc.scale,
+        immediate: true,
+      },
+    });
   }
   consumeRecenter(): void {
     if (this.state.needsRecenter) this.emit({ needsRecenter: false });
