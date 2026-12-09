@@ -5957,15 +5957,24 @@ body.is-col-resizing * {
 
 .pdf-text-layer-root.selectable,
 .pdf-text-layer-root.selectable .pdf-text-page-layer,
-.pdf-text-layer-root.selectable .pdf-text-span {
+.pdf-text-layer-root.selectable .pdf-text-span,
+.pdf-text-layer-root.selectable .pdf-text-gap {
   user-select: text;
   -webkit-user-select: text;
 }
 
-.pdf-text-layer-root.selectable .pdf-text-span::selection {
+.pdf-text-layer-root.selectable .pdf-text-span::selection,
+.pdf-text-layer-root.selectable .pdf-text-gap::selection {
   background: rgba(0, 122, 255, 0.28);
   color: transparent;
   -webkit-text-fill-color: transparent;
+}
+
+.pdf-text-page-layer .pdf-text-break {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
 }
 
 /* Diagnostics Settings & Help GitHub Issue Reporting */

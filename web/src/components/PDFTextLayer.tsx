@@ -15,6 +15,12 @@ import {
   type LookupAnchorRect,
 } from './DictionaryLookupPopover';
 import { extractLookupTerm } from '../utils/dictionaryLookup';
+import {
+  computePdfSpanLayout,
+  detectBrowserMinFontSize,
+  measureBrowserFontAscentRatio,
+  normalizePdfFontFamily,
+} from '../utils/pdfTextLayout';
 
 export interface PDFTextLayerProps {
   pdfDocument: PDFCanvasDocument;
@@ -61,6 +67,88 @@ interface ActiveSelectionState {
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(1, v));
+}
+
+function trimTextRangeOffsets(text: string, start: number, end: number): [number, number] {
+  let s = Math.max(0, Math.min(start, text.length));
+  let e = Math.max(s, Math.min(end, text.length));
+  while (s < e && /\s/.test(text[s])) s += 1;
+  while (e > s && /\s/.test(text[e - 1])) e -= 1;
+  return [s, e];
+}
+
+/**
+ * Extracts exact screen `DOMRect`s for the selected characters inside `.pdf-text-span`
+ * text nodes belonging to `pageEl`, preventing element border boxes, `<br>` breaks, or
+ * trailing whitespace spans from inflating or misaligning PDF markups.
+ */
+function extractSelectionTextClientRects(range: Range, pageEl: HTMLElement): DOMRect[] {
+  const rects: DOMRect[] = [];
+
+  if (
+    range.startContainer === range.endContainer &&
+    range.startContainer.nodeType === Node.TEXT_NODE &&
+    pageEl.contains(range.startContainer)
+  ) {
+    const textNode = range.startContainer as Text;
+    const [s, e] = trimTextRangeOffsets(textNode.data, range.startOffset, range.endOffset);
+    if (e > s) {
+      const sub = document.createRange();
+      sub.setStart(textNode, s);
+      sub.setEnd(textNode, e);
+      return Array.from(sub.getClientRects());
+    }
+  }
+
+  const slices: Array<{ node: Text; start: number; end: number }> = [];
+  const walker = document.createTreeWalker(pageEl, NodeFilter.SHOW_TEXT);
+  let current = walker.nextNode();
+  while (current) {
+    const textNode = current as Text;
+    const parent = textNode.parentElement;
+    if (parent && parent.classList.contains('pdf-text-span')) {
+      const len = textNode.data.length;
+      if (len > 0) {
+        try {
+          const cmpStart = range.comparePoint(textNode, 0);
+          const cmpEnd = range.comparePoint(textNode, len);
+          if (cmpEnd >= 0 && cmpStart <= 0) {
+            const start = textNode === range.startContainer ? range.startOffset : 0;
+            const end = textNode === range.endContainer ? range.endOffset : len;
+            if (end > start && textNode.data.slice(start, end).trim().length > 0) {
+              slices.push({ node: textNode, start, end });
+            }
+          }
+        } catch {
+          // Ignore nodes detached mid-selection
+        }
+      }
+    }
+    current = walker.nextNode();
+  }
+
+  if (slices.length > 0) {
+    const first = slices[0];
+    while (first.start < first.end && /\s/.test(first.node.data[first.start])) {
+      first.start += 1;
+    }
+    const last = slices[slices.length - 1];
+    while (last.end > last.start && /\s/.test(last.node.data[last.end - 1])) {
+      last.end -= 1;
+    }
+    const sub = document.createRange();
+    for (const slice of slices) {
+      if (slice.end <= slice.start) continue;
+      sub.setStart(slice.node, slice.start);
+      sub.setEnd(slice.node, slice.end);
+      for (const cr of Array.from(sub.getClientRects())) {
+        rects.push(cr);
+      }
+    }
+    if (rects.length > 0) return rects;
+  }
+
+  return Array.from(range.getClientRects());
 }
 
 function mergeSelectionRects(rects: PDFNormalizedRect[]): PDFNormalizedRect[] {
@@ -222,6 +310,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     term: string;
     anchorRect: LookupAnchorRect;
   } | null>(null);
+  const minFontSizePx = useMemo(() => detectBrowserMinFontSize(), []);
 
   // Reset cached page data when the PDF index instance changes
   useEffect(() => {
@@ -300,7 +389,11 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     let matchedPageEl: HTMLDivElement | null = null;
 
     for (const [pageIdx, el] of pageDivRefs.current.entries()) {
-      if (el.contains(anchorNode) || el.contains(range.commonAncestorContainer)) {
+      if (
+        el.contains(anchorNode) ||
+        el.contains(range.endContainer) ||
+        el.contains(range.commonAncestorContainer)
+      ) {
         matchedPageIndex = pageIdx;
         matchedPageEl = el;
         break;
@@ -319,7 +412,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
       return;
     }
 
-    const clientRects = Array.from(range.getClientRects());
+    const clientRects = extractSelectionTextClientRects(range, matchedPageEl);
     const normalized: PDFNormalizedRect[] = [];
 
     for (const cr of clientRects) {
@@ -525,6 +618,11 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
         const screenWidth = pr.width * viewport.scale;
         const screenHeight = pr.height * viewport.scale;
         const data = pagesData[pageIdx];
+        const vpW = data?.viewportWidth && data.viewportWidth > 0 ? data.viewportWidth : pr.width;
+        const vpH = data?.viewportHeight && data.viewportHeight > 0 ? data.viewportHeight : pr.height;
+        const pxPerPtX = screenWidth / Math.max(vpW, 1);
+        const pxPerPtY = screenHeight / Math.max(vpH, 1);
+        const pxPerPt = (pxPerPtX + pxPerPtY) * 0.5;
 
         return (
           <div
@@ -538,12 +636,21 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
             }}
             className="pdf-text-page-layer"
             data-pdf-page-index={pageIdx}
+            onDoubleClick={() => {
+              requestAnimationFrame(syncSelectionFromDOM);
+            }}
             style={{
               position: 'absolute',
               left: screenLeft,
               top: screenTop,
               width: screenWidth,
               height: screenHeight,
+              lineHeight: 1,
+              letterSpacing: 'normal',
+              wordSpacing: 'normal',
+              textAlign: 'initial',
+              WebkitTextSizeAdjust: 'none',
+              textSizeAdjust: 'none',
               pointerEvents: isDraggingSelection ? 'auto' : 'none',
               cursor: isDraggingSelection ? 'text' : undefined,
               userSelect: enableTextSelection ? 'text' : 'none',
@@ -551,55 +658,143 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
               overflow: 'hidden',
             }}
           >
-            {/* Native selectable transparent text spans */}
+            {/* Native selectable transparent text spans calibrated via PDF font metrics + scaleX */}
             {enableTextSelection &&
               data?.spans.map((span, idx) => {
-                const fontSizePx = Math.max(4, span.rect.height * screenHeight * 0.86);
+                const fontFamily = normalizePdfFontFamily(span.fontFamily);
+                const angleRad = span.angle ?? 0;
+                const isHorizontal = Math.abs(angleRad) < 1e-4;
+
+                let fontSizePx: number;
+                let targetWidthPx: number;
+                let leftPx: number;
+                let topPx: number;
+
+                if (
+                  span.baselineX !== undefined &&
+                  span.baselineY !== undefined &&
+                  span.fontHeight !== undefined
+                ) {
+                  fontSizePx = Math.max(1, span.fontHeight * pxPerPt);
+                  targetWidthPx =
+                    (span.advanceWidth ?? span.rect.width * vpW) * (isHorizontal ? pxPerPtX : pxPerPt);
+                  const ascentRatio = measureBrowserFontAscentRatio(
+                    fontFamily,
+                    span.ascentRatio ?? 0.82
+                  );
+                  const fontAscentPx = fontSizePx * ascentRatio;
+                  if (isHorizontal) {
+                    leftPx = span.baselineX * pxPerPtX;
+                    topPx = span.baselineY * pxPerPtY - fontAscentPx;
+                  } else {
+                    leftPx = span.baselineX * pxPerPtX + fontAscentPx * Math.sin(angleRad);
+                    topPx = span.baselineY * pxPerPtY - fontAscentPx * Math.cos(angleRad);
+                  }
+                } else {
+                  fontSizePx = Math.max(4, span.rect.height * screenHeight * 0.86);
+                  targetWidthPx = span.rect.width * screenWidth;
+                  leftPx = span.rect.x * screenWidth;
+                  topPx = span.rect.y * screenHeight;
+                }
+
+                const layout = computePdfSpanLayout({
+                  str: span.str,
+                  targetWidthPx,
+                  fontSizePx,
+                  fontFamily,
+                  angleRad,
+                  minFontSizePx,
+                });
+
+                const prevSpan = idx > 0 ? data.spans[idx - 1] : null;
+                let gapNode: React.ReactNode = null;
+                if (prevSpan && span.precededBy === 'break') {
+                  gapNode = <br role="presentation" className="pdf-text-break" />;
+                } else if (prevSpan && span.precededBy === 'space') {
+                  const gapLeftPx = (prevSpan.rect.x + prevSpan.rect.width) * screenWidth;
+                  const gapRightPx = span.rect.x * screenWidth;
+                  const gapWidthPx = Math.max(1, gapRightPx - gapLeftPx);
+                  const gapTopPx = Math.min(prevSpan.rect.y, span.rect.y) * screenHeight;
+                  const gapHeightPx = Math.max(prevSpan.rect.height, span.rect.height) * screenHeight;
+                  gapNode = (
+                    <span
+                      aria-hidden="true"
+                      className="pdf-text-gap"
+                      style={{
+                        position: 'absolute',
+                        left: gapLeftPx,
+                        top: gapTopPx,
+                        width: gapWidthPx,
+                        height: gapHeightPx,
+                        fontSize: `${Math.max(4, gapHeightPx * 0.86)}px`,
+                        lineHeight: 1,
+                        color: 'transparent',
+                        WebkitTextFillColor: 'transparent',
+                        whiteSpace: 'pre',
+                        pointerEvents: 'none',
+                        userSelect: 'text',
+                        WebkitUserSelect: 'text',
+                        overflow: 'hidden',
+                        padding: 0,
+                        margin: 0,
+                      }}
+                    >
+                      {' '}
+                    </span>
+                  );
+                }
+
                 return (
-                  <span
-                    key={idx}
-                    className="pdf-text-span"
-                    style={{
-                      position: 'absolute',
-                      left: `${span.rect.x * 100}%`,
-                      top: `${span.rect.y * 100}%`,
-                      width: `${span.rect.width * 100}%`,
-                      height: `${span.rect.height * 100}%`,
-                      boxSizing: 'content-box',
-                      fontSize: `${fontSizePx}px`,
-                      lineHeight: 1,
-                      color: 'transparent',
-                      WebkitTextFillColor: 'transparent',
-                      whiteSpace: 'pre',
-                      userSelect: 'text',
-                      WebkitUserSelect: 'text',
-                      pointerEvents: 'auto',
-                      cursor: 'text',
-                      padding: '2px 2px',
-                      margin: '-2px -2px',
-                      zIndex: 1,
-                      transformOrigin: '0% 0%',
-                    }}
-                    onPointerDown={(e) => {
-                      // Allow primary mouse/stylus drag to perform native text selection while letting
-                      // touch scrolling, middle-click/modifier panning, and native right-click pass through.
-                      if (
-                        e.pointerType !== 'touch' &&
-                        e.button === 0 &&
-                        !e.altKey &&
-                        !e.metaKey &&
-                        !e.ctrlKey
-                      ) {
-                        e.stopPropagation();
-                        isPointerSelectingRef.current = true;
-                        setIsDraggingSelection(true);
-                        setActiveSelection(null);
-                        setLookupState(null);
-                      }
-                    }}
-                  >
-                    {span.str}
-                  </span>
+                  <React.Fragment key={idx}>
+                    {gapNode}
+                    <span
+                      className="pdf-text-span"
+                      dir={span.dir === 'rtl' ? 'rtl' : undefined}
+                      style={{
+                        position: 'absolute',
+                        left: leftPx,
+                        top: topPx,
+                        fontSize: `${layout.cssFontSizePx}px`,
+                        fontFamily,
+                        fontStyle: 'normal',
+                        fontWeight: 'normal',
+                        lineHeight: 1,
+                        letterSpacing: 'normal',
+                        wordSpacing: 'normal',
+                        color: 'transparent',
+                        WebkitTextFillColor: 'transparent',
+                        whiteSpace: 'pre',
+                        userSelect: 'text',
+                        WebkitUserSelect: 'text',
+                        pointerEvents: 'auto',
+                        cursor: 'text',
+                        padding: 0,
+                        margin: 0,
+                        zIndex: 1,
+                        transformOrigin: '0% 0%',
+                        transform: layout.transform,
+                      }}
+                      onPointerDown={(e) => {
+                        // Allow primary mouse/stylus drag to perform native text selection while letting
+                        // touch scrolling, middle-click/modifier panning, and native right-click pass through.
+                        if (
+                          e.pointerType !== 'touch' &&
+                          e.button === 0 &&
+                          !e.altKey &&
+                          !e.metaKey &&
+                          !e.ctrlKey
+                        ) {
+                          e.stopPropagation();
+                          isPointerSelectingRef.current = true;
+                          setIsDraggingSelection(true);
+                          setActiveSelection(null);
+                          setLookupState(null);
+                        }
+                      }}
+                    >
+                      {span.str}
+                    </span>
+                  </React.Fragment>
                 );
               })}
 

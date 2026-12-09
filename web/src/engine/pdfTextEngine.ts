@@ -8,6 +8,11 @@ import type {
 import { colorToCss } from '../types/model';
 import { base64ToBytes } from './wbCodec';
 import { getPdfJsAssetOptions, getPDFSessionPassword, loadPdfJs } from './pdfRenderer';
+import {
+  classifyPdfSpanSeparator,
+  normalizePdfFontFamily,
+  type PDFSpanSeparatorKind,
+} from '../utils/pdfTextLayout';
 
 type PDFDocumentLoadingTask = import('pdfjs-dist/types/src/display/api').PDFDocumentLoadingTask;
 type PDFDocumentProxy = import('pdfjs-dist/types/src/display/api').PDFDocumentProxy;
@@ -16,6 +21,24 @@ type TextItem = import('pdfjs-dist/types/src/display/api').TextItem;
 export interface PDFTextSpan {
   str: string;
   rect: PDFNormalizedRect;
+  /** Baseline origin X in unscaled viewport points (scale = 1). */
+  baselineX?: number;
+  /** Baseline origin Y in unscaled viewport points (scale = 1). */
+  baselineY?: number;
+  /** Font em-height in unscaled viewport points (scale = 1). */
+  fontHeight?: number;
+  /** Advance width along the text baseline in unscaled viewport points (scale = 1). */
+  advanceWidth?: number;
+  /** Baseline rotation angle in radians (0 for upright horizontal left-to-right text). */
+  angle?: number;
+  /** Generic CSS font family from PDF.js (`serif`, `sans-serif`, `monospace`, etc.). */
+  fontFamily?: string;
+  /** Font ascent ratio fallback from PDF.js font metrics. */
+  ascentRatio?: number;
+  /** Writing direction from PDF.js (`ltr` | `rtl` | `ttb`). */
+  dir?: 'ltr' | 'rtl' | 'ttb';
+  /** Reading-order boundary before this span relative to the preceding span. */
+  precededBy?: PDFSpanSeparatorKind;
 }
 
 export interface PDFLinkAnnotation {
@@ -31,12 +54,190 @@ export interface PDFPageTextData {
   spans: PDFTextSpan[];
   links: PDFLinkAnnotation[];
   fullText: string;
+  /** Unscaled PDF viewport width (scale = 1) matching span baseline/font metrics. */
+  viewportWidth?: number;
+  /** Unscaled PDF viewport height (scale = 1) matching span baseline/font metrics. */
+  viewportHeight?: number;
 }
 
-interface SpanOffsetRange {
+export interface SpanOffsetRange {
   start: number;
   end: number;
   span: PDFTextSpan;
+}
+
+export interface BuiltPDFPageText {
+  spans: PDFTextSpan[];
+  spanOffsets: SpanOffsetRange[];
+  fullText: string;
+}
+
+/**
+ * Pure extraction of normalized `PDFTextSpan`s (with exact PDF baseline, font height,
+ * advance width, generic font family, rotation, and reading-order separators) plus
+ * character-mapped `fullText` from a `pdfjs-dist` `TextContent` and `PageViewport`.
+ */
+export function buildPDFPageTextSpans(params: {
+  items: readonly unknown[];
+  styles?: Record<
+    string,
+    { fontFamily?: string; ascent?: number; descent?: number; vertical?: boolean } | undefined
+  >;
+  viewportTransform: readonly number[];
+  viewportWidth: number;
+  viewportHeight: number;
+  transformMultiply: (m1: number[], m2: number[]) => number[];
+}): BuiltPDFPageText {
+  const { items, styles, viewportTransform, transformMultiply } = params;
+  const vpW = Math.max(params.viewportWidth, 1);
+  const vpH = Math.max(params.viewportHeight, 1);
+
+  const spans: PDFTextSpan[] = [];
+  const spanOffsets: SpanOffsetRange[] = [];
+  const fullTextParts: string[] = [];
+  let cursor = 0;
+  let prevSpan: PDFTextSpan | null = null;
+  let prevHadEOL = false;
+  let prevEndedWithSpace = true;
+
+  for (const rawItem of items) {
+    if (!rawItem || typeof rawItem !== 'object' || !('str' in rawItem)) continue;
+    const item = rawItem as TextItem;
+    const str = item.str;
+    if (!str) {
+      if (item.hasEOL) prevHadEOL = true;
+      continue;
+    }
+
+    const rawTx =
+      Array.isArray(item.transform) && item.transform.length >= 6
+        ? item.transform
+        : [1, 0, 0, 1, 0, 0];
+    const tx = transformMultiply(Array.from(viewportTransform), rawTx);
+    const style = styles?.[item.fontName];
+
+    let angle = Math.atan2(tx[1], tx[0]);
+    if (style?.vertical) {
+      angle += Math.PI / 2;
+    }
+
+    const fontHeight =
+      Math.hypot(tx[2], tx[3]) ||
+      Math.hypot(tx[0], tx[1]) ||
+      Math.abs(item.height) ||
+      10;
+    const ascentRatio =
+      typeof style?.ascent === 'number' && style.ascent > 0 && style.ascent <= 1.25
+        ? style.ascent
+        : 0.82;
+    const fontAscent = fontHeight * ascentRatio;
+    const fontDescent =
+      typeof style?.descent === 'number' && style.descent < 0 && style.descent >= -0.6
+        ? fontHeight * Math.max(0.14, Math.min(0.45, -style.descent))
+        : Math.max(fontHeight - fontAscent, fontHeight * 0.16);
+    const totalH = fontAscent + fontDescent;
+
+    const rawAdvance = Math.abs(style?.vertical ? item.height : item.width);
+    const advanceWidth = rawAdvance > 0 ? rawAdvance : fontHeight * 0.48 * str.length;
+    const fontFamily = normalizePdfFontFamily(style?.fontFamily);
+    const dir =
+      item.dir === 'rtl' || item.dir === 'ttb' || item.dir === 'ltr' ? item.dir : undefined;
+
+    let minX: number;
+    let maxX: number;
+    let minY: number;
+    let maxY: number;
+
+    if (Math.abs(angle) < 1e-4) {
+      minX = tx[4];
+      maxX = tx[4] + advanceWidth;
+      minY = tx[5] - fontAscent;
+      maxY = tx[5] + fontDescent;
+    } else {
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      // Unit vector along baseline: (cos, sin); upward normal in y-down space: (sin, -cos)
+      const xTL = tx[4] + fontAscent * sin;
+      const yTL = tx[5] - fontAscent * cos;
+      const xBL = tx[4] - fontDescent * sin;
+      const yBL = tx[5] + fontDescent * cos;
+      const xTR = xTL + advanceWidth * cos;
+      const yTR = yTL + advanceWidth * sin;
+      const xBR = xBL + advanceWidth * cos;
+      const yBR = yBL + advanceWidth * sin;
+
+      minX = Math.min(xTL, xBL, xTR, xBR);
+      maxX = Math.max(xTL, xBL, xTR, xBR);
+      minY = Math.min(yTL, yBL, yTR, yBR);
+      maxY = Math.max(yTL, yBL, yTR, yBR);
+    }
+
+    // Fallback minimum height so thin diacritics/punctuation still get selectable boxes
+    if (maxY - minY < 1) {
+      maxY = minY + Math.max(totalH, 6);
+    }
+
+    const nx0 = clamp01(minX / vpW);
+    const nx1 = clamp01(maxX / vpW);
+    const ny0 = clamp01(minY / vpH);
+    const ny1 = clamp01(maxY / vpH);
+
+    const rect: PDFNormalizedRect = {
+      x: nx0,
+      y: ny0,
+      width: Math.max(0.0002, nx1 - nx0),
+      height: Math.max(0.0002, ny1 - ny0),
+    };
+
+    // Classify reading-order boundary between previous span and current span
+    const startsWithSpace = /^\s/.test(str);
+    let precededBy: PDFSpanSeparatorKind = 'none';
+    if (prevSpan) {
+      precededBy = classifyPdfSpanSeparator({
+        prevRect: prevSpan.rect,
+        currRect: rect,
+        prevEndedWithSpace,
+        currStartsWithSpace: startsWithSpace,
+        prevHadEOL,
+        prevAngle: prevSpan.angle ?? 0,
+        currAngle: angle,
+      });
+      if (!prevEndedWithSpace && !startsWithSpace && precededBy !== 'none') {
+        fullTextParts.push(' ');
+        cursor += 1;
+      }
+    }
+
+    const span: PDFTextSpan = {
+      str,
+      rect,
+      baselineX: tx[4],
+      baselineY: tx[5],
+      fontHeight,
+      advanceWidth,
+      angle,
+      fontFamily,
+      ascentRatio,
+      ...(dir ? { dir } : {}),
+      precededBy,
+    };
+    spans.push(span);
+
+    const start = cursor;
+    fullTextParts.push(str);
+    cursor += str.length;
+    spanOffsets.push({ start, end: cursor, span });
+
+    prevSpan = span;
+    prevHadEOL = Boolean(item.hasEOL);
+    prevEndedWithSpace = /\s$/.test(str);
+  }
+
+  return {
+    spans,
+    spanOffsets,
+    fullText: fullTextParts.join(''),
+  };
 }
 
 interface InternalPageRecord {
@@ -230,123 +431,14 @@ export class PDFTextIndex {
         if (this.disposed) return empty;
 
         // 1. Extract normalized text spans & build character-mapped fullText
-        const spans: PDFTextSpan[] = [];
-        const spanOffsets: SpanOffsetRange[] = [];
-        const fullTextParts: string[] = [];
-        let cursor = 0;
-        let prevSpan: PDFTextSpan | null = null;
-        let prevHadEOL = false;
-        let prevEndedWithSpace = true;
-
-        for (const rawItem of textContent.items) {
-          if (!('str' in rawItem)) continue;
-          const item = rawItem as TextItem;
-          const str = item.str;
-          if (!str) {
-            if (item.hasEOL) prevHadEOL = true;
-            continue;
-          }
-
-          const rawTx = Array.isArray(item.transform) && item.transform.length >= 6
-            ? item.transform
-            : [1, 0, 0, 1, 0, 0];
-          const tx = pdfjs.Util.transform(viewport.transform, rawTx);
-          const style = textContent.styles?.[item.fontName];
-
-          let angle = Math.atan2(tx[1], tx[0]);
-          if (style?.vertical) {
-            angle += Math.PI / 2;
-          }
-
-          const fontHeight =
-            Math.hypot(tx[2], tx[3]) ||
-            Math.hypot(tx[0], tx[1]) ||
-            Math.abs(item.height) ||
-            10;
-          const ascentRatio =
-            typeof style?.ascent === 'number' && style.ascent > 0 && style.ascent <= 1.25
-              ? style.ascent
-              : 0.82;
-          const fontAscent = fontHeight * ascentRatio;
-          const fontDescent = Math.max(fontHeight - fontAscent, fontHeight * 0.16);
-          const totalH = fontAscent + fontDescent;
-
-          const rawAdvance = Math.abs(style?.vertical ? item.height : item.width);
-          const advanceWidth = rawAdvance > 0 ? rawAdvance : fontHeight * 0.48 * str.length;
-
-          let minX: number;
-          let maxX: number;
-          let minY: number;
-          let maxY: number;
-
-          if (Math.abs(angle) < 1e-4) {
-            minX = tx[4];
-            maxX = tx[4] + advanceWidth;
-            minY = tx[5] - fontAscent;
-            maxY = tx[5] + fontDescent;
-          } else {
-            const cos = Math.cos(angle);
-            const sin = Math.sin(angle);
-            // Unit vector along baseline: (cos, sin); upward normal in y-down space: (sin, -cos)
-            const xTL = tx[4] + fontAscent * sin;
-            const yTL = tx[5] - fontAscent * cos;
-            const xBL = tx[4] - fontDescent * sin;
-            const yBL = tx[5] + fontDescent * cos;
-            const xTR = xTL + advanceWidth * cos;
-            const yTR = yTL + advanceWidth * sin;
-            const xBR = xBL + advanceWidth * cos;
-            const yBR = yBL + advanceWidth * sin;
-
-            minX = Math.min(xTL, xBL, xTR, xBR);
-            maxX = Math.max(xTL, xBL, xTR, xBR);
-            minY = Math.min(yTL, yBL, yTR, yBR);
-            maxY = Math.max(yTL, yBL, yTR, yBR);
-          }
-
-          // Fallback minimum height so thin diacritics/punctuation still get selectable boxes
-          if (maxY - minY < 1) {
-            maxY = minY + Math.max(totalH, 6);
-          }
-
-          const nx0 = clamp01(minX / vpW);
-          const nx1 = clamp01(maxX / vpW);
-          const ny0 = clamp01(minY / vpH);
-          const ny1 = clamp01(maxY / vpH);
-
-          const rect: PDFNormalizedRect = {
-            x: nx0,
-            y: ny0,
-            width: Math.max(0.0002, nx1 - nx0),
-            height: Math.max(0.0002, ny1 - ny0),
-          };
-
-          const span: PDFTextSpan = { str, rect };
-          spans.push(span);
-
-          // Determine whether to insert a synthetic space between previous span and current span
-          const startsWithSpace = /^\s/.test(str);
-          if (prevSpan && !prevEndedWithSpace && !startsWithSpace) {
-            const prevMidY = prevSpan.rect.y + prevSpan.rect.height * 0.5;
-            const currMidY = rect.y + rect.height * 0.5;
-            const lineDelta = Math.abs(currMidY - prevMidY);
-            const differentLine = prevHadEOL || lineDelta > Math.min(prevSpan.rect.height, rect.height) * 0.5;
-            const horizGap = rect.x - (prevSpan.rect.x + prevSpan.rect.width);
-            const spaceThreshold = Math.max(prevSpan.rect.height * 0.16, 0.0022);
-            if (differentLine || horizGap > spaceThreshold) {
-              fullTextParts.push(' ');
-              cursor += 1;
-            }
-          }
-
-          const start = cursor;
-          fullTextParts.push(str);
-          cursor += str.length;
-          spanOffsets.push({ start, end: cursor, span });
-
-          prevSpan = span;
-          prevHadEOL = Boolean(item.hasEOL);
-          prevEndedWithSpace = /\s$/.test(str);
-        }
+        const { spans, spanOffsets, fullText } = buildPDFPageTextSpans({
+          items: textContent.items,
+          styles: textContent.styles,
+          viewportTransform: viewport.transform,
+          viewportWidth: vpW,
+          viewportHeight: vpH,
+          transformMultiply: (m1, m2) => pdfjs.Util.transform(m1, m2),
+        });
 
         // 2. Extract clickable link annotations (external URL & internal page destinations)
         const links: PDFLinkAnnotation[] = [];
@@ -386,7 +478,9 @@ export class PDFTextIndex {
             pageIndex,
             spans,
             links,
-            fullText: fullTextParts.join(''),
+            fullText,
+            viewportWidth: vpW,
+            viewportHeight: vpH,
           },
           spanOffsets,
         };
