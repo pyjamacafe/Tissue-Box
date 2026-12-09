@@ -480,6 +480,49 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ExportThemeMode = 'matchTheme' | 'alwaysLight';
 
+export type TabbedSwipeAction =
+  | 'none'
+  | 'trash'
+  | 'pin'
+  | 'rename'
+  | 'openWindow'
+  | 'moveToFolder'
+  | 'exportPDF';
+
+export const TABBED_SWIPE_ACTIONS: readonly TabbedSwipeAction[] = [
+  'none',
+  'trash',
+  'pin',
+  'rename',
+  'openWindow',
+  'moveToFolder',
+  'exportPDF',
+] as const;
+
+export function isValidTabbedSwipeAction(value: unknown): value is TabbedSwipeAction {
+  return (
+    typeof value === 'string' &&
+    (TABBED_SWIPE_ACTIONS as readonly string[]).includes(value)
+  );
+}
+
+export interface TabbedSwipeActionMeta {
+  value: TabbedSwipeAction;
+  settingsLabel: string;
+  shortLabel: string;
+  tone: 'neutral' | 'danger' | 'amber' | 'blue' | 'indigo' | 'purple' | 'teal';
+}
+
+export const TABBED_SWIPE_ACTION_OPTIONS: readonly TabbedSwipeActionMeta[] = [
+  { value: 'none', settingsLabel: 'None', shortLabel: 'None', tone: 'neutral' },
+  { value: 'trash', settingsLabel: 'Delete (Move to Trash)', shortLabel: 'Delete', tone: 'danger' },
+  { value: 'pin', settingsLabel: 'Pin / Unpin', shortLabel: 'Pin', tone: 'amber' },
+  { value: 'rename', settingsLabel: 'Rename', shortLabel: 'Rename', tone: 'blue' },
+  { value: 'openWindow', settingsLabel: 'Open in New Window', shortLabel: 'Window', tone: 'indigo' },
+  { value: 'moveToFolder', settingsLabel: 'Move to Folder', shortLabel: 'Move', tone: 'purple' },
+  { value: 'exportPDF', settingsLabel: 'Export PDF', shortLabel: 'PDF', tone: 'teal' },
+] as const;
+
 export interface AppSettings {
   canvasBackground: CanvasBackground;
   revealSettingsOnSingleTap: boolean;
@@ -497,6 +540,10 @@ export interface AppSettings {
   defaultShowPDFSidebar?: boolean;
   defaultMarkdownViewMode?: MarkdownViewMode;
   markdownDoubleClickToEdit?: boolean;
+  tabbedSwipeLeftAction?: TabbedSwipeAction;
+  tabbedSwipeLeftSecondaryAction?: TabbedSwipeAction;
+  tabbedSwipeRightAction?: TabbedSwipeAction;
+  tabbedSwipeRightSecondaryAction?: TabbedSwipeAction;
   enableDiagnosticLogs?: boolean;
 }
 
@@ -738,6 +785,10 @@ export function defaultAppSettings(): AppSettings {
     defaultShowPDFSidebar: false,
     defaultMarkdownViewMode: 'read',
     markdownDoubleClickToEdit: true,
+    tabbedSwipeLeftAction: 'trash',
+    tabbedSwipeLeftSecondaryAction: 'none',
+    tabbedSwipeRightAction: 'pin',
+    tabbedSwipeRightSecondaryAction: 'none',
     enableDiagnosticLogs: false,
   };
 }

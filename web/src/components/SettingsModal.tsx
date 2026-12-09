@@ -15,6 +15,7 @@ import {
 import {
   colorToHex,
   hexToColor,
+  TABBED_SWIPE_ACTION_OPTIONS,
   type CanvasBackground,
   type CodableColor,
   type EraserMode,
@@ -25,10 +26,12 @@ import {
   type PDFScrollMode,
   type PDFZoomMode,
   type ShapeKind,
+  type TabbedSwipeAction,
   type ThemeMode,
   type Tool,
   type ToolbarDockEdge,
 } from '../types/model';
+import { resolveTabbedSwipeActions } from '../utils/tabbedSidebar';
 import { Icon, type IconName } from './Icons';
 
 type PaletteTool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
@@ -392,6 +395,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                       </select>
                     </label>
                   </div>
+
+                  {(() => {
+                    const leftPrimary = state.appSettings.tabbedSwipeLeftAction ?? 'trash';
+                    const leftSecondary = state.appSettings.tabbedSwipeLeftSecondaryAction ?? 'none';
+                    const rightPrimary = state.appSettings.tabbedSwipeRightAction ?? 'pin';
+                    const rightSecondary = state.appSettings.tabbedSwipeRightSecondaryAction ?? 'none';
+                    const leadingResolved = resolveTabbedSwipeActions(
+                      'leading',
+                      rightPrimary,
+                      rightSecondary
+                    );
+                    const trailingResolved = resolveTabbedSwipeActions(
+                      'trailing',
+                      leftPrimary,
+                      leftSecondary
+                    );
+                    const isDefault =
+                      leftPrimary === 'trash' &&
+                      leftSecondary === 'none' &&
+                      rightPrimary === 'pin' &&
+                      rightSecondary === 'none';
+                    const optionFor = (val: TabbedSwipeAction) =>
+                      TABBED_SWIPE_ACTION_OPTIONS.find((o) => o.value === val)!;
+                    return (
+                      <>
+                        <div className="settings-section-heading-row">
+                          <h3>Tabbed Sidebar Swipe Actions</h3>
+                          {!isDefault && (
+                            <button
+                              type="button"
+                              className="settings-link-btn"
+                              onClick={() =>
+                                drawingStore.setAppSettings({
+                                  tabbedSwipeLeftAction: 'trash',
+                                  tabbedSwipeLeftSecondaryAction: 'none',
+                                  tabbedSwipeRightAction: 'pin',
+                                  tabbedSwipeRightSecondaryAction: 'none',
+                                })
+                              }
+                            >
+                              Reset defaults
+                            </button>
+                          )}
+                        </div>
+                        <div className="help-card settings-card">
+                          <p className="settings-hint">
+                            Swipe left or right with two fingers (or touch) on a tab in Tabbed view to reveal quick actions.
+                          </p>
+                          <div className="settings-swipe-preview" aria-hidden="true">
+                            <div className="settings-swipe-preview-side">
+                              {leadingResolved.length === 0 ? (
+                                <span className="settings-swipe-chip is-empty">Off</span>
+                              ) : (
+                                leadingResolved.map((act) => {
+                                  const meta = optionFor(act);
+                                  return (
+                                    <span
+                                      key={act}
+                                      className={`settings-swipe-chip tone-${meta.tone}`}
+                                    >
+                                      {meta.shortLabel}
+                                    </span>
+                                  );
+                                })
+                              )}
+                            </div>
+                            <span className="settings-swipe-preview-row">← Swipe tab →</span>
+                            <div className="settings-swipe-preview-side">
+                              {trailingResolved.length === 0 ? (
+                                <span className="settings-swipe-chip is-empty">Off</span>
+                              ) : (
+                                trailingResolved.map((act) => {
+                                  const meta = optionFor(act);
+                                  return (
+                                    <span
+                                      key={act}
+                                      className={`settings-swipe-chip tone-${meta.tone}`}
+                                    >
+                                      {meta.shortLabel}
+                                    </span>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+
+                          <label className="settings-row">
+                            <span>Swipe Left (Primary)</span>
+                            <select
+                              className="settings-select"
+                              aria-label="Swipe Left Primary Action"
+                              value={leftPrimary}
+                              onChange={(e) =>
+                                drawingStore.setAppSettings({
+                                  tabbedSwipeLeftAction: e.target.value as TabbedSwipeAction,
+                                })
+                              }
+                            >
+                              {TABBED_SWIPE_ACTION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.settingsLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="settings-row">
+                            <span>Swipe Left (Secondary)</span>
+                            <select
+                              className="settings-select"
+                              aria-label="Swipe Left Secondary Action"
+                              value={leftSecondary}
+                              onChange={(e) =>
+                                drawingStore.setAppSettings({
+                                  tabbedSwipeLeftSecondaryAction: e.target.value as TabbedSwipeAction,
+                                })
+                              }
+                            >
+                              {TABBED_SWIPE_ACTION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.settingsLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="settings-row">
+                            <span>Swipe Right (Primary)</span>
+                            <select
+                              className="settings-select"
+                              aria-label="Swipe Right Primary Action"
+                              value={rightPrimary}
+                              onChange={(e) =>
+                                drawingStore.setAppSettings({
+                                  tabbedSwipeRightAction: e.target.value as TabbedSwipeAction,
+                                })
+                              }
+                            >
+                              {TABBED_SWIPE_ACTION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.settingsLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="settings-row">
+                            <span>Swipe Right (Secondary)</span>
+                            <select
+                              className="settings-select"
+                              aria-label="Swipe Right Secondary Action"
+                              value={rightSecondary}
+                              onChange={(e) =>
+                                drawingStore.setAppSettings({
+                                  tabbedSwipeRightSecondaryAction: e.target.value as TabbedSwipeAction,
+                                })
+                              }
+                            >
+                              {TABBED_SWIPE_ACTION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.settingsLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </section>
               )}
 

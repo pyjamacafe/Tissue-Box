@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardFolder, BoardMeta } from '../types/model';
+import {
+  DEFAULT_APP_SETTINGS,
+  isValidTabbedSwipeAction,
+  type BoardFolder,
+  type BoardMeta,
+} from '../types/model';
+import { drawingStore } from '../store/drawingStore';
 import {
   buildTabbedFolderSections,
   buildTabbedRecentBoards,
   clampTabbedSidebarWidth,
   isValidLibraryViewMode,
   nextBoardIdAfterTrashing,
+  resolveTabbedSwipeActions,
   TABBED_SIDEBAR_DEFAULT_WIDTH,
   TABBED_SIDEBAR_MAX_WIDTH,
   TABBED_SIDEBAR_MIN_WIDTH,
@@ -71,5 +78,56 @@ describe('tabbedSidebar helpers', () => {
 
     const cleared = buildBoardUrl('https://example.com/app/?tissue=abc123&window=dedicated', null);
     expect(cleared).toBe('/app/');
+  });
+
+  it('validates, resolves, and round-trips configurable tabbed swipe actions', () => {
+    expect(isValidTabbedSwipeAction('trash')).toBe(true);
+    expect(isValidTabbedSwipeAction('moveToFolder')).toBe(true);
+    expect(isValidTabbedSwipeAction('none')).toBe(true);
+    expect(isValidTabbedSwipeAction('bogus')).toBe(false);
+    expect(isValidTabbedSwipeAction(123)).toBe(false);
+
+    // Trailing (swipe left) puts primary on outer right edge
+    expect(resolveTabbedSwipeActions('trailing', 'trash', 'rename')).toEqual(['rename', 'trash']);
+    // Leading (swipe right) puts primary on outer left edge
+    expect(resolveTabbedSwipeActions('leading', 'pin', 'openWindow')).toEqual(['pin', 'openWindow']);
+    // Deduplication & 'none' filtering
+    expect(resolveTabbedSwipeActions('trailing', 'trash', 'trash')).toEqual(['trash']);
+    expect(resolveTabbedSwipeActions('leading', 'none', 'exportPDF')).toEqual(['exportPDF']);
+    expect(resolveTabbedSwipeActions('trailing', 'none', 'none')).toEqual([]);
+
+    // Defaults
+    expect(DEFAULT_APP_SETTINGS.tabbedSwipeLeftAction).toBe('trash');
+    expect(DEFAULT_APP_SETTINGS.tabbedSwipeLeftSecondaryAction).toBe('none');
+    expect(DEFAULT_APP_SETTINGS.tabbedSwipeRightAction).toBe('pin');
+    expect(DEFAULT_APP_SETTINGS.tabbedSwipeRightSecondaryAction).toBe('none');
+
+    // Portable settings JSON round-trip
+    const prev = { ...drawingStore.getSnapshot().appSettings };
+    try {
+      drawingStore.setAppSettings({
+        tabbedSwipeLeftAction: 'exportPDF',
+        tabbedSwipeLeftSecondaryAction: 'rename',
+        tabbedSwipeRightAction: 'moveToFolder',
+        tabbedSwipeRightSecondaryAction: 'openWindow',
+      });
+      const json = drawingStore.exportSettingsJson();
+
+      drawingStore.setAppSettings({
+        tabbedSwipeLeftAction: 'none',
+        tabbedSwipeLeftSecondaryAction: 'none',
+        tabbedSwipeRightAction: 'none',
+        tabbedSwipeRightSecondaryAction: 'none',
+      });
+      drawingStore.importSettingsJson(json);
+
+      const restored = drawingStore.getSnapshot().appSettings;
+      expect(restored.tabbedSwipeLeftAction).toBe('exportPDF');
+      expect(restored.tabbedSwipeLeftSecondaryAction).toBe('rename');
+      expect(restored.tabbedSwipeRightAction).toBe('moveToFolder');
+      expect(restored.tabbedSwipeRightSecondaryAction).toBe('openWindow');
+    } finally {
+      drawingStore.setAppSettings(prev);
+    }
   });
 });

@@ -3471,6 +3471,10 @@ export const App: React.FC = () => {
             onShowSettings={() => setShowSettings(true)}
             width={tabbedSidebarWidth}
             isOverlay={isNarrowTabbedViewport}
+            swipeLeftAction={state.appSettings.tabbedSwipeLeftAction}
+            swipeLeftSecondaryAction={state.appSettings.tabbedSwipeLeftSecondaryAction}
+            swipeRightAction={state.appSettings.tabbedSwipeRightAction}
+            swipeRightSecondaryAction={state.appSettings.tabbedSwipeRightSecondaryAction}
           />
         );
 

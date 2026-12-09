@@ -1,4 +1,4 @@
-import type { BoardFolder, BoardMeta } from '../types/model';
+import type { BoardFolder, BoardMeta, TabbedSwipeAction } from '../types/model';
 import {
   boardKindLabel,
   sortBoardsForLibrary,
@@ -24,6 +24,26 @@ export const TABBED_SIDEBAR_MAX_WIDTH = 440;
 
 export function isValidLibraryViewMode(value: string | null | undefined): value is LibraryViewMode {
   return value === 'thumbnails' || value === 'list' || value === 'tabbed';
+}
+
+export type ResolvedTabbedSwipeAction = Exclude<TabbedSwipeAction, 'none'>;
+
+/**
+ * Resolves configured primary + optional secondary swipe actions for a side,
+ * dropping `'none'` and deduplicating identical entries.
+ *
+ * - `'trailing'` (revealed by swiping left): `[secondary, primary]` so primary sits on the outer right edge.
+ * - `'leading'` (revealed by swiping right): `[primary, secondary]` so primary sits on the outer left edge.
+ */
+export function resolveTabbedSwipeActions(
+  side: 'leading' | 'trailing',
+  primary: TabbedSwipeAction | undefined,
+  secondary: TabbedSwipeAction | undefined
+): ResolvedTabbedSwipeAction[] {
+  const ordered: ResolvedTabbedSwipeAction[] = [];
+  if (primary && primary !== 'none') ordered.push(primary);
+  if (secondary && secondary !== 'none' && secondary !== primary) ordered.push(secondary);
+  return side === 'trailing' ? ordered.reverse() : ordered;
 }
 
 export function loadLibraryViewMode(): LibraryViewMode {

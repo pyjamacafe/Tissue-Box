@@ -63,6 +63,7 @@ import {
   STROKE_DASH_STYLES,
   defaultAppSettings,
   defaultEraserSettings,
+  isValidTabbedSwipeAction,
   defaultFillSettings,
   defaultPenSettings,
   defaultSharpieSettings,
@@ -1701,6 +1702,22 @@ export class DrawingStore {
       typeof raw.markdownDoubleClickToEdit === 'boolean'
         ? raw.markdownDoubleClickToEdit
         : base.markdownDoubleClickToEdit;
+    merged.tabbedSwipeLeftAction = isValidTabbedSwipeAction(raw.tabbedSwipeLeftAction)
+      ? raw.tabbedSwipeLeftAction
+      : base.tabbedSwipeLeftAction;
+    merged.tabbedSwipeLeftSecondaryAction = isValidTabbedSwipeAction(
+      raw.tabbedSwipeLeftSecondaryAction
+    )
+      ? raw.tabbedSwipeLeftSecondaryAction
+      : base.tabbedSwipeLeftSecondaryAction;
+    merged.tabbedSwipeRightAction = isValidTabbedSwipeAction(raw.tabbedSwipeRightAction)
+      ? raw.tabbedSwipeRightAction
+      : base.tabbedSwipeRightAction;
+    merged.tabbedSwipeRightSecondaryAction = isValidTabbedSwipeAction(
+      raw.tabbedSwipeRightSecondaryAction
+    )
+      ? raw.tabbedSwipeRightSecondaryAction
+      : base.tabbedSwipeRightSecondaryAction;
     merged.enableDiagnosticLogs =
       typeof raw.enableDiagnosticLogs === 'boolean'
         ? raw.enableDiagnosticLogs
@@ -3595,6 +3612,10 @@ export class DrawingStore {
         defaultShowPDFSidebar: s.appSettings.defaultShowPDFSidebar ?? false,
         defaultMarkdownViewMode: s.appSettings.defaultMarkdownViewMode ?? 'read',
         markdownDoubleClickToEdit: s.appSettings.markdownDoubleClickToEdit ?? true,
+        tabbedSwipeLeftAction: s.appSettings.tabbedSwipeLeftAction ?? 'trash',
+        tabbedSwipeLeftSecondaryAction: s.appSettings.tabbedSwipeLeftSecondaryAction ?? 'none',
+        tabbedSwipeRightAction: s.appSettings.tabbedSwipeRightAction ?? 'pin',
+        tabbedSwipeRightSecondaryAction: s.appSettings.tabbedSwipeRightSecondaryAction ?? 'none',
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
@@ -3795,6 +3816,18 @@ export class DrawingStore {
       }
       if (typeof a.markdownDoubleClickToEdit === 'boolean') {
         nextApp.markdownDoubleClickToEdit = a.markdownDoubleClickToEdit;
+      }
+      if (isValidTabbedSwipeAction(a.tabbedSwipeLeftAction)) {
+        nextApp.tabbedSwipeLeftAction = a.tabbedSwipeLeftAction;
+      }
+      if (isValidTabbedSwipeAction(a.tabbedSwipeLeftSecondaryAction)) {
+        nextApp.tabbedSwipeLeftSecondaryAction = a.tabbedSwipeLeftSecondaryAction;
+      }
+      if (isValidTabbedSwipeAction(a.tabbedSwipeRightAction)) {
+        nextApp.tabbedSwipeRightAction = a.tabbedSwipeRightAction;
+      }
+      if (isValidTabbedSwipeAction(a.tabbedSwipeRightSecondaryAction)) {
+        nextApp.tabbedSwipeRightSecondaryAction = a.tabbedSwipeRightSecondaryAction;
       }
       if (typeof a.enableDiagnosticLogs === 'boolean') {
         nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;

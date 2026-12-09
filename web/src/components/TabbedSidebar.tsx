@@ -1,9 +1,20 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { BoardFolder, BoardMeta, ThemeMode, TrashEntry } from '../types/model';
+import type {
+  BoardFolder,
+  BoardMeta,
+  TabbedSwipeAction,
+  ThemeMode,
+  TrashEntry,
+} from '../types/model';
 import { Icon } from './Icons';
 import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import { ConfirmModal, PromptModal } from './Modals';
+import {
+  TabbedSwipeRow,
+  type RevealedSwipeSide,
+  type TabbedSwipeButtonDef,
+} from './TabbedSwipeRow';
 import {
   defaultSortDirection,
   isValidBoardSortColumn,
@@ -15,6 +26,7 @@ import {
   buildTabbedRecentBoards,
   clampTabbedSidebarWidth,
   loadTabbedCollapsedGroups,
+  resolveTabbedSwipeActions,
   saveTabbedCollapsedGroups,
   TABBED_RECENTS_KEY,
   TABBED_SIDEBAR_DEFAULT_WIDTH,
@@ -23,6 +35,7 @@ import {
   TABBED_TRASH_KEY,
   TABBED_UNFILED_KEY,
   type LibraryViewMode,
+  type ResolvedTabbedSwipeAction,
 } from '../utils/tabbedSidebar';
 
 export interface TabbedSidebarProps {
@@ -64,6 +77,10 @@ export interface TabbedSidebarProps {
   onShowSettings: () => void;
   width: number;
   isOverlay?: boolean;
+  swipeLeftAction?: TabbedSwipeAction;
+  swipeLeftSecondaryAction?: TabbedSwipeAction;
+  swipeRightAction?: TabbedSwipeAction;
+  swipeRightSecondaryAction?: TabbedSwipeAction;
 }
 
 function formatCompactRelativeDate(ts: number): string {
@@ -136,6 +153,12 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     x: number;
     y: number;
   } | null>(null);
+  const [moveFolderMenu, setMoveFolderMenu] = useState<{
+    board: BoardMeta;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [openSwipeRowKey, setOpenSwipeRowKey] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLElement>(null);
 
@@ -152,7 +175,7 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     saveTabbedCollapsedGroups(collapsedGroups);
   }, [collapsedGroups]);
 
-  // Dismiss menus on outside pointerdown or Escape
+  // Dismiss menus & open swipe rows on outside pointerdown or Escape
   useEffect(() => {
     if (
       !newMenuOpen &&
@@ -160,22 +183,29 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
       !folderNewMenuId &&
       !boardContextMenu &&
       !folderContextMenu &&
-      !trashContextMenu
+      !trashContextMenu &&
+      !moveFolderMenu &&
+      !openSwipeRowKey
     ) {
       return;
     }
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.tabbed-popover-menu, .tabbed-context-menu, [data-tabbed-menu-trigger]')) {
-        return;
+      if (
+        !target?.closest('.tabbed-popover-menu, .tabbed-context-menu, [data-tabbed-menu-trigger]')
+      ) {
+        setNewMenuOpen(false);
+        setSortMenuOpen(false);
+        setFolderNewMenuId(null);
+        setBoardContextMenu(null);
+        setActiveSubmenu(null);
+        setFolderContextMenu(null);
+        setTrashContextMenu(null);
+        setMoveFolderMenu(null);
       }
-      setNewMenuOpen(false);
-      setSortMenuOpen(false);
-      setFolderNewMenuId(null);
-      setBoardContextMenu(null);
-      setActiveSubmenu(null);
-      setFolderContextMenu(null);
-      setTrashContextMenu(null);
+      if (openSwipeRowKey && !target?.closest('.tabbed-swipe-reveal')) {
+        setOpenSwipeRowKey(null);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -186,6 +216,8 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
         setActiveSubmenu(null);
         setFolderContextMenu(null);
         setTrashContextMenu(null);
+        setMoveFolderMenu(null);
+        setOpenSwipeRowKey(null);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -201,6 +233,8 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     boardContextMenu,
     folderContextMenu,
     trashContextMenu,
+    moveFolderMenu,
+    openSwipeRowKey,
   ]);
 
   const isSearching = searchText.trim().length > 0;
@@ -284,75 +318,181 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     }
   };
 
+  const leadingSwipeKinds = useMemo(
+    () =>
+      resolveTabbedSwipeActions(
+        'leading',
+        props.swipeRightAction ?? 'pin',
+        props.swipeRightSecondaryAction ?? 'none'
+      ),
+    [props.swipeRightAction, props.swipeRightSecondaryAction]
+  );
+
+  const trailingSwipeKinds = useMemo(
+    () =>
+      resolveTabbedSwipeActions(
+        'trailing',
+        props.swipeLeftAction ?? 'trash',
+        props.swipeLeftSecondaryAction ?? 'none'
+      ),
+    [props.swipeLeftAction, props.swipeLeftSecondaryAction]
+  );
+
+  const handleSwipeRevealChange = useCallback((rowKey: string, side: RevealedSwipeSide) => {
+    setOpenSwipeRowKey((prev) => {
+      if (side !== null) return rowKey;
+      return prev === rowKey ? null : prev;
+    });
+  }, []);
+
+  const buildBoardSwipeButtons = (
+    board: BoardMeta,
+    kinds: readonly ResolvedTabbedSwipeAction[]
+  ): TabbedSwipeButtonDef[] =>
+    kinds.map((kind): TabbedSwipeButtonDef => {
+      switch (kind) {
+        case 'trash':
+          return {
+            id: 'trash',
+            label: 'Delete',
+            icon: 'trash',
+            tone: 'danger',
+            onTrigger: () => props.onTrashBoard(board.id),
+          };
+        case 'pin':
+          return {
+            id: 'pin',
+            label: board.isPinned ? 'Unpin' : 'Pin',
+            icon: board.isPinned ? 'pinSlash' : 'pin',
+            tone: 'amber',
+            onTrigger: () => props.onTogglePinBoard(board.id),
+          };
+        case 'rename':
+          return {
+            id: 'rename',
+            label: 'Rename',
+            icon: 'rename',
+            tone: 'blue',
+            onTrigger: () => setRenameBoardTarget(board),
+          };
+        case 'openWindow':
+          return {
+            id: 'openWindow',
+            label: 'Window',
+            icon: 'externalLink',
+            tone: 'indigo',
+            onTrigger: () => props.onOpenBoardInDedicatedWindow(board.id),
+          };
+        case 'moveToFolder':
+          return {
+            id: 'moveToFolder',
+            label: 'Move',
+            icon: 'folder',
+            tone: 'purple',
+            onTrigger: (anchorEl) => {
+              const rect = anchorEl.getBoundingClientRect();
+              const pos = clampMenuPos(rect.left, rect.bottom + 4, 210, 220);
+              setBoardContextMenu(null);
+              setFolderContextMenu(null);
+              setTrashContextMenu(null);
+              setMoveFolderMenu({ board, ...pos });
+            },
+          };
+        case 'exportPDF':
+          return {
+            id: 'exportPDF',
+            label: 'PDF',
+            icon: 'exportPDF',
+            tone: 'teal',
+            onTrigger: () => props.onExportBoardPDF(board.id),
+          };
+      }
+    });
+
   const renderBoardRow = (board: BoardMeta, groupKey: string) => {
+    const rowKey = `${groupKey}::${board.id}`;
     const isSelected = props.selectedTrashId === null && props.activeBoardId === board.id;
     const kindClass = board.isPDF ? 'kind-pdf' : board.isMarkdown ? 'kind-md' : 'kind-tissue';
     const kindIcon = board.isPDF ? 'exportPDF' : board.isMarkdown ? 'markdown' : 'scribble';
+    const leadingActions = buildBoardSwipeButtons(board, leadingSwipeKinds);
+    const trailingActions = buildBoardSwipeButtons(board, trailingSwipeKinds);
 
     return (
-      <li key={`${groupKey}::${board.id}`} className="tabbed-entry-item">
-        <div
-          className={`tabbed-entry-row${isSelected ? ' selected' : ''}`}
-          draggable
-          onDragStart={(e) => {
-            setDraggedBoardId(board.id);
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/tissuebox-board-id', board.id);
-          }}
-          onDragEnd={() => {
-            setDraggedBoardId(null);
-            setDropTargetKey(null);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const pos = clampMenuPos(e.clientX, e.clientY, 224, 300);
-            setFolderContextMenu(null);
-            setTrashContextMenu(null);
-            setActiveSubmenu(null);
-            setBoardContextMenu({ board, ...pos });
-          }}
+      <li key={rowKey} className="tabbed-entry-item">
+        <TabbedSwipeRow
+          rowKey={rowKey}
+          itemName={board.name}
+          leadingActions={leadingActions}
+          trailingActions={trailingActions}
+          isOpenRow={openSwipeRowKey === rowKey}
+          onRevealChange={handleSwipeRevealChange}
         >
-          <button
-            type="button"
-            className="tabbed-entry-main"
-            aria-current={isSelected ? 'page' : undefined}
-            title={`${board.name} — Click to open · Double-click for dedicated window`}
-            onClick={() => props.onSelectBoard(board.id)}
-            onDoubleClick={(e) => {
+          <div
+            className={`tabbed-entry-row${isSelected ? ' selected' : ''}`}
+            draggable
+            onDragStart={(e) => {
+              setOpenSwipeRowKey(null);
+              setDraggedBoardId(board.id);
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/tissuebox-board-id', board.id);
+            }}
+            onDragEnd={() => {
+              setDraggedBoardId(null);
+              setDropTargetKey(null);
+            }}
+            onContextMenu={(e) => {
               e.preventDefault();
-              props.onOpenBoardInDedicatedWindow(board.id);
-            }}
-          >
-            <span className={`tabbed-entry-badge ${kindClass}`} aria-hidden="true">
-              <Icon name={kindIcon} size={13} />
-            </span>
-            <span className="tabbed-entry-text">
-              <span className="tabbed-entry-title-line">
-                {board.isPinned && (
-                  <Icon name="pin" size={10} className="tabbed-entry-pin" />
-                )}
-                <span className="tabbed-entry-title">{board.name}</span>
-              </span>
-              <span className="tabbed-entry-meta">
-                {formatCompactRelativeDate(board.modified)} · {formatSubtitleKind(board)}
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="tabbed-entry-popout"
-            title="Open in dedicated window"
-            aria-label={`Open ${board.name} in dedicated window`}
-            onClick={(e) => {
               e.stopPropagation();
-              props.onOpenBoardInDedicatedWindow(board.id);
+              setOpenSwipeRowKey(null);
+              const pos = clampMenuPos(e.clientX, e.clientY, 224, 300);
+              setFolderContextMenu(null);
+              setTrashContextMenu(null);
+              setMoveFolderMenu(null);
+              setActiveSubmenu(null);
+              setBoardContextMenu({ board, ...pos });
             }}
           >
-            <Icon name="externalLink" size={12} />
-          </button>
-        </div>
+            <button
+              type="button"
+              className="tabbed-entry-main"
+              aria-current={isSelected ? 'page' : undefined}
+              title={`${board.name} — Click to open · Double-click for dedicated window`}
+              onClick={() => props.onSelectBoard(board.id)}
+              onDoubleClick={(e) => {
+                e.preventDefault();
+                props.onOpenBoardInDedicatedWindow(board.id);
+              }}
+            >
+              <span className={`tabbed-entry-badge ${kindClass}`} aria-hidden="true">
+                <Icon name={kindIcon} size={13} />
+              </span>
+              <span className="tabbed-entry-text">
+                <span className="tabbed-entry-title-line">
+                  {board.isPinned && (
+                    <Icon name="pin" size={10} className="tabbed-entry-pin" />
+                  )}
+                  <span className="tabbed-entry-title">{board.name}</span>
+                </span>
+                <span className="tabbed-entry-meta">
+                  {formatCompactRelativeDate(board.modified)} · {formatSubtitleKind(board)}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="tabbed-entry-popout"
+              title="Open in dedicated window"
+              aria-label={`Open ${board.name} in dedicated window`}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpenBoardInDedicatedWindow(board.id);
+              }}
+            >
+              <Icon name="externalLink" size={12} />
+            </button>
+          </div>
+        </TabbedSwipeRow>
       </li>
     );
   };
@@ -784,38 +924,68 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
             <div className="tabbed-group-body">
               <ul className="tabbed-entry-list" role="list">
                 {filteredTrash.map((entry) => {
+                  const rowKey = `trash::${entry.id}`;
                   const isSel = props.selectedTrashId === entry.id;
+                  const trashLeading: TabbedSwipeButtonDef[] = [
+                    {
+                      id: 'restore',
+                      label: 'Restore',
+                      icon: 'restore',
+                      tone: 'green',
+                      onTrigger: () => props.onRestoreTrash(entry.id),
+                    },
+                  ];
+                  const trashTrailing: TabbedSwipeButtonDef[] = [
+                    {
+                      id: 'permDelete',
+                      label: 'Delete',
+                      icon: 'trash',
+                      tone: 'danger',
+                      onTrigger: () => setPermDeleteTarget(entry),
+                    },
+                  ];
                   return (
-                    <li key={`trash::${entry.id}`} className="tabbed-entry-item">
-                      <div
-                        className={`tabbed-entry-row trash-row${isSel ? ' selected' : ''}`}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const pos = clampMenuPos(e.clientX, e.clientY, 200, 100);
-                          setBoardContextMenu(null);
-                          setFolderContextMenu(null);
-                          setTrashContextMenu({ entry, ...pos });
-                        }}
+                    <li key={rowKey} className="tabbed-entry-item">
+                      <TabbedSwipeRow
+                        rowKey={rowKey}
+                        itemName={entry.name}
+                        leadingActions={trashLeading}
+                        trailingActions={trashTrailing}
+                        isOpenRow={openSwipeRowKey === rowKey}
+                        onRevealChange={handleSwipeRevealChange}
                       >
-                        <button
-                          type="button"
-                          className="tabbed-entry-main"
-                          aria-current={isSel ? 'page' : undefined}
-                          title={entry.name}
-                          onClick={() => props.onSelectTrash(entry)}
+                        <div
+                          className={`tabbed-entry-row trash-row${isSel ? ' selected' : ''}`}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setOpenSwipeRowKey(null);
+                            const pos = clampMenuPos(e.clientX, e.clientY, 200, 100);
+                            setBoardContextMenu(null);
+                            setFolderContextMenu(null);
+                            setMoveFolderMenu(null);
+                            setTrashContextMenu({ entry, ...pos });
+                          }}
                         >
-                          <span className="tabbed-entry-badge kind-trash" aria-hidden="true">
-                            <Icon name="trash" size={12} />
-                          </span>
-                          <span className="tabbed-entry-text">
-                            <span className="tabbed-entry-title">{entry.name}</span>
-                            <span className="tabbed-entry-meta">
-                              Deleted {formatCompactRelativeDate(entry.deletedAt)}
+                          <button
+                            type="button"
+                            className="tabbed-entry-main"
+                            aria-current={isSel ? 'page' : undefined}
+                            title={entry.name}
+                            onClick={() => props.onSelectTrash(entry)}
+                          >
+                            <span className="tabbed-entry-badge kind-trash" aria-hidden="true">
+                              <Icon name="trash" size={12} />
                             </span>
-                          </span>
-                        </button>
-                      </div>
+                            <span className="tabbed-entry-text">
+                              <span className="tabbed-entry-title">{entry.name}</span>
+                              <span className="tabbed-entry-meta">
+                                Deleted {formatCompactRelativeDate(entry.deletedAt)}
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+                      </TabbedSwipeRow>
                     </li>
                   );
                 })}
@@ -897,6 +1067,71 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
 
   const portalOverlays = (
     <>
+      {/* Quick Move-to-Folder Popover (triggered by Move swipe action) */}
+      {moveFolderMenu && (() => {
+        const currentFolderId =
+          props.folders.find((f) => f.boardIds.includes(moveFolderMenu.board.id))?.id ?? null;
+        return (
+          <div
+            className="tabbed-context-menu"
+            role="menu"
+            aria-label={`Move ${moveFolderMenu.board.name} to folder`}
+            style={{ left: moveFolderMenu.x, top: moveFolderMenu.y }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {props.folders.map((folder) => {
+              const inFolder = folder.id === currentFolderId;
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    props.onMoveBoardToFolder(moveFolderMenu.board.id, folder.id);
+                    setMoveFolderMenu(null);
+                  }}
+                >
+                  <Icon name="folder" size={13} />
+                  <span className="tabbed-submenu-label">{folder.name}</span>
+                  {inFolder && <Icon name="check" size={12} className="tabbed-menu-trailing" />}
+                </button>
+              );
+            })}
+            {currentFolderId !== null && (
+              <>
+                {props.folders.length > 0 && (
+                  <div className="tabbed-menu-divider" role="separator" />
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    props.onMoveBoardToFolder(moveFolderMenu.board.id, null);
+                    setMoveFolderMenu(null);
+                  }}
+                >
+                  <Icon name="layers" size={13} />
+                  <span>Remove from Folder</span>
+                </button>
+              </>
+            )}
+            {props.folders.length === 0 && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoveFolderMenu(null);
+                  setShowNewFolder(true);
+                }}
+              >
+                <Icon name="folder" size={13} />
+                <span>New Folder…</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Board Context Menu */}
       {boardContextMenu && (
         <div

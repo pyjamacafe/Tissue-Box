@@ -342,6 +342,113 @@ struct SettingsView: View {
                 }
             }
 
+            Section {
+                let leadingResolved = TabbedSwipeSpec.resolveActions(
+                    side: .leading,
+                    primary: model.appSettings.tabbedSwipeRightAction,
+                    secondary: model.appSettings.tabbedSwipeRightSecondaryAction
+                )
+                let trailingResolved = TabbedSwipeSpec.resolveActions(
+                    side: .trailing,
+                    primary: model.appSettings.tabbedSwipeLeftAction,
+                    secondary: model.appSettings.tabbedSwipeLeftSecondaryAction
+                )
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        if leadingResolved.isEmpty {
+                            Text("Off")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(Capsule())
+                        } else {
+                            ForEach(leadingResolved) { action in
+                                Text(action.shortTitle)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(action.tintColor)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                    Spacer()
+                    Text("← Swipe tab →")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    HStack(spacing: 4) {
+                        if trailingResolved.isEmpty {
+                            Text("Off")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(Capsule())
+                        } else {
+                            ForEach(trailingResolved) { action in
+                                Text(action.shortTitle)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(action.tintColor)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+
+                Picker("Swipe Left (Primary)", selection: $model.appSettings.tabbedSwipeLeftAction) {
+                    ForEach(TabbedSwipeAction.allCases) { action in
+                        Text(action.settingsTitle).tag(action)
+                    }
+                }
+
+                Picker("Swipe Left (Secondary)", selection: $model.appSettings.tabbedSwipeLeftSecondaryAction) {
+                    ForEach(TabbedSwipeAction.allCases) { action in
+                        Text(action.settingsTitle).tag(action)
+                    }
+                }
+
+                Picker("Swipe Right (Primary)", selection: $model.appSettings.tabbedSwipeRightAction) {
+                    ForEach(TabbedSwipeAction.allCases) { action in
+                        Text(action.settingsTitle).tag(action)
+                    }
+                }
+
+                Picker("Swipe Right (Secondary)", selection: $model.appSettings.tabbedSwipeRightSecondaryAction) {
+                    ForEach(TabbedSwipeAction.allCases) { action in
+                        Text(action.settingsTitle).tag(action)
+                    }
+                }
+
+                let isDefaultSwipe = model.appSettings.tabbedSwipeLeftAction == .trash
+                    && model.appSettings.tabbedSwipeLeftSecondaryAction == .none
+                    && model.appSettings.tabbedSwipeRightAction == .pin
+                    && model.appSettings.tabbedSwipeRightSecondaryAction == .none
+                if !isDefaultSwipe {
+                    Button("Reset Swipe Actions to Defaults") {
+                        model.appSettings.tabbedSwipeLeftAction = .trash
+                        model.appSettings.tabbedSwipeLeftSecondaryAction = .none
+                        model.appSettings.tabbedSwipeRightAction = .pin
+                        model.appSettings.tabbedSwipeRightSecondaryAction = .none
+                    }
+                    .font(.callout)
+                }
+            } header: {
+                Text("Tabbed Sidebar Swipe Actions")
+            } footer: {
+                Text("Swipe left or right with two fingers on a trackpad (or touch on iPad) over any tab in Tabbed view to reveal quick actions.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
         case .tools:
             Section("Tools & Input") {
                 Picker("Default Tool", selection: $model.currentTool) {

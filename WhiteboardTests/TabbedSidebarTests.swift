@@ -155,4 +155,70 @@ final class TabbedSidebarTests: XCTestCase {
 
         XCTAssertEqual(windowB.markdownDocument?.source, "# Updated in Window A\n\nSynced content.")
     }
+
+    func testTabbedSwipeActionResolutionPhysicsAndSettingsRoundTrip() throws {
+        // Deduplication, `.none` omission, and outer-edge ordering
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveActions(side: .trailing, primary: .trash, secondary: .rename),
+            [.rename, .trash]
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveActions(side: .leading, primary: .pin, secondary: .openWindow),
+            [.pin, .openWindow]
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveActions(side: .trailing, primary: .trash, secondary: .trash),
+            [.trash]
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveActions(side: .leading, primary: .none, secondary: .none),
+            []
+        )
+
+        // Physical finger direction under natural scrolling vs classic scrolling
+        XCTAssertEqual(TabbedSwipeSpec.fingerDeltaX(scrollingDeltaX: -12, isDirectionInvertedFromDevice: true), -12)
+        XCTAssertEqual(TabbedSwipeSpec.fingerDeltaX(scrollingDeltaX: 12, isDirectionInvertedFromDevice: false), -12)
+        XCTAssertEqual(TabbedSwipeSpec.fingerDeltaX(scrollingDeltaX: 10, isDirectionInvertedFromDevice: true), 10)
+        XCTAssertEqual(TabbedSwipeSpec.fingerDeltaX(scrollingDeltaX: -10, isDirectionInvertedFromDevice: false), 10)
+
+        // Drag clamping blocks sides without configured actions
+        XCTAssertEqual(TabbedSwipeSpec.clampedDragOffset(proposed: 30, leadingWidth: 0, trailingWidth: 58), 0)
+        XCTAssertEqual(TabbedSwipeSpec.clampedDragOffset(proposed: -90, leadingWidth: 0, trailingWidth: 58), -58)
+        XCTAssertEqual(TabbedSwipeSpec.clampedDragOffset(proposed: 90, leadingWidth: 58, trailingWidth: 58), 58)
+
+        // Snap threshold & quick flicks
+        let snapOpenTrail = TabbedSwipeSpec.snapOffset(currentOffset: -30, lastDeltaX: 0, leadingWidth: 58, trailingWidth: 58)
+        XCTAssertEqual(snapOpenTrail.offset, -58)
+        XCTAssertEqual(snapOpenTrail.revealed, .trailing)
+
+        let snapClosed = TabbedSwipeSpec.snapOffset(currentOffset: -15, lastDeltaX: 0, leadingWidth: 58, trailingWidth: 58)
+        XCTAssertEqual(snapClosed.offset, 0)
+        XCTAssertNil(snapClosed.revealed)
+
+        let snapFlickLead = TabbedSwipeSpec.snapOffset(currentOffset: 14, lastDeltaX: 6, leadingWidth: 58, trailingWidth: 58)
+        XCTAssertEqual(snapFlickLead.offset, 58)
+        XCTAssertEqual(snapFlickLead.revealed, .leading)
+
+        // Defaults + portable settings JSON round-trip
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertEqual(model.appSettings.tabbedSwipeLeftAction, .trash)
+        XCTAssertEqual(model.appSettings.tabbedSwipeLeftSecondaryAction, .none)
+        XCTAssertEqual(model.appSettings.tabbedSwipeRightAction, .pin)
+        XCTAssertEqual(model.appSettings.tabbedSwipeRightSecondaryAction, .none)
+
+        model.appSettings.tabbedSwipeLeftAction = .exportPDF
+        model.appSettings.tabbedSwipeLeftSecondaryAction = .rename
+        model.appSettings.tabbedSwipeRightAction = .moveToFolder
+        model.appSettings.tabbedSwipeRightSecondaryAction = .openWindow
+        let exported = try XCTUnwrap(model.exportSettingsData())
+
+        let restored = DrawingModel(store: store, userDefaults: testDefaults)
+        restored.appSettings.tabbedSwipeLeftAction = .none
+        restored.appSettings.tabbedSwipeRightAction = .none
+        try restored.importSettingsData(exported)
+        XCTAssertEqual(restored.appSettings.tabbedSwipeLeftAction, .exportPDF)
+        XCTAssertEqual(restored.appSettings.tabbedSwipeLeftSecondaryAction, .rename)
+        XCTAssertEqual(restored.appSettings.tabbedSwipeRightAction, .moveToFolder)
+        XCTAssertEqual(restored.appSettings.tabbedSwipeRightSecondaryAction, .openWindow)
+    }
 }

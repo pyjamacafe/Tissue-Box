@@ -1636,6 +1636,73 @@ enum ExportThemeMode: String, CaseIterable, Codable {
     }
 }
 
+enum TabbedSwipeAction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case trash
+    case pin
+    case rename
+    case openWindow
+    case moveToFolder
+    case exportPDF
+
+    var id: String { rawValue }
+
+    var settingsTitle: String {
+        switch self {
+        case .none: return "None"
+        case .trash: return "Delete (Move to Trash)"
+        case .pin: return "Pin / Unpin"
+        case .rename: return "Rename"
+        case .openWindow: return "Open in New Window"
+        case .moveToFolder: return "Move to Folder"
+        case .exportPDF: return "Export PDF"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .none: return "None"
+        case .trash: return "Delete"
+        case .pin: return "Pin"
+        case .rename: return "Rename"
+        case .openWindow: return "Window"
+        case .moveToFolder: return "Move"
+        case .exportPDF: return "PDF"
+        }
+    }
+
+    func label(isPinned: Bool) -> String {
+        if self == .pin {
+            return isPinned ? "Unpin" : "Pin"
+        }
+        return shortTitle
+    }
+
+    func systemImage(isPinned: Bool) -> String {
+        switch self {
+        case .none: return "minus.circle"
+        case .trash: return "trash"
+        case .pin: return isPinned ? "pin.slash" : "pin"
+        case .rename: return "pencil"
+        case .openWindow: return "macwindow.badge.plus"
+        case .moveToFolder: return "folder"
+        case .exportPDF: return "doc.richtext"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .none: return .secondary
+        case .trash: return Color(red: 0.90, green: 0.24, blue: 0.21)
+        case .pin: return Color(red: 0.90, green: 0.55, blue: 0.04)
+        case .rename: return Color(red: 0.04, green: 0.46, blue: 0.90)
+        case .openWindow: return Color(red: 0.35, green: 0.34, blue: 0.84)
+        case .moveToFolder: return Color(red: 0.61, green: 0.30, blue: 0.86)
+        case .exportPDF: return Color(red: 0.06, green: 0.52, blue: 0.49)
+        }
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     var canvasBackground: CanvasBackground = .grid
     var revealSettingsOnSingleTap: Bool = false
@@ -1655,6 +1722,10 @@ struct AppSettings: Codable, Equatable {
     var defaultShowPDFSidebar: Bool = false
     var defaultMarkdownViewMode: MarkdownViewMode = .read
     var markdownDoubleClickToEdit: Bool = true
+    var tabbedSwipeLeftAction: TabbedSwipeAction = .trash
+    var tabbedSwipeLeftSecondaryAction: TabbedSwipeAction = .none
+    var tabbedSwipeRightAction: TabbedSwipeAction = .pin
+    var tabbedSwipeRightSecondaryAction: TabbedSwipeAction = .none
     var enableDiagnosticLogs: Bool = false
     var systemIsDark: Bool = AppSettings.detectSystemIsDark()
     var themeMode: ThemeMode = .light {
@@ -1669,6 +1740,8 @@ struct AppSettings: Codable, Equatable {
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
              defaultMarkdownViewMode, markdownDoubleClickToEdit,
+             tabbedSwipeLeftAction, tabbedSwipeLeftSecondaryAction,
+             tabbedSwipeRightAction, tabbedSwipeRightSecondaryAction,
              enableDiagnosticLogs, themeMode
     }
 
@@ -1695,6 +1768,10 @@ struct AppSettings: Codable, Equatable {
         defaultShowPDFSidebar = try c.decodeIfPresent(Bool.self, forKey: .defaultShowPDFSidebar) ?? false
         defaultMarkdownViewMode = try c.decodeIfPresent(MarkdownViewMode.self, forKey: .defaultMarkdownViewMode) ?? .read
         markdownDoubleClickToEdit = try c.decodeIfPresent(Bool.self, forKey: .markdownDoubleClickToEdit) ?? true
+        tabbedSwipeLeftAction = try c.decodeIfPresent(TabbedSwipeAction.self, forKey: .tabbedSwipeLeftAction) ?? .trash
+        tabbedSwipeLeftSecondaryAction = try c.decodeIfPresent(TabbedSwipeAction.self, forKey: .tabbedSwipeLeftSecondaryAction) ?? .none
+        tabbedSwipeRightAction = try c.decodeIfPresent(TabbedSwipeAction.self, forKey: .tabbedSwipeRightAction) ?? .pin
+        tabbedSwipeRightSecondaryAction = try c.decodeIfPresent(TabbedSwipeAction.self, forKey: .tabbedSwipeRightSecondaryAction) ?? .none
         enableDiagnosticLogs = try c.decodeIfPresent(Bool.self, forKey: .enableDiagnosticLogs) ?? false
         themeMode = try c.decodeIfPresent(ThemeMode.self, forKey: .themeMode) ?? .light
         systemIsDark = AppSettings.detectSystemIsDark()
@@ -1716,6 +1793,10 @@ struct AppSettings: Codable, Equatable {
         try c.encode(defaultShowPDFSidebar, forKey: .defaultShowPDFSidebar)
         try c.encode(defaultMarkdownViewMode, forKey: .defaultMarkdownViewMode)
         try c.encode(markdownDoubleClickToEdit, forKey: .markdownDoubleClickToEdit)
+        try c.encode(tabbedSwipeLeftAction, forKey: .tabbedSwipeLeftAction)
+        try c.encode(tabbedSwipeLeftSecondaryAction, forKey: .tabbedSwipeLeftSecondaryAction)
+        try c.encode(tabbedSwipeRightAction, forKey: .tabbedSwipeRightAction)
+        try c.encode(tabbedSwipeRightSecondaryAction, forKey: .tabbedSwipeRightSecondaryAction)
         try c.encode(enableDiagnosticLogs, forKey: .enableDiagnosticLogs)
         try c.encode(themeMode, forKey: .themeMode)
     }
@@ -1735,6 +1816,10 @@ struct AppSettings: Codable, Equatable {
             && lhs.defaultShowPDFSidebar == rhs.defaultShowPDFSidebar
             && lhs.defaultMarkdownViewMode == rhs.defaultMarkdownViewMode
             && lhs.markdownDoubleClickToEdit == rhs.markdownDoubleClickToEdit
+            && lhs.tabbedSwipeLeftAction == rhs.tabbedSwipeLeftAction
+            && lhs.tabbedSwipeLeftSecondaryAction == rhs.tabbedSwipeLeftSecondaryAction
+            && lhs.tabbedSwipeRightAction == rhs.tabbedSwipeRightAction
+            && lhs.tabbedSwipeRightSecondaryAction == rhs.tabbedSwipeRightSecondaryAction
             && lhs.enableDiagnosticLogs == rhs.enableDiagnosticLogs
             && lhs.themeMode == rhs.themeMode
     }
@@ -2634,6 +2719,10 @@ final class DrawingModel {
         var defaultShowPDFSidebar: Bool?
         var defaultMarkdownViewMode: String?
         var markdownDoubleClickToEdit: Bool?
+        var tabbedSwipeLeftAction: String?
+        var tabbedSwipeLeftSecondaryAction: String?
+        var tabbedSwipeRightAction: String?
+        var tabbedSwipeRightSecondaryAction: String?
         var enableDiagnosticLogs: Bool?
     }
 
@@ -2799,6 +2888,10 @@ final class DrawingModel {
                 defaultShowPDFSidebar: appSettings.defaultShowPDFSidebar,
                 defaultMarkdownViewMode: appSettings.defaultMarkdownViewMode.rawValue,
                 markdownDoubleClickToEdit: appSettings.markdownDoubleClickToEdit,
+                tabbedSwipeLeftAction: appSettings.tabbedSwipeLeftAction.rawValue,
+                tabbedSwipeLeftSecondaryAction: appSettings.tabbedSwipeLeftSecondaryAction.rawValue,
+                tabbedSwipeRightAction: appSettings.tabbedSwipeRightAction.rawValue,
+                tabbedSwipeRightSecondaryAction: appSettings.tabbedSwipeRightSecondaryAction.rawValue,
                 enableDiagnosticLogs: appSettings.enableDiagnosticLogs
             ),
             currentTool: currentTool.rawValue,
@@ -2951,6 +3044,18 @@ final class DrawingModel {
             }
             if let dblEdit = app.markdownDoubleClickToEdit {
                 appSettings.markdownDoubleClickToEdit = dblEdit
+            }
+            if let raw = app.tabbedSwipeLeftAction, let val = TabbedSwipeAction(rawValue: raw) {
+                appSettings.tabbedSwipeLeftAction = val
+            }
+            if let raw = app.tabbedSwipeLeftSecondaryAction, let val = TabbedSwipeAction(rawValue: raw) {
+                appSettings.tabbedSwipeLeftSecondaryAction = val
+            }
+            if let raw = app.tabbedSwipeRightAction, let val = TabbedSwipeAction(rawValue: raw) {
+                appSettings.tabbedSwipeRightAction = val
+            }
+            if let raw = app.tabbedSwipeRightSecondaryAction, let val = TabbedSwipeAction(rawValue: raw) {
+                appSettings.tabbedSwipeRightSecondaryAction = val
             }
             if let diagEnabled = app.enableDiagnosticLogs {
                 appSettings.enableDiagnosticLogs = diagEnabled

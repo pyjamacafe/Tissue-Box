@@ -7980,6 +7980,7 @@ body.is-col-resizing * {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-x: contain;
   padding: 6px 8px 10px;
   border-top: 1px solid var(--surface-border);
   border-bottom: 1px solid var(--surface-border);
@@ -8175,6 +8176,227 @@ body.is-col-resizing * {
 .tabbed-entry-item {
   min-inline-size: 0;
 }
+
+/* CSS Scroll Snap Swipe-to-Reveal Rows (two-finger trackpad & touch) */
+.tabbed-swipe-reveal {
+  position: relative;
+  display: grid;
+  grid-template-columns: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  overscroll-behavior: auto;
+  overscroll-behavior: chain;
+  border-radius: 7px;
+  min-inline-size: 0;
+}
+
+.tabbed-swipe-reveal.has-trailing:not(.has-leading) {
+  grid-template-columns: 100% max-content;
+}
+
+.tabbed-swipe-reveal.has-leading:not(.has-trailing) {
+  grid-template-columns: max-content 100%;
+}
+
+.tabbed-swipe-reveal.has-leading.has-trailing {
+  grid-template-columns: max-content 100% max-content;
+}
+
+@supports not (scrollbar-width: none) {
+  .tabbed-swipe-reveal::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tabbed-swipe-reveal {
+    scroll-behavior: smooth;
+  }
+}
+
+.tabbed-swipe-content {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  scroll-initial-target: nearest;
+  min-inline-size: 0;
+  background: var(--window-bg);
+}
+
+.tabbed-swipe-reveal.is-open-trailing .tabbed-entry-row {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.tabbed-swipe-reveal.is-open-leading .tabbed-entry-row {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.tabbed-swipe-panel {
+  display: flex;
+  align-items: stretch;
+  scroll-snap-stop: always;
+}
+
+.tabbed-swipe-panel.is-leading {
+  scroll-snap-align: start;
+}
+
+.tabbed-swipe-panel.is-trailing {
+  scroll-snap-align: end;
+}
+
+.tabbed-swipe-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-inline-size: 56px;
+  min-block-size: 40px;
+  padding: 4px 8px;
+  border: 0;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.12s ease, opacity 0.12s ease;
+}
+
+.tabbed-swipe-panel.is-pending .tabbed-swipe-btn {
+  filter: brightness(1.06);
+}
+
+.tabbed-swipe-btn:hover {
+  filter: brightness(1.1);
+}
+
+.tabbed-swipe-btn:active {
+  filter: brightness(0.92);
+}
+
+.tabbed-swipe-btn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: -3px;
+}
+
+.tabbed-swipe-btn.tone-danger { background: #dc2626; }
+.tabbed-swipe-btn.tone-amber { background: #c97300; }
+.tabbed-swipe-btn.tone-blue { background: #0071e3; }
+.tabbed-swipe-btn.tone-indigo { background: #4f46e5; }
+.tabbed-swipe-btn.tone-purple { background: #9333ea; }
+.tabbed-swipe-btn.tone-teal { background: #0f766e; }
+.tabbed-swipe-btn.tone-green { background: #1f7a34; }
+
+.theme-dark .tabbed-swipe-btn.tone-danger { background: #e03e36; }
+.theme-dark .tabbed-swipe-btn.tone-amber { background: #d17c00; }
+.theme-dark .tabbed-swipe-btn.tone-blue { background: #0a84ff; }
+.theme-dark .tabbed-swipe-btn.tone-indigo { background: #5e5ce6; }
+.theme-dark .tabbed-swipe-btn.tone-purple { background: #a855f7; }
+.theme-dark .tabbed-swipe-btn.tone-teal { background: #0d9488; }
+.theme-dark .tabbed-swipe-btn.tone-green { background: #248a3d; }
+
+/* Settings -> Tabbed Sidebar Swipe Actions section */
+.settings-section-heading-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.settings-section-heading-row h3 {
+  margin: 0;
+}
+
+.settings-link-btn {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.settings-link-btn:hover {
+  text-decoration: underline;
+}
+
+.settings-link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings-hint {
+  margin: 0;
+  padding: 10px 14px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.settings-swipe-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 12px 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--hover);
+  border: 1px solid var(--surface-border);
+}
+
+.settings-swipe-preview-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 46px;
+}
+
+.settings-swipe-preview-side:last-child {
+  justify-content: flex-end;
+}
+
+.settings-swipe-preview-row {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.settings-swipe-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.settings-swipe-chip.is-empty {
+  background: var(--hover-strong);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.settings-swipe-chip.tone-danger { background: #dc2626; }
+.settings-swipe-chip.tone-amber { background: #c97300; }
+.settings-swipe-chip.tone-blue { background: #0071e3; }
+.settings-swipe-chip.tone-indigo { background: #4f46e5; }
+.settings-swipe-chip.tone-purple { background: #9333ea; }
+.settings-swipe-chip.tone-teal { background: #0f766e; }
 
 .tabbed-entry-row {
   display: flex;
