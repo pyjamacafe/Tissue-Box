@@ -185,10 +185,15 @@ struct PDFSearchBarView: View {
 struct PDFTextSelectionPopoverView: View {
     let selectedText: String
     var onCopy: (() -> Void)? = nil
+    var onLookUp: ((String) -> Void)? = nil
     let onCreateMarkup: (PDFTextMarkupKind, CodableColor) -> Void
     let onDismiss: () -> Void
 
     @State private var didCopy = false
+
+    private var lookupTerm: String? {
+        DictionaryLookup.extractLookupTerm(from: selectedText)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -209,6 +214,26 @@ struct PDFTextSelectionPopoverView: View {
             .buttonStyle(.plain)
             .help("Copy Selected Text (⌘C)")
             .pointingHand()
+
+            // Look Up button (offline Apple Dictionary on macOS / iPadOS)
+            if let term = lookupTerm, let onLookUp {
+                Button(action: { onLookUp(term) }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "book.closed")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Look Up")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Look Up \"\(term)\"")
+                .pointingHand()
+            }
 
             Divider()
                 .frame(height: 18)

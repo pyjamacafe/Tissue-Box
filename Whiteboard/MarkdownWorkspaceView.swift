@@ -113,6 +113,8 @@ final class MarkdownWebViewController {
     var onHeadingNavigated: ((String) -> Void)?
     var onScrollRatio: ((Double) -> Void)?
     var onDoubleClickPreview: (() -> Void)?
+    var onTextSelection: ((String, CGFloat, CGFloat, CGFloat) -> Void)?
+    var onClearSelection: (() -> Void)?
     var onDropFilePayloads: (([DroppedFilePayload], Int) -> Void)?
     var onFileDragHover: ((Bool) -> Void)?
 
@@ -883,6 +885,15 @@ private struct MarkdownWebPreview: NSViewRepresentable {
                 controller.onSearchResult?(current, total)
             case "doubleClickPreview":
                 controller.onDoubleClickPreview?()
+            case "textSelection":
+                if let text = dict["text"] as? String,
+                   let x = (dict["x"] as? NSNumber)?.doubleValue,
+                   let top = (dict["top"] as? NSNumber)?.doubleValue,
+                   let bottom = (dict["bottom"] as? NSNumber)?.doubleValue {
+                    controller.onTextSelection?(text, CGFloat(x), CGFloat(top), CGFloat(bottom))
+                }
+            case "clearSelection":
+                controller.onClearSelection?()
             default:
                 break
             }
@@ -1011,6 +1022,15 @@ private struct MarkdownWebPreview: UIViewRepresentable {
                 controller.onSearchResult?(current, total)
             case "doubleClickPreview":
                 controller.onDoubleClickPreview?()
+            case "textSelection":
+                if let text = dict["text"] as? String,
+                   let x = (dict["x"] as? NSNumber)?.doubleValue,
+                   let top = (dict["top"] as? NSNumber)?.doubleValue,
+                   let bottom = (dict["bottom"] as? NSNumber)?.doubleValue {
+                    controller.onTextSelection?(text, CGFloat(x), CGFloat(top), CGFloat(bottom))
+                }
+            case "clearSelection":
+                controller.onClearSelection?()
             default:
                 break
             }
@@ -1446,6 +1466,10 @@ struct MarkdownWorkspaceView: View {
     @State private var exportFilename: String = "Document"
     @State private var isLinkingExportedMD: Bool = false
     @State private var lastOuterWidth: CGFloat = 1120
+    @State private var previewSelection: MarkdownPreviewSelection? = nil
+    #if os(iOS)
+    @State private var dictionarySheetTerm: DictionaryLookupSheetTerm? = nil
+    #endif
 
     private var doc: MarkdownDocument {
         model.markdownDocument ?? MarkdownDocument()
@@ -1606,6 +1630,11 @@ struct MarkdownWorkspaceView: View {
         .onChange(of: doc.source) { _, _ in
             rebuildRenderedHTML(immediate: false)
         }
+        .onChange(of: doc.viewMode) { _, newMode in
+            if newMode == .edit {
+                previewSelection = nil
+            }
+        }
         .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTML(immediate: true) }
         .onChange(of: doc.fontFamily) { _, _ in rebuildRenderedHTML(immediate: true) }
         .onChange(of: doc.pageWidth) { _, _ in rebuildRenderedHTML(immediate: true) }
@@ -1657,20 +1686,78 @@ struct MarkdownWorkspaceView: View {
                 model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
             }
         }
+        #if os(iOS)
+        .sheet(item: $dictionarySheetTerm) { item in
+            SystemDictionaryReferenceSheet(term: item.term)
+                .ignoresSafeArea()
+        }
+        #endif
     }
 
     // MARK: - Main Workspace Panes (Read / Split / Edit)
 
     @ViewBuilder
+    private var previewPaneWithSelectionOverlay: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                MarkdownWebPreview(
+                    html: renderedHTML,
+                    baseURL: baseDirectoryURL,
+                    controller: webController
+                )
+
+                if let sel = previewSelection {
+                    let popoverHalfW = min(148, max(80, geo.size.width * 0.5 - 12))
+                    let popoverHalfH: CGFloat = 24
+                    let clampedX = min(
+                        max(sel.x, popoverHalfW + 12),
+                        max(popoverHalfW + 12, geo.size.width - popoverHalfW - 12)
+                    )
+                    let showBelow = sel.top < 118
+                    let rawY = showBelow
+                        ? sel.bottom + popoverHalfH + 10
+                        : sel.top - popoverHalfH - 10
+                    let clampedY = min(
+                        max(rawY, popoverHalfH + 12),
+                        max(popoverHalfH + 12, geo.size.height - popoverHalfH - 12)
+                    )
+
+                    MarkdownSelectionPopoverView(
+                        selectedText: sel.text,
+                        canSwitchToEdit: doc.viewMode == .read,
+                        onLookUp: { term in
+                            #if os(macOS)
+                            DictionaryLookup.presentMacOSLookup(term: term, in: webController.webView?.window)
+                            #else
+                            dictionarySheetTerm = DictionaryLookupSheetTerm(term: term)
+                            #endif
+                        },
+                        onSwitchToEdit: {
+                            webController.clearSelection()
+                            previewSelection = nil
+                            model.updateMarkdownDocument { $0.viewMode = .edit }
+                            editorController.requestFocus()
+                        },
+                        onDismiss: {
+                            webController.clearSelection()
+                            previewSelection = nil
+                        }
+                    )
+                    .position(x: clampedX, y: clampedY)
+                    .zIndex(40)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: previewSelection != nil)
+        }
+    }
+
+    @ViewBuilder
     private var workspaceContentPane: some View {
         switch doc.viewMode {
         case .read:
-            MarkdownWebPreview(
-                html: renderedHTML,
-                baseURL: baseDirectoryURL,
-                controller: webController
-            )
-            .ignoresSafeArea(edges: .bottom)
+            previewPaneWithSelectionOverlay
+                .ignoresSafeArea(edges: .bottom)
 
         case .edit:
             VStack(spacing: 0) {
@@ -1691,12 +1778,8 @@ struct MarkdownWorkspaceView: View {
                 }
                 .frame(minWidth: 260, idealWidth: 460)
 
-                MarkdownWebPreview(
-                    html: renderedHTML,
-                    baseURL: baseDirectoryURL,
-                    controller: webController
-                )
-                .frame(minWidth: 260, idealWidth: 480)
+                previewPaneWithSelectionOverlay
+                    .frame(minWidth: 260, idealWidth: 480)
             }
             #else
             HStack(spacing: 0) {
@@ -1710,12 +1793,8 @@ struct MarkdownWorkspaceView: View {
 
                 Divider()
 
-                MarkdownWebPreview(
-                    html: renderedHTML,
-                    baseURL: baseDirectoryURL,
-                    controller: webController
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                previewPaneWithSelectionOverlay
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             #endif
         }
@@ -2752,9 +2831,16 @@ struct MarkdownWorkspaceView: View {
         webController.onDoubleClickPreview = {
             guard model.appSettings.markdownDoubleClickToEdit,
                   model.markdownDocument?.viewMode == .read else { return }
+            previewSelection = nil
             webController.clearSelection()
             model.updateMarkdownDocument { $0.viewMode = .edit }
             editorController.requestFocus()
+        }
+        webController.onTextSelection = { text, x, top, bottom in
+            previewSelection = MarkdownPreviewSelection(text: text, x: x, top: top, bottom: bottom)
+        }
+        webController.onClearSelection = {
+            previewSelection = nil
         }
         webController.onDropFilePayloads = { payloads, unsupported in
             model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
@@ -2766,6 +2852,11 @@ struct MarkdownWorkspaceView: View {
 
     @discardableResult
     private func handleEscapeKey() -> Bool {
+        if previewSelection != nil {
+            webController.clearSelection()
+            previewSelection = nil
+            return true
+        }
         if model.showMarkdownSearch {
             closeSearchBar()
             return true
@@ -2992,5 +3083,128 @@ struct MarkdownWorkspaceView: View {
         exportContentType = ExportDocument.wbType
         exportFilename = "\(safeBase).wb"
         showingFileExporter = true
+    }
+}
+
+// MARK: - Floating Markdown Preview Selection Action Pill (Copy · Look Up · Edit)
+
+private struct MarkdownPreviewSelection: Equatable {
+    let text: String
+    let x: CGFloat
+    let top: CGFloat
+    let bottom: CGFloat
+}
+
+private struct MarkdownSelectionPopoverView: View {
+    let selectedText: String
+    let canSwitchToEdit: Bool
+    let onLookUp: (String) -> Void
+    let onSwitchToEdit: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var didCopy = false
+
+    private var lookupTerm: String? {
+        DictionaryLookup.extractLookupTerm(from: selectedText)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // Copy button
+            Button(action: copySelectionToPasteboard) {
+                HStack(spacing: 4) {
+                    Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(didCopy ? "Copied" : "Copy")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundColor(didCopy ? .green : .primary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.07))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Copy Selected Text (⌘C)")
+            .pointingHand()
+
+            // Look Up button (offline Apple Dictionary)
+            if let term = lookupTerm {
+                Button(action: { onLookUp(term) }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "book.closed")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Look Up")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Look Up \"\(term)\"")
+                .pointingHand()
+            }
+
+            if canSwitchToEdit {
+                Divider()
+                    .frame(height: 18)
+                    .opacity(0.35)
+
+                Button(action: onSwitchToEdit) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Edit")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Edit Markdown")
+                .pointingHand()
+            }
+
+            // Dismiss
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss Selection")
+            .pointingHand()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .clipShape(Capsule())
+        .liquidGlassSurface(cornerRadius: 22)
+        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
+    }
+
+    private func copySelectionToPasteboard() {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(selectedText, forType: .string)
+        #else
+        UIPasteboard.general.string = selectedText
+        #endif
+        withAnimation(.easeOut(duration: 0.15)) {
+            didCopy = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+            withAnimation(.easeOut(duration: 0.15)) {
+                didCopy = false
+            }
+        }
     }
 }

@@ -140,3 +140,8 @@ export interface DesktopMarkdownWriteResult {
   ok: boolean;
   error?: string;
 }
+
+export type DesktopDictionaryLookupResponse =
+  | { status: 'ok'; data: unknown }
+  | { status: 'not_found' }
+  | { status: 'error'; message: string };

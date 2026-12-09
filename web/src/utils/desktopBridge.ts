@@ -131,6 +131,11 @@ export interface DesktopMarkdownWriteResult {
   error?: string;
 }
 
+export type DesktopDictionaryLookupResponse =
+  | { status: 'ok'; data: unknown }
+  | { status: 'not_found' }
+  | { status: 'error'; message: string };
+
 export interface TissueBoxDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
@@ -180,6 +185,9 @@ export interface TissueBoxDesktopBridge {
   closeCurrentWindow?: () => Promise<boolean>;
   // Local filesystem path lookup for dragged-and-dropped File objects (Electron 32+ sandbox-safe)
   getPathForFile?: (file: File) => string;
+  // Dictionary Look Up (native macOS popover + on-demand main-process lookup for Windows/Linux)
+  showDefinitionForSelection?: () => Promise<boolean>;
+  lookupWord?: (word: string) => Promise<DesktopDictionaryLookupResponse>;
 }
 
 declare global {

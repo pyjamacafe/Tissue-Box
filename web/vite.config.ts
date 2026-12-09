@@ -12,9 +12,9 @@ const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 
 const appVersion = process.env.VITE_APP_VERSION || pkg.version;
 
 /**
- * Injects a strict local-only Content-Security-Policy in production builds so the app
- * cannot connect to any external servers (`connect-src 'self' data: blob:` allows only
- * same-origin bundled chunks/workers and local in-memory blobs).
+ * Injects a strict Content-Security-Policy in production builds (`connect-src` allows
+ * same-origin bundled chunks/workers, local in-memory blobs, and on-demand dictionary
+ * lookup via `api.dictionaryapi.dev` only when the user explicitly invokes Look Up).
  */
 function productionCspPlugin(): Plugin {
   const cspContent = [
@@ -27,7 +27,7 @@ function productionCspPlugin(): Plugin {
     "worker-src 'self' blob:",
     "frame-src 'self' blob:",
     "object-src 'self' blob:",
-    "connect-src 'self' data: blob:",
+    "connect-src 'self' data: blob: https://api.dictionaryapi.dev",
     "base-uri 'self'",
     "form-action 'none'",
   ].join('; ');

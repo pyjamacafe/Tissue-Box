@@ -9,6 +9,12 @@ import type {
 } from '../types/model';
 import { colorToCss } from '../types/model';
 import { Icon } from './Icons';
+import {
+  DictionaryLookupPopover,
+  triggerDictionaryLookup,
+  type LookupAnchorRect,
+} from './DictionaryLookupPopover';
+import { extractLookupTerm } from '../utils/dictionaryLookup';
 
 export interface PDFTextLayerProps {
   pdfDocument: PDFCanvasDocument;
@@ -212,12 +218,17 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
   const [activeSelection, setActiveSelection] = useState<ActiveSelectionState | null>(null);
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
   const [didCopy, setDidCopy] = useState(false);
+  const [lookupState, setLookupState] = useState<{
+    term: string;
+    anchorRect: LookupAnchorRect;
+  } | null>(null);
 
   // Reset cached page data when the PDF index instance changes
   useEffect(() => {
     requestedPagesRef.current = new Set();
     setPagesData({});
     setActiveSelection(null);
+    setLookupState(null);
     isPointerSelectingRef.current = false;
     setIsDraggingSelection(false);
   }, [textIndex]);
@@ -226,6 +237,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
   useEffect(() => {
     if (!enableTextSelection) {
       setActiveSelection(null);
+      setLookupState(null);
       isPointerSelectingRef.current = false;
       setIsDraggingSelection(false);
     }
@@ -362,11 +374,13 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
       syncSelectionFromDOM();
     };
 
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         clearBrowserSelection();
-        return;
       }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
       if (e.shiftKey || e.key.startsWith('Arrow')) {
         syncSelectionFromDOM();
       }
@@ -376,6 +390,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     window.addEventListener('pointercancel', finishPointerSelect);
     window.addEventListener('blur', finishPointerSelect);
     document.addEventListener('selectionchange', handleSelectionChange);
+    window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
     return () => {
@@ -383,6 +398,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
       window.removeEventListener('pointercancel', finishPointerSelect);
       window.removeEventListener('blur', finishPointerSelect);
       document.removeEventListener('selectionchange', handleSelectionChange);
+      window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [enableTextSelection, syncSelectionFromDOM, clearBrowserSelection]);
@@ -419,7 +435,8 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
 
     const rootWidth = rootRef.current?.clientWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1200);
-    const centerX = Math.max(150, Math.min(rootWidth - 150, (minX + maxX) * 0.5));
+    const halfClamp = Math.min(210, rootWidth * 0.5);
+    const centerX = Math.max(halfClamp, Math.min(rootWidth - halfClamp, (minX + maxX) * 0.5));
     // Always prefer placing the options bar directly on top of (above) the selected text;
     // flip below only when the selection is right at the top edge of the viewport.
     const placeBelow = minY < 60;
@@ -427,6 +444,11 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
 
     return { left: centerX, top };
   }, [activeSelection, enableTextSelection, pdfDocument, viewport]);
+
+  const lookupTerm = useMemo(
+    () => (activeSelection ? extractLookupTerm(activeSelection.text) : null),
+    [activeSelection]
+  );
 
   const handleApplyMarkup = (kind: PDFTextMarkupKind, color: CodableColor) => {
     if (!activeSelection) return;
@@ -445,6 +467,32 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
     void copyTextToClipboard(activeSelection.text);
     setDidCopy(true);
     window.setTimeout(() => setDidCopy(false), 1100);
+  };
+
+  const handleLookUp = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!lookupTerm) return;
+    let rect: DOMRect | null = null;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+      const rangeRect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rangeRect.width > 0 || rangeRect.height > 0) {
+        rect = rangeRect;
+      }
+    }
+    if (!rect) {
+      rect =
+        e.currentTarget.closest('.pdf-selection-popover')?.getBoundingClientRect() ??
+        e.currentTarget.getBoundingClientRect();
+    }
+    const anchorRect: LookupAnchorRect = {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    };
+    void triggerDictionaryLookup(lookupTerm, anchorRect, (term, anchor) => {
+      setLookupState({ term, anchorRect: anchor });
+    });
   };
 
   if (!enableTextSelection && !enableLinks) {
@@ -546,6 +594,7 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
                         isPointerSelectingRef.current = true;
                         setIsDraggingSelection(true);
                         setActiveSelection(null);
+                        setLookupState(null);
                       }
                     }}
                   >
@@ -613,11 +662,40 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             <Icon name={didCopy ? 'check' : 'copy'} size={13} />
             <span>{didCopy ? 'Copied' : 'Copy'}</span>
           </button>
+
+          {/* Look Up */}
+          {lookupTerm && (
+            <button
+              type="button"
+              onClick={handleLookUp}
+              title={`Look Up “${lookupTerm}”`}
+              aria-label={`Look Up ${lookupTerm}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                height: 26,
+                padding: '0 9px',
+                borderRadius: 9999,
+                border: 'none',
+                background: 'var(--hover)',
+                color: 'var(--text)',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Icon name="book" size={13} />
+              <span>Look Up</span>
+            </button>
+          )}
 
           <div
             aria-hidden="true"
@@ -722,6 +800,14 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
             <Icon name="close" size={12} />
           </button>
         </div>
+      )}
+      {/* On-demand Dictionary Look Up Card */}
+      {lookupState && (
+        <DictionaryLookupPopover
+          term={lookupState.term}
+          anchorRect={lookupState.anchorRect}
+          onClose={() => setLookupState(null)}
+        />
       )}
     </div>
   );

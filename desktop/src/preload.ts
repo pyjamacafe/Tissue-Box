@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   DesktopDiagnosticLogEntry,
   DesktopDiagnosticsStatus,
+  DesktopDictionaryLookupResponse,
   DesktopMarkdownChangedPayload,
   DesktopMarkdownWriteResult,
   DesktopMeta,
@@ -199,6 +200,14 @@ const desktopApi = {
     } catch {
       return '';
     }
+  },
+
+  showDefinitionForSelection(): Promise<boolean> {
+    return ipcRenderer.invoke('desktop:show-definition-for-selection');
+  },
+
+  lookupWord(word: string): Promise<DesktopDictionaryLookupResponse> {
+    return ipcRenderer.invoke('desktop:lookup-word', word);
   },
 };
 

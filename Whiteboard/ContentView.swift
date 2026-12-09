@@ -43,6 +43,7 @@ struct ContentView: View {
     #if os(iOS)
     @State private var showPhotosPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var dictionarySheetTerm: DictionaryLookupSheetTerm? = nil
     #endif
     @State private var showingExporter = false
     @State private var showSettingsSidebar = false
@@ -904,6 +905,10 @@ struct ContentView: View {
                         }
                     }
                 }
+            }
+            .sheet(item: $dictionarySheetTerm) { item in
+                SystemDictionaryReferenceSheet(term: item.term)
+                    .ignoresSafeArea()
             }
             #endif
             .sheet(isPresented: $model.showHelp) {
@@ -4453,7 +4458,7 @@ struct ContentView: View {
                 }
                 return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
             }()
-            let popoverHalfW: CGFloat = 175
+            let popoverHalfW: CGFloat = 215
             let popoverHalfH: CGFloat = 24
             let clampedX = min(
                 max(selScreenRect.midX, popoverHalfW + 14),
@@ -4470,6 +4475,13 @@ struct ContentView: View {
             )
             PDFTextSelectionPopoverView(
                 selectedText: textSel.text,
+                onLookUp: { term in
+                    #if os(macOS)
+                    DictionaryLookup.presentMacOSLookup(term: term)
+                    #else
+                    dictionarySheetTerm = DictionaryLookupSheetTerm(term: term)
+                    #endif
+                },
                 onCreateMarkup: { kind, color in
                     model.addPDFTextMarkup(
                         pageIndex: textSel.pageIndex,

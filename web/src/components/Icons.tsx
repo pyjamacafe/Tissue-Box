@@ -83,6 +83,7 @@ export type IconName =
   | 'pin'
   | 'pinSlash'
   | 'search'
+  | 'book'
   | 'list'
   | 'thumbnails'
   | 'sort'
@@ -814,6 +815,14 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         <svg {...common}>
           <circle cx="11" cy="11" r="6.5" />
           <path d="M16 16L20.5 20.5" />
+        </svg>
+      );
+    case 'book':
+      return (
+        <svg {...common}>
+          <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3H19.5V19.5H7A2.5 2.5 0 0 0 4.5 21V5.5Z" />
+          <path d="M4.5 18.5A2.5 2.5 0 0 1 7 16H19.5" />
+          <path d="M9 7.5H15.5" />
         </svg>
       );
     case 'list':

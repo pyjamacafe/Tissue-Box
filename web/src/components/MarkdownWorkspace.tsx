@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import type {
   MarkdownDocument,
@@ -21,6 +22,12 @@ import type { MermaidTheme } from '../engine/mermaidRenderer';
 import { drawingStore } from '../store/drawingStore';
 import { getDesktopBridge } from '../utils/desktopBridge';
 import { getMarkdownWebHandle } from '../utils/markdownFileHandles';
+import { extractLookupTerm } from '../utils/dictionaryLookup';
+import {
+  DictionaryLookupPopover,
+  triggerDictionaryLookup,
+  type LookupAnchorRect,
+} from './DictionaryLookupPopover';
 import { Icon } from './Icons';
 
 interface MarkdownWorkspaceProps {
@@ -41,6 +48,38 @@ interface HeadingHistoryEntry {
   id: string;
   title: string;
   scrollTop: number;
+}
+
+interface MarkdownPreviewSelection {
+  text: string;
+  lookupTerm: string | null;
+  left: number;
+  top: number;
+  anchorRect: LookupAnchorRect;
+}
+
+async function copyMarkdownSelectionText(text: string): Promise<void> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch {
+    // ignore
+  }
 }
 
 const WIDTH_MAX_PX: Record<MarkdownPageWidth, number> = {
@@ -156,6 +195,15 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   const [showTypography, setShowTypography] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
 
+  // Preview text selection & dictionary lookup popovers
+  const [previewSelection, setPreviewSelection] = useState<MarkdownPreviewSelection | null>(null);
+  const [didCopySelection, setDidCopySelection] = useState(false);
+  const [lookupCard, setLookupCard] = useState<{
+    term: string;
+    anchorRect: LookupAnchorRect;
+  } | null>(null);
+  const isPointerSelectingPreviewRef = useRef(false);
+
   // Search state
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -215,7 +263,158 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     setForwardHistory([]);
     setResolvedLocalAssets({});
     resolvingAssetsRef.current.clear();
+    setPreviewSelection(null);
+    setLookupCard(null);
   }, [boardId]);
+
+  // Clear preview text selection popup when switching into Edit-only mode
+  useEffect(() => {
+    if (viewMode === 'edit') {
+      setPreviewSelection(null);
+      setLookupCard(null);
+    }
+  }, [viewMode]);
+
+  const clearPreviewSelection = useCallback(() => {
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    setPreviewSelection(null);
+    setDidCopySelection(false);
+  }, []);
+
+  const syncPreviewSelection = useCallback((): boolean => {
+    if (viewMode === 'edit') {
+      setPreviewSelection(null);
+      return false;
+    }
+    const article = previewArticleRef.current;
+    if (!article) {
+      setPreviewSelection(null);
+      return false;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setPreviewSelection(null);
+      return false;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setPreviewSelection(null);
+      return false;
+    }
+    const range = sel.getRangeAt(0);
+    const commonEl =
+      range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.commonAncestorContainer as Element)
+        : range.commonAncestorContainer.parentElement;
+    if (!commonEl || !article.contains(commonEl) || commonEl.closest('.md-frontmatter-bar')) {
+      setPreviewSelection(null);
+      return false;
+    }
+
+    let rect = range.getBoundingClientRect();
+    if (rect.width < 1 && rect.height < 1) {
+      const firstClientRect = Array.from(range.getClientRects()).find(
+        (r) => r.width >= 1 || r.height >= 1
+      );
+      if (!firstClientRect) {
+        setPreviewSelection(null);
+        return false;
+      }
+      rect = firstClientRect;
+    }
+
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const halfClamp = Math.min(145, vw * 0.5 - 12);
+    const left = Math.max(halfClamp, Math.min(vw - halfClamp, (rect.left + rect.right) * 0.5));
+    // Prefer directly above the selected word; flip below when near the floating Markdown top bar
+    const placeBelow = rect.top < 118;
+    const top = placeBelow ? rect.bottom + 10 : Math.max(12, rect.top - 46);
+
+    setDidCopySelection(false);
+    setPreviewSelection({
+      text,
+      lookupTerm: extractLookupTerm(text),
+      left,
+      top,
+      anchorRect: {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+      },
+    });
+    return true;
+  }, [viewMode]);
+
+  // Track drag-selection & selection clearing in Markdown Read/Split preview
+  useEffect(() => {
+    if (viewMode === 'edit') return;
+
+    const handlePointerUp = () => {
+      if (isPointerSelectingPreviewRef.current) {
+        isPointerSelectingPreviewRef.current = false;
+        requestAnimationFrame(() => {
+          syncPreviewSelection();
+        });
+      }
+    };
+
+    const handleSelectionChange = () => {
+      if (isPointerSelectingPreviewRef.current) return;
+      syncPreviewSelection();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.shiftKey || e.key.startsWith('Arrow')) {
+        syncPreviewSelection();
+      }
+    };
+
+    const handleResize = () => {
+      setPreviewSelection(null);
+    };
+
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    document.addEventListener('selectionchange', handleSelectionChange);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [viewMode, syncPreviewSelection]);
+
+  const handleCopyPreviewSelection = useCallback(() => {
+    if (!previewSelection) return;
+    void copyMarkdownSelectionText(previewSelection.text);
+    setDidCopySelection(true);
+    window.setTimeout(() => setDidCopySelection(false), 1100);
+  }, [previewSelection]);
+
+  const handleLookUpPreviewSelection = useCallback(() => {
+    if (!previewSelection?.lookupTerm) return;
+    const { lookupTerm, anchorRect } = previewSelection;
+    void triggerDictionaryLookup(lookupTerm, anchorRect, (term, anchor) => {
+      setLookupCard({ term, anchorRect: anchor });
+    });
+  }, [previewSelection]);
+
+  const handleEditFromPreviewSelection = useCallback(() => {
+    clearPreviewSelection();
+    setLookupCard(null);
+    drawingStore.updateMarkdownSettings({ viewMode: 'edit' });
+    requestAnimationFrame(() => {
+      editorRef.current?.focus();
+    });
+  }, [clearPreviewSelection]);
 
   // Auto-collapse sidebar on narrow window resize (< 760px)
   useEffect(() => {
@@ -760,6 +959,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   }, [viewMode]);
 
   const handlePreviewScroll = useCallback(() => {
+    setPreviewSelection((prev) => (prev ? null : prev));
     if (viewMode !== 'split') return;
     const now = performance.now();
     if (scrollSyncLockRef.current.source === 'editor' && now < scrollSyncLockRef.current.until) {
@@ -1070,7 +1270,10 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         ) {
           return;
         }
-        if (showSearch) {
+        if (previewSelection) {
+          e.preventDefault();
+          clearPreviewSelection();
+        } else if (showSearch) {
           e.preventDefault();
           setShowSearch(false);
           setSearchQuery('');
@@ -1097,6 +1300,8 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     forwardHistory.length,
     handleHistoryBack,
     handleHistoryForward,
+    previewSelection,
+    clearPreviewSelection,
     showSearch,
     showTypography,
     showExportMenu,
@@ -1980,17 +2185,32 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               ref={previewScrollRef}
               className="md-preview-pane"
               onScroll={handlePreviewScroll}
+              onPointerDown={(e) => {
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('.md-selection-popover, .dictionary-lookup-card')) return;
+                if (e.button === 0 && target?.closest('.md-article')) {
+                  isPointerSelectingPreviewRef.current = true;
+                  setLookupCard(null);
+                }
+              }}
               onDoubleClick={(e) => {
-                if (!doubleClickToEdit || viewMode !== 'read') return;
                 const target = e.target as HTMLElement | null;
                 if (
                   target?.closest(
-                    'a, button, input, textarea, select, summary, label, .md-copy-btn, .md-task-checkbox, .md-frontmatter-bar, .md-frontmatter-toggle'
+                    'a, button, input, textarea, select, summary, label, .md-copy-btn, .md-task-checkbox, .md-frontmatter-bar, .md-frontmatter-toggle, .md-selection-popover, .dictionary-lookup-card'
                   )
                 ) {
                   return;
                 }
-                window.getSelection()?.removeAllRanges();
+                // When double-clicking a word inside the article, show the selection popup
+                // (Copy · Look Up · Edit) instead of jumping straight into Edit mode.
+                if (syncPreviewSelection()) {
+                  return;
+                }
+                // Double-clicking empty space in Read mode switches to Edit view when enabled.
+                if (!doubleClickToEdit || viewMode !== 'read') return;
+                clearPreviewSelection();
+                setLookupCard(null);
                 drawingStore.updateMarkdownSettings({ viewMode: 'edit' });
                 requestAnimationFrame(() => {
                   editorRef.current?.focus();
@@ -2052,6 +2272,91 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
           </div>
         )}
       </div>
+
+      {/* Floating Text Selection Action Bar for Markdown Read & Split Mode */}
+      {previewSelection &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="toolbar"
+            aria-label="Text selection actions"
+            className="glass-capsule md-selection-popover"
+            style={{
+              left: previewSelection.left,
+              top: previewSelection.top,
+            }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`md-sel-btn${didCopySelection ? ' is-copied' : ''}`}
+              onClick={handleCopyPreviewSelection}
+              title="Copy selected text"
+              aria-label="Copy selected text"
+            >
+              <Icon name={didCopySelection ? 'check' : 'copy'} size={13} />
+              <span>{didCopySelection ? 'Copied' : 'Copy'}</span>
+            </button>
+
+            {previewSelection.lookupTerm && (
+              <button
+                type="button"
+                className="md-sel-btn"
+                onClick={handleLookUpPreviewSelection}
+                title={`Look Up “${previewSelection.lookupTerm}”`}
+                aria-label={`Look Up ${previewSelection.lookupTerm}`}
+              >
+                <Icon name="book" size={13} />
+                <span>Look Up</span>
+              </button>
+            )}
+
+            {viewMode === 'read' && (
+              <>
+                <div className="md-sel-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="md-sel-btn"
+                  onClick={handleEditFromPreviewSelection}
+                  title="Edit Markdown"
+                  aria-label="Switch to Edit mode"
+                >
+                  <Icon name="editDoc" size={13} />
+                  <span>Edit</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="md-sel-dismiss"
+              onClick={clearPreviewSelection}
+              title="Dismiss selection"
+              aria-label="Dismiss selection"
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </div>,
+          document.querySelector('.app-root') ?? document.body
+        )}
+
+      {/* On-demand Dictionary Look Up Card */}
+      {lookupCard && (
+        <DictionaryLookupPopover
+          term={lookupCard.term}
+          anchorRect={lookupCard.anchorRect}
+          onClose={() => setLookupCard(null)}
+        />
+      )}
     </div>
   );
 };

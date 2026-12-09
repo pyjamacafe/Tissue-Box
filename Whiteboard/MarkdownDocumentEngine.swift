@@ -2385,9 +2385,68 @@ nonisolated enum MarkdownDocumentEngine {
         }
       });
 
-      // Double-click to enter Edit view (handled natively only in Read view when enabled in Settings)
+      // Text selection popup & double-click handling:
+      // - Double-clicking a word (or drag-selecting text) opens the floating Copy / Look Up / Edit bar.
+      // - Double-clicking empty space in Read mode switches directly into Edit view when enabled in Settings.
+      var isPointerSelecting = false;
+      var selectionSyncTimer = null;
+
+      function emitTextSelection(clearIfEmpty) {
+        var sel = window.getSelection && window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          if (clearIfEmpty) post({ type: 'clearSelection' });
+          return false;
+        }
+        var text = sel.toString().trim();
+        if (!text) {
+          if (clearIfEmpty) post({ type: 'clearSelection' });
+          return false;
+        }
+        var range = sel.getRangeAt(0);
+        var rect = range.getBoundingClientRect();
+        if (!rect || (rect.width < 1 && rect.height < 1)) {
+          var rects = range.getClientRects();
+          if (rects && rects.length > 0) rect = rects[0];
+        }
+        if (!rect || (rect.width < 1 && rect.height < 1)) {
+          if (clearIfEmpty) post({ type: 'clearSelection' });
+          return false;
+        }
+        post({
+          type: 'textSelection',
+          text: text,
+          x: rect.left + rect.width * 0.5,
+          top: rect.top,
+          bottom: rect.bottom
+        });
+        return true;
+      }
+
+      document.addEventListener('mousedown', function(e) {
+        if (e.button === 0) { isPointerSelecting = true; }
+      });
+
+      document.addEventListener('mouseup', function() {
+        if (isPointerSelecting) {
+          isPointerSelecting = false;
+          setTimeout(function() { emitTextSelection(true); }, 0);
+        }
+      });
+
+      document.addEventListener('selectionchange', function() {
+        if (isPointerSelecting) return;
+        if (selectionSyncTimer) clearTimeout(selectionSyncTimer);
+        selectionSyncTimer = setTimeout(function() {
+          selectionSyncTimer = null;
+          emitTextSelection(true);
+        }, 60);
+      });
+
       document.addEventListener('dblclick', function(e) {
         if (e.target && e.target.closest && e.target.closest('a, button, input, textarea, select, summary, label, .md-copy-btn, .md-task-checkbox, .md-frontmatter-bar, .md-frontmatter-toggle')) {
+          return;
+        }
+        if (emitTextSelection(false)) {
           return;
         }
         post({ type: 'doubleClickPreview' });
@@ -2418,6 +2477,7 @@ nonisolated enum MarkdownDocumentEngine {
       }
 
       window.addEventListener('scroll', function() {
+        post({ type: 'clearSelection' });
         if (scrollTimer) return;
         scrollTimer = setTimeout(function() {
           scrollTimer = null;

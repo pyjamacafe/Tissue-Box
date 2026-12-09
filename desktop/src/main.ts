@@ -19,6 +19,7 @@ import {
 } from './protocol';
 import type {
   DesktopDiagnosticLogEntry,
+  DesktopDictionaryLookupResponse,
   DesktopMarkdownChangedPayload,
   DesktopMarkdownWriteResult,
   DesktopMeta,
@@ -909,6 +910,53 @@ function registerIpcHandlers(): void {
       } catch {
         cleanup();
         return false;
+      }
+    }
+  );
+
+  // Dictionary Look Up: macOS native system popover (offline) + Windows/Linux on-demand main-process lookup
+  ipcMain.handle('desktop:show-definition-for-selection', (event): boolean => {
+    if (process.platform !== 'darwin') return false;
+    try {
+      event.sender.showDefinitionForSelection();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle(
+    'desktop:lookup-word',
+    async (_event, word: string): Promise<DesktopDictionaryLookupResponse> => {
+      const clean = typeof word === 'string' ? word.trim() : '';
+      if (!clean || clean.length > 64) {
+        return { status: 'not_found' };
+      }
+      try {
+        const res = await fetch(
+          `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(clean)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(6000),
+          }
+        );
+        if (res.status === 404) {
+          return { status: 'not_found' };
+        }
+        if (!res.ok) {
+          return {
+            status: 'error',
+            message: `Dictionary service returned HTTP ${res.status}.`,
+          };
+        }
+        const data: unknown = await res.json();
+        return { status: 'ok', data };
+      } catch {
+        return {
+          status: 'error',
+          message: 'Unable to reach dictionary. Check your internet connection and try again.',
+        };
       }
     }
   );
