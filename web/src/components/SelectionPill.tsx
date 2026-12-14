@@ -107,6 +107,16 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
       >
         <Icon name="copy" size={14} />
       </button>
+      {state.hasClipboardContent && (
+        <button
+          type="button"
+          className="sel-btn"
+          title={`Paste (${modKey}V)`}
+          onClick={() => drawingStore.pasteInternal()}
+        >
+          <Icon name="paste" size={14} />
+        </button>
+      )}
       <button
         type="button"
         className="sel-btn"
@@ -394,6 +404,19 @@ export const QuickSelectionMenu: React.FC = () => {
             <Icon name="copy" size={14} />
             <span>Copy</span>
           </button>
+          {state.hasClipboardContent && (
+            <button
+              type="button"
+              className="quick-menu-btn"
+              onClick={() => {
+                drawingStore.pasteInternal();
+                drawingStore.setQuickMenu(false);
+              }}
+            >
+              <Icon name="paste" size={14} />
+              <span>Paste</span>
+            </button>
+          )}
           {state.selectedImageIds.length > 0 && (
             <>
               <button

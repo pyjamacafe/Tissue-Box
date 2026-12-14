@@ -354,6 +354,7 @@ interface SlotDescriptor {
   previewColor?: string;
   previewDotSize?: number;
   active?: boolean;
+  accent?: boolean;
   enabled?: boolean;
   destructive?: boolean;
   /** True when clicking this slot opens another sub-ring (should not auto-dismiss on flick). */
@@ -736,10 +737,27 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         Boolean(state.pdfDocument)
       );
 
-      const items: SlotDescriptor[] = visibleRingItems.map((itemId) => {
+      const items: SlotDescriptor[] = [];
+
+      if (state.hasClipboardContent) {
+        items.push({
+          key: 'paste',
+          label: 'Paste',
+          detail: 'Clipboard',
+          tooltip: 'Paste from Clipboard',
+          accent: true,
+          onActivate: () => {
+            drawingStore.pasteInternal();
+            requestDismiss();
+          },
+          renderContent: () => <Icon name="paste" size={17} />,
+        });
+      }
+
+      for (const itemId of visibleRingItems) {
         const meta = RING_TOOLBAR_META[itemId];
         if (itemId === 'scenes') {
-          return {
+          items.push({
             key: 'scenes',
             label: meta.title,
             detail: toolDetail('scenes'),
@@ -750,12 +768,13 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
               onOpenScenes?.();
             },
             renderContent: () => <Icon name={meta.icon} size={17} />,
-          };
+          });
+          continue;
         }
 
         const tool = meta.tool!;
         const isSelected = state.currentTool === tool;
-        return {
+        items.push({
           key: itemId,
           label: meta.title,
           detail: isSelected ? 'Tap for options' : toolDetail(itemId),
@@ -789,8 +808,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
               )}
             </>
           ),
-        };
-      });
+        });
+      }
 
       items.push(
         colorSlot(
@@ -1316,6 +1335,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         label: 'Paste',
         detail: 'Clipboard',
         tooltip: 'Paste',
+        accent: state.hasClipboardContent,
         enabled: true,
         onActivate: () => {
           drawingStore.pasteInternal();
@@ -1434,6 +1454,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     state.fillSettings.opacity,
     state.fillSettings.opacityOptions,
     state.fillSettings.overlapMode,
+    state.hasClipboardContent,
     state.highlighterSettings.opacity,
     state.highlighterSettings.thickness,
     state.highlighterSettings.widthOptions,
@@ -1938,8 +1959,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
                     key={`wedge-${slot.key}`}
                     d={pathD}
                     className={`radial-wedge ${slot.active ? 'active' : ''} ${
-                      isHovered ? 'hovered' : ''
-                    } ${slot.destructive ? 'destructive' : ''} ${!enabled ? 'disabled' : ''}`}
+                      slot.accent ? 'accent' : ''
+                    } ${isHovered ? 'hovered' : ''} ${slot.destructive ? 'destructive' : ''} ${
+                      !enabled ? 'disabled' : ''
+                    }`}
                     onPointerEnter={() => setHoveredSlotIdx(idx)}
                     onPointerLeave={() => setHoveredSlotIdx((h) => (h === idx ? null : h))}
                     onPointerDown={(e) => {
@@ -1981,8 +2004,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
                   type="button"
                   disabled={!enabled}
                   className={`radial-slot ${slot.active ? 'active' : ''} ${
-                    isHovered ? 'hovered' : ''
-                  } ${slot.destructive ? 'destructive' : ''}`}
+                    slot.accent ? 'accent' : ''
+                  } ${isHovered ? 'hovered' : ''} ${slot.destructive ? 'destructive' : ''}`}
                   style={{ transform: `translate(${sec.x}px, ${sec.y}px)` }}
                   data-tooltip={slot.tooltip}
                   aria-label={slot.tooltip}

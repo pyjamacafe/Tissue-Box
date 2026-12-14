@@ -366,6 +366,59 @@ private struct AppMenuCommands: Commands {
             Button("Settings…") { activeModel?.showSettingsSheet = true }
                 .keyboardShortcut(",", modifiers: .command)
         }
+        #if os(macOS)
+        CommandGroup(replacing: .pasteboard) {
+            let isTextResponderActive: () -> Bool = {
+                if NSApp.keyWindow?.attachedSheet != nil { return true }
+                if NSApp.keyWindow?.firstResponder is NSTextView { return true }
+                return isActiveMarkdown || isEditingText || isSidebarTyping || !isInWorkspace
+            }
+            Button("Cut") {
+                if isTextResponderActive() {
+                    NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+                } else {
+                    activeModel?.cutSelected()
+                }
+            }
+            .keyboardShortcut("x", modifiers: .command)
+
+            Button("Copy") {
+                if isTextResponderActive() {
+                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                } else if let sel = activeModel?.activePDFTextSelection, !sel.text.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(sel.text, forType: .string)
+                } else {
+                    activeModel?.copySelected()
+                }
+            }
+            .keyboardShortcut("c", modifiers: .command)
+
+            Button("Paste") {
+                if isTextResponderActive() {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                } else {
+                    activeModel?.paste()
+                }
+            }
+            .keyboardShortcut("v", modifiers: .command)
+
+            Button("Delete") {
+                if isTextResponderActive() {
+                    NSApp.sendAction(#selector(NSText.delete(_:)), to: nil, from: nil)
+                } else {
+                    activeModel?.deleteSelected()
+                }
+            }
+
+            Divider()
+
+            Button("Select All") {
+                NSApp.sendAction(#selector(NSResponder.selectAll(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("a", modifiers: .command)
+        }
+        #endif
         CommandGroup(after: .newItem) {
             Button("New Markdown") {
                 guard let model = activeModel else { return }

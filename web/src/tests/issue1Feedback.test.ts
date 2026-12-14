@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { eraseStrokes } from '../engine/geometry';
 import { resolveStrokeColor, effectiveZOrderRank, compareZOrderRank } from '../engine/renderer';
 import { decodeWBFile, encodeWBBinary, encodeWBJson, isBinaryWB } from '../engine/wbCodec';
-import { DrawingStore } from '../store/drawingStore';
+import {
+  DrawingStore,
+  parseClipboardPayload,
+  TISSUE_BOX_CLIPBOARD_PREFIX,
+} from '../store/drawingStore';
 import {
   DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
   DEFAULT_LIGHT_PRESETS,
@@ -297,5 +301,77 @@ describe('Issue #1 Feedback: Recolor, Cut, Highlighter, Toolbar & Z-Order', () =
     store.resetToolbarLayout();
     expect(store.getSnapshot().pinnedToolbarItems).toContain('highlighter');
     expect(store.getSnapshot().appSettings.toolbarDockEdge).toBe('top');
+  });
+
+  it('copy/cut preserves object fidelity, prefers internal clipboard over stale OS images, and enables radial Paste', () => {
+    const store = new DrawingStore(false);
+    expect(store.getSnapshot().hasClipboardContent).toBe(false);
+    expect(store.shouldPreferInternalClipboard()).toBe(false);
+
+    // Draw an unfilled ellipse shape
+    store.selectTool('shape');
+    store.setShapeSettings({ kind: 'ellipse', isFilled: false });
+    store.beginShape({ x: 40, y: 50 });
+    store.updateShape({ x: 160, y: 150 });
+    store.endShape();
+
+    // Select the unfilled ellipse with Pointer tool (empty selectionBoundary)
+    store.selectTool('pointer');
+    store.lastCanvasTapLocation = { x: 40, y: 100 };
+    expect(store.selectElement({ x: 40, y: 100 })).toBe(true);
+    expect(store.getSnapshot().selectedShapeIds).toHaveLength(1);
+    expect(store.getSnapshot().selectionBoundary).toHaveLength(0);
+
+    // Copy produces a prefixed payload, flips hasClipboardContent + preferInternalClipboard
+    const serialized = store.copySelected();
+    expect(serialized).not.toBeNull();
+    expect(serialized!.startsWith(TISSUE_BOX_CLIPBOARD_PREFIX)).toBe(true);
+    expect(store.getSnapshot().hasClipboardContent).toBe(true);
+    expect(store.shouldPreferInternalClipboard()).toBe(true);
+
+    // Immediate paste offsets cleanly by (+24, +24), keeps Pointer tool, and preserves kind/isFilled
+    expect(store.pasteInternal()).toBe(true);
+    const afterPaste = store.getSnapshot();
+    expect(afterPaste.shapes).toHaveLength(2);
+    expect(afterPaste.placedImages).toHaveLength(0);
+    expect(afterPaste.currentTool).toBe('pointer');
+    const pastedShape = afterPaste.shapes[1];
+    expect(pastedShape.kind).toBe('ellipse');
+    expect(pastedShape.isFilled).toBe(false);
+    expect(pastedShape.start.x).toBeCloseTo(64, 1);
+    expect(pastedShape.start.y).toBeCloseTo(74, 1);
+
+    // Cut removes the pasted copy while keeping hasClipboardContent true for radial menu Paste
+    const cutPayload = store.cutSelected();
+    expect(cutPayload).not.toBeNull();
+    expect(store.getSnapshot().shapes).toHaveLength(1);
+    expect(store.hasSelection).toBe(false);
+    expect(store.getSnapshot().hasClipboardContent).toBe(true);
+
+    // Right-clicking at (300, 220) updates lastCanvasTapLocation and Paste drops the object there
+    store.lastCanvasTapLocation = { x: 300, y: 220 };
+    expect(store.pasteInternal()).toBe(true);
+    const repasted = store.getSnapshot().shapes[1];
+    expect(repasted.kind).toBe('ellipse');
+    expect(repasted.isFilled).toBe(false);
+    expect(Math.abs(repasted.start.x - 300)).toBeLessThan(6);
+    expect(Math.abs(repasted.start.y - 220)).toBeLessThan(6);
+
+    // Window blur resets internal priority (allowing fresh external screenshots),
+    // while cross-tab serialized Tissue Box payloads still parse & paste cleanly
+    store.markWindowBlurredForClipboard();
+    expect(store.shouldPreferInternalClipboard()).toBe(false);
+    const parsed = parseClipboardPayload(serialized!);
+    expect(parsed?.shapes).toHaveLength(1);
+    expect(parsed?.shapes[0].kind).toBe('ellipse');
+    expect(parsed?.shapes[0].isFilled).toBe(false);
+
+    const otherTabStore = new DrawingStore(false);
+    otherTabStore.lastCanvasTapLocation = { x: 400, y: 300 };
+    expect(otherTabStore.pasteFromSerialized(serialized!)).toBe(true);
+    expect(otherTabStore.getSnapshot().shapes).toHaveLength(1);
+    expect(otherTabStore.getSnapshot().shapes[0].kind).toBe('ellipse');
+    expect(otherTabStore.getSnapshot().shapes[0].isFilled).toBe(false);
+    expect(otherTabStore.getSnapshot().hasClipboardContent).toBe(true);
   });
 });

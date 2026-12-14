@@ -742,6 +742,13 @@ final class WhiteboardTests: XCTestCase {
         let model = DrawingModel(store: store, userDefaults: testDefaults)
         let pngData = makeTestPNGData(width: 300, height: 200, opaque: true)
         let pb = NSPasteboard.general
+        let savedString = pb.string(forType: .string)
+        defer {
+            pb.clearContents()
+            if let savedString {
+                pb.setString(savedString, forType: .string)
+            }
+        }
         pb.clearContents()
         pb.setData(pngData, forType: .png)
 
@@ -4734,5 +4741,71 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(Int(overlapRGB.0), Int(singleRGB.0), accuracy: 2)
         XCTAssertEqual(Int(overlapRGB.1), Int(singleRGB.1), accuracy: 2)
         XCTAssertEqual(Int(overlapRGB.2), Int(singleRGB.2), accuracy: 2)
+    }
+
+    func testCopyCutPastePreservesObjectTypeOverridesStaleImageAndEnablesRadialPaste() throws {
+        let pb = NSPasteboard.general
+        let savedString = pb.string(forType: .string)
+        defer {
+            pb.clearContents()
+            if let savedString {
+                pb.setString(savedString, forType: .string)
+            }
+        }
+
+        // Seed the system pasteboard with a stale solid-rectangle PNG image
+        pb.clearContents()
+        pb.setData(makeTestPNGData(width: 300, height: 200, opaque: true), forType: .png)
+
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertFalse(model.hasClipboardContent)
+
+        let ellipse = CanvasShape(
+            kind: .ellipse,
+            start: CGPoint(x: 40, y: 50),
+            end: CGPoint(x: 160, y: 150),
+            color: .black,
+            presetIndex: 0,
+            lineWidth: 2.5,
+            isFilled: false
+        )
+        model.shapes = [ellipse]
+        model.selectTool(.pointer)
+        model.lastCanvasTapLocation = CGPoint(x: 40, y: 100)
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 40, y: 100)))
+        XCTAssertTrue(model.selectionBoundary.isEmpty)
+
+        // Copy overwrites the stale OS image and enables radial Paste
+        model.copySelected()
+        XCTAssertTrue(model.hasClipboardContent)
+        XCTAssertTrue(model.canPasteFromRadialMenu)
+
+        // Paste produces an unfilled ellipse offset by (+24, +24), NEVER the stale PNG image
+        model.paste()
+        XCTAssertTrue(model.placedImages.isEmpty)
+        XCTAssertEqual(model.shapes.count, 2)
+        XCTAssertEqual(model.currentTool, .pointer)
+        let pasted = try XCTUnwrap(model.shapes.first(where: { $0.id != ellipse.id }))
+        XCTAssertEqual(pasted.kind, .ellipse)
+        XCTAssertFalse(pasted.isFilled)
+        XCTAssertEqual(pasted.cgStart.x, 64, accuracy: 0.5)
+        XCTAssertEqual(pasted.cgStart.y, 74, accuracy: 0.5)
+
+        // Cut removes the pasted ellipse while keeping radial Paste active
+        model.cutSelected()
+        XCTAssertEqual(model.shapes.count, 1)
+        XCTAssertFalse(model.hasSelectedItems)
+        XCTAssertTrue(model.hasClipboardContent)
+        XCTAssertTrue(model.canPasteFromRadialMenu)
+
+        // Right-clicking at (420, 260) sets lastCanvasTapLocation and Paste lands right there
+        model.lastCanvasTapLocation = CGPoint(x: 420, y: 260)
+        model.paste()
+        XCTAssertEqual(model.shapes.count, 2)
+        let repasted = try XCTUnwrap(model.shapes.first(where: { $0.id != ellipse.id }))
+        XCTAssertEqual(repasted.kind, .ellipse)
+        XCTAssertFalse(repasted.isFilled)
+        XCTAssertEqual(repasted.rotatedBoundingBox().minX, 420, accuracy: 0.5)
+        XCTAssertEqual(repasted.rotatedBoundingBox().minY, 260, accuracy: 0.5)
     }
 }

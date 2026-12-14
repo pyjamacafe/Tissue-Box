@@ -2618,6 +2618,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       } catch {
         // ignore if not captured
       }
+      drawingStore.lastCanvasTapLocation = toCanvas(e.clientX, e.clientY);
       onOpenRadialPalette?.({ x: e.clientX, y: e.clientY, flickGesture: true });
       return;
     }

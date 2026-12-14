@@ -5277,6 +5277,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if !model.isEditingText && (!model.isPDFMode || model.isPDFAnnotationMode) {
                 handledRightClickRadialMenu = true
                 let loc = convert(event.locationInWindow, from: nil)
+                model.lastCanvasTapLocation = canvasPoint(for: event)
                 let fallback = bounds.size.width > 0 && bounds.size.height > 0
                     ? bounds.size
                     : CGSize(width: 1000, height: 700)

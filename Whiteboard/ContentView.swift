@@ -454,7 +454,7 @@ struct ContentView: View {
                                         }
                                         .buttonStyle(.plain)
                                     } else {
-                                        // Something selected — offer Copy and Delete
+                                        // Something selected — offer Copy, Paste (when clipboard has content), and Delete
                                         Button(action: { model.copySelected(); model.showDeleteMenu = false }) {
                                             Label("Copy", systemImage: "doc.on.doc")
                                                 .font(.callout)
@@ -462,6 +462,15 @@ struct ContentView: View {
                                                 .padding(.vertical, 8)
                                         }
                                         .buttonStyle(.plain)
+                                        if model.canPasteFromRadialMenu {
+                                            Button(action: { model.paste(); model.showDeleteMenu = false }) {
+                                                Label("Paste", systemImage: "doc.on.clipboard")
+                                                    .font(.callout)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 8)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                         if !model.selectedImageIds.isEmpty {
                                             Button(action: { model.resizeSelectedImages(by: 0.8); model.showDeleteMenu = false }) {
                                                 Image(systemName: "minus.magnifyingglass")
@@ -1674,6 +1683,19 @@ struct ContentView: View {
             .fastTooltip("Copy Selection", shortcut: "⌘C", edge: toolbarTooltipEdge)
             .pointingHand()
             .pencilHoverEffect()
+
+            if model.canPasteFromRadialMenu {
+                Button(action: { model.paste() }) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 13))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Paste", shortcut: "⌘V", edge: toolbarTooltipEdge)
+                .pointingHand()
+                .pencilHoverEffect()
+            }
 
             Button(action: { model.duplicateSelected() }) {
                 Image(systemName: "plus.square.on.square")

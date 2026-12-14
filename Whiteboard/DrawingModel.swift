@@ -2182,6 +2182,38 @@ final class DrawingModel {
     }
     var canUndo: Bool = false
     var canRedo: Bool = false
+    var hasClipboardContent: Bool = false
+
+    static let clipboardPayloadPrefix = "__TISSUE_BOX_CLIPBOARD_V1__:"
+
+    private struct InternalClipboardPayload {
+        var strokes: [Stroke]
+        var images: [PlacedImage]
+        var fills: [FillShape]
+        var shapes: [CanvasShape]
+        var texts: [TextLabel]
+        var boundary: [CGPoint]
+        var pasteboardChangeCount: Int
+
+        var isEmpty: Bool {
+            strokes.isEmpty && images.isEmpty && fills.isEmpty && shapes.isEmpty && texts.isEmpty
+        }
+    }
+
+    @ObservationIgnored
+    private var internalClipboard: InternalClipboardPayload? = nil
+
+    /// Whether Paste should be surfaced directly on right-click / radial menu.
+    var canPasteFromRadialMenu: Bool {
+        if hasClipboardContent { return true }
+        #if os(macOS)
+        if let str = NSPasteboard.general.string(forType: .string),
+           str.hasPrefix(Self.clipboardPayloadPrefix) {
+            return true
+        }
+        #endif
+        return false
+    }
 
     var penPresetIndex: Int = 0 {
         didSet { scheduleSettingsSave() }
@@ -7537,28 +7569,88 @@ final class DrawingModel {
         scheduleAutoSave()
     }
 
+    private func currentPasteboardChangeCount() -> Int {
+        #if os(iOS)
+        return UIPasteboard.general.changeCount
+        #else
+        return NSPasteboard.general.changeCount
+        #endif
+    }
+
+    private func isPointWithinCurrentSelection(_ point: CGPoint) -> Bool {
+        guard hasSelectedItems || !selectionBoundary.isEmpty else { return false }
+        if selectionBoundary.count >= 3 && GeometryEngine.pointInPolygon(point, selectionBoundary) {
+            return true
+        }
+        if isPointOnSelectedItem(point) {
+            return true
+        }
+        if let box = selectionBoundsRect(
+            strokeIds: selectedStrokeIds,
+            fillIds: selectedFillIds,
+            imageIds: selectedImageIds,
+            shapeIds: selectedShapeIds,
+            textIds: selectedTextIds,
+            padding: 8
+        ), box.contains(point) {
+            return true
+        }
+        return false
+    }
+
+    private static func decodeClipboardJSONDictionary(from rawString: String) -> (
+        strokes: [Stroke],
+        images: [PlacedImage],
+        fills: [FillShape],
+        shapes: [CanvasShape],
+        texts: [TextLabel],
+        boundary: [CGPoint]
+    )? {
+        let jsonBody = rawString.hasPrefix(clipboardPayloadPrefix)
+            ? String(rawString.dropFirst(clipboardPayloadPrefix.count))
+            : rawString
+        guard let jsonData = jsonBody.data(using: .utf8),
+              let item = try? JSONSerialization.jsonObject(with: jsonData) as? [String: String] else {
+            return nil
+        }
+        let strokesData = Data(base64Encoded: item["strokes"] ?? "") ?? Data()
+        let imagesData = Data(base64Encoded: item["images"] ?? "") ?? Data()
+        let fillsData = Data(base64Encoded: item["fills"] ?? "") ?? Data()
+        let shapesData = Data(base64Encoded: item["shapes"] ?? "") ?? Data()
+        let textsData = Data(base64Encoded: item["texts"] ?? "") ?? Data()
+        let boundaryData = Data(base64Encoded: item["boundary"] ?? "") ?? Data()
+
+        let decodedStrokes = (try? JSONDecoder().decode([Stroke].self, from: strokesData)) ?? []
+        let decodedImages = (try? JSONDecoder().decode([PlacedImage].self, from: imagesData)) ?? []
+        let decodedFills = (try? JSONDecoder().decode([FillShape].self, from: fillsData)) ?? []
+        let decodedShapes = (try? JSONDecoder().decode([CanvasShape].self, from: shapesData)) ?? []
+        let decodedTexts = (try? JSONDecoder().decode([TextLabel].self, from: textsData)) ?? []
+        let decodedBoundary = (try? JSONDecoder().decode([CGPoint].self, from: boundaryData)) ?? []
+        guard !decodedStrokes.isEmpty || !decodedImages.isEmpty || !decodedFills.isEmpty || !decodedShapes.isEmpty || !decodedTexts.isEmpty else {
+            return nil
+        }
+        return (decodedStrokes, decodedImages, decodedFills, decodedShapes, decodedTexts, decodedBoundary)
+    }
+
     func copySelected() {
         guard hasSelectedItems else { return }
-        let copiedStrokes = try? JSONEncoder().encode(strokes.filter { selectedStrokeIds.contains($0.id) })
-        let copiedImages = try? JSONEncoder().encode(placedImages.filter { selectedImageIds.contains($0.id) })
-        let copiedFills = try? JSONEncoder().encode(fills.filter { selectedFillIds.contains($0.id) })
-        let copiedShapes = try? JSONEncoder().encode(shapes.filter { selectedShapeIds.contains($0.id) })
-        let copiedTexts = try? JSONEncoder().encode(textLabels.filter { selectedTextIds.contains($0.id) })
-        let copiedBoundary = try? JSONEncoder().encode(selectionBoundary)
+        let selStrokes = strokes.filter { selectedStrokeIds.contains($0.id) }
+        let selImages = placedImages.filter { selectedImageIds.contains($0.id) }
+        let selFills = fills.filter { selectedFillIds.contains($0.id) }
+        let selShapes = shapes.filter { selectedShapeIds.contains($0.id) }
+        let selTexts = textLabels.filter { selectedTextIds.contains($0.id) }
+        guard !selStrokes.isEmpty || !selImages.isEmpty || !selFills.isEmpty || !selShapes.isEmpty || !selTexts.isEmpty else {
+            return
+        }
+        let selBoundary = selectionBoundary
 
-        #if os(iOS)
-        let data: [String: Any] = [
-            "strokes": copiedStrokes ?? Data(),
-            "images": copiedImages ?? Data(),
-            "fills": copiedFills ?? Data(),
-            "shapes": copiedShapes ?? Data(),
-            "texts": copiedTexts ?? Data(),
-            "boundary": copiedBoundary ?? Data(),
-        ]
-        UIPasteboard.general.items = [data]
-        #else
-        let pb = NSPasteboard.general
-        pb.clearContents()
+        let copiedStrokes = try? JSONEncoder().encode(selStrokes)
+        let copiedImages = try? JSONEncoder().encode(selImages)
+        let copiedFills = try? JSONEncoder().encode(selFills)
+        let copiedShapes = try? JSONEncoder().encode(selShapes)
+        let copiedTexts = try? JSONEncoder().encode(selTexts)
+        let copiedBoundary = try? JSONEncoder().encode(selBoundary)
+
         let stringData: [String: String] = [
             "strokes": (copiedStrokes ?? Data()).base64EncodedString(),
             "images": (copiedImages ?? Data()).base64EncodedString(),
@@ -7567,48 +7659,108 @@ final class DrawingModel {
             "texts": (copiedTexts ?? Data()).base64EncodedString(),
             "boundary": (copiedBoundary ?? Data()).base64EncodedString(),
         ]
-        if let json = try? JSONSerialization.data(withJSONObject: stringData, options: .fragmentsAllowed) {
-            pb.setData(json, forType: .string)
+        let serializedString: String? = {
+            guard let json = try? JSONSerialization.data(withJSONObject: stringData, options: .fragmentsAllowed),
+                  let str = String(data: json, encoding: .utf8) else {
+                return nil
+            }
+            return Self.clipboardPayloadPrefix + str
+        }()
+
+        #if os(iOS)
+        if let serializedString {
+            UIPasteboard.general.string = serializedString
+        }
+        #else
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if let serializedString {
+            pb.setString(serializedString, forType: .string)
         }
         #endif
+
+        internalClipboard = InternalClipboardPayload(
+            strokes: selStrokes,
+            images: selImages,
+            fills: selFills,
+            shapes: selShapes,
+            texts: selTexts,
+            boundary: selBoundary,
+            pasteboardChangeCount: currentPasteboardChangeCount()
+        )
+        hasClipboardContent = true
     }
 
     func paste() {
-        #if os(iOS)
-        let item = UIPasteboard.general.items.first
-        let strokesData = item?["strokes"] as? Data ?? Data()
-        let imagesData = item?["images"] as? Data ?? Data()
-        let fillsData = item?["fills"] as? Data ?? Data()
-        let shapesData = item?["shapes"] as? Data ?? Data()
-        let textsData = item?["texts"] as? Data ?? Data()
-        let boundaryData = item?["boundary"] as? Data ?? Data()
-        #else
-        var strokesData = Data()
-        var imagesData = Data()
-        var fillsData = Data()
-        var shapesData = Data()
-        var textsData = Data()
-        var boundaryData = Data()
-        if let json = NSPasteboard.general.data(forType: .string),
-           let item = try? JSONSerialization.jsonObject(with: json) as? [String: String] {
-            strokesData = Data(base64Encoded: item["strokes"] ?? "") ?? Data()
-            imagesData = Data(base64Encoded: item["images"] ?? "") ?? Data()
-            fillsData = Data(base64Encoded: item["fills"] ?? "") ?? Data()
-            shapesData = Data(base64Encoded: item["shapes"] ?? "") ?? Data()
-            textsData = Data(base64Encoded: item["texts"] ?? "") ?? Data()
-            boundaryData = Data(base64Encoded: item["boundary"] ?? "") ?? Data()
-        }
-        #endif
+        let changeCount = currentPasteboardChangeCount()
+        let decodedStrokes: [Stroke]
+        let decodedImages: [PlacedImage]
+        let decodedFills: [FillShape]
+        let decodedShapes: [CanvasShape]
+        let decodedTexts: [TextLabel]
+        let decodedBoundary: [CGPoint]
 
-        let decodedStrokes = (try? JSONDecoder().decode([Stroke].self, from: strokesData)) ?? []
-        let decodedImages = (try? JSONDecoder().decode([PlacedImage].self, from: imagesData)) ?? []
-        let decodedFills = (try? JSONDecoder().decode([FillShape].self, from: fillsData)) ?? []
-        let decodedShapes = (try? JSONDecoder().decode([CanvasShape].self, from: shapesData)) ?? []
-        let decodedTexts = (try? JSONDecoder().decode([TextLabel].self, from: textsData)) ?? []
-        guard !decodedStrokes.isEmpty || !decodedImages.isEmpty || !decodedFills.isEmpty || !decodedShapes.isEmpty || !decodedTexts.isEmpty else {
-            // Fall back to pasting a standard system clipboard image (screenshots, Safari, Photos, Preview)
-            pasteSystemClipboardImage()
-            return
+        if let clip = internalClipboard, !clip.isEmpty, clip.pasteboardChangeCount == changeCount {
+            decodedStrokes = clip.strokes
+            decodedImages = clip.images
+            decodedFills = clip.fills
+            decodedShapes = clip.shapes
+            decodedTexts = clip.texts
+            decodedBoundary = clip.boundary
+        } else {
+            var parsed: (
+                strokes: [Stroke],
+                images: [PlacedImage],
+                fills: [FillShape],
+                shapes: [CanvasShape],
+                texts: [TextLabel],
+                boundary: [CGPoint]
+            )? = nil
+
+            #if os(iOS)
+            if let str = UIPasteboard.general.string {
+                parsed = Self.decodeClipboardJSONDictionary(from: str)
+            }
+            if parsed == nil, let item = UIPasteboard.general.items.first {
+                let s = (try? JSONDecoder().decode([Stroke].self, from: item["strokes"] as? Data ?? Data())) ?? []
+                let im = (try? JSONDecoder().decode([PlacedImage].self, from: item["images"] as? Data ?? Data())) ?? []
+                let f = (try? JSONDecoder().decode([FillShape].self, from: item["fills"] as? Data ?? Data())) ?? []
+                let sh = (try? JSONDecoder().decode([CanvasShape].self, from: item["shapes"] as? Data ?? Data())) ?? []
+                let t = (try? JSONDecoder().decode([TextLabel].self, from: item["texts"] as? Data ?? Data())) ?? []
+                let b = (try? JSONDecoder().decode([CGPoint].self, from: item["boundary"] as? Data ?? Data())) ?? []
+                if !s.isEmpty || !im.isEmpty || !f.isEmpty || !sh.isEmpty || !t.isEmpty {
+                    parsed = (s, im, f, sh, t, b)
+                }
+            }
+            #else
+            let rawString: String? = NSPasteboard.general.string(forType: .string)
+                ?? NSPasteboard.general.data(forType: .string).flatMap { String(data: $0, encoding: .utf8) }
+            if let rawString {
+                parsed = Self.decodeClipboardJSONDictionary(from: rawString)
+            }
+            #endif
+
+            guard let resolved = parsed else {
+                // Fall back to pasting a standard system clipboard image (screenshots, Safari, Photos, Preview)
+                pasteSystemClipboardImage()
+                return
+            }
+            decodedStrokes = resolved.strokes
+            decodedImages = resolved.images
+            decodedFills = resolved.fills
+            decodedShapes = resolved.shapes
+            decodedTexts = resolved.texts
+            decodedBoundary = resolved.boundary
+            internalClipboard = InternalClipboardPayload(
+                strokes: decodedStrokes,
+                images: decodedImages,
+                fills: decodedFills,
+                shapes: decodedShapes,
+                texts: decodedTexts,
+                boundary: decodedBoundary,
+                pasteboardChangeCount: changeCount
+            )
+            hasClipboardContent = true
         }
 
         saveState()
@@ -7642,12 +7794,12 @@ final class DrawingModel {
             minY = min(minY, box.minY)
         }
 
-        // If the user hasn't tapped elsewhere since copying, offset slightly (+24, +24)
+        // If the user hasn't tapped/right-clicked elsewhere since copying, offset slightly (+24, +24)
         // so the pasted copy is clearly separated from the original selection.
         // In PDF mode, ensure the paste lands inside a visible page rather than dead desk/gutter space.
         var dx: CGFloat
         var dy: CGFloat
-        if lastCanvasTapLocation == .zero || (!selectionBoundary.isEmpty && GeometryEngine.pointInPolygon(lastCanvasTapLocation, selectionBoundary)) {
+        if lastCanvasTapLocation == .zero || isPointWithinCurrentSelection(lastCanvasTapLocation) {
             dx = 24
             dy = 24
         } else {
@@ -7766,13 +7918,18 @@ final class DrawingModel {
         selectedFillIds = pastedFillIds
         selectedShapeIds = pastedShapeIds
         selectedTextIds = pastedTextIds
-        if let boundary = try? JSONDecoder().decode([CGPoint].self, from: boundaryData), !boundary.isEmpty {
-            selectionBoundary = boundary.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+        if !decodedBoundary.isEmpty {
+            selectionBoundary = decodedBoundary.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
         } else {
             selectionBoundary.removeAll()
         }
+        selectionLasso.removeAll()
+        selectionMarqueeRect = nil
+        showDeleteMenu = false
         resetSelectionRotationTracking()
-        currentTool = .select
+        if !currentTool.isSelectionTool {
+            currentTool = .select
+        }
         spatialGrid.rebuild(with: strokes)
         updateUndoRedo()
         scheduleAutoSave()

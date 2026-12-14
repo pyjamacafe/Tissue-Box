@@ -143,13 +143,45 @@ export interface RotationHandleGeometry {
   displayAngleRadians: number;
 }
 
-interface ClipboardPayload {
+export const TISSUE_BOX_CLIPBOARD_PREFIX = '__TISSUE_BOX_CLIPBOARD_V1__:';
+
+export interface ClipboardPayload {
   strokes: Stroke[];
   fills: FillShape[];
   placedImages: PlacedImage[];
   shapes: CanvasShape[];
   textLabels: TextLabel[];
   boundary: Point[];
+}
+
+export function serializeClipboardPayload(clip: ClipboardPayload): string {
+  return `${TISSUE_BOX_CLIPBOARD_PREFIX}${JSON.stringify(clip)}`;
+}
+
+export function parseClipboardPayload(raw: string): ClipboardPayload | null {
+  if (!raw || !raw.startsWith(TISSUE_BOX_CLIPBOARD_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(raw.slice(TISSUE_BOX_CLIPBOARD_PREFIX.length)) as Partial<ClipboardPayload>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const strokes = Array.isArray(parsed.strokes) ? parsed.strokes : [];
+    const fills = Array.isArray(parsed.fills) ? parsed.fills : [];
+    const placedImages = Array.isArray(parsed.placedImages) ? parsed.placedImages : [];
+    const shapes = Array.isArray(parsed.shapes) ? parsed.shapes : [];
+    const textLabels = Array.isArray(parsed.textLabels) ? parsed.textLabels : [];
+    const boundary = Array.isArray(parsed.boundary) ? parsed.boundary : [];
+    if (
+      strokes.length === 0 &&
+      fills.length === 0 &&
+      placedImages.length === 0 &&
+      shapes.length === 0 &&
+      textLabels.length === 0
+    ) {
+      return null;
+    }
+    return { strokes, fills, placedImages, shapes, textLabels, boundary };
+  } catch {
+    return null;
+  }
 }
 
 export interface DrawingState {
@@ -255,6 +287,7 @@ export interface DrawingState {
 
   canUndo: boolean;
   canRedo: boolean;
+  hasClipboardContent: boolean;
   committedRevision: number;
   isToolbarVisible: boolean;
   sessionStylusMode: boolean;
@@ -308,6 +341,7 @@ export class DrawingStore {
   private rotateSnapshotBoundary: Point[] = [];
   private rotateSnapshotTaken = false;
   private internalClipboard: ClipboardPayload | null = null;
+  private preferInternalClipboard = false;
 
   constructor(loadPersisted = true) {
     this.state = {
@@ -403,6 +437,7 @@ export class DrawingStore {
       pinnedToolbarItems: [...DEFAULT_PINNED_TOOLBAR_ITEMS],
       canUndo: false,
       canRedo: false,
+      hasClipboardContent: false,
       committedRevision: 0,
       isToolbarVisible: true,
       sessionStylusMode: false,
@@ -6344,10 +6379,11 @@ export class DrawingStore {
     this.applyCompactZOrders(entries.map((e) => e.ref));
   }
 
-  cutSelected(): void {
-    if (!this.hasSelection) return;
-    this.copySelected();
+  cutSelected(): string | null {
+    if (!this.hasSelection) return null;
+    const payload = this.copySelected();
     this.deleteSelected();
+    return payload;
   }
 
   deleteSelected(): void {
@@ -6754,25 +6790,128 @@ export class DrawingStore {
     this.scheduleAutoSave();
   }
 
-  copySelected(): void {
-    if (!this.hasSelection) return;
+  private hasInternalClipboardItems(): boolean {
+    const clip = this.internalClipboard;
+    if (!clip) return false;
+    return (
+      clip.strokes.length > 0 ||
+      clip.fills.length > 0 ||
+      clip.placedImages.length > 0 ||
+      clip.shapes.length > 0 ||
+      clip.textLabels.length > 0
+    );
+  }
+
+  shouldPreferInternalClipboard(): boolean {
+    return this.preferInternalClipboard && this.hasInternalClipboardItems();
+  }
+
+  markWindowBlurredForClipboard(): void {
+    this.preferInternalClipboard = false;
+  }
+
+  private isPointWithinCurrentSelection(point: Point): boolean {
+    if (!this.hasSelection && this.state.selectionBoundary.length === 0) return false;
+    if (this.state.selectionBoundary.length >= 3 && pointInPolygon(point, this.state.selectionBoundary)) {
+      return true;
+    }
+    if (this.isPointOnSelectedItem(point)) {
+      return true;
+    }
+    const selBox = this.selectionBoundsRect(
+      this.state.selectedStrokeIds,
+      this.state.selectedFillIds,
+      this.state.selectedImageIds,
+      this.state.selectedShapeIds,
+      this.state.selectedTextIds,
+      8
+    );
+    if (
+      selBox &&
+      point.x >= selBox.x &&
+      point.x <= selBox.x + selBox.width &&
+      point.y >= selBox.y &&
+      point.y <= selBox.y + selBox.height
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  copySelected(): string | null {
+    if (!this.hasSelection) return null;
     const selS = new Set(this.state.selectedStrokeIds);
     const selI = new Set(this.state.selectedImageIds);
     const selF = new Set(this.state.selectedFillIds);
     const selSh = new Set(this.state.selectedShapeIds);
     const selT = new Set(this.state.selectedTextIds);
-    this.internalClipboard = {
-      strokes: this.state.strokes.filter((s) => selS.has(s.id)).map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) })),
-      fills: this.state.fills.filter((f) => selF.has(f.id)).map((f) => ({ ...f, contours: f.contours.map((l) => l.map((p) => ({ ...p }))) })),
-      placedImages: this.state.placedImages.filter((im) => selI.has(im.id)).map((im) => ({ ...im, position: { ...im.position }, size: { ...im.size } })),
-      shapes: this.state.shapes.filter((sh) => selSh.has(sh.id)).map((sh) => ({ ...sh, start: { ...sh.start }, end: { ...sh.end }, color: { ...sh.color } })),
-      textLabels: this.state.textLabels.filter((lbl) => selT.has(lbl.id)).map((lbl) => ({ ...lbl, position: { ...lbl.position }, color: { ...lbl.color } })),
+    const payload: ClipboardPayload = {
+      strokes: this.state.strokes
+        .filter((s) => selS.has(s.id))
+        .map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })), color: { ...s.color } })),
+      fills: this.state.fills
+        .filter((f) => selF.has(f.id))
+        .map((f) => ({
+          ...f,
+          contours: f.contours.map((l) => l.map((p) => ({ ...p }))),
+          color: { ...f.color },
+        })),
+      placedImages: this.state.placedImages
+        .filter((im) => selI.has(im.id))
+        .map((im) => ({ ...im, position: { ...im.position }, size: { ...im.size } })),
+      shapes: this.state.shapes
+        .filter((sh) => selSh.has(sh.id))
+        .map((sh) => ({
+          ...sh,
+          start: { ...sh.start },
+          end: { ...sh.end },
+          color: { ...sh.color },
+        })),
+      textLabels: this.state.textLabels
+        .filter((lbl) => selT.has(lbl.id))
+        .map((lbl) => ({ ...lbl, position: { ...lbl.position }, color: { ...lbl.color } })),
       boundary: this.state.selectionBoundary.map((p) => ({ ...p })),
     };
+    if (
+      payload.strokes.length === 0 &&
+      payload.fills.length === 0 &&
+      payload.placedImages.length === 0 &&
+      payload.shapes.length === 0 &&
+      payload.textLabels.length === 0
+    ) {
+      return null;
+    }
+    this.internalClipboard = payload;
+    this.preferInternalClipboard = true;
+    if (!this.state.hasClipboardContent) {
+      this.emit({ hasClipboardContent: true });
+    }
+    const serialized = serializeClipboardPayload(payload);
+    // Best-effort sync to system clipboard so stale OS clipboard images are overwritten
+    // and copying works seamlessly across tabs/windows.
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(serialized).catch(() => {});
+      }
+    } catch {
+      // ignore permission/environment errors — internalClipboard remains authoritative
+    }
+    return serialized;
   }
 
-  pasteInternal(): boolean {
-    const clip = this.internalClipboard;
+  pasteFromSerialized(raw: string, anchorOverride?: Point): boolean {
+    const parsed = parseClipboardPayload(raw);
+    if (!parsed) return false;
+    this.internalClipboard = parsed;
+    this.preferInternalClipboard = true;
+    return this.pastePayload(parsed, anchorOverride);
+  }
+
+  pasteInternal(anchorOverride?: Point): boolean {
+    return this.pastePayload(this.internalClipboard, anchorOverride);
+  }
+
+  private pastePayload(clip: ClipboardPayload | null, anchorOverride?: Point): boolean {
     if (!clip) return false;
     if (
       clip.strokes.length === 0 &&
@@ -6787,11 +6926,11 @@ export class DrawingStore {
     const box = boundingBox(clip.strokes, clip.placedImages, clip.fills, 0, clip.shapes, clip.textLabels);
     let dx = 24;
     let dy = 24;
-    const tap = this.lastCanvasTapLocation;
+    const tap = anchorOverride ?? this.lastCanvasTapLocation;
     if (
       box &&
       (tap.x !== 0 || tap.y !== 0) &&
-      !(this.state.selectionBoundary.length > 0 && pointInPolygon(tap, this.state.selectionBoundary))
+      !this.isPointWithinCurrentSelection(tap)
     ) {
       dx = tap.x - box.x;
       dy = tap.y - box.y;
@@ -6819,6 +6958,7 @@ export class DrawingStore {
       ...s,
       id: generateId(),
       points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+      color: { ...s.color },
       isEraser: false,
       zOrder: nextZ++,
     }));
@@ -6826,6 +6966,7 @@ export class DrawingStore {
       ...f,
       id: generateId(),
       contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
+      color: { ...f.color },
       zOrder: nextZ++,
     }));
     const newImages = clip.placedImages.map((img) => ({
@@ -6869,6 +7010,9 @@ export class DrawingStore {
     const nextStrokes = [...this.state.strokes, ...newStrokes];
     this.spatialGrid.rebuild(nextStrokes);
     this.resetSelectionRotationTracking();
+    const nextTool: Tool = isSelectionTool(this.state.currentTool)
+      ? this.state.currentTool
+      : 'select';
     this.emit(
       {
         strokes: nextStrokes,
@@ -6882,7 +7026,10 @@ export class DrawingStore {
         selectedShapeIds: newShapes.map((sh) => sh.id),
         selectedTextIds: newTexts.map((lbl) => lbl.id),
         selectionBoundary: clip.boundary.map((p) => ({ x: p.x + dx, y: p.y + dy })),
-        currentTool: 'select',
+        selectionLasso: [],
+        selectionMarqueeRect: null,
+        hasClipboardContent: true,
+        currentTool: nextTool,
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       },

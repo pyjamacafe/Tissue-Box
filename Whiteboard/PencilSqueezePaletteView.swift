@@ -156,6 +156,7 @@ struct PencilSqueezePaletteView: View {
         let previewColor: Color?
         let previewDotSize: CGFloat?
         let isActive: Bool
+        var isAccent: Bool = false
         let isEnabled: Bool
         let isDestructive: Bool
         let onActivate: () -> Void
@@ -550,7 +551,34 @@ struct PencilSqueezePaletteView: View {
                 isPDFMode: model.isPDFMode
             )
 
-            var items: [SlotSpec] = visibleItems.map { item in
+            var items: [SlotSpec] = []
+            if model.canPasteFromRadialMenu {
+                items.append(
+                    SlotSpec(
+                        id: "paste",
+                        label: "Paste",
+                        detail: "Clipboard",
+                        tooltip: "Paste from Clipboard (⌘V)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isAccent: true,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.paste()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Image(systemName: "doc.on.clipboard")
+                                .font(.system(size: 16, weight: .semibold))
+                        )
+                    )
+                )
+            }
+            items.append(contentsOf: visibleItems.map { item in
                 if item == .scenes {
                     return SlotSpec(
                         id: item.rawValue,
@@ -621,7 +649,7 @@ struct PencilSqueezePaletteView: View {
                         }
                     )
                 )
-            }
+            })
             items.append(
                 colorTriggerSlot(
                     returnTo: .tools,
@@ -1444,10 +1472,11 @@ struct PencilSqueezePaletteView: View {
                         id: "paste",
                         label: "Paste",
                         detail: "Clipboard",
-                        tooltip: "Paste",
+                        tooltip: "Paste (⌘V)",
                         previewColor: nil,
                         previewDotSize: nil,
                         isActive: false,
+                        isAccent: model.canPasteFromRadialMenu,
                         isEnabled: true,
                         isDestructive: false,
                         onActivate: {
@@ -1456,7 +1485,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "doc.on.clipboard").font(.system(size: 15.5, weight: .medium)))
+                        content: AnyView(Image(systemName: "doc.on.clipboard").font(.system(size: 15.5, weight: model.canPasteFromRadialMenu ? .semibold : .medium)))
                     ),
                     SlotSpec(
                         id: "duplicate",
@@ -1658,12 +1687,18 @@ struct PencilSqueezePaletteView: View {
                                     .foregroundColor(
                                         !slot.isEnabled
                                             ? .secondary.opacity(0.35)
-                                            : (slot.isDestructive ? .red : (slot.isActive ? .white : .primary))
+                                            : (slot.isDestructive
+                                                ? .red
+                                                : (slot.isActive
+                                                    ? .white
+                                                    : (slot.isAccent ? .accentColor : .primary)))
                                     )
                                     .background(
                                         slot.isDestructive && slot.isEnabled
                                             ? Color.red.opacity(0.12)
-                                            : (slot.isActive && slot.isEnabled ? Color.accentColor : Color.clear)
+                                            : (slot.isActive && slot.isEnabled
+                                                ? Color.accentColor
+                                                : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
                                     )
                                     .clipShape(Circle())
                                     .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
@@ -1779,6 +1814,9 @@ struct PencilSqueezePaletteView: View {
         }
         if slot.isActive {
             return Color.accentColor.opacity(isHighlighted ? 0.26 : 0.14)
+        }
+        if slot.isAccent {
+            return Color.accentColor.opacity(isHighlighted ? 0.22 : 0.08)
         }
         if isHighlighted {
             return Color.primary.opacity(model.appSettings.isDarkMode ? 0.18 : 0.11)

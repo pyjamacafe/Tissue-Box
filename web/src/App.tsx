@@ -109,7 +109,7 @@ import {
 import { createStarterTissueSaveData } from './engine/starterTissue';
 import { base64ToBytes, bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore, computePDFContentHash } from './store/boardStore';
-import { drawingStore, useDrawingState } from './store/drawingStore';
+import { drawingStore, TISSUE_BOX_CLIPBOARD_PREFIX, useDrawingState } from './store/drawingStore';
 import {
   buildBoardUrl,
   isDedicatedWindowFromLocation,
@@ -2844,11 +2844,51 @@ export const App: React.FC = () => {
     );
   };
 
-  // System clipboard image paste (canvas mode only)
+  // Canvas clipboard handling (copy/cut/paste with Tissue Box priority over stale OS images)
   useEffect(() => {
     if (showWelcome || state.markdownDocument) return;
+    const isEditableTarget = (target: EventTarget | null): boolean =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable);
+
+    const onBlur = () => {
+      drawingStore.markWindowBlurredForClipboard();
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      if (isEditableTarget(e.target) || drawingStore.getSnapshot().isEditingText) return;
+      if (!drawingStore.hasSelection) return;
+      const payload = drawingStore.copySelected();
+      if (payload && e.clipboardData) {
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', payload);
+      }
+    };
+    const onCut = (e: ClipboardEvent) => {
+      if (isEditableTarget(e.target) || drawingStore.getSnapshot().isEditingText) return;
+      if (!drawingStore.hasSelection) return;
+      const payload = drawingStore.cutSelected();
+      if (payload && e.clipboardData) {
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', payload);
+      }
+    };
     const onPaste = async (e: ClipboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (isEditableTarget(e.target) || drawingStore.getSnapshot().isEditingText) return;
+      const plain = e.clipboardData?.getData('text/plain') ?? '';
+      if (plain.startsWith(TISSUE_BOX_CLIPBOARD_PREFIX)) {
+        if (drawingStore.pasteFromSerialized(plain)) {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (drawingStore.shouldPreferInternalClipboard()) {
+        if (drawingStore.pasteInternal()) {
+          e.preventDefault();
+          return;
+        }
+      }
       const items = Array.from(e.clipboardData?.items ?? []);
       const imgItem = items.find((it) => it.type.startsWith('image/'));
       if (imgItem) {
@@ -2863,8 +2903,16 @@ export const App: React.FC = () => {
         e.preventDefault();
       }
     };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('copy', onCopy);
+    window.addEventListener('cut', onCut);
     window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('copy', onCopy);
+      window.removeEventListener('cut', onCut);
+      window.removeEventListener('paste', onPaste);
+    };
   }, [showWelcome, state.markdownDocument]);
 
   // Global Ctrl/⌘+, Settings, Ctrl/⌘+Alt+S Toggle Library Sidebar & Ctrl/⌘+Shift+N New Markdown shortcuts
@@ -3050,6 +3098,13 @@ export const App: React.FC = () => {
           if (!state.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.cutSelected();
+          }
+          return;
+        }
+        if (key === 'v' && !e.shiftKey) {
+          if (!state.isEditingText && drawingStore.shouldPreferInternalClipboard()) {
+            e.preventDefault();
+            drawingStore.pasteInternal();
           }
           return;
         }
