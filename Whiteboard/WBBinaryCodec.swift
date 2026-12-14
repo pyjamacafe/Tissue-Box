@@ -39,7 +39,9 @@ nonisolated enum WBBinaryCodec {
     static let flagPDFDocument: UInt16 = 0x0004
     static let flagPDFExtras: UInt16 = 0x0008
     static let flagMarkdownDocument: UInt16 = 0x0010
+    static let flagZOrder: UInt16 = 0x0020
     static let emptyBlobIndex: UInt32 = 0xFFFF_FFFF
+    static let unsetZOrderSentinel: Int32 = Int32.min
     private static let maxUncompressedVectorBytes: Int = 256 * 1024 * 1024
 
     enum CodecError: LocalizedError {
@@ -122,6 +124,7 @@ nonisolated enum WBBinaryCodec {
             if stroke.isEraser { flags |= 1 << 0 }
             if stroke.isCatmullRom { flags |= 1 << 1 }
             if stroke.isSharpie { flags |= 1 << 2 }
+            if stroke.isHighlighter { flags |= 1 << 3 }
             writer.writeUInt8(flags)
             writer.writeUInt32(UInt32(stroke.points.count))
             for pt in stroke.points {
@@ -266,6 +269,30 @@ nonisolated enum WBBinaryCodec {
             hasMarkdownDocument = true
         }
 
+        // Optional trailing unified Z-Order section (when flagZOrder is set)
+        let hasZOrder = saveData.strokes.contains(where: { $0.zOrder != nil })
+            || saveData.placedImages.contains(where: { $0.zOrder != nil })
+            || saveData.fills.contains(where: { $0.zOrder != nil })
+            || saveData.shapes.contains(where: { $0.zOrder != nil })
+            || saveData.textLabels.contains(where: { $0.zOrder != nil })
+        if hasZOrder {
+            for s in saveData.strokes {
+                writer.writeInt32(s.zOrder.map { Int32(clamping: $0) } ?? unsetZOrderSentinel)
+            }
+            for img in saveData.placedImages {
+                writer.writeInt32(img.zOrder.map { Int32(clamping: $0) } ?? unsetZOrderSentinel)
+            }
+            for f in saveData.fills {
+                writer.writeInt32(f.zOrder.map { Int32(clamping: $0) } ?? unsetZOrderSentinel)
+            }
+            for sh in saveData.shapes {
+                writer.writeInt32(sh.zOrder.map { Int32(clamping: $0) } ?? unsetZOrderSentinel)
+            }
+            for lbl in saveData.textLabels {
+                writer.writeInt32(lbl.zOrder.map { Int32(clamping: $0) } ?? unsetZOrderSentinel)
+            }
+        }
+
         let uncompressedVector = writer.data
         let uncompressedLen = uncompressedVector.count
 
@@ -279,6 +306,9 @@ nonisolated enum WBBinaryCodec {
         }
         if hasMarkdownDocument {
             headerFlags |= flagMarkdownDocument
+        }
+        if hasZOrder {
+            headerFlags |= flagZOrder
         }
         let vectorPayload: Data
         if !uncompressedVector.isEmpty,
@@ -385,6 +415,7 @@ nonisolated enum WBBinaryCodec {
             let isEraser = (flags & (1 << 0)) != 0
             let isCatmullRom = (flags & (1 << 1)) != 0
             let isSharpie = (flags & (1 << 2)) != 0
+            let isHighlighter = (flags & (1 << 3)) != 0
             let pointCount = Int(try reader.readUInt32())
             var points: [CGPoint] = []
             points.reserveCapacity(min(pointCount, 8192))
@@ -401,7 +432,8 @@ nonisolated enum WBBinaryCodec {
                 isEraser: isEraser,
                 presetIndex: presetIndex,
                 isCatmullRom: isCatmullRom,
-                isSharpie: isSharpie
+                isSharpie: isSharpie,
+                isHighlighter: isHighlighter
             ))
         }
 
@@ -652,6 +684,30 @@ nonisolated enum WBBinaryCodec {
             if let mdData = mdStr.data(using: .utf8),
                let payload = try? JSONDecoder().decode(PortableMarkdownPayload.self, from: mdData) {
                 markdownDocument = MarkdownDocument(portable: payload)
+            }
+        }
+
+        // Optional trailing unified Z-Order section (when flagZOrder is set)
+        if (headerFlags & flagZOrder) != 0 {
+            for idx in strokes.indices {
+                let raw = try reader.readInt32()
+                strokes[idx].zOrder = (raw == unsetZOrderSentinel) ? nil : Int(raw)
+            }
+            for idx in placedImages.indices {
+                let raw = try reader.readInt32()
+                placedImages[idx].zOrder = (raw == unsetZOrderSentinel) ? nil : Int(raw)
+            }
+            for idx in fills.indices {
+                let raw = try reader.readInt32()
+                fills[idx].zOrder = (raw == unsetZOrderSentinel) ? nil : Int(raw)
+            }
+            for idx in shapes.indices {
+                let raw = try reader.readInt32()
+                shapes[idx].zOrder = (raw == unsetZOrderSentinel) ? nil : Int(raw)
+            }
+            for idx in textLabels.indices {
+                let raw = try reader.readInt32()
+                textLabels[idx].zOrder = (raw == unsetZOrderSentinel) ? nil : Int(raw)
             }
         }
 

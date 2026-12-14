@@ -57,8 +57,11 @@ struct HelpView: View {
                         ToolGuideRow(icon: "pencil.tip", color: .blue, title: "Pen", key: "P",
                                      detail: "Smooth vector strokes with 8 theme-adaptive colors and adjustable width.")
                         Divider().opacity(0.4)
-                        ToolGuideRow(icon: "highlighter", color: .orange, title: "Sharpie", key: "S",
+                        ToolGuideRow(icon: "pencil.line", color: .orange, title: "Sharpie", key: "S",
                                      detail: "Bold two-pass glow/core stroke with its own independent color presets.")
+                        Divider().opacity(0.4)
+                        ToolGuideRow(icon: "highlighter", color: .yellow, title: "Highlighter", key: "M",
+                                     detail: "No-overlap translucent highlighter layer that never darkens when strokes overlap, with adjustable width and opacity.")
                         Divider().opacity(0.4)
                         ToolGuideRow(icon: "paint.bucket.classic", color: .teal, title: "Fill", key: "F",
                                      detail: "Tap inside any closed stroke or shape to fill it cleanly without bleeding. Tap the swatch to cycle opacity (25%–100%), or use the icons to cycle gap-closing (Strict / Auto / Wide) and Replace vs. Blend mode.")
@@ -70,7 +73,7 @@ struct HelpView: View {
                                      detail: "Click or tap anywhere to add a monospace text label with Markdown support (# headings, **bold**, *italic*, ~~strike~~, `code`, lists, and checklists). While typing, use ⌘B / ⌘I / ⌘U / ⌘⇧X / ⌘E to format text; press Enter for a new line, Tab to indent, and Esc (or ⌘Enter) to save and exit.")
                         Divider().opacity(0.4)
                         ToolGuideRow(icon: "eraser", color: .pink, title: "Eraser", key: "E",
-                                     detail: "Switch between Full Stroke and Partial erase, tap the layer icon (or press 0–3) to target All, Pen, Sharpie, or Fill.")
+                                     detail: "Switch between Full Stroke and Partial erase, tap the layer icon (or press 0–4) to target All, Pen, Sharpie, Fill, or Highlighter.")
                         Divider().opacity(0.4)
                         ToolGuideRow(icon: "lasso", color: .purple, title: "Select", key: "⇧S",
                                      detail: "Tap any pen, sharpie, fill, or image to select it, or draw a lasso around multiple items. Tap free space or press Esc to unselect; drag to move, drag the top handle to rotate (hold ⇧ for 15° steps), or double-tap for Copy/Paste/Delete.")
@@ -84,12 +87,14 @@ struct HelpView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             shortcutSubgroup("Canvas & Colors", rows: [
                                 ("Color preset 1–9 (9 = Custom)", "1 – 9"),
-                                ("Eraser target (All / Pen / Sharpie / Fill)", "E, 0–3"),
+                                ("Eraser target (All / Pen / Sharpie / Fill / Highlighter)", "E, 0–4"),
                                 ("Add scene", "⇧X"),
                                 ("Previous / Next scene", ", / ."),
                                 ("Toggle toolbar", "Tab"),
                                 ("Undo / Redo", "⌘Z / ⌘⇧Z"),
-                                ("Copy / Paste", "⌘C / ⌘V"),
+                                ("Cut / Copy / Paste", "⌘X / ⌘C / ⌘V"),
+                                ("Bring to Front / Send to Back", "⌘] / ⌘["),
+                                ("Bring Forward / Send Backward", "⌥⌘] / ⌥⌘["),
                                 ("Delete selected", "⌫"),
                                 ("Clear selection", "Esc"),
                                 ("Import image", "⌘I"),

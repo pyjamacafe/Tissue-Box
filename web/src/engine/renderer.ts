@@ -6,12 +6,18 @@ import type {
   ConnectorArrowhead,
   FillShape,
   PDFCanvasDocument,
+  PDFPageAppearance,
   PlacedImage,
   Point,
+  Rect,
   Stroke,
   TextLabel,
 } from '../types/model';
-import { colorToCss } from '../types/model';
+import {
+  colorToCss,
+  DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
+  strokeHighlighterOpacity,
+} from '../types/model';
 import {
   boundingBox,
   connectorCubicControlPoints,
@@ -59,8 +65,22 @@ import { imageBase64ToDataUrl } from './wbCodec';
 export function resolveStrokeColor(
   stroke: Stroke,
   penPresets: CodableColor[],
-  sharpiePresets: CodableColor[]
+  sharpiePresets: CodableColor[],
+  highlighterPresets: CodableColor[] = DEFAULT_HIGHLIGHTER_LIGHT_PRESETS
 ): CodableColor {
+  if (stroke.isHighlighter) {
+    if (stroke.presetIndex >= 0) {
+      if (stroke.presetIndex < highlighterPresets.length) {
+        const p = highlighterPresets[stroke.presetIndex];
+        return { r: p.r, g: p.g, b: p.b, a: 1 };
+      }
+      if (stroke.presetIndex < DEFAULT_HIGHLIGHTER_LIGHT_PRESETS.length) {
+        const p = DEFAULT_HIGHLIGHTER_LIGHT_PRESETS[stroke.presetIndex];
+        return { r: p.r, g: p.g, b: p.b, a: 1 };
+      }
+    }
+    return { r: stroke.color.r, g: stroke.color.g, b: stroke.color.b, a: 1 };
+  }
   if (stroke.presetIndex >= 0) {
     if (stroke.isSharpie) {
       if (stroke.presetIndex < sharpiePresets.length) return sharpiePresets[stroke.presetIndex];
@@ -69,6 +89,29 @@ export function resolveStrokeColor(
     }
   }
   return stroke.color;
+}
+
+export type ZOrderRank = readonly [number, number, number];
+
+/**
+ * Deterministic Z-order rank matching Swift `DrawingModel.effectiveZOrderRank`:
+ * explicit zOrder sorts above legacy `undefined` items (which preserve images < fills < shapes < strokes < text).
+ */
+export function effectiveZOrderRank(
+  explicit: number | undefined,
+  legacyBucket: number,
+  arrayIndex: number
+): ZOrderRank {
+  if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+    return [1, Math.trunc(explicit), arrayIndex];
+  }
+  return [0, legacyBucket, arrayIndex];
+}
+
+export function compareZOrderRank(a: ZOrderRank, b: ZOrderRank): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[2] - b[2];
 }
 
 export function resolveFillColor(fill: FillShape, fillPresets: CodableColor[]): string {
@@ -760,6 +803,145 @@ export function drawFillShape(
   ctx.restore();
 }
 
+let highlighterScratchCanvas: HTMLCanvasElement | null = null;
+
+function getHighlighterScratchCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || width <= 0 || height <= 0) return null;
+  if (!highlighterScratchCanvas) {
+    highlighterScratchCanvas = document.createElement('canvas');
+  }
+  if (highlighterScratchCanvas.width !== width || highlighterScratchCanvas.height !== height) {
+    highlighterScratchCanvas.width = width;
+    highlighterScratchCanvas.height = height;
+  }
+  return highlighterScratchCanvas;
+}
+
+/**
+ * Renders a contiguous batch of same-opacity highlighter strokes at alpha = 1.0 onto an
+ * offscreen transparency layer, then composites that layer once at `layerAlpha` using
+ * multiply (Light/Warm/PDF) or screen (Dark/SmartInvert) so overlapping strokes NEVER darken.
+ */
+export function drawHighlighterBatch(
+  ctx: CanvasRenderingContext2D,
+  strokes: Stroke[],
+  penPresets: CodableColor[],
+  sharpiePresets: CodableColor[],
+  highlighterPresets: CodableColor[] = DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
+  isDarkMode = false,
+  options?: {
+    isTransparentBackground?: boolean;
+    pdfAppearance?: PDFPageAppearance;
+  }
+): void {
+  const valid = strokes.filter((s) => s.points.length >= 1 && !s.isEraser);
+  if (valid.length === 0) return;
+
+  const layerAlpha = Math.max(0.1, Math.min(0.9, strokeHighlighterOpacity(valid[0])));
+  const compositeOp: GlobalCompositeOperation = options?.isTransparentBackground
+    ? 'source-over'
+    : options?.pdfAppearance
+      ? options.pdfAppearance === 'smartInvert'
+        ? 'screen'
+        : 'multiply'
+      : isDarkMode
+        ? 'screen'
+        : 'multiply';
+
+  const drawOpaqueStroke = (targetCtx: CanvasRenderingContext2D, s: Stroke) => {
+    const c = resolveStrokeColor(s, penPresets, sharpiePresets, highlighterPresets);
+    targetCtx.strokeStyle = colorToCss({ r: c.r, g: c.g, b: c.b, a: 1 });
+    targetCtx.fillStyle = targetCtx.strokeStyle;
+    targetCtx.lineWidth = s.lineWidth;
+    targetCtx.lineCap = 'round';
+    targetCtx.lineJoin = 'round';
+    if (s.points.length === 1) {
+      targetCtx.beginPath();
+      targetCtx.arc(s.points[0].x, s.points[0].y, Math.max(0.5, s.lineWidth / 2), 0, Math.PI * 2);
+      targetCtx.fill();
+    } else {
+      targetCtx.beginPath();
+      traceStrokeToContext(targetCtx, s);
+      targetCtx.stroke();
+    }
+  };
+
+  const cw = ctx.canvas?.width ?? 0;
+  const ch = ctx.canvas?.height ?? 0;
+  const scratch = getHighlighterScratchCanvas(cw, ch);
+  const hctx = scratch?.getContext('2d') ?? null;
+
+  if (!scratch || !hctx || typeof ctx.getTransform !== 'function') {
+    ctx.save();
+    ctx.globalAlpha = layerAlpha;
+    ctx.globalCompositeOperation = compositeOp;
+    for (const s of valid) drawOpaqueStroke(ctx, s);
+    ctx.restore();
+    return;
+  }
+
+  // Compute tight device-pixel bounding box so clearing & blitting stays fast at 120Hz
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of valid) {
+    const b = strokeBounds(s);
+    if (!b) continue;
+    const pad = Math.max(s.lineWidth, 8);
+    if (b.x - pad < minX) minX = b.x - pad;
+    if (b.y - pad < minY) minY = b.y - pad;
+    if (b.x + b.width + pad > maxX) maxX = b.x + b.width + pad;
+    if (b.y + b.height + pad > maxY) maxY = b.y + b.height + pad;
+  }
+  if (!Number.isFinite(minX)) return;
+
+  const m = ctx.getTransform();
+  const corners = [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ];
+  let devMinX = Infinity;
+  let devMinY = Infinity;
+  let devMaxX = -Infinity;
+  let devMaxY = -Infinity;
+  for (const pt of corners) {
+    const dx = m.a * pt.x + m.c * pt.y + m.e;
+    const dy = m.b * pt.x + m.d * pt.y + m.f;
+    if (dx < devMinX) devMinX = dx;
+    if (dy < devMinY) devMinY = dy;
+    if (dx > devMaxX) devMaxX = dx;
+    if (dy > devMaxY) devMaxY = dy;
+  }
+  const rx = Math.max(0, Math.floor(devMinX) - 2);
+  const ry = Math.max(0, Math.floor(devMinY) - 2);
+  const rx2 = Math.min(cw, Math.ceil(devMaxX) + 2);
+  const ry2 = Math.min(ch, Math.ceil(devMaxY) + 2);
+  const rw = rx2 - rx;
+  const rh = ry2 - ry;
+  if (rw <= 0 || rh <= 0) return;
+
+  hctx.save();
+  hctx.setTransform(1, 0, 0, 1, 0, 0);
+  hctx.clearRect(rx, ry, rw, rh);
+  hctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+  hctx.globalAlpha = 1;
+  hctx.globalCompositeOperation = 'source-over';
+  for (const s of valid) {
+    drawOpaqueStroke(hctx, s);
+  }
+  hctx.restore();
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = layerAlpha;
+  ctx.globalCompositeOperation = compositeOp;
+  ctx.drawImage(scratch, rx, ry, rw, rh, rx, ry, rw, rh);
+  ctx.restore();
+}
+
 export function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -767,8 +949,22 @@ export function drawStroke(
   sharpiePresets: CodableColor[],
   isDarkMode: boolean,
   eraserWidthOverride?: number,
-  pdfSharpieMode?: 'multiply' | 'translucent'
+  pdfSharpieMode?: 'multiply' | 'translucent',
+  highlighterPresets: CodableColor[] = DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
+  isTransparentBackground = false
 ): void {
+  if (stroke.isHighlighter && !stroke.isEraser) {
+    drawHighlighterBatch(ctx, [stroke], penPresets, sharpiePresets, highlighterPresets, isDarkMode, {
+      isTransparentBackground,
+      pdfAppearance:
+        pdfSharpieMode === 'translucent'
+          ? 'smartInvert'
+          : pdfSharpieMode === 'multiply'
+            ? 'original'
+            : undefined,
+    });
+    return;
+  }
   if (stroke.points.length < 2) return;
   ctx.save();
   ctx.lineCap = 'round';
@@ -782,7 +978,7 @@ export function drawStroke(
     ctx.lineWidth = eraserWidthOverride ?? stroke.lineWidth;
     ctx.stroke();
   } else if (stroke.isSharpie) {
-    const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets);
+    const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
     if (pdfSharpieMode) {
       ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
       ctx.strokeStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
@@ -798,12 +994,183 @@ export function drawStroke(
       ctx.stroke();
     }
   } else {
-    const c = resolveStrokeColor(stroke, penPresets, sharpiePresets);
+    const c = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
     ctx.strokeStyle = colorToCss(c);
     ctx.lineWidth = stroke.lineWidth;
     ctx.stroke();
   }
   ctx.restore();
+}
+
+type ZRenderEntry =
+  | { kind: 'image'; item: PlacedImage; rank: ZOrderRank }
+  | { kind: 'fill'; item: FillShape; rank: ZOrderRank }
+  | { kind: 'shape'; item: CanvasShape; rank: ZOrderRank }
+  | { kind: 'stroke'; item: Stroke; rank: ZOrderRank }
+  | { kind: 'text'; item: TextLabel; rank: ZOrderRank };
+
+/**
+ * Unified Z-order renderer used by live CanvasStage (canvas + PDF modes), exports (PNG/JPEG),
+ * and board/scene thumbnails. Contiguous same-opacity highlighter strokes (including an optional
+ * active live highlighter stroke) batch into one no-overlap transparency layer.
+ */
+export function drawCanvasItemsInZOrder(
+  ctx: CanvasRenderingContext2D,
+  params: {
+    strokes: Stroke[];
+    placedImages: PlacedImage[];
+    fills: FillShape[];
+    shapes: CanvasShape[];
+    textLabels: TextLabel[];
+    penPresets: CodableColor[];
+    sharpiePresets: CodableColor[];
+    highlighterPresets?: CodableColor[];
+    fillPresets: CodableColor[];
+    shapePresets?: CodableColor[];
+    textPresets?: CodableColor[];
+    isDarkMode: boolean;
+    canvasBgCss?: string;
+    isTransparentBackground?: boolean;
+    pdfAppearance?: PDFPageAppearance;
+    visibleRect?: Rect;
+    imageLookup: (img: PlacedImage) => HTMLImageElement | ImageBitmap | null | undefined;
+    skipTextId?: string | null;
+    skipEraserStrokes?: boolean;
+    eraserWidthOverride?: number;
+    extraLiveHighlighterStroke?: Stroke | null;
+  }
+): void {
+  const highlighterPresets = params.highlighterPresets ?? DEFAULT_HIGHLIGHTER_LIGHT_PRESETS;
+  const shapePresets = params.shapePresets ?? params.penPresets;
+  const textPresets = params.textPresets ?? params.penPresets;
+  const vis = params.visibleRect;
+  const pdfSharpieMode: 'multiply' | 'translucent' | undefined = params.pdfAppearance
+    ? params.pdfAppearance === 'smartInvert'
+      ? 'translucent'
+      : 'multiply'
+    : undefined;
+
+  const entries: ZRenderEntry[] = [];
+
+  for (let i = 0; i < params.placedImages.length; i++) {
+    const img = params.placedImages[i];
+    if (vis) {
+      const captionPad = img.caption?.trim() ? 28 : 0;
+      const b = imageRotatedBoundingBox(img);
+      const padded: Rect = {
+        x: b.x - captionPad,
+        y: b.y - captionPad,
+        width: b.width + captionPad * 2,
+        height: b.height + captionPad * 2,
+      };
+      if (!rectsIntersect(padded, vis)) continue;
+    }
+    entries.push({ kind: 'image', item: img, rank: effectiveZOrderRank(img.zOrder, 0, i) });
+  }
+
+  for (let i = 0; i < params.fills.length; i++) {
+    const f = params.fills[i];
+    if (vis) {
+      const fb = fillBoundingBox(f);
+      if (fb && !rectsIntersect(fb, vis)) continue;
+    }
+    entries.push({ kind: 'fill', item: f, rank: effectiveZOrderRank(f.zOrder, 1, i) });
+  }
+
+  for (let i = 0; i < params.shapes.length; i++) {
+    const sh = params.shapes[i];
+    if (vis && !rectsIntersect(shapeRotatedBoundingBox(sh), vis)) continue;
+    entries.push({ kind: 'shape', item: sh, rank: effectiveZOrderRank(sh.zOrder, 2, i) });
+  }
+
+  for (let i = 0; i < params.strokes.length; i++) {
+    const s = params.strokes[i];
+    if (params.skipEraserStrokes && s.isEraser) continue;
+    if (vis) {
+      const sb = strokeBounds(s);
+      if (sb && !rectsIntersect(sb, vis)) continue;
+    }
+    entries.push({ kind: 'stroke', item: s, rank: effectiveZOrderRank(s.zOrder, 3, i) });
+  }
+
+  const liveH = params.extraLiveHighlighterStroke;
+  if (liveH && liveH.isHighlighter && !liveH.isEraser) {
+    const sb = strokeBounds(liveH);
+    if (!vis || !sb || rectsIntersect(sb, vis)) {
+      entries.push({
+        kind: 'stroke',
+        item: liveH,
+        rank: [1, typeof liveH.zOrder === 'number' ? liveH.zOrder : Number.MAX_SAFE_INTEGER, params.strokes.length],
+      });
+    }
+  }
+
+  for (let i = 0; i < params.textLabels.length; i++) {
+    const lbl = params.textLabels[i];
+    if (!lbl.text || lbl.id === params.skipTextId) continue;
+    if (vis && !rectsIntersect(textLabelRotatedBoundingBox(lbl), vis)) continue;
+    entries.push({ kind: 'text', item: lbl, rank: effectiveZOrderRank(lbl.zOrder, 4, i) });
+  }
+
+  entries.sort((a, b) => compareZOrderRank(a.rank, b.rank));
+
+  let idx = 0;
+  while (idx < entries.length) {
+    const entry = entries[idx];
+    if (entry.kind === 'image') {
+      const el = params.imageLookup(entry.item);
+      if (el) drawPlacedImage(ctx, entry.item, el, params.isDarkMode);
+      idx += 1;
+    } else if (entry.kind === 'fill') {
+      drawFillShape(ctx, entry.item, params.fillPresets);
+      idx += 1;
+    } else if (entry.kind === 'shape') {
+      drawCanvasShape(ctx, entry.item, shapePresets, params.canvasBgCss);
+      idx += 1;
+    } else if (entry.kind === 'text') {
+      drawTextLabel(ctx, entry.item, textPresets, params.isDarkMode);
+      idx += 1;
+    } else {
+      const s = entry.item;
+      if (s.isHighlighter && !s.isEraser) {
+        const opacityKey = Math.round(strokeHighlighterOpacity(s) * 100);
+        const batch: Stroke[] = [s];
+        let next = idx + 1;
+        while (next < entries.length) {
+          const ne = entries[next];
+          if (
+            ne.kind === 'stroke' &&
+            ne.item.isHighlighter &&
+            !ne.item.isEraser &&
+            Math.round(strokeHighlighterOpacity(ne.item) * 100) === opacityKey
+          ) {
+            batch.push(ne.item);
+            next += 1;
+          } else {
+            break;
+          }
+        }
+        drawHighlighterBatch(ctx, batch, params.penPresets, params.sharpiePresets, highlighterPresets, params.isDarkMode, {
+          isTransparentBackground: params.isTransparentBackground,
+          pdfAppearance: params.pdfAppearance,
+        });
+        idx = next;
+      } else {
+        drawStroke(
+          ctx,
+          s,
+          params.penPresets,
+          params.sharpiePresets,
+          params.isDarkMode,
+          s.isEraser ? params.eraserWidthOverride : undefined,
+          pdfSharpieMode,
+          highlighterPresets,
+          params.isTransparentBackground
+        );
+        idx += 1;
+      }
+    }
+  }
 }
 
 const featheredCanvasCache = new Map<string, HTMLCanvasElement>();
@@ -926,6 +1293,23 @@ export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+async function preloadImagesMap(
+  placedImages: PlacedImage[],
+  visibleRect?: Rect
+): Promise<Map<string, HTMLImageElement>> {
+  const map = new Map<string, HTMLImageElement>();
+  for (const img of placedImages) {
+    if (visibleRect && !rectsIntersect(imageRotatedBoundingBox(img), visibleRect)) continue;
+    try {
+      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+      map.set(img.id, el);
+    } catch {
+      // skip undecodable image
+    }
+  }
+  return map;
+}
+
 /**
  * Renders transparent high-DPI PNG data URL matching StrokeRenderer.pngData.
  */
@@ -937,6 +1321,7 @@ export async function renderPNGBlob(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -958,35 +1343,30 @@ export async function renderPNGBlob(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  const imgMap = await preloadImagesMap(params.placedImages);
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
+
   ctx.save();
   ctx.scale(exportScale, exportScale);
   ctx.translate(-bounds.x, -bounds.y);
-
-  for (const img of params.placedImages) {
-    try {
-      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el, params.isDarkMode);
-    } catch {
-      // skip undecodable image
-    }
-  }
-  for (const f of params.fills) {
-    drawFillShape(ctx, f, params.fillPresets);
-  }
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
-  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
-  for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
-  }
-  for (const s of params.strokes) {
-    if (!s.isEraser) {
-      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode);
-    }
-  }
-  for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
-  }
+  drawCanvasItemsInZOrder(ctx, {
+    strokes: params.strokes,
+    placedImages: params.placedImages,
+    fills: params.fills,
+    shapes,
+    textLabels,
+    penPresets: params.penPresets,
+    sharpiePresets: params.sharpiePresets,
+    highlighterPresets: params.highlighterPresets,
+    fillPresets: params.fillPresets,
+    shapePresets: params.shapePresets,
+    textPresets: params.textPresets,
+    isDarkMode: params.isDarkMode,
+    canvasBgCss,
+    isTransparentBackground: true,
+    imageLookup: (img) => imgMap.get(img.id),
+    skipEraserStrokes: true,
+  });
   ctx.restore();
 
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'));
@@ -1005,6 +1385,7 @@ export async function renderJPEGBlob(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1031,34 +1412,28 @@ export async function renderJPEGBlob(params: {
   ctx.fillStyle = canvasBgCss;
   ctx.fillRect(0, 0, w, h);
 
+  const imgMap = await preloadImagesMap(params.placedImages);
+
   ctx.save();
   ctx.scale(exportScale, exportScale);
   ctx.translate(-bounds.x, -bounds.y);
-
-  for (const img of params.placedImages) {
-    try {
-      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el, params.isDarkMode);
-    } catch {
-      // skip undecodable image
-    }
-  }
-  for (const f of params.fills) {
-    drawFillShape(ctx, f, params.fillPresets);
-  }
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
-  for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
-  }
-  for (const s of params.strokes) {
-    if (!s.isEraser) {
-      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode);
-    }
-  }
-  for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
-  }
+  drawCanvasItemsInZOrder(ctx, {
+    strokes: params.strokes,
+    placedImages: params.placedImages,
+    fills: params.fills,
+    shapes,
+    textLabels,
+    penPresets: params.penPresets,
+    sharpiePresets: params.sharpiePresets,
+    highlighterPresets: params.highlighterPresets,
+    fillPresets: params.fillPresets,
+    shapePresets: params.shapePresets,
+    textPresets: params.textPresets,
+    isDarkMode: params.isDarkMode,
+    canvasBgCss,
+    imageLookup: (img) => imgMap.get(img.id),
+    skipEraserStrokes: true,
+  });
   ctx.restore();
 
   const quality = Math.max(0.1, Math.min(1, params.quality ?? 0.92));
@@ -1079,6 +1454,7 @@ export async function renderPDFPageImageBlob(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1113,8 +1489,7 @@ export async function renderPDFPageImageBlob(params: {
 
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
+  const imgMap = await preloadImagesMap(params.placedImages, pr);
 
   ctx.save();
   ctx.scale(exportScale, exportScale);
@@ -1123,34 +1498,25 @@ export async function renderPDFPageImageBlob(params: {
   ctx.rect(pr.x, pr.y, pr.width, pr.height);
   ctx.clip();
 
-  for (const img of params.placedImages) {
-    if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
-    try {
-      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el, false);
-    } catch {
-      // skip undecodable image
-    }
-  }
-  for (const f of params.fills) {
-    const fb = fillBoundingBox(f);
-    if (fb && !rectsIntersect(fb, pr)) continue;
-    drawFillShape(ctx, f, params.fillPresets);
-  }
-  for (const sh of shapes) {
-    if (!rectsIntersect(shapeRotatedBoundingBox(sh), pr)) continue;
-    drawCanvasShape(ctx, sh, shapePresets, '#ffffff');
-  }
-  for (const s of params.strokes) {
-    if (s.isEraser) continue;
-    const sb = strokeBounds(s);
-    if (sb && !rectsIntersect(sb, pr)) continue;
-    drawStroke(ctx, s, params.penPresets, params.sharpiePresets, false, undefined, 'multiply');
-  }
-  for (const lbl of textLabels) {
-    if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
-    drawTextLabel(ctx, lbl, textPresets, false);
-  }
+  drawCanvasItemsInZOrder(ctx, {
+    strokes: params.strokes,
+    placedImages: params.placedImages,
+    fills: params.fills,
+    shapes,
+    textLabels,
+    penPresets: params.penPresets,
+    sharpiePresets: params.sharpiePresets,
+    highlighterPresets: params.highlighterPresets,
+    fillPresets: params.fillPresets,
+    shapePresets: params.shapePresets,
+    textPresets: params.textPresets,
+    isDarkMode: false,
+    canvasBgCss: '#ffffff',
+    pdfAppearance: 'original',
+    visibleRect: pr,
+    imageLookup: (img) => imgMap.get(img.id),
+    skipEraserStrokes: true,
+  });
   ctx.restore();
 
   const quality = Math.max(0.1, Math.min(1, params.quality ?? 0.92));
@@ -1171,6 +1537,7 @@ export async function renderBoardThumbnailDataUrl(params: {
   pdfDocument?: PDFCanvasDocument | null;
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1184,8 +1551,6 @@ export async function renderBoardThumbnailDataUrl(params: {
   const h = params.height ?? (isPDFThumb ? 420 : 372);
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
 
   // PDF Document Canvas thumbnail: render page 1 + annotations clipped to page 1
   if (params.pdfDocument && params.pdfDocument.pageSizes.length > 0) {
@@ -1245,43 +1610,34 @@ export async function renderBoardThumbnailDataUrl(params: {
       ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
     }
 
+    const imgMap = await preloadImagesMap(params.placedImages, pr);
+
     // Clip and render annotations intersecting page 1
     ctx.save();
     ctx.beginPath();
     ctx.rect(pr.x, pr.y, pr.width, pr.height);
     ctx.clip();
 
-    const pdfSharpieMode = pdfDoc.appearance === 'smartInvert' ? 'translucent' : 'multiply';
     const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
-
-    for (const img of params.placedImages) {
-      if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
-      try {
-        const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-        drawPlacedImage(ctx, img, el, params.isDarkMode);
-      } catch {
-        // ignore
-      }
-    }
-    for (const f of params.fills) {
-      const fb = fillBoundingBox(f);
-      if (fb && !rectsIntersect(fb, pr)) continue;
-      drawFillShape(ctx, f, params.fillPresets);
-    }
-    for (const sh of shapes) {
-      if (!rectsIntersect(shapeRotatedBoundingBox(sh), pr)) continue;
-      drawCanvasShape(ctx, sh, shapePresets, pageBgCss);
-    }
-    for (const s of params.strokes) {
-      if (s.isEraser) continue;
-      const sb = strokeBounds(s);
-      if (sb && !rectsIntersect(sb, pr)) continue;
-      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode, undefined, pdfSharpieMode);
-    }
-    for (const lbl of textLabels) {
-      if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
-      drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
-    }
+    drawCanvasItemsInZOrder(ctx, {
+      strokes: params.strokes,
+      placedImages: params.placedImages,
+      fills: params.fills,
+      shapes,
+      textLabels,
+      penPresets: params.penPresets,
+      sharpiePresets: params.sharpiePresets,
+      highlighterPresets: params.highlighterPresets,
+      fillPresets: params.fillPresets,
+      shapePresets: params.shapePresets,
+      textPresets: params.textPresets,
+      isDarkMode: pdfDoc.appearance === 'smartInvert',
+      canvasBgCss: pageBgCss,
+      pdfAppearance: pdfDoc.appearance,
+      visibleRect: pr,
+      imageLookup: (img) => imgMap.get(img.id),
+      skipEraserStrokes: true,
+    });
 
     ctx.restore();
     ctx.restore();
@@ -1303,34 +1659,29 @@ export async function renderBoardThumbnailDataUrl(params: {
   const sc = Math.min(w / bounds.width, h / bounds.height) * 0.88;
   const ox = (w - bounds.width * sc) / 2 - bounds.x * sc;
   const oy = (h - bounds.height * sc) / 2 - bounds.y * sc;
+  const imgMap = await preloadImagesMap(params.placedImages);
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
 
   ctx.save();
   ctx.translate(ox, oy);
   ctx.scale(sc, sc);
-
-  for (const img of params.placedImages) {
-    try {
-      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el, params.isDarkMode);
-    } catch {
-      // ignore
-    }
-  }
-  for (const f of params.fills) {
-    drawFillShape(ctx, f, params.fillPresets);
-  }
-  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
-  for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
-  }
-  for (const s of params.strokes) {
-    if (!s.isEraser) {
-      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode);
-    }
-  }
-  for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
-  }
+  drawCanvasItemsInZOrder(ctx, {
+    strokes: params.strokes,
+    placedImages: params.placedImages,
+    fills: params.fills,
+    shapes,
+    textLabels,
+    penPresets: params.penPresets,
+    sharpiePresets: params.sharpiePresets,
+    highlighterPresets: params.highlighterPresets,
+    fillPresets: params.fillPresets,
+    shapePresets: params.shapePresets,
+    textPresets: params.textPresets,
+    isDarkMode: params.isDarkMode,
+    canvasBgCss,
+    imageLookup: (img) => imgMap.get(img.id),
+    skipEraserStrokes: true,
+  });
   ctx.restore();
 
   return canvas.toDataURL('image/png');
@@ -1348,6 +1699,7 @@ export async function renderSceneThumbnailDataUrl(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1375,38 +1727,32 @@ export async function renderSceneThumbnailDataUrl(params: {
 
   const clampedScale = Math.min(Math.max(params.scene.scale, 0.3), 5.0);
   const refScale = (w / 1000.0) * clampedScale;
+  const imgMap = await preloadImagesMap(params.placedImages);
+  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
+
   ctx.save();
   ctx.translate(
     w / 2 - params.scene.centerX * refScale,
     h / 2 - params.scene.centerY * refScale
   );
   ctx.scale(refScale, refScale);
-
-  for (const img of params.placedImages) {
-    try {
-      const el = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-      drawPlacedImage(ctx, img, el, params.isDarkMode);
-    } catch {
-      // ignore
-    }
-  }
-  for (const f of params.fills) {
-    drawFillShape(ctx, f, params.fillPresets);
-  }
-  const shapePresets = params.shapePresets ?? params.penPresets;
-  const textPresets = params.textPresets ?? params.penPresets;
-  const canvasBgCss = canvasBackgroundFill(params.isDarkMode, params.isWarmPaper ?? false);
-  for (const sh of shapes) {
-    drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
-  }
-  for (const s of params.strokes) {
-    if (!s.isEraser) {
-      drawStroke(ctx, s, params.penPresets, params.sharpiePresets, params.isDarkMode);
-    }
-  }
-  for (const lbl of textLabels) {
-    drawTextLabel(ctx, lbl, textPresets, params.isDarkMode);
-  }
+  drawCanvasItemsInZOrder(ctx, {
+    strokes: params.strokes,
+    placedImages: params.placedImages,
+    fills: params.fills,
+    shapes,
+    textLabels,
+    penPresets: params.penPresets,
+    sharpiePresets: params.sharpiePresets,
+    highlighterPresets: params.highlighterPresets,
+    fillPresets: params.fillPresets,
+    shapePresets: params.shapePresets,
+    textPresets: params.textPresets,
+    isDarkMode: params.isDarkMode,
+    canvasBgCss,
+    imageLookup: (img) => imgMap.get(img.id),
+    skipEraserStrokes: true,
+  });
   ctx.restore();
 
   return canvas.toDataURL('image/png');

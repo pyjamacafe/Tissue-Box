@@ -291,7 +291,7 @@ struct PencilSqueezePaletteView: View {
     static let customColorPresetIndex: Int = 8
 
     private static let supportedRingToolbarItems: Set<ToolbarItemID> = [
-        .pen, .sharpie, .fill, .shape, .text, .eraser, .pointer, .select, .scenes
+        .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select, .scenes
     ]
 
     /// Resolves the visible radial ring items directly from the user's pinned toolbar order.
@@ -306,10 +306,48 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
+    private var isRecoloringSelection: Bool {
+        guard model.hasSelectedItems else { return false }
+        if model.currentTool.isSelectionTool { return true }
+        if case .colors(let ret) = ringMode,
+           case .toolOptions(let t) = ret,
+           t.isSelectionTool {
+            return true
+        }
+        return false
+    }
+
+    /// Returns the most relevant preset palette when recoloring the current selection.
+    private var recolorPalettePresets: [Color] {
+        if !model.selectedStrokeIds.isEmpty
+            && model.selectedFillIds.isEmpty
+            && model.selectedShapeIds.isEmpty
+            && model.selectedTextIds.isEmpty {
+            let selectedStrokes = model.strokes.filter { model.selectedStrokeIds.contains($0.id) }
+            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isHighlighter) {
+                return model.highlighterPresets
+            }
+            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isSharpie) {
+                return model.sharpiePresets
+            }
+        }
+        if !model.selectedFillIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedShapeIds.isEmpty && model.selectedTextIds.isEmpty {
+            return model.fillPresets
+        }
+        if !model.selectedShapeIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedTextIds.isEmpty {
+            return model.shapePresets
+        }
+        if !model.selectedTextIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedShapeIds.isEmpty {
+            return model.textPresets
+        }
+        return model.penPresets
+    }
+
     private var activeToolColor: Color {
         switch model.currentTool {
         case .pen: return model.penColor
         case .sharpie: return model.sharpieColor
+        case .highlighter: return model.highlighterColor
         case .fill: return model.fillColor
         case .shape: return model.shapeColor
         case .text: return model.textColor
@@ -318,9 +356,13 @@ struct PencilSqueezePaletteView: View {
     }
 
     private var activeToolPresets: [Color] {
+        if isRecoloringSelection {
+            return recolorPalettePresets
+        }
         switch model.currentTool {
         case .pen: return model.penPresets
         case .sharpie: return model.sharpiePresets
+        case .highlighter: return model.highlighterPresets
         case .fill: return model.fillPresets
         case .shape: return model.shapePresets
         case .text: return model.textPresets
@@ -332,6 +374,7 @@ struct PencilSqueezePaletteView: View {
         switch model.currentTool {
         case .pen: return model.penPresetIndex
         case .sharpie: return model.sharpiePresetIndex
+        case .highlighter: return model.highlighterPresetIndex
         case .fill: return model.fillPresetIndex
         case .shape: return model.shapePresetIndex
         case .text: return model.textPresetIndex
@@ -349,8 +392,8 @@ struct PencilSqueezePaletteView: View {
     }
 
     private func selectPreset(_ idx: Int) {
-        if model.currentTool == .select && model.hasSelectedItems {
-            let presets = model.penPresets
+        if isRecoloringSelection {
+            let presets = recolorPalettePresets
             if presets.indices.contains(idx) {
                 model.recolorSelected(to: presets[idx], presetIndex: idx)
             }
@@ -361,6 +404,8 @@ struct PencilSqueezePaletteView: View {
             model.selectPenPreset(idx)
         case .sharpie:
             model.selectSharpiePreset(idx)
+        case .highlighter:
+            model.selectHighlighterPreset(idx)
         case .fill:
             model.selectFillPreset(idx)
         case .shape:
@@ -374,13 +419,14 @@ struct PencilSqueezePaletteView: View {
 
     private func updateCurrentToolPresetColor(at idx: Int, to color: Color) {
         let isDark = model.appSettings.isDarkMode
-        if model.currentTool == .select && model.hasSelectedItems {
-            model.recolorSelected(to: color, presetIndex: idx)
+        if isRecoloringSelection {
+            // Pass presetIndex: -1 so custom / eyedropper colors render directly instead of being overridden by preset slots.
+            model.recolorSelected(to: color, presetIndex: -1)
             return
         }
         let targetTool: Tool = {
             switch model.currentTool {
-            case .pen, .sharpie, .fill, .shape, .text: return model.currentTool
+            case .pen, .sharpie, .highlighter, .fill, .shape, .text: return model.currentTool
             default: return .pen
             }
         }()
@@ -423,6 +469,7 @@ struct PencilSqueezePaletteView: View {
             switch tool {
             case .pen: return "Pen"
             case .sharpie: return "Sharpie"
+            case .highlighter: return "Highlighter"
             case .fill: return "Fill"
             case .shape: return "Shapes"
             case .text: return "Text"
@@ -451,7 +498,7 @@ struct PencilSqueezePaletteView: View {
         func colorTriggerSlot(returnTo: RingMode, tooltip: String) -> SlotSpec {
             SlotSpec(
                 id: "color-trigger",
-                label: model.currentTool == .select && model.hasSelectedItems ? "Recolor" : "Colors",
+                label: isRecoloringSelection ? "Recolor" : "Colors",
                 detail: "Swatches",
                 tooltip: tooltip,
                 previewColor: activeToolColor,
@@ -486,6 +533,7 @@ struct PencilSqueezePaletteView: View {
                 switch item {
                 case .pen: return "\(String(format: "%g", model.penSettings.thickness)) pt"
                 case .sharpie: return "\(String(format: "%g", model.sharpieSettings.thickness)) pt"
+                case .highlighter: return "\(String(format: "%g", model.highlighterSettings.thickness)) pt · \(Int((model.highlighterSettings.opacity * 100).rounded()))%"
                 case .fill: return "\(Int((model.fillSettings.opacity * 100).rounded()))%"
                 case .shape: return model.shapeSettings.kind.title
                 case .text: return "\(Int(model.activeTextFontSize)) pt"
@@ -577,7 +625,7 @@ struct PencilSqueezePaletteView: View {
             items.append(
                 colorTriggerSlot(
                     returnTo: .tools,
-                    tooltip: model.currentTool == .select && model.hasSelectedItems ? "Recolor Selection" : "Colors"
+                    tooltip: isRecoloringSelection ? "Recolor Selection" : "Colors"
                 )
             )
             return (items, true)
@@ -585,7 +633,7 @@ struct PencilSqueezePaletteView: View {
         case .colors(let returnTo):
             let presets = Array(activeToolPresets.prefix(9))
             var items: [SlotSpec] = presets.enumerated().map { idx, color in
-                let isSelected = model.currentTool != .select && activePresetIndex == idx
+                let isSelected = !isRecoloringSelection && activePresetIndex == idx
                 let isCustomSlot = idx == Self.customColorPresetIndex
                 return SlotSpec(
                     id: "swatch-\(idx)",
@@ -602,7 +650,7 @@ struct PencilSqueezePaletteView: View {
                     onActivate: {
                         selectPreset(idx)
                         RadialHaptics.confirm()
-                        if returnTo == .tools || (model.currentTool == .select && model.hasSelectedItems) {
+                        if returnTo == .tools || isRecoloringSelection {
                             onDismiss()
                         } else {
                             navigate(to: returnTo, direction: .back)
@@ -905,6 +953,74 @@ struct PencilSqueezePaletteView: View {
                 items.append(colorTriggerSlot(returnTo: .toolOptions(tool), tooltip: "Colors"))
                 return (items, true)
 
+            case .highlighter:
+                var items: [SlotSpec] = model.highlighterSettings.widthOptions.map { w in
+                    let isSelected = abs(model.highlighterSettings.thickness - w) < 0.5
+                    let dotSize = min(24, 6 + w * 0.44)
+                    return SlotSpec(
+                        id: "hl-w-\(Int(w))",
+                        label: "Highlighter",
+                        detail: "\(Int(w)) pt",
+                        tooltip: "Width \(Int(w)) pt",
+                        previewColor: model.highlighterColor.opacity(model.highlighterSettings.opacity),
+                        previewDotSize: dotSize,
+                        isActive: isSelected,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            model.highlighterSettings.thickness = w
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            Circle()
+                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
+                                .frame(width: dotSize, height: dotSize)
+                        )
+                    )
+                }
+                let pct = Int((model.highlighterSettings.opacity * 100).rounded())
+                items.append(
+                    SlotSpec(
+                        id: "hl-opacity",
+                        label: "Opacity",
+                        detail: "\(pct)%",
+                        tooltip: "Opacity \(pct)% (tap to cycle)",
+                        previewColor: model.highlighterColor.opacity(model.highlighterSettings.opacity),
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: true,
+                        isDestructive: false,
+                        onActivate: {
+                            let opts = model.highlighterSettings.opacityOptions
+                            if let idx = opts.firstIndex(where: { abs($0 - model.highlighterSettings.opacity) < 0.02 }) {
+                                model.highlighterSettings.opacity = opts[(idx + 1) % opts.count]
+                            } else if let first = opts.first {
+                                model.highlighterSettings.opacity = first
+                            }
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(
+                            ZStack {
+                                Circle()
+                                    .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
+                                    .frame(width: 24, height: 24)
+                                Text("\(pct)")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundColor(.primary)
+                            }
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.primary.opacity(0.22), lineWidth: 1)
+                                    .frame(width: 26, height: 26)
+                            )
+                        )
+                    )
+                )
+                items.append(colorTriggerSlot(returnTo: .toolOptions(.highlighter), tooltip: "Highlighter Colors"))
+                return (items, true)
+
             case .fill:
                 var items: [SlotSpec] = model.fillSettings.opacityOptions.map { op in
                     let isSelected = abs(model.fillSettings.opacity - op) < 0.02
@@ -1176,7 +1292,8 @@ struct PencilSqueezePaletteView: View {
                     switch model.eraserSettings.eraseTarget {
                     case .all: return "square.stack.3d.up"
                     case .pen: return "pencil.tip"
-                    case .sharpie: return "highlighter"
+                    case .sharpie: return "pencil.line"
+                    case .highlighter: return "highlighter"
                     case .fill: return "paint.bucket.classic"
                     }
                 }()
@@ -1288,6 +1405,24 @@ struct PencilSqueezePaletteView: View {
 
                 let items: [SlotSpec] = [
                     SlotSpec(
+                        id: "cut",
+                        label: "Cut",
+                        detail: "⌘X",
+                        tooltip: "Cut Selection (⌘X)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.cutSelected()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: nil,
+                        content: AnyView(Image(systemName: "scissors").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
                         id: "copy",
                         label: "Copy",
                         detail: "Selection",
@@ -1342,21 +1477,46 @@ struct PencilSqueezePaletteView: View {
                         content: AnyView(Image(systemName: "plus.square.on.square").font(.system(size: 15.5, weight: .medium)))
                     ),
                     SlotSpec(
-                        id: "enlarge",
-                        label: "Enlarge",
-                        detail: "+15%",
-                        tooltip: "Enlarge Selection",
+                        id: "bringToFront",
+                        label: "To Front",
+                        detail: "⌘] · hold Fwd",
+                        tooltip: "Bring to Front (⌘] · hold for Bring Forward ⌥⌘])",
                         previewColor: nil,
                         previewDotSize: nil,
                         isActive: false,
                         isEnabled: hasSelection,
                         isDestructive: false,
                         onActivate: {
-                            model.transformSelected(scale: 1.15, rotation: 0)
+                            model.bringSelectedToFront()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: {
+                            model.bringSelectedForward()
                             RadialHaptics.tick()
                         },
-                        onLongPress: nil,
-                        content: AnyView(Image(systemName: "plus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
+                        content: AnyView(Image(systemName: "square.2.layers.3d.top.filled").font(.system(size: 15.5, weight: .medium)))
+                    ),
+                    SlotSpec(
+                        id: "sendToBack",
+                        label: "To Back",
+                        detail: "⌘[ · hold Back",
+                        tooltip: "Send to Back (⌘[ · hold for Send Backward ⌥⌘[)",
+                        previewColor: nil,
+                        previewDotSize: nil,
+                        isActive: false,
+                        isEnabled: hasSelection,
+                        isDestructive: false,
+                        onActivate: {
+                            model.sendSelectedToBack()
+                            RadialHaptics.confirm()
+                            onDismiss()
+                        },
+                        onLongPress: {
+                            model.sendSelectedBackward()
+                            RadialHaptics.tick()
+                        },
+                        content: AnyView(Image(systemName: "square.2.layers.3d.bottom.filled").font(.system(size: 15.5, weight: .medium)))
                     ),
                     SlotSpec(
                         id: "delete",
@@ -1377,21 +1537,24 @@ struct PencilSqueezePaletteView: View {
                         content: AnyView(Image(systemName: "trash").font(.system(size: 15.5, weight: .medium)))
                     ),
                     SlotSpec(
-                        id: "shrink",
-                        label: "Shrink",
-                        detail: "-15%",
-                        tooltip: "Shrink Selection",
+                        id: "enlarge",
+                        label: "Enlarge",
+                        detail: "+15% · hold -",
+                        tooltip: "Enlarge +15% (hold to Shrink -15%)",
                         previewColor: nil,
                         previewDotSize: nil,
                         isActive: false,
                         isEnabled: hasSelection,
                         isDestructive: false,
                         onActivate: {
+                            model.transformSelected(scale: 1.15, rotation: 0)
+                            RadialHaptics.tick()
+                        },
+                        onLongPress: {
                             model.transformSelected(scale: 0.85, rotation: 0)
                             RadialHaptics.tick()
                         },
-                        onLongPress: nil,
-                        content: AnyView(Image(systemName: "minus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
+                        content: AnyView(Image(systemName: "plus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
                     ),
                     SlotSpec(
                         id: "rotate",
@@ -1905,6 +2068,10 @@ struct PencilSqueezePaletteView: View {
             let next = (min(24, max(1, model.sharpieSettings.thickness + dir * 1)) * 2).rounded() / 2
             model.sharpieSettings.thickness = next
             showScrub(ScrubReadout(label: "Sharpie", detail: "\(String(format: "%g", next)) pt", dotSize: min(22, 5 + next * 1.5), color: model.sharpieColor))
+        case .highlighter:
+            let next = min(48, max(6, (model.highlighterSettings.thickness + dir * 2).rounded()))
+            model.highlighterSettings.thickness = next
+            showScrub(ScrubReadout(label: "Highlighter", detail: "\(Int(next)) pt", dotSize: min(24, 6 + next * 0.44), color: model.highlighterColor.opacity(model.highlighterSettings.opacity)))
         case .eraser:
             let next = min(80, max(6, (model.eraserSettings.size + dir * 4).rounded()))
             model.eraserSettings.size = next

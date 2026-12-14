@@ -545,10 +545,20 @@ final class WhiteboardTests: XCTestCase {
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .fill)
 
-        // Squeeze cycles Pen -> Sharpie -> Fill -> Select -> Pen (and Eraser -> Pen)
+        // Highlighter -> Eraser (targets .highlighter) -> Highlighter
+        model.selectTool(.highlighter)
+        model.toggleEraserFromPencil()
+        XCTAssertEqual(model.currentTool, .eraser)
+        XCTAssertEqual(model.eraserSettings.eraseTarget, .highlighter)
+        model.toggleEraserFromPencil()
+        XCTAssertEqual(model.currentTool, .highlighter)
+
+        // Squeeze cycles Pen -> Sharpie -> Highlighter -> Fill -> Select -> Pen (and Eraser -> Pen)
         model.selectTool(.pen)
         model.cycleToolFromPencil()
         XCTAssertEqual(model.currentTool, .sharpie)
+        model.cycleToolFromPencil()
+        XCTAssertEqual(model.currentTool, .highlighter)
         model.cycleToolFromPencil()
         XCTAssertEqual(model.currentTool, .fill)
         model.cycleToolFromPencil()
@@ -815,7 +825,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.strokes.count, 2)
         XCTAssertFalse(model.selectedStrokeIds.contains(origId))
 
-        model.recolorSelected(to: .red, presetIndex: 1)
+        model.recolorSelected(to: model.penPresets[1], presetIndex: 1)
         let dupStroke = model.strokes.first(where: { $0.id != origId })!
         XCTAssertEqual(dupStroke.presetIndex, 1)
 
@@ -1154,7 +1164,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.selectedTextIds, [labelId])
         model.transformSelected(scale: 1.2, rotation: 0)
         XCTAssertEqual(model.textLabels[0].fontSize, 36, accuracy: 0.5)
-        model.recolorSelected(to: .green, presetIndex: 4)
+        model.recolorSelected(to: model.textPresets[4], presetIndex: 4)
         XCTAssertEqual(model.textLabels[0].presetIndex, 4)
         model.duplicateSelected()
         XCTAssertEqual(model.textLabels.count, 2)
@@ -1443,7 +1453,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(ShapeSettings().darkPresets[1]))
 
         // Default toolbar layout and 3-way theme cycle (Light -> Dark -> System -> Light)
-        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes])
+        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes])
         XCTAssertEqual(fresh.appSettings.themeMode, .light)
         fresh.cycleThemeMode()
         XCTAssertEqual(fresh.appSettings.themeMode, .dark)
@@ -2412,10 +2422,10 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertNil(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: 0, sectors: toolSectors))
         XCTAssertEqual(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: -90, sectors: toolSectors), 0)
 
-        // 7. Ring tool order mirrors visible pinnedToolbarItems (Pointer & Scenes by default)
+        // 7. Ring tool order mirrors visible pinnedToolbarItems (Highlighter, Pointer & Scenes by default)
         XCTAssertEqual(
             PencilSqueezePaletteView.resolveRadialToolbarItems(from: ToolbarItemID.defaultPinned, isPDFMode: false),
-            [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes]
+            [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes]
         )
         XCTAssertEqual(
             PencilSqueezePaletteView.resolveRadialToolbarItems(from: [.eraser, .pen, .undo, .scenes, .pointer], isPDFMode: true),
@@ -4516,5 +4526,213 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertTrue(sel.selectedIds.isEmpty)
         XCTAssertNil(sel.anchorId)
         XCTAssertNil(sel.cursorId)
+    }
+
+    // MARK: - Issue #1 Feedback Tests (Recolor, Cut, No-Overlap Highlighter, Z-Order)
+
+    func testIssue1RecolorCutHighlighterAndZOrder() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+
+        // 1. Highlighter strokes record isHighlighter, opacity, and zOrder
+        model.selectTool(.pen)
+        model.beginStroke(at: CGPoint(x: 10, y: 10), isEraser: false)
+        model.addPoint(CGPoint(x: 100, y: 10))
+        model.endStroke()
+
+        model.selectTool(.highlighter)
+        model.highlighterSettings.opacity = 0.52
+        model.beginStroke(at: CGPoint(x: 10, y: 40), isEraser: false)
+        model.addPoint(CGPoint(x: 100, y: 40))
+        model.endStroke()
+
+        XCTAssertEqual(model.strokes.count, 2)
+        let penId = model.strokes[0].id
+        let hlId = model.strokes[1].id
+        XCTAssertFalse(model.strokes[0].isHighlighter)
+        XCTAssertTrue(model.strokes[1].isHighlighter)
+        XCTAssertEqual(model.strokes[1].highlighterOpacity, 0.52, accuracy: 0.01)
+
+        // 2. Recolor works for Pointer selection + custom color (presetIndex = -1) without preset override
+        model.selectTool(.pointer)
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 10)))
+        XCTAssertEqual(model.selectedStrokeIds, [penId])
+        let customColor = Color(.sRGB, red: 0.52, green: 0.14, blue: 0.88, opacity: 1)
+        model.recolorSelected(to: customColor, presetIndex: -1)
+
+        let updatedPen = try XCTUnwrap(model.strokes.first(where: { $0.id == penId }))
+        XCTAssertEqual(updatedPen.presetIndex, -1)
+        let resolvedPen = CodableColor(StrokeRenderer.resolveDisplayColor(
+            for: updatedPen,
+            penPresets: model.penPresets,
+            sharpiePresets: model.sharpiePresets,
+            highlighterPresets: model.highlighterPresets
+        ))
+        XCTAssertEqual(resolvedPen.r, 0.52, accuracy: 0.02)
+        XCTAssertEqual(resolvedPen.g, 0.14, accuracy: 0.02)
+        XCTAssertEqual(resolvedPen.b, 0.88, accuracy: 0.02)
+
+        // Recoloring a highlighter preserves its translucency
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 40)))
+        XCTAssertEqual(model.selectedStrokeIds, [hlId])
+        model.recolorSelected(to: Color(.sRGB, red: 0.2, green: 0.9, blue: 0.4, opacity: 1), presetIndex: -1)
+        let updatedHL = try XCTUnwrap(model.strokes.first(where: { $0.id == hlId }))
+        XCTAssertEqual(updatedHL.presetIndex, -1)
+        XCTAssertEqual(updatedHL.highlighterOpacity, 0.52, accuracy: 0.01)
+
+        // 3. Cut copies and deletes in one undoable step, and paste restores it
+        model.cutSelected()
+        XCTAssertEqual(model.strokes.count, 1)
+        XCTAssertFalse(model.hasSelectedItems)
+        model.undo()
+        XCTAssertEqual(model.strokes.count, 2)
+        model.redo()
+        XCTAssertEqual(model.strokes.count, 1)
+        model.paste()
+        XCTAssertEqual(model.strokes.count, 2)
+        XCTAssertTrue(model.strokes.last?.isHighlighter == true)
+
+        // 4. Unified Z-Order Bring to Front / Send to Back / Forward / Backward + Hit-Testing
+        model.clear()
+        model.selectTool(.shape)
+        model.shapeSettings.kind = .rectangle
+        model.shapeSettings.isFilled = true
+        model.beginShape(at: CGPoint(x: 10, y: 10))
+        model.updateShape(to: CGPoint(x: 100, y: 100))
+        model.endShape()
+
+        model.selectTool(.pen)
+        model.beginStroke(at: CGPoint(x: 10, y: 50), isEraser: false)
+        model.addPoint(CGPoint(x: 100, y: 50))
+        model.endStroke()
+
+        let shapeId = try XCTUnwrap(model.shapes.first?.id)
+        let strokeId = try XCTUnwrap(model.strokes.first?.id)
+
+        model.selectTool(.pointer)
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 50)))
+        XCTAssertEqual(model.selectedStrokeIds, [strokeId])
+
+        model.sendSelectedToBack()
+        model.clearLassoSelection()
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 50)))
+        XCTAssertEqual(model.selectedShapeIds, [shapeId])
+
+        model.sendSelectedBackward()
+        let shapeRankAfterBack = model.effectiveZOrderRank(
+            explicit: model.shapes[0].zOrder,
+            legacyBucket: 2,
+            arrayIndex: 0
+        )
+        let strokeRankAfterBack = model.effectiveZOrderRank(
+            explicit: model.strokes[0].zOrder,
+            legacyBucket: 3,
+            arrayIndex: 0
+        )
+        XCTAssertTrue(shapeRankAfterBack < strokeRankAfterBack)
+
+        model.bringSelectedForward()
+        let shapeRankAfterFwd = model.effectiveZOrderRank(
+            explicit: model.shapes[0].zOrder,
+            legacyBucket: 2,
+            arrayIndex: 0
+        )
+        let strokeRankAfterFwd = model.effectiveZOrderRank(
+            explicit: model.strokes[0].zOrder,
+            legacyBucket: 3,
+            arrayIndex: 0
+        )
+        XCTAssertTrue(shapeRankAfterFwd > strokeRankAfterFwd)
+
+        // 5. Binary v2 .wb codec round-trip for isHighlighter + zOrder
+        model.selectTool(.highlighter)
+        model.beginStroke(at: CGPoint(x: 5, y: 5), isEraser: false)
+        model.addPoint(CGPoint(x: 45, y: 5))
+        model.endStroke()
+        let saveData = SaveData(
+            strokes: model.strokes,
+            placedImages: model.placedImages,
+            fills: model.fills,
+            scenes: model.scenes,
+            shapes: model.shapes,
+            textLabels: model.textLabels
+        )
+        let encodedBin = try WBBinaryCodec.encode(saveData)
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(encodedBin))
+        let decodedBin = try WBBinaryCodec.decode(encodedBin)
+        XCTAssertEqual(decodedBin.strokes.count, saveData.strokes.count)
+        let decodedLastStroke = try XCTUnwrap(decodedBin.strokes.last)
+        let origLastStroke = try XCTUnwrap(saveData.strokes.last)
+        XCTAssertTrue(decodedLastStroke.isHighlighter)
+        XCTAssertEqual(decodedLastStroke.zOrder, origLastStroke.zOrder)
+        let decodedFirstShape = try XCTUnwrap(decodedBin.shapes.first)
+        let origFirstShape = try XCTUnwrap(saveData.shapes.first)
+        XCTAssertEqual(decodedFirstShape.zOrder, origFirstShape.zOrder)
+    }
+
+    func testNoOverlapHighlighterPixelsMatchSingleStroke() throws {
+        // Render 1 yellow highlighter stroke vs 2 crossing yellow highlighter strokes of identical opacity
+        // on a white background, and verify the intersection pixel matches the single-stroke pixel exactly!
+        let yellow = CodableColor(r: 1.0, g: 0.92, b: 0.12, a: 0.38)
+        let strokeA = Stroke(
+            points: [CGPoint(x: 10, y: 40), CGPoint(x: 70, y: 40)],
+            codableColor: yellow,
+            lineWidth: 18,
+            isEraser: false,
+            presetIndex: -1,
+            isCatmullRom: false,
+            isSharpie: false,
+            isHighlighter: true,
+            zOrder: 1
+        )
+        let strokeB = Stroke(
+            points: [CGPoint(x: 40, y: 10), CGPoint(x: 40, y: 70)],
+            codableColor: yellow,
+            lineWidth: 18,
+            isEraser: false,
+            presetIndex: -1,
+            isCatmullRom: false,
+            isSharpie: false,
+            isHighlighter: true,
+            zOrder: 2
+        )
+
+        func sampleCenterRGB(strokes: [Stroke]) throws -> (UInt8, UInt8, UInt8) {
+            let w = 80, h = 80
+            var pixels = [UInt8](repeating: 255, count: w * h * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = try XCTUnwrap(CGContext(
+                data: &pixels,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            StrokeRenderer.drawCanvasItemsInZOrder(
+                in: ctx,
+                strokes: strokes,
+                placedImages: [],
+                penPresets: PenSettings().lightPresets,
+                sharpiePresets: SharpieSettings().lightPresets,
+                highlighterPresets: HighlighterSettings().lightPresets,
+                isDarkMode: false,
+                canvasBackgroundColor: CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+            )
+            let idx = (40 * w + 40) * 4
+            return (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+        }
+
+        let singleRGB = try sampleCenterRGB(strokes: [strokeA])
+        let overlapRGB = try sampleCenterRGB(strokes: [strokeA, strokeB])
+
+        // Must actually be tinted yellow (blue channel clearly reduced from 255)
+        XCTAssertLessThan(singleRGB.2, 200)
+        // Intersection of two overlapping highlighter strokes must NOT darken!
+        XCTAssertEqual(Int(overlapRGB.0), Int(singleRGB.0), accuracy: 2)
+        XCTAssertEqual(Int(overlapRGB.1), Int(singleRGB.1), accuracy: 2)
+        XCTAssertEqual(Int(overlapRGB.2), Int(singleRGB.2), accuracy: 2)
     }
 }

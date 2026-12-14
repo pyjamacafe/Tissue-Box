@@ -265,64 +265,50 @@ class CommittedLayerView: UIView {
             return
         }
 
-        for img in model.placedImages {
-            let imgRect = img.rotatedBoundingBox()
-            guard imgRect.intersects(visibleCanvasRect) else { continue }
-            let cached: UIImage? = {
+        let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper
+        )
+        model.spatialGrid.sync(with: model.strokes)
+        let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
+        let visibleStrokes = visibleIndices.map { model.strokes[$0] }
+        let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
+        let isDark = model.appSettings.isDarkMode
+        let eraserWidth = model.eraserSettings.size / scale
+
+        StrokeRenderer.drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: visibleStrokes,
+            placedImages: model.placedImages,
+            fills: model.fills,
+            shapes: model.shapes,
+            textLabels: model.textLabels,
+            penPresets: model.penPresets,
+            sharpiePresets: model.sharpiePresets,
+            highlighterPresets: model.highlighterPresets,
+            fillPresets: model.fillPresets,
+            shapePresets: model.shapePresets,
+            textPresets: model.textPresets,
+            isDarkMode: isDark,
+            canvasBackgroundColor: shapeBg,
+            visibleRect: visibleCanvasRect,
+            imageLookup: { img in
                 if let hit = model.imageCache[img.id] { return hit }
                 if let decoded = UIImage(data: img.imageData) {
                     model.imageCache[img.id] = decoded
                     return decoded
                 }
                 return nil
-            }()
-            StrokeRenderer.drawPlacedImage(img, in: ctx, cachedImage: cached, isDarkMode: model.appSettings.isDarkMode)
-        }
-
-        for fill in model.fills {
-            let box = fill.boundingBox()
-            guard !box.isNull, box.intersects(visibleCanvasRect) else { continue }
-            StrokeRenderer.drawFill(fill, in: ctx, fillPresets: model.fillPresets)
-        }
-
-        let shapePresets = model.shapePresets
-        let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
-            isDarkMode: model.appSettings.isDarkMode,
-            isWarmPaper: model.appSettings.isWarmPaper
+            },
+            pathLookup: { stroke in
+                if stroke.id == liveHighlighter?.id { return nil }
+                return self.pathCache.entry(for: stroke)?.cgPath
+            },
+            skipTextId: model.isEditingText ? model.editingTextId : nil,
+            eraserWidthOverride: eraserWidth,
+            extraLiveHighlighterStroke: liveHighlighter
         )
-        for sh in model.shapes {
-            guard sh.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-            StrokeRenderer.drawShape(sh, in: ctx, shapePresets: shapePresets, canvasBackgroundColor: shapeBg)
-        }
-
-        model.spatialGrid.sync(with: model.strokes)
-        let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
-        let penPresets = model.penPresets
-        let sharpiePresets = model.sharpiePresets
-        let isDark = model.appSettings.isDarkMode
-        let eraserWidth = model.eraserSettings.size / scale
-
-        for idx in visibleIndices {
-            let stroke = model.strokes[idx]
-            guard let entry = pathCache.entry(for: stroke) else { continue }
-            StrokeRenderer.drawStroke(
-                stroke,
-                in: ctx,
-                penPresets: penPresets,
-                sharpiePresets: sharpiePresets,
-                isDarkMode: isDark,
-                eraserWidthOverride: stroke.isEraser ? eraserWidth : nil,
-                cachedPath: entry.cgPath
-            )
-        }
         pathCache.prune(activeIds: Set(model.strokes.map(\.id)))
-
-        let textPresets = model.textPresets
-        for lbl in model.textLabels {
-            if model.isEditingText && model.editingTextId == lbl.id { continue }
-            guard lbl.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-            StrokeRenderer.drawTextLabel(lbl, in: ctx, textPresets: textPresets, isDarkMode: isDark)
-        }
 
         ctx.restoreGState()
     }
@@ -356,7 +342,7 @@ class LiveOverlayView: UIView {
         ctx.translateBy(x: offset.width, y: offset.height)
         ctx.scaleBy(x: scale, y: scale)
 
-        if let current = model.currentStroke, let path = GeometryEngine.makeCGPath(for: current) {
+        if let current = model.currentStroke, !current.isHighlighter, let path = GeometryEngine.makeCGPath(for: current) {
             ctx.saveGState()
             if let pageRect = model.activePDFPageRect() {
                 ctx.clip(to: pageRect)
@@ -365,7 +351,8 @@ class LiveOverlayView: UIView {
                 let highlightColor = StrokeRenderer.resolveDisplayColor(
                     for: current,
                     penPresets: model.penPresets,
-                    sharpiePresets: model.sharpiePresets
+                    sharpiePresets: model.sharpiePresets,
+                    highlighterPresets: model.highlighterPresets
                 )
                 ctx.setBlendMode(.normal)
                 ctx.setLineCap(.round)
@@ -380,6 +367,7 @@ class LiveOverlayView: UIView {
                     in: ctx,
                     penPresets: model.penPresets,
                     sharpiePresets: model.sharpiePresets,
+                    highlighterPresets: model.highlighterPresets,
                     isDarkMode: model.appSettings.isDarkMode,
                     eraserWidthOverride: current.isEraser ? (model.eraserSettings.size / scale) : nil,
                     cachedPath: path
@@ -1550,9 +1538,12 @@ class DrawingCanvasView: UIView {
         shapeHoldAnchor = point
         let item = DispatchWorkItem { [weak self] in
             guard let self, let model = self.model,
-                  model.currentTool == .pen || model.currentTool == .sharpie else { return }
+                  model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter else { return }
             if model.snapCurrentStrokeToShape() {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if model.currentStroke?.isHighlighter == true {
+                    self.committedLayer.setNeedsDisplay()
+                }
                 self.liveOverlay.setNeedsDisplay()
             }
         }
@@ -2249,10 +2240,14 @@ class DrawingCanvasView: UIView {
         }
         let startPt = toCanvas(touch.location(in: self))
         model.beginStroke(at: startPt, isEraser: model.currentTool == .eraser)
-        if model.currentTool == .pen || model.currentTool == .sharpie {
+        if model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter {
             scheduleShapeHoldCheck(at: lastTouchPoint)
         }
-        liveOverlay.setNeedsDisplay()
+        if model.currentStroke?.isHighlighter == true {
+            committedLayer.setNeedsDisplay()
+        } else {
+            liveOverlay.setNeedsDisplay()
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -2408,7 +2403,7 @@ class DrawingCanvasView: UIView {
             showHoverIndicator(at: lastTouchPoint)
         }
 
-        if model.currentTool == .pen || model.currentTool == .sharpie {
+        if model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter {
             if hypot(lastTouchPoint.x - shapeHoldAnchor.x, lastTouchPoint.y - shapeHoldAnchor.y) > 6 {
                 scheduleShapeHoldCheck(at: lastTouchPoint)
             }
@@ -2418,7 +2413,11 @@ class DrawingCanvasView: UIView {
         for ct in coalesced {
             model.addPoint(toCanvas(ct.location(in: self)))
         }
-        liveOverlay.setNeedsDisplay()
+        if model.currentStroke?.isHighlighter == true {
+            committedLayer.setNeedsDisplay()
+        } else {
+            liveOverlay.setNeedsDisplay()
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -2955,6 +2954,7 @@ private struct CommittedStrokesCanvas: View {
     let pathCache: StrokePathCache
     let committedRevision: Int
     let pdfRenderRevision: Int
+    let liveHighlighterTick: Int
     let currentPDFPageIndex: Int
     let isDarkMode: Bool
     let isWarmPaper: Bool
@@ -2967,6 +2967,7 @@ private struct CommittedStrokesCanvas: View {
         Canvas { context, size in
             let _ = committedRevision
             let _ = pdfRenderRevision
+            let _ = liveHighlighterTick
             let _ = currentPDFPageIndex
             let safeScale = max(scale, 0.01)
             let visibleCanvasRect = CGRect(
@@ -2996,110 +2997,49 @@ private struct CommittedStrokesCanvas: View {
                 return
             }
 
-            // Placed images (rendered via shared StrokeRenderer for border, feathered edges & caption parity)
-            for img in model.placedImages {
-                let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
-                let canvasImgBounds = img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad)
-                guard canvasImgBounds.intersects(visibleCanvasRect) else { continue }
-                let nsImage: NSImage? = {
-                    if let cached = model.imageCache[img.id] { return cached }
-                    if let imgObj = NSImage(data: img.imageData) {
-                        model.imageCache[img.id] = imgObj
-                        return imgObj
-                    }
-                    return nil
-                }()
-                if let nsImg = nsImage {
-                    context.withCGContext { cgCtx in
-                        StrokeRenderer.drawPlacedImage(img, in: cgCtx, cachedImage: nsImg, isDarkMode: isDarkMode)
-                    }
-                }
-            }
-
-            // Vectorized fills (rendered behind shapes and strokes with even-odd rule for holes)
-            for fill in model.fills {
-                let box = fill.boundingBox()
-                guard !box.isNull, box.intersects(visibleCanvasRect) else { continue }
-                context.fill(
-                    Path(fill.makeCGPath()),
-                    with: .color(fill.displayColor(for: model)),
-                    style: FillStyle(eoFill: true)
-                )
-            }
-
-            // Geometric shapes & connectors (rendered via shared StrokeRenderer for arrowheads, dashes & labels)
+            // Unified Z-order rendering (images, fills, shapes, strokes + no-overlap highlighters, text)
             let shapeBg = StrokeRenderer.canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
-            let shapePresets = model.shapePresets
-            for sh in model.shapes {
-                guard sh.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-                context.withCGContext { cgCtx in
-                    StrokeRenderer.drawShape(sh, in: cgCtx, shapePresets: shapePresets, canvasBackgroundColor: shapeBg)
-                }
-            }
-
-            // Spatial-indexed viewport query for committed strokes
             model.spatialGrid.sync(with: model.strokes)
             let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
-            let baseColor = isDarkMode ? Color.black : Color.white
+            let visibleStrokes = visibleIndices.map { model.strokes[$0] }
+            let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
             let eraserWidth = model.eraserSettings.size / safeScale
 
-            for idx in visibleIndices {
-                let stroke = model.strokes[idx]
-                guard let entry = pathCache.entry(for: stroke) else { continue }
-                drawCachedStroke(
-                    entry.swiftUIPath,
-                    stroke: stroke,
-                    baseColor: baseColor,
-                    eraserWidth: eraserWidth,
-                    in: &context
+            context.withCGContext { cgCtx in
+                StrokeRenderer.drawCanvasItemsInZOrder(
+                    in: cgCtx,
+                    strokes: visibleStrokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    penPresets: model.penPresets,
+                    sharpiePresets: model.sharpiePresets,
+                    highlighterPresets: model.highlighterPresets,
+                    fillPresets: model.fillPresets,
+                    shapePresets: model.shapePresets,
+                    textPresets: model.textPresets,
+                    isDarkMode: isDarkMode,
+                    canvasBackgroundColor: shapeBg,
+                    visibleRect: visibleCanvasRect,
+                    imageLookup: { img in
+                        if let cached = model.imageCache[img.id] { return cached }
+                        if let imgObj = NSImage(data: img.imageData) {
+                            model.imageCache[img.id] = imgObj
+                            return imgObj
+                        }
+                        return nil
+                    },
+                    pathLookup: { stroke in
+                        if stroke.id == liveHighlighter?.id { return nil }
+                        return pathCache.entry(for: stroke)?.cgPath
+                    },
+                    skipTextId: isEditingText ? editingTextId : nil,
+                    eraserWidthOverride: eraserWidth,
+                    extraLiveHighlighterStroke: liveHighlighter
                 )
             }
             pathCache.prune(activeIds: Set(model.strokes.map(\.id)))
-
-            // Text labels (rendered above strokes using shared monospace + Markdown renderer)
-            for lbl in model.textLabels {
-                if isEditingText && editingTextId == lbl.id { continue }
-                guard !lbl.text.isEmpty, lbl.rotatedBoundingBox().intersects(visibleCanvasRect) else { continue }
-                context.withCGContext { cgCtx in
-                    StrokeRenderer.drawTextLabel(lbl, in: cgCtx, textPresets: model.textPresets, isDarkMode: isDarkMode)
-                }
-            }
-        }
-    }
-
-    private func drawCachedStroke(
-        _ path: Path,
-        stroke: Stroke,
-        baseColor: Color,
-        eraserWidth: CGFloat,
-        in context: inout GraphicsContext
-    ) {
-        if stroke.isEraser {
-            context.blendMode = .clear
-            context.stroke(
-                path,
-                with: .color(.white),
-                style: StrokeStyle(lineWidth: eraserWidth, lineCap: .round, lineJoin: .round)
-            )
-            context.blendMode = .normal
-        } else if stroke.isSharpie {
-            let glowColor = stroke.displayColor(for: model)
-            context.stroke(
-                path,
-                with: .color(glowColor),
-                style: StrokeStyle(lineWidth: stroke.lineWidth + 3, lineCap: .round, lineJoin: .round)
-            )
-            context.stroke(
-                path,
-                with: .color(baseColor),
-                style: StrokeStyle(lineWidth: stroke.lineWidth, lineCap: .round, lineJoin: .round)
-            )
-        } else {
-            context.stroke(
-                path,
-                with: .color(stroke.displayColor(for: model)),
-                style: StrokeStyle(lineWidth: stroke.lineWidth, lineCap: .round, lineJoin: .round)
-            )
         }
     }
 }
@@ -3134,7 +3074,9 @@ private struct LiveInteractionCanvas: View {
                 let safeScale = max(scale, 0.01)
 
                 // Active stroke rendered with the exact same path algorithm as committed strokes
+                // (Highlighter strokes render inside CommittedStrokesCanvas's unified transparency layer so mid-drag overlaps never darken.)
                 if let current = model.currentStroke,
+                   !current.isHighlighter,
                    let cgPath = GeometryEngine.makeCGPath(for: current) {
                     context.drawLayer { layerCtx in
                         layerCtx.translateBy(x: offset.width, y: offset.height)
@@ -3569,7 +3511,7 @@ struct CanvasView: View {
                     shapeHoldWorkItem?.cancel()
                     shapeHoldWorkItem = nil
                 } else if let pt = model.currentStroke?.points.last,
-                          (model.currentTool == .pen || model.currentTool == .sharpie) {
+                          (model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter) {
                     if hypot(pt.x - shapeHoldAnchor.x, pt.y - shapeHoldAnchor.y) > 6 / max(scale, 0.1) || shapeHoldWorkItem == nil {
                         scheduleMacShapeHold(at: pt)
                     }
@@ -3592,6 +3534,7 @@ struct CanvasView: View {
         switch model.currentTool {
         case .pen: return "\(pdfMode)-\(overlay)-\(tool)-\(Int((model.penSettings.thickness * 10).rounded()))-\(dark)"
         case .sharpie: return "\(pdfMode)-\(overlay)-\(tool)-\(Int((model.sharpieSettings.thickness * 10).rounded()))-\(dark)"
+        case .highlighter: return "\(pdfMode)-\(overlay)-\(tool)-\(Int((model.highlighterSettings.thickness * 10).rounded()))-\(dark)"
         case .eraser: return "\(pdfMode)-\(overlay)-\(tool)-\(Int(model.eraserSettings.size.rounded()))-\(dark)"
         case .fill: return "\(pdfMode)-\(overlay)-\(tool)-\(model.fillPresetIndex)-\(dark)"
         default: return "\(pdfMode)-\(overlay)-\(tool)-\(dark)-\(model.isEditingText)-\(model.selectedTextIds.count)"
@@ -3621,6 +3564,7 @@ struct CanvasView: View {
                 pathCache: pathCache,
                 committedRevision: model.committedRevision,
                 pdfRenderRevision: model.pdfRenderRevision,
+                liveHighlighterTick: (model.currentStroke?.isHighlighter == true) ? pointCount : 0,
                 currentPDFPageIndex: model.currentPDFPageIndex,
                 isDarkMode: model.appSettings.isDarkMode,
                 isWarmPaper: model.appSettings.isWarmPaper,
@@ -3915,6 +3859,12 @@ struct CanvasView: View {
                         model.copySelected()
                     }
                     return nil
+                case "x":
+                    if !model.isEditingText && !model.isMarkdownMode && model.hasSelectedItems {
+                        model.cutSelected()
+                        return nil
+                    }
+                    return event
                 case "v":
                     model.paste()
                     return nil
@@ -3937,12 +3887,20 @@ struct CanvasView: View {
                     }
                     return event
                 case "[":
+                    if model.hasSelectedItems {
+                        model.sendSelectedToBack()
+                        return nil
+                    }
                     if model.isPDFMode {
                         model.goBackPDFHistory()
                         return nil
                     }
                     return event
                 case "]":
+                    if model.hasSelectedItems {
+                        model.bringSelectedToFront()
+                        return nil
+                    }
                     if model.isPDFMode {
                         model.goForwardPDFHistory()
                         return nil
@@ -4184,12 +4142,16 @@ struct CanvasView: View {
                 case "s":
                     model.selectTool(hasShift ? .select : .sharpie)
                     return nil
+                case "m" where !hasShift:
+                    model.selectTool(.highlighter)
+                    return nil
                 case "e":
                     let prior = model.currentTool
                     model.selectTool(.eraser)
                     switch prior {
                     case .pen: model.eraserSettings.eraseTarget = .pen
                     case .sharpie: model.eraserSettings.eraseTarget = .sharpie
+                    case .highlighter: model.eraserSettings.eraseTarget = .highlighter
                     case .fill: model.eraserSettings.eraseTarget = .fill
                     default: model.eraserSettings.eraseTarget = .all
                     }
@@ -4225,6 +4187,7 @@ struct CanvasView: View {
                             case 1: model.eraserSettings.eraseTarget = .pen; return nil
                             case 2: model.eraserSettings.eraseTarget = .sharpie; return nil
                             case 3: model.eraserSettings.eraseTarget = .fill; return nil
+                            case 4: model.eraserSettings.eraseTarget = .highlighter; return nil
                             default: break
                             }
                         }
@@ -4235,6 +4198,9 @@ struct CanvasView: View {
                             return nil
                         case .sharpie where idx < model.sharpiePresets.count:
                             model.selectSharpiePreset(idx)
+                            return nil
+                        case .highlighter where idx < model.highlighterPresets.count:
+                            model.selectHighlighterPreset(idx)
                             return nil
                         case .fill where idx < model.fillPresets.count:
                             model.selectFillPreset(idx)
@@ -4249,6 +4215,22 @@ struct CanvasView: View {
                         }
                     }
                 default: break
+                }
+            }
+
+            if hasCmd && flags.contains(.option) && !flags.contains(.control) && !hasShift {
+                if char == "[" || event.keyCode == 33 {
+                    if model.hasSelectedItems {
+                        model.sendSelectedBackward()
+                        return nil
+                    }
+                    return event
+                } else if char == "]" || event.keyCode == 30 {
+                    if model.hasSelectedItems {
+                        model.bringSelectedForward()
+                        return nil
+                    }
+                    return event
                 }
             }
 
@@ -4840,7 +4822,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 return NSCursor.crosshair
             case .text:
                 return NSCursor.iBeam
-            case .pointer, .select, .pen, .sharpie, .eraser, .fill:
+            case .pointer, .select, .pen, .sharpie, .highlighter, .eraser, .fill:
                 return NSCursor.arrow
             }
         }

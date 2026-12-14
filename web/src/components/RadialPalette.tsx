@@ -248,6 +248,7 @@ interface EyeDropperCtor {
 export type RadialToolbarItem =
   | 'pen'
   | 'sharpie'
+  | 'highlighter'
   | 'fill'
   | 'shape'
   | 'text'
@@ -259,6 +260,7 @@ export type RadialToolbarItem =
 const RING_TOOLBAR_META: Record<RadialToolbarItem, { icon: IconName; title: string; tool?: Tool }> = {
   pen: { icon: 'pen', title: 'Pen', tool: 'pen' },
   sharpie: { icon: 'sharpie', title: 'Sharpie', tool: 'sharpie' },
+  highlighter: { icon: 'highlighter', title: 'Highlighter', tool: 'highlighter' },
   fill: { icon: 'fill', title: 'Fill', tool: 'fill' },
   shape: { icon: 'shape', title: 'Shapes', tool: 'shape' },
   text: { icon: 'text', title: 'Text', tool: 'text' },
@@ -320,6 +322,8 @@ function backLabel(mode: Exclude<RingMode, { kind: 'colors' }>): string {
       return 'Pen';
     case 'sharpie':
       return 'Sharpie';
+    case 'highlighter':
+      return 'Highlighter';
     case 'fill':
       return 'Fill';
     case 'shape':
@@ -451,12 +455,56 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       : { width: 1024, height: 768 };
   const clamped = clampRadialCenter(anchor, viewport);
 
+  const isRecoloringSelection =
+    drawingStore.hasSelection &&
+    (isSelectionTool(state.currentTool) ||
+      (ringMode.kind === 'colors' &&
+        ringMode.returnTo.kind === 'toolOptions' &&
+        isSelectionTool(ringMode.returnTo.tool)));
+
+  const recolorPalettePresets: CodableColor[] = useMemo(() => {
+    const hasStrokes = state.selectedStrokeIds.length > 0;
+    const hasFills = state.selectedFillIds.length > 0;
+    const hasShapes = state.selectedShapeIds.length > 0;
+    const hasTexts = state.selectedTextIds.length > 0;
+    if (hasStrokes && !hasFills && !hasShapes && !hasTexts) {
+      const selSet = new Set(state.selectedStrokeIds);
+      const selStrokes = state.strokes.filter((s) => selSet.has(s.id));
+      if (selStrokes.length > 0 && selStrokes.every((s) => Boolean(s.isHighlighter))) {
+        return drawingStore.highlighterPresets;
+      }
+      if (selStrokes.length > 0 && selStrokes.every((s) => Boolean(s.isSharpie) && !s.isHighlighter)) {
+        return drawingStore.sharpiePresets;
+      }
+      return drawingStore.penPresets;
+    }
+    if (!hasStrokes && hasFills && !hasShapes && !hasTexts) return drawingStore.fillPresets;
+    if (!hasStrokes && !hasFills && hasShapes && !hasTexts) return drawingStore.shapePresets;
+    if (!hasStrokes && !hasFills && !hasShapes && hasTexts) return drawingStore.textPresets;
+    return drawingStore.penPresets;
+  }, [
+    state.selectedStrokeIds,
+    state.selectedFillIds.length,
+    state.selectedShapeIds.length,
+    state.selectedTextIds.length,
+    state.strokes,
+    state.appSettings.isDarkMode,
+    state.penSettings,
+    state.sharpieSettings,
+    state.highlighterSettings,
+    state.fillSettings,
+    state.shapeSettings,
+    state.textSettings,
+  ]);
+
   const activeToolColor: CodableColor = (() => {
     switch (state.currentTool) {
       case 'pen':
         return drawingStore.activePenColor;
       case 'sharpie':
         return drawingStore.activeSharpieColor;
+      case 'highlighter':
+        return drawingStore.activeHighlighterColor;
       case 'fill':
         return drawingStore.activeFillColor;
       case 'shape':
@@ -469,11 +517,14 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
   })();
 
   const activeToolPresets: CodableColor[] = (() => {
+    if (isRecoloringSelection) return recolorPalettePresets;
     switch (state.currentTool) {
       case 'pen':
         return drawingStore.penPresets;
       case 'sharpie':
         return drawingStore.sharpiePresets;
+      case 'highlighter':
+        return drawingStore.highlighterPresets;
       case 'fill':
         return drawingStore.fillPresets;
       case 'shape':
@@ -491,6 +542,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         return state.penPresetIndex;
       case 'sharpie':
         return state.sharpiePresetIndex;
+      case 'highlighter':
+        return state.highlighterPresetIndex;
       case 'fill':
         return state.fillPresetIndex;
       case 'shape':
@@ -504,8 +557,9 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
 
   const updateCurrentToolPresetColor = useCallback(
     (idx: number, color: CodableColor) => {
-      if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
-        drawingStore.recolorSelected(color, idx);
+      if (isRecoloringSelection) {
+        // Custom/eyedropper colors use presetIndex = -1 so they are never overridden by a preset swatch.
+        drawingStore.recolorSelected(color, -1);
         return;
       }
       switch (state.currentTool) {
@@ -516,6 +570,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         case 'sharpie':
           drawingStore.updateSharpiePresetColor(idx, color);
           drawingStore.selectSharpiePreset(idx);
+          break;
+        case 'highlighter':
+          drawingStore.updateHighlighterPresetColor(idx, color);
+          drawingStore.selectHighlighterPreset(idx);
           break;
         case 'fill':
           drawingStore.updateFillPresetColor(idx, color);
@@ -535,7 +593,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           break;
       }
     },
-    [state.currentTool]
+    [isRecoloringSelection, state.currentTool]
   );
 
   const openColorPickerForSwatch = useCallback(
@@ -578,10 +636,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
 
   const selectPreset = useCallback(
     (idx: number) => {
-      if (isSelectionTool(state.currentTool) && drawingStore.hasSelection) {
-        const presets = drawingStore.penPresets;
-        if (presets[idx]) {
-          drawingStore.recolorSelected(presets[idx], idx);
+      if (isRecoloringSelection) {
+        const preset = recolorPalettePresets[idx];
+        if (preset) {
+          drawingStore.recolorSelected(preset, idx);
         }
         return;
       }
@@ -591,6 +649,9 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           break;
         case 'sharpie':
           drawingStore.selectSharpiePreset(idx);
+          break;
+        case 'highlighter':
+          drawingStore.selectHighlighterPreset(idx);
           break;
         case 'fill':
           drawingStore.selectFillPreset(idx);
@@ -606,7 +667,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           break;
       }
     },
-    [state.currentTool]
+    [isRecoloringSelection, recolorPalettePresets, state.currentTool]
   );
 
   const showScrubFeedback = useCallback((readout: ScrubReadout) => {
@@ -628,7 +689,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       tooltip: string
     ): SlotDescriptor => ({
       key: 'color-trigger',
-      label: isSelectionTool(state.currentTool) && drawingStore.hasSelection ? 'Recolor' : 'Colors',
+      label: isRecoloringSelection ? 'Recolor' : 'Colors',
       detail: 'Swatches',
       tooltip,
       previewColor: colorToCss(activeToolColor),
@@ -651,6 +712,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
             return `${state.penSettings.thickness} pt`;
           case 'sharpie':
             return `${state.sharpieSettings.thickness} pt`;
+          case 'highlighter':
+            return `${state.highlighterSettings.thickness} pt`;
           case 'fill':
             return `${Math.round(state.fillSettings.opacity * 100)}%`;
           case 'shape':
@@ -732,9 +795,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       items.push(
         colorSlot(
           { kind: 'tools' },
-          isSelectionTool(state.currentTool) && drawingStore.hasSelection
-            ? 'Recolor Selection'
-            : 'Colors'
+          isRecoloringSelection ? 'Recolor Selection' : 'Colors'
         )
       );
       return { slots: items, pinLastToColorSlot: true };
@@ -743,7 +804,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     if (ringMode.kind === 'colors') {
       const presets = activeToolPresets.slice(0, 9);
       const items: SlotDescriptor[] = presets.map((c, idx) => {
-        const isSelected = !isSelectionTool(state.currentTool) && activePresetIndex === idx;
+        const isSelected = !isRecoloringSelection && activePresetIndex === idx;
         const isCustomSlot = idx === CUSTOM_COLOR_PRESET_INDEX;
         const css = colorToCss(c);
         return {
@@ -757,10 +818,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           active: isSelected,
           onActivate: () => {
             selectPreset(idx);
-            if (
-              ringMode.returnTo.kind === 'tools' ||
-              (isSelectionTool(state.currentTool) && drawingStore.hasSelection)
-            ) {
+            if (ringMode.returnTo.kind === 'tools' || isRecoloringSelection) {
               requestDismiss();
             } else {
               navigateRing(ringMode.returnTo, 'back');
@@ -973,6 +1031,53 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       return { slots: items, pinLastToColorSlot: true };
     }
 
+    if (tool === 'highlighter') {
+      const widths = state.highlighterSettings.widthOptions;
+      const currentW = state.highlighterSettings.thickness;
+      const opacityPct = Math.round(state.highlighterSettings.opacity * 100);
+      const items: SlotDescriptor[] = widths.map((w) => {
+        const isSelected = Math.abs(currentW - w) < 0.01;
+        const dotSize = Math.min(22, 6 + w * 0.35);
+        return {
+          key: `hl-w-${w}`,
+          label: 'Highlighter',
+          detail: `${w} pt`,
+          tooltip: `Highlighter Width ${w} pt`,
+          previewDotSize: dotSize,
+          previewColor: colorToCss(drawingStore.activeHighlighterColor, state.highlighterSettings.opacity),
+          active: isSelected,
+          onActivate: () => drawingStore.setHighlighterThickness(w),
+          renderContent: () => (
+            <span className="radial-width-dot" style={{ width: dotSize, height: dotSize }} />
+          ),
+        };
+      });
+      items.push({
+        key: 'hl-opacity',
+        label: 'Opacity',
+        detail: `${opacityPct}%`,
+        tooltip: `Highlighter Opacity: ${opacityPct}% (tap to cycle)`,
+        previewColor: colorToCss(drawingStore.activeHighlighterColor, state.highlighterSettings.opacity),
+        onActivate: () => drawingStore.cycleHighlighterOpacity(),
+        renderContent: () => (
+          <span
+            className="radial-opacity-disc"
+            style={{
+              backgroundColor: colorToCss(
+                drawingStore.activeHighlighterColor,
+                state.highlighterSettings.opacity
+              ),
+              color: 'var(--text)',
+            }}
+          >
+            {opacityPct}
+          </span>
+        ),
+      });
+      items.push(colorSlot({ kind: 'toolOptions', tool: 'highlighter' }, 'Highlighter Colors'));
+      return { slots: items, pinLastToColorSlot: true };
+    }
+
     if (tool === 'fill') {
       const opacities = state.fillSettings.opacityOptions;
       const fillGapLabel =
@@ -1121,6 +1226,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           ? 'pen'
           : state.eraserSettings.eraseTarget === 'sharpie'
           ? 'sharpie'
+          : state.eraserSettings.eraseTarget === 'highlighter'
+          ? 'highlighter'
           : 'fill';
 
       const items: SlotDescriptor[] = [
@@ -1181,6 +1288,18 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
 
     const items: SlotDescriptor[] = [
       {
+        key: 'cut',
+        label: 'Cut',
+        detail: 'Selection',
+        tooltip: 'Cut Selection',
+        enabled: hasSelection,
+        onActivate: () => {
+          drawingStore.cutSelected();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="cut" size={17} />,
+      },
+      {
         key: 'copy',
         label: 'Copy',
         detail: 'Selection',
@@ -1217,13 +1336,53 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         renderContent: () => <Icon name="duplicate" size={17} />,
       },
       {
+        key: 'bringToFront',
+        label: 'Front',
+        detail: 'Hold: +1',
+        tooltip: 'Bring to Front (hold for Bring Forward)',
+        enabled: hasSelection,
+        onActivate: () => {
+          drawingStore.bringSelectedToFront();
+          requestDismiss();
+        },
+        onLongPress: () => {
+          drawingStore.bringSelectedForward();
+        },
+        renderContent: () => <Icon name="bringToFront" size={17} />,
+      },
+      {
+        key: 'sendToBack',
+        label: 'Back',
+        detail: 'Hold: -1',
+        tooltip: 'Send to Back (hold for Send Backward)',
+        enabled: hasSelection,
+        onActivate: () => {
+          drawingStore.sendSelectedToBack();
+          requestDismiss();
+        },
+        onLongPress: () => {
+          drawingStore.sendSelectedBackward();
+        },
+        renderContent: () => <Icon name="sendToBack" size={17} />,
+      },
+      {
         key: 'enlarge',
         label: 'Enlarge',
-        detail: '+15%',
-        tooltip: 'Enlarge Selection (+15%)',
+        detail: 'Hold: -15%',
+        tooltip: 'Enlarge +15% (hold to Shrink -15%)',
         enabled: hasSelection,
         onActivate: () => drawingStore.transformSelected(1.15, 0),
+        onLongPress: () => drawingStore.transformSelected(0.85, 0),
         renderContent: () => <Icon name="zoomIn" size={17} />,
+      },
+      {
+        key: 'rotate',
+        label: 'Rotate',
+        detail: '+15°',
+        tooltip: 'Rotate +15°',
+        enabled: hasSelection,
+        onActivate: () => drawingStore.transformSelected(1.0, Math.PI / 12),
+        renderContent: () => <Icon name="rotateCw" size={17} />,
       },
       {
         key: 'delete',
@@ -1237,24 +1396,6 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           requestDismiss();
         },
         renderContent: () => <Icon name="trash" size={17} />,
-      },
-      {
-        key: 'shrink',
-        label: 'Shrink',
-        detail: '-15%',
-        tooltip: 'Shrink Selection (-15%)',
-        enabled: hasSelection,
-        onActivate: () => drawingStore.transformSelected(0.85, 0),
-        renderContent: () => <Icon name="zoomOut" size={17} />,
-      },
-      {
-        key: 'rotate',
-        label: 'Rotate',
-        detail: '+15°',
-        tooltip: 'Rotate +15°',
-        enabled: hasSelection,
-        onActivate: () => drawingStore.transformSelected(1.0, Math.PI / 12),
-        renderContent: () => <Icon name="rotateCw" size={17} />,
       },
       {
         key: 'recolor',
@@ -1276,6 +1417,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     activePresetIndex,
     activeToolColor,
     activeToolPresets,
+    isRecoloringSelection,
     navigateRing,
     onOpenScenes,
     openColorPickerForSwatch,
@@ -1292,6 +1434,9 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     state.fillSettings.opacity,
     state.fillSettings.opacityOptions,
     state.fillSettings.overlapMode,
+    state.highlighterSettings.opacity,
+    state.highlighterSettings.thickness,
+    state.highlighterSettings.widthOptions,
     state.pdfDocument,
     state.penSettings.thickness,
     state.penSettings.widthOptions,
@@ -1480,6 +1625,17 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
           });
           break;
         }
+        case 'highlighter': {
+          const next = Math.round(Math.min(60, Math.max(6, state.highlighterSettings.thickness + dir * 2)));
+          drawingStore.setHighlighterThickness(next);
+          showScrubFeedback({
+            label: 'Highlighter',
+            detail: `${next} pt`,
+            dotSize: Math.min(22, 6 + next * 0.35),
+            color: colorToCss(drawingStore.activeHighlighterColor, state.highlighterSettings.opacity),
+          });
+          break;
+        }
         case 'eraser': {
           const next = Math.min(80, Math.max(6, Math.round(state.eraserSettings.size + dir * 4)));
           drawingStore.setEraserSettings({ size: next });
@@ -1530,6 +1686,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       state.currentTool,
       state.eraserSettings.size,
       state.fillSettings.opacity,
+      state.highlighterSettings.opacity,
+      state.highlighterSettings.thickness,
       state.penSettings.thickness,
       state.shapeSettings.lineWidth,
       state.sharpieSettings.thickness,

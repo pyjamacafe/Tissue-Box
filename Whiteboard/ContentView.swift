@@ -66,6 +66,7 @@ struct ContentView: View {
     @State private var isRootFileDragTargeted = false
     @State private var isCanvasFileDragTargeted = false
     @State private var isMarkdownFileDragTargeted = false
+    @State private var selectionCustomColor: Color = .accentColor
 
     private var isAnyFileDragTargeted: Bool {
         isRootFileDragTargeted || isCanvasFileDragTargeted || isMarkdownFileDragTargeted || model.isExternalFileDragTargeted
@@ -568,6 +569,7 @@ struct ContentView: View {
                             placedImages: model.placedImages,
                             penPresets: model.penPresets,
                             sharpiePresets: model.sharpiePresets,
+                            highlighterPresets: model.highlighterPresets,
                             fillPresets: model.fillPresets,
                             shapePresets: model.shapePresets,
                             textPresets: model.textPresets,
@@ -1122,6 +1124,8 @@ struct ContentView: View {
             .keyboardShortcut(.escape, modifiers: [])
             Button("") { model.selectTool(.pointer) }
                 .keyboardShortcut("v", modifiers: [])
+            Button("") { model.selectTool(.highlighter) }
+                .keyboardShortcut("m", modifiers: [])
             Button("") { model.selectTool(.shape) }
                 .keyboardShortcut("r", modifiers: [])
             Button("") { model.selectTool(.text) }
@@ -1156,6 +1160,12 @@ struct ContentView: View {
                 model.copySelected()
             }
                 .keyboardShortcut("c", modifiers: .command)
+            Button("") {
+                if !model.isEditingText && !model.isMarkdownMode && model.hasSelectedItems {
+                    model.cutSelected()
+                }
+            }
+                .keyboardShortcut("x", modifiers: .command)
             Button("") { model.paste() }
                 .keyboardShortcut("v", modifiers: .command)
             Button("") {
@@ -1261,17 +1271,33 @@ struct ContentView: View {
             }
                 .keyboardShortcut("g", modifiers: .command)
             Button("") {
-                if model.isPDFMode && !model.showWelcome {
+                if model.hasSelectedItems && !model.showWelcome && !model.isEditingText {
+                    model.sendSelectedToBack()
+                } else if model.isPDFMode && !model.showWelcome {
                     model.goBackPDFHistory()
                 }
             }
                 .keyboardShortcut("[", modifiers: .command)
             Button("") {
-                if model.isPDFMode && !model.showWelcome {
+                if model.hasSelectedItems && !model.showWelcome && !model.isEditingText {
+                    model.bringSelectedToFront()
+                } else if model.isPDFMode && !model.showWelcome {
                     model.goForwardPDFHistory()
                 }
             }
                 .keyboardShortcut("]", modifiers: .command)
+            Button("") {
+                if model.hasSelectedItems && !model.showWelcome && !model.isEditingText {
+                    model.sendSelectedBackward()
+                }
+            }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+            Button("") {
+                if model.hasSelectedItems && !model.showWelcome && !model.isEditingText {
+                    model.bringSelectedForward()
+                }
+            }
+                .keyboardShortcut("]", modifiers: [.command, .option])
             Button("") {
                 if model.isPDFMode && !model.showWelcome {
                     model.togglePDFZoomLock()
@@ -1302,6 +1328,7 @@ struct ContentView: View {
                 switch prior {
                 case .pen: model.eraserSettings.eraseTarget = .pen
                 case .sharpie: model.eraserSettings.eraseTarget = .sharpie
+                case .highlighter: model.eraserSettings.eraseTarget = .highlighter
                 case .fill: model.eraserSettings.eraseTarget = .fill
                 default: model.eraserSettings.eraseTarget = .all
                 }
@@ -1323,6 +1350,10 @@ struct ContentView: View {
                 if model.currentTool == .eraser { model.eraserSettings.eraseTarget = .fill }
             }
             .keyboardShortcut("3", modifiers: [])
+            Button("") {
+                if model.currentTool == .eraser { model.eraserSettings.eraseTarget = .highlighter }
+            }
+            .keyboardShortcut("4", modifiers: [])
         }
         .hidden()
         .frame(width: 0, height: 0)
@@ -1331,6 +1362,7 @@ struct ContentView: View {
         switch tool {
         case .pen: return model.penColor
         case .sharpie: return model.sharpieColor
+        case .highlighter: return model.highlighterColor
         case .fill: return model.fillColor
         case .shape: return model.shapeColor
         case .text: return model.textColor
@@ -1388,6 +1420,7 @@ struct ContentView: View {
         switch tool {
         case .pen: return ("Pen", "P")
         case .sharpie: return ("Sharpie", "S")
+        case .highlighter: return ("Highlighter", "M")
         case .fill: return ("Fill", "F")
         case .shape: return ("Shapes", "R")
         case .text: return ("Text", "T")
@@ -1593,8 +1626,44 @@ struct ContentView: View {
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
+    private var selectionRecolorPresets: [Color] {
+        if !model.selectedStrokeIds.isEmpty
+            && model.selectedFillIds.isEmpty
+            && model.selectedShapeIds.isEmpty
+            && model.selectedTextIds.isEmpty {
+            let selectedStrokes = model.strokes.filter { model.selectedStrokeIds.contains($0.id) }
+            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isHighlighter) {
+                return model.highlighterPresets
+            }
+            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isSharpie) {
+                return model.sharpiePresets
+            }
+        }
+        if !model.selectedFillIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedShapeIds.isEmpty && model.selectedTextIds.isEmpty {
+            return model.fillPresets
+        }
+        if !model.selectedShapeIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedTextIds.isEmpty {
+            return model.shapePresets
+        }
+        if !model.selectedTextIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedShapeIds.isEmpty {
+            return model.textPresets
+        }
+        return model.penPresets
+    }
+
     private var selectionActionPill: some View {
         HStack(spacing: 6) {
+            Button(action: { model.cutSelected() }) {
+                Image(systemName: "scissors")
+                    .font(.system(size: 13))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Cut Selection", shortcut: "⌘X", edge: toolbarTooltipEdge)
+            .pointingHand()
+            .pencilHoverEffect()
+
             Button(action: { model.copySelected() }) {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 13))
@@ -1602,7 +1671,7 @@ struct ContentView: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Copy Selection")
+            .fastTooltip("Copy Selection", shortcut: "⌘C", edge: toolbarTooltipEdge)
             .pointingHand()
             .pencilHoverEffect()
 
@@ -1617,16 +1686,41 @@ struct ContentView: View {
             .pointingHand()
             .pencilHoverEffect()
 
+            Divider().frame(height: 18)
+
+            Button(action: { model.bringSelectedToFront() }) {
+                Image(systemName: "square.2.layers.3d.top.filled")
+                    .font(.system(size: 13))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Bring to Front", shortcut: "⌘]", edge: toolbarTooltipEdge)
+            .pointingHand()
+            .pencilHoverEffect()
+
+            Button(action: { model.sendSelectedToBack() }) {
+                Image(systemName: "square.2.layers.3d.bottom.filled")
+                    .font(.system(size: 13))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Send to Back", shortcut: "⌘[", edge: toolbarTooltipEdge)
+            .pointingHand()
+            .pencilHoverEffect()
+
             if !model.selectedStrokeIds.isEmpty || !model.selectedFillIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty {
                 Divider().frame(height: 18)
-                HStack(spacing: 4) {
-                    ForEach(Array(model.penPresets.prefix(6).enumerated()), id: \.offset) { idx, color in
+                let swatches = selectionRecolorPresets
+                HStack(spacing: 3) {
+                    ForEach(Array(swatches.enumerated()), id: \.offset) { idx, color in
                         Button(action: { model.recolorSelected(to: color, presetIndex: idx) }) {
                             Circle()
                                 .fill(color)
-                                .frame(width: 16, height: 16)
+                                .frame(width: 15, height: 15)
                                 .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.75))
-                                .frame(width: 22, height: 22)
+                                .frame(width: 20, height: 20)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1634,6 +1728,21 @@ struct ContentView: View {
                         .pointingHand()
                         .pencilHoverEffect()
                     }
+                    ColorPicker(
+                        "",
+                        selection: Binding(
+                            get: { selectionCustomColor },
+                            set: { newColor in
+                                selectionCustomColor = newColor
+                                model.recolorSelected(to: newColor, presetIndex: -1)
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .labelsHidden()
+                    .frame(width: 22, height: 22)
+                    .help("Custom Recolor…")
+                    .pointingHand()
                 }
             }
 
@@ -1928,13 +2037,59 @@ struct ContentView: View {
         } isTargeted: { targeted in
             toolbarDropTargeted = targeted
         }
+        .contextMenu {
+            if !model.isPDFMode {
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isCustomizingToolbar.toggle()
+                        showSettings = false
+                        settingsTool = nil
+                    }
+                } label: {
+                    Label(isCustomizingToolbar ? "Finish Customizing Toolbar" : "Customize Toolbar…", systemImage: "slider.horizontal.3")
+                }
+
+                Button {
+                    model.showSettingsSheet = true
+                } label: {
+                    Label("Toolbar Settings…", systemImage: "gearshape")
+                }
+
+                Divider()
+            }
+
+            Menu("Dock Position") {
+                ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            model.appSettings.toolbarDockEdge = edge
+                        }
+                    } label: {
+                        if model.appSettings.toolbarDockEdge == edge {
+                            Label(edge.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(edge.rawValue)
+                        }
+                    }
+                }
+            }
+
+            if !model.isPDFMode {
+                Divider()
+                Button {
+                    model.resetToolbarLayout()
+                } label: {
+                    Label("Reset Default Toolbar", systemImage: "arrow.counterclockwise")
+                }
+            }
+        }
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
     @ViewBuilder
     private func toolbarItemView(for item: ToolbarItemID) -> some View {
         if let tool = item.associatedTool {
-            if tool == .pen || tool == .sharpie || tool == .fill {
+            if tool == .pen || tool == .sharpie || tool == .highlighter || tool == .fill {
                 toolButton(systemName: item.systemImage, tool: tool)
                     .walkthroughAnchor(.canvasDrawingTools)
             } else if tool == .select {
@@ -2587,7 +2742,8 @@ struct ContentView: View {
             Divider()
                 .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
             toolButton(systemName: "pencil.tip", tool: .pen)
-            toolButton(systemName: "highlighter", tool: .sharpie)
+            toolButton(systemName: "pencil.line", tool: .sharpie)
+            toolButton(systemName: "highlighter", tool: .highlighter)
             toolButton(systemName: "drop.fill", tool: .fill)
             toolButton(systemName: "square.on.circle", tool: .shape)
             toolButton(systemName: "textformat", tool: .text)
@@ -3099,26 +3255,10 @@ struct ContentView: View {
     }
 
     private func shortcutLabel(for item: ToolbarItemID) -> String? {
-        switch item {
-        case .pen: return "P"
-        case .sharpie: return "S"
-        case .fill: return "F"
-        case .shape: return "R"
-        case .text: return "T"
-        case .eraser: return "E"
-        case .pointer: return "V"
-        case .select: return "⇧S"
-        case .home: return "H"
-        case .undo: return "⌘Z"
-        case .redo: return "⌘⇧Z"
-        case .copy: return "⌘C"
-        case .paste: return "⌘V"
-        case .importImage: return "⌘I"
-        case .exportWB: return "⌘S"
-        case .openFile: return "⌘O"
-        case .clear: return model.hasSelectedItems ? "⌫" : nil
-        default: return nil
+        if item == .clear {
+            return model.hasSelectedItems ? "⌫" : nil
         }
+        return item.shortcutLabel
     }
 
     private func moreMenuLabel(for item: ToolbarItemID) -> String {
@@ -3183,7 +3323,7 @@ struct ContentView: View {
         case .undo: return !model.canUndo
         case .redo: return !model.canRedo
         case .clear: return isEmptyCanvas
-        case .copy: return !hasSelection
+        case .cut, .copy, .bringToFront, .sendToBack: return !hasSelection
         case .renameTissue: return model.currentBoardId == nil
         default: return false
         }
@@ -3192,7 +3332,7 @@ struct ContentView: View {
     private func performToolbarAction(for item: ToolbarItemID, closePopover: Bool = false) {
         let hasSelection = model.hasSelectedItems
         switch item {
-        case .pen, .sharpie, .fill, .shape, .text, .eraser, .pointer, .select:
+        case .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select:
             if let tool = item.associatedTool {
                 let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
                 let hasOptions = (!tool.isSelectionTool)
@@ -3223,11 +3363,20 @@ struct ContentView: View {
         case .clear:
             if closePopover { showSettings = false }
             if hasSelection { model.deleteSelected() } else { model.showClearConfirmation = true }
+        case .cut:
+            model.cutSelected()
+            if closePopover { showSettings = false }
         case .copy:
             model.copySelected()
             if closePopover { showSettings = false }
         case .paste:
             model.paste()
+            if closePopover { showSettings = false }
+        case .bringToFront:
+            model.bringSelectedToFront()
+            if closePopover { showSettings = false }
+        case .sendToBack:
+            model.sendSelectedToBack()
             if closePopover { showSettings = false }
         case .importPhoto:
             if closePopover { showSettings = false }
@@ -3831,8 +3980,8 @@ struct ContentView: View {
         let showTabLabels = !isVertical && windowWidth >= 680
 
         let unpinnedSet = Set(model.unpinnedToolbarItems.filter { $0 != .home })
-        let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
-        let actionOrder: [ToolbarItemID] = [.copy, .paste, .center, .fitContent, .openFile, .renameTissue]
+        let toolOrder: [ToolbarItemID] = [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes, .shape, .text, .undo, .redo, .clear, .importPhoto, .importImage]
+        let actionOrder: [ToolbarItemID] = [.cut, .copy, .paste, .bringToFront, .sendToBack, .center, .fitContent, .openFile, .renameTissue]
         let exportOrder: [ToolbarItemID] = [.exportWB, .exportPNG, .exportJPEG, .exportPDF]
         let configTopOrder: [ToolbarItemID] = [.darkMode, .warmPaper, .singleTapOptions, .pencilOnly]
         let configInfoOrder: [ToolbarItemID] = [.help, .about]

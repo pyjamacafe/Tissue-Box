@@ -23,7 +23,7 @@ import { PDFExportOptionsModal } from './components/PDFExportOptionsModal';
 import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
 import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
 import { WalkthroughOverlay } from './components/WalkthroughOverlay';
@@ -263,6 +263,11 @@ export const App: React.FC = () => {
   const [showHelp, setShowHelp] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
+  const openSettingsTab = useCallback((tab: SettingsTabId = 'appearance') => {
+    setSettingsInitialTab(tab);
+    setShowSettings(true);
+  }, []);
   const [isExternalFileDragActive, setIsExternalFileDragActive] = useState(false);
   const fileDropQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [showZoomPill, setShowZoomPill] = useState(false);
@@ -721,6 +726,7 @@ export const App: React.FC = () => {
               pdfDocument: data.pdfDocument ?? null,
               penPresets: drawingStore.penPresets,
               sharpiePresets: drawingStore.sharpiePresets,
+              highlighterPresets: drawingStore.highlighterPresets,
               fillPresets: drawingStore.fillPresets,
               shapePresets: drawingStore.shapePresets,
               textPresets: drawingStore.textPresets,
@@ -2599,6 +2605,7 @@ export const App: React.FC = () => {
         textLabels: data.textLabels ?? [],
         penPresets: state.penSettings.lightPresets,
         sharpiePresets: state.sharpieSettings.lightPresets,
+        highlighterPresets: state.highlighterSettings.lightPresets,
         fillPresets: state.fillSettings.lightPresets,
         shapePresets: state.shapeSettings.lightPresets,
         textPresets: state.textSettings.lightPresets,
@@ -2653,6 +2660,7 @@ export const App: React.FC = () => {
         textLabels: data.textLabels ?? [],
         penPresets: state.penSettings.lightPresets,
         sharpiePresets: state.sharpieSettings.lightPresets,
+        highlighterPresets: state.highlighterSettings.lightPresets,
         fillPresets: state.fillSettings.lightPresets,
         shapePresets: state.shapeSettings.lightPresets,
         textPresets: state.textSettings.lightPresets,
@@ -2992,7 +3000,14 @@ export const App: React.FC = () => {
       state.showCanvasWalkthrough
     ) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
       if (
         e.target instanceof HTMLElement &&
         e.target.closest('.tabbed-sidebar, .tabbed-resize-handle, .tabbed-divider-toggle')
@@ -3025,9 +3040,16 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'c') {
-          if (drawingStore.hasSelection) {
+          if (!state.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.copySelected();
+          }
+          return;
+        }
+        if (key === 'x' && !e.shiftKey) {
+          if (!state.isEditingText && drawingStore.hasSelection) {
+            e.preventDefault();
+            drawingStore.cutSelected();
           }
           return;
         }
@@ -3113,20 +3135,50 @@ export const App: React.FC = () => {
           setPdfPageJumpFocusTrigger((n) => n + 1);
           return;
         }
-        if (state.pdfDocument && key === '[') {
-          e.preventDefault();
-          drawingStore.goBackPDFHistory();
+        if (key === '[' || e.code === 'BracketLeft') {
+          if (!state.isEditingText && drawingStore.hasSelection) {
+            e.preventDefault();
+            drawingStore.sendSelectedToBack();
+            return;
+          }
+          if (state.pdfDocument) {
+            e.preventDefault();
+            drawingStore.goBackPDFHistory();
+          }
           return;
         }
-        if (state.pdfDocument && key === ']') {
-          e.preventDefault();
-          drawingStore.goForwardPDFHistory();
+        if (key === ']' || e.code === 'BracketRight') {
+          if (!state.isEditingText && drawingStore.hasSelection) {
+            e.preventDefault();
+            drawingStore.bringSelectedToFront();
+            return;
+          }
+          if (state.pdfDocument) {
+            e.preventDefault();
+            drawingStore.goForwardPDFHistory();
+          }
           return;
         }
         if (state.pdfDocument && key === 'l') {
           e.preventDefault();
           drawingStore.togglePDFZoomLock();
           return;
+        }
+        return;
+      }
+
+      if (mod && e.altKey && !e.shiftKey) {
+        if (!state.isEditingText && drawingStore.hasSelection) {
+          if (key === '[' || e.code === 'BracketLeft') {
+            e.preventDefault();
+            drawingStore.sendSelectedBackward();
+            return;
+          }
+          if (key === ']' || e.code === 'BracketRight') {
+            e.preventDefault();
+            drawingStore.bringSelectedForward();
+            return;
+          }
         }
         return;
       }
@@ -3235,6 +3287,10 @@ export const App: React.FC = () => {
           selectToolWithMoreOptions(e.shiftKey ? 'select' : 'sharpie');
           return;
         }
+        if (key === 'm' && !e.shiftKey && !state.isEditingText) {
+          selectToolWithMoreOptions('highlighter');
+          return;
+        }
         if (key === 'f') {
           selectToolWithMoreOptions('fill');
           return;
@@ -3252,7 +3308,15 @@ export const App: React.FC = () => {
           selectToolWithMoreOptions('eraser');
           drawingStore.setEraserSettings({
             eraseTarget:
-              prior === 'pen' ? 'pen' : prior === 'sharpie' ? 'sharpie' : prior === 'fill' ? 'fill' : 'all',
+              prior === 'pen'
+                ? 'pen'
+                : prior === 'sharpie'
+                ? 'sharpie'
+                : prior === 'highlighter'
+                ? 'highlighter'
+                : prior === 'fill'
+                ? 'fill'
+                : 'all',
           });
           return;
         }
@@ -3356,11 +3420,13 @@ export const App: React.FC = () => {
             if (digit === 1) drawingStore.setEraserSettings({ eraseTarget: 'pen' });
             else if (digit === 2) drawingStore.setEraserSettings({ eraseTarget: 'sharpie' });
             else if (digit === 3) drawingStore.setEraserSettings({ eraseTarget: 'fill' });
+            else if (digit === 4) drawingStore.setEraserSettings({ eraseTarget: 'highlighter' });
             return;
           }
           const idx = digit - 1;
           if (state.currentTool === 'pen') drawingStore.selectPenPreset(idx);
           else if (state.currentTool === 'sharpie') drawingStore.selectSharpiePreset(idx);
+          else if (state.currentTool === 'highlighter') drawingStore.selectHighlighterPreset(idx);
           else if (state.currentTool === 'fill') drawingStore.selectFillPreset(idx);
           else if (state.currentTool === 'shape') drawingStore.selectShapePreset(idx);
           else if (state.currentTool === 'text') drawingStore.selectTextPreset(idx);
@@ -3621,7 +3687,8 @@ export const App: React.FC = () => {
                     onClearConfirm={() => setShowClearConfirm(true)}
                     onShowHelp={() => setShowHelp(true)}
                     onShowAbout={() => setShowAbout(true)}
-                    onShowSettings={() => setShowSettings(true)}
+                    onShowSettings={() => openSettingsTab('appearance')}
+                    onShowToolbarSettings={() => openSettingsTab('toolbar')}
                   />
 
                   {state.pdfDocument &&
@@ -3785,6 +3852,7 @@ export const App: React.FC = () => {
               placedImages={state.placedImages}
               penPresets={drawingStore.exportPresets.penPresets}
               sharpiePresets={drawingStore.exportPresets.sharpiePresets}
+              highlighterPresets={drawingStore.exportPresets.highlighterPresets}
               fillPresets={drawingStore.exportPresets.fillPresets}
               shapePresets={drawingStore.exportPresets.shapePresets}
               textPresets={drawingStore.exportPresets.textPresets}
@@ -4030,7 +4098,12 @@ export const App: React.FC = () => {
         />
       )}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {showSettings && (
+        <SettingsModal
+          initialTab={settingsInitialTab}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
 
       {!isResolvingInitialUrl && !isTabbedMode && showWelcome && state.showWelcomeWalkthrough && (
         <WalkthroughOverlay

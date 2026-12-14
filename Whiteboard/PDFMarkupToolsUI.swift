@@ -1637,6 +1637,7 @@ struct PDFSlideshowView: View {
     var placedImages: [PlacedImage] = []
     var penPresets: [Color] = []
     var sharpiePresets: [Color] = []
+    var highlighterPresets: [Color] = []
     var fillPresets: [Color] = []
     var shapePresets: [Color] = []
     var textPresets: [Color] = []
@@ -1663,6 +1664,7 @@ struct PDFSlideshowView: View {
         placedImages: [PlacedImage] = [],
         penPresets: [Color] = [],
         sharpiePresets: [Color] = [],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -1680,6 +1682,7 @@ struct PDFSlideshowView: View {
         self.placedImages = placedImages
         self.penPresets = penPresets
         self.sharpiePresets = sharpiePresets
+        self.highlighterPresets = highlighterPresets
         self.fillPresets = fillPresets
         self.shapePresets = shapePresets
         self.textPresets = textPresets
@@ -2028,40 +2031,26 @@ struct PDFSlideshowView: View {
             ctx.restoreGState()
         }
 
-        // Placed images
-        for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
-            StrokeRenderer.drawPlacedImage(img, in: ctx, isDarkMode: isSmartInvert)
-        }
-
-        // Fills
-        for fill in fills {
-            let box = fill.boundingBox()
-            if !box.isNull, box.intersects(pageRect) {
-                StrokeRenderer.drawFill(fill, in: ctx, fillPresets: resolvedFillPresets)
-            }
-        }
-
-        // Shapes
-        for shape in shapes where shape.rotatedBoundingBox().intersects(pageRect) {
-            StrokeRenderer.drawShape(shape, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: pageBg)
-        }
-
-        // Ink & Sharpie strokes
-        for stroke in strokes where !stroke.isEraser && GeometryEngine.strokeBounds(stroke).intersects(pageRect) {
-            StrokeRenderer.drawStroke(
-                stroke,
-                in: ctx,
-                penPresets: penPresets,
-                sharpiePresets: sharpiePresets,
-                isDarkMode: isSmartInvert,
-                pdfPageAppearance: appearance
-            )
-        }
-
-        // Text labels
-        for label in textLabels where !label.text.isEmpty && label.rotatedBoundingBox().intersects(pageRect) {
-            StrokeRenderer.drawTextLabel(label, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isSmartInvert)
-        }
+        // Unified Z-order annotations (images, fills, shapes, strokes + no-overlap highlighters, text)
+        StrokeRenderer.drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: resolvedFillPresets,
+            shapePresets: resolvedShapePresets,
+            textPresets: resolvedTextPresets,
+            isDarkMode: isSmartInvert,
+            canvasBackgroundColor: pageBg,
+            pdfPageAppearance: appearance,
+            visibleRect: pageRect,
+            skipEraserStrokes: true
+        )
 
         // Phase 2 Markup Overlays (Loupes -> Sticky Notes -> Opaque Redactions)
         PDFMarkupCanvasRenderer.drawLoupes(

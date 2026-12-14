@@ -11,6 +11,7 @@ struct SettingsView: View {
     enum SettingsTab: String, CaseIterable, Identifiable {
         case appearance
         case tools
+        case toolbar
         case palettes
         case pdf
         case markdown
@@ -26,6 +27,7 @@ struct SettingsView: View {
             switch self {
             case .appearance: return "Appearance"
             case .tools: return "Tools & Input"
+            case .toolbar: return "Toolbar"
             case .palettes: return "Color Palettes"
             case .pdf: return "PDF Reader"
             case .markdown: return "Markdown"
@@ -40,8 +42,9 @@ struct SettingsView: View {
         var subtitle: String {
             switch self {
             case .appearance: return "Theme, canvas paper, background, and toolbar dock."
-            case .tools: return "Default tool, stroke widths, shapes, fill, and eraser."
-            case .palettes: return "Customize the 8 preset swatches for Light and Dark mode."
+            case .tools: return "Default tool, stroke widths, highlighter, shapes, fill, and eraser."
+            case .toolbar: return "Pin, reorder, or hide tools on your toolbar and choose dock position."
+            case .palettes: return "Customize the 9 preset swatches for Light and Dark mode."
             case .pdf: return "Default layout, fitment, appearance, and sidebar for PDFs."
             case .markdown: return "Default view mode and quick edit shortcuts for Markdown files."
             case .backup: return "Export, import, or reset all Tissue Box preferences."
@@ -56,6 +59,7 @@ struct SettingsView: View {
             switch self {
             case .appearance: return "paintbrush"
             case .tools: return "pencil.and.outline"
+            case .toolbar: return "slider.horizontal.3"
             case .palettes: return "paintpalette"
             case .pdf: return "doc.richtext"
             case .markdown: return "doc.text"
@@ -82,7 +86,8 @@ struct SettingsView: View {
 
     private static let paletteTools: [(tool: Tool, name: String, icon: String)] = [
         (.pen, "Pen", "pencil.tip"),
-        (.sharpie, "Sharpie", "highlighter"),
+        (.sharpie, "Sharpie", "pencil.line"),
+        (.highlighter, "Highlighter", "highlighter"),
         (.fill, "Fill", "paint.bucket.classic"),
         (.shape, "Shapes", "square.on.circle"),
         (.text, "Text", "character.textbox"),
@@ -454,10 +459,12 @@ struct SettingsView: View {
                 Picker("Default Tool", selection: $model.currentTool) {
                     Text("Pen").tag(Tool.pen)
                     Text("Sharpie").tag(Tool.sharpie)
+                    Text("Highlighter").tag(Tool.highlighter)
                     Text("Fill").tag(Tool.fill)
                     Text("Shapes").tag(Tool.shape)
                     Text("Text").tag(Tool.text)
-                    Text("Select").tag(Tool.select)
+                    Text("Pointer").tag(Tool.pointer)
+                    Text("Lasso").tag(Tool.select)
                     Text("Eraser").tag(Tool.eraser)
                 }
 
@@ -474,6 +481,18 @@ struct SettingsView: View {
                 Picker("Sharpie Width", selection: $model.sharpieSettings.thickness) {
                     ForEach(model.sharpieSettings.widthOptions, id: \.self) { w in
                         Text(formatNumber(w) + " pt").tag(w)
+                    }
+                }
+
+                Picker("Highlighter Width", selection: $model.highlighterSettings.thickness) {
+                    ForEach(model.highlighterSettings.widthOptions, id: \.self) { w in
+                        Text(formatNumber(w) + " pt").tag(w)
+                    }
+                }
+
+                Picker("Highlighter Opacity", selection: $model.highlighterSettings.opacity) {
+                    ForEach(model.highlighterSettings.opacityOptions, id: \.self) { op in
+                        Text("\(Int((op * 100).rounded()))%").tag(op)
                     }
                 }
 
@@ -518,6 +537,134 @@ struct SettingsView: View {
                     showStatus("Toolbar layout reset to defaults.")
                 } label: {
                     Label("Reset Toolbar Layout", systemImage: "arrow.counterclockwise")
+                }
+            }
+
+        case .toolbar:
+            Section {
+                Picker("Dock Position", selection: $model.appSettings.toolbarDockEdge) {
+                    ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
+                        Text(edge.rawValue).tag(edge)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Toolbar Dock")
+            } footer: {
+                Text("Right-click the toolbar on the canvas anytime to customize or change dock position.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            let pinnedItems = model.pinnedToolbarItems.filter { $0 != .home }
+            Section {
+                if pinnedItems.isEmpty {
+                    Text("No tools pinned. Add tools from the Available section below.")
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(Array(pinnedItems.enumerated()), id: \.element.id) { idx, item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.systemImage)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .frame(width: 22)
+                                .foregroundColor(.accentColor)
+                            Text(item.title)
+                                .font(.callout)
+                            if let sc = item.shortcutLabel {
+                                Text(sc)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.primary.opacity(0.06))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                            Spacer()
+                            Button {
+                                if idx > 0 {
+                                    model.pinToolbarItem(item, before: pinnedItems[idx - 1])
+                                }
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == 0)
+                            .help("Move Up")
+
+                            Button {
+                                if idx + 2 < pinnedItems.count {
+                                    model.pinToolbarItem(item, before: pinnedItems[idx + 2])
+                                } else if idx + 1 < pinnedItems.count {
+                                    model.pinToolbarItem(item, before: nil)
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx >= pinnedItems.count - 1)
+                            .help("Move Down")
+
+                            Button {
+                                model.unpinToolbarItem(item)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundColor(.red.opacity(0.85))
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Remove from Toolbar")
+                        }
+                    }
+                }
+            } header: {
+                Text("Pinned on Toolbar (\(pinnedItems.count))")
+            }
+
+            let availableItems = model.unpinnedToolbarItems.filter { $0 != .home }
+            Section {
+                ForEach(availableItems) { item in
+                    HStack(spacing: 10) {
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .frame(width: 22)
+                            .foregroundColor(.secondary)
+                        Text(item.title)
+                            .font(.callout)
+                        if let sc = item.shortcutLabel {
+                            Text(sc)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        Spacer()
+                        Button {
+                            model.pinToolbarItem(item, before: nil)
+                        } label: {
+                            Label("Pin", systemImage: "plus.circle.fill")
+                                .font(.callout)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("Available Tools & Actions")
+            } footer: {
+                Text("Pin Shapes, Text, Cut, Bring to Front, Send to Back, or any other tool directly onto your main toolbar and radial wheel.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Section {
+                Button {
+                    model.resetToolbarLayout()
+                    showStatus("Toolbar layout reset to defaults.")
+                } label: {
+                    Label("Reset to Default Toolbar", systemImage: "arrow.counterclockwise")
                 }
             }
 

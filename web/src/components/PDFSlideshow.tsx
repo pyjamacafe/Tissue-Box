@@ -1,12 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  fillBoundingBox,
-  imageRotatedBoundingBox,
-  rectsIntersect,
-  shapeRotatedBoundingBox,
-  strokeBounds,
-  textLabelRotatedBoundingBox,
-} from '../engine/geometry';
 import { clampPDFPageIndex, pdfPageRect } from '../engine/pdfLayout';
 import {
   acquireSharedPDFTileCache,
@@ -14,11 +6,7 @@ import {
   type PDFPageTileCache,
 } from '../engine/pdfRenderer';
 import {
-  drawCanvasShape,
-  drawFillShape,
-  drawPlacedImage,
-  drawStroke,
-  drawTextLabel,
+  drawCanvasItemsInZOrder,
   loadHtmlImage,
 } from '../engine/renderer';
 import { imageBase64ToDataUrl } from '../engine/wbCodec';
@@ -49,6 +37,7 @@ export interface PDFSlideshowProps {
   placedImages?: PlacedImage[];
   penPresets?: CodableColor[];
   sharpiePresets?: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets?: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -73,6 +62,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
   placedImages = EMPTY_IMAGES,
   penPresets = EMPTY_PRESETS,
   sharpiePresets = EMPTY_PRESETS,
+  highlighterPresets = EMPTY_PRESETS,
   fillPresets = EMPTY_PRESETS,
   shapePresets = EMPTY_PRESETS,
   textPresets = EMPTY_PRESETS,
@@ -472,7 +462,6 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     const resolvedFillPresets = fillPresets.length > 0 ? fillPresets : penPresets;
     const resolvedShapePresets = shapePresets.length > 0 ? shapePresets : penPresets;
     const resolvedTextPresets = textPresets.length > 0 ? textPresets : penPresets;
-    const sharpieMode: 'multiply' | 'translucent' = isSmartInvert ? 'translucent' : 'multiply';
 
     // Phase 1 text markups
     for (const markup of pdfDocument.textMarkups ?? []) {
@@ -515,41 +504,26 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
       ctx.restore();
     }
 
-    // Placed images
-    for (const img of placedImages) {
-      if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
-      const htmlImg = imageCacheRef.current.get(img.id);
-      if (htmlImg) {
-        drawPlacedImage(ctx, img, htmlImg, isSmartInvert);
-      }
-    }
-
-    // Fills
-    for (const fill of fills) {
-      const fb = fillBoundingBox(fill);
-      if (fb && !rectsIntersect(fb, pr)) continue;
-      drawFillShape(ctx, fill, resolvedFillPresets);
-    }
-
-    // Shapes
-    for (const shape of shapes) {
-      if (!rectsIntersect(shapeRotatedBoundingBox(shape), pr)) continue;
-      drawCanvasShape(ctx, shape, resolvedShapePresets, pageBgCss);
-    }
-
-    // Ink & Sharpie strokes
-    for (const stroke of strokes) {
-      if (stroke.isEraser) continue;
-      const sb = strokeBounds(stroke);
-      if (sb && !rectsIntersect(sb, pr)) continue;
-      drawStroke(ctx, stroke, penPresets, sharpiePresets, isSmartInvert, undefined, sharpieMode);
-    }
-
-    // Text labels
-    for (const label of textLabels) {
-      if (!label.text || !rectsIntersect(textLabelRotatedBoundingBox(label), pr)) continue;
-      drawTextLabel(ctx, label, resolvedTextPresets, isSmartInvert);
-    }
+    // Unified Z-order annotations (images, fills, shapes, strokes/highlighters, text)
+    drawCanvasItemsInZOrder(ctx, {
+      strokes,
+      placedImages,
+      fills,
+      shapes,
+      textLabels,
+      penPresets,
+      sharpiePresets,
+      highlighterPresets: highlighterPresets.length > 0 ? highlighterPresets : undefined,
+      fillPresets: resolvedFillPresets,
+      shapePresets: resolvedShapePresets,
+      textPresets: resolvedTextPresets,
+      isDarkMode: isSmartInvert,
+      canvasBgCss: pageBgCss,
+      pdfAppearance: appearance,
+      visibleRect: pr,
+      imageLookup: (img) => imageCacheRef.current.get(img.id),
+      skipEraserStrokes: true,
+    });
 
     // Phase 2 Markup Overlays (Loupes -> Sticky Notes -> Opaque Applied Redactions)
     drawPDFLoupes(ctx, pdfDocument.loupes ?? [], currentPage, pr, tile?.canvas ?? null);
@@ -572,6 +546,7 @@ export const PDFSlideshow: React.FC<PDFSlideshowProps> = ({
     placedImages,
     penPresets,
     sharpiePresets,
+    highlighterPresets,
     fillPresets,
     shapePresets,
     textPresets,

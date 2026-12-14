@@ -25,8 +25,15 @@ enum StrokeRenderer {
     static func resolveDisplayColor(
         for stroke: Stroke,
         penPresets: [Color],
-        sharpiePresets: [Color]
+        sharpiePresets: [Color],
+        highlighterPresets: [Color] = []
     ) -> Color {
+        if stroke.isHighlighter {
+            if stroke.presetIndex >= 0, stroke.presetIndex < highlighterPresets.count {
+                return highlighterPresets[stroke.presetIndex]
+            }
+            return Color(red: stroke.color.r, green: stroke.color.g, blue: stroke.color.b)
+        }
         if stroke.presetIndex >= 0 {
             if stroke.isSharpie {
                 if stroke.presetIndex < sharpiePresets.count {
@@ -37,6 +44,259 @@ enum StrokeRenderer {
             }
         }
         return stroke.color.color
+    }
+
+    static func highlighterBlendMode(
+        isDarkMode: Bool,
+        isTransparentBackground: Bool = false,
+        pdfPageAppearance: PDFPageAppearance? = nil
+    ) -> CGBlendMode {
+        if isTransparentBackground {
+            return .normal
+        }
+        if let pdfApp = pdfPageAppearance {
+            return pdfApp == .smartInvert ? .screen : .multiply
+        }
+        return isDarkMode ? .screen : .multiply
+    }
+
+    /// Renders a contiguous batch of same-opacity highlighter strokes inside a single
+    /// CoreGraphics transparency layer at alpha = 1.0, then composites the layer once at
+    /// `layerAlpha` with multiply/screen blend mode so overlapping strokes NEVER darken.
+    static func drawHighlighterBatch(
+        _ strokes: [Stroke],
+        in ctx: CGContext,
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
+        isDarkMode: Bool,
+        isTransparentBackground: Bool = false,
+        pdfPageAppearance: PDFPageAppearance? = nil,
+        pathLookup: ((Stroke) -> CGPath?)? = nil,
+        simplifyStrokes: Bool = false
+    ) {
+        guard !strokes.isEmpty else { return }
+
+        var resolved: [(stroke: Stroke, path: CGPath)] = []
+        resolved.reserveCapacity(strokes.count)
+        var batchBounds = CGRect.null
+
+        for rawStroke in strokes {
+            let stroke: Stroke
+            if simplifyStrokes && rawStroke.points.count > 4 {
+                var copy = rawStroke
+                copy.points = GeometryEngine.simplifyRDP(rawStroke.points, tolerance: 0.4)
+                stroke = copy
+            } else {
+                stroke = rawStroke
+            }
+            guard let path = pathLookup?(stroke) ?? GeometryEngine.makeCGPath(for: stroke) else { continue }
+            resolved.append((stroke, path))
+            let pad = max(stroke.lineWidth, 8)
+            let b = GeometryEngine.strokeBounds(stroke).insetBy(dx: -pad, dy: -pad)
+            batchBounds = batchBounds.isNull ? b : batchBounds.union(b)
+        }
+        guard !resolved.isEmpty, !batchBounds.isNull, !batchBounds.isEmpty else { return }
+
+        let layerAlpha = CGFloat(min(max(resolved[0].stroke.highlighterOpacity, 0.1), 0.9))
+        let blendMode = highlighterBlendMode(
+            isDarkMode: isDarkMode,
+            isTransparentBackground: isTransparentBackground,
+            pdfPageAppearance: pdfPageAppearance
+        )
+
+        ctx.saveGState()
+        ctx.setAlpha(layerAlpha)
+        ctx.setBlendMode(blendMode)
+        ctx.beginTransparencyLayer(in: batchBounds, auxiliaryInfo: nil)
+
+        // Draw every stroke at full opacity inside the transparency group so overlapping
+        // pixels stay uniform at alpha = 1.0 before the group composites once at `layerAlpha`.
+        ctx.setAlpha(1.0)
+        ctx.setBlendMode(.normal)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        for item in resolved {
+            let color = resolveDisplayColor(
+                for: item.stroke,
+                penPresets: penPresets,
+                sharpiePresets: sharpiePresets,
+                highlighterPresets: highlighterPresets
+            )
+            let opaqueColor = cgColor(from: color).copy(alpha: 1.0) ?? cgColor(from: color)
+            ctx.setStrokeColor(opaqueColor)
+            ctx.setLineWidth(item.stroke.lineWidth)
+            ctx.addPath(item.path)
+            ctx.strokePath()
+        }
+
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    private enum ZRenderItem {
+        case image(PlacedImage)
+        case fill(FillShape)
+        case shape(CanvasShape)
+        case stroke(Stroke)
+        case text(TextLabel)
+    }
+
+    /// Unified Z-order renderer used by live canvases (iOS & macOS), PDF annotations,
+    /// exports (PNG/JPEG/PDF), and thumbnails. Elements with an explicit `zOrder` sort
+    /// above legacy `nil` items (which retain the classic images < fills < shapes < strokes < text order).
+    /// Contiguous highlighter strokes of matching opacity automatically batch into a single
+    /// no-overlap transparency layer.
+    static func drawCanvasItemsInZOrder(
+        in ctx: CGContext,
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        penPresets: [Color],
+        sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
+        fillPresets: [Color] = [],
+        shapePresets: [Color] = [],
+        textPresets: [Color] = [],
+        isDarkMode: Bool,
+        isTransparentBackground: Bool = false,
+        canvasBackgroundColor: CGColor? = nil,
+        pdfPageAppearance: PDFPageAppearance? = nil,
+        visibleRect: CGRect? = nil,
+        imageLookup: ((PlacedImage) -> PlatformImage?)? = nil,
+        fillPathLookup: ((FillShape) -> CGPath?)? = nil,
+        pathLookup: ((Stroke) -> CGPath?)? = nil,
+        skipTextId: UUID? = nil,
+        skipEraserStrokes: Bool = false,
+        eraserWidthOverride: CGFloat? = nil,
+        simplifyStrokes: Bool = false,
+        extraLiveHighlighterStroke: Stroke? = nil
+    ) {
+        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
+        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
+        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let resolvedBg = canvasBackgroundColor ?? canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: false)
+
+        @inline(__always)
+        func rank(explicit: Int?, legacyBucket: Int, arrayIndex: Int) -> (Int, Int, Int) {
+            if let z = explicit {
+                return (1, z, arrayIndex)
+            }
+            return (0, legacyBucket, arrayIndex)
+        }
+
+        var entries: [(item: ZRenderItem, rank: (Int, Int, Int))] = []
+        entries.reserveCapacity(
+            placedImages.count + fills.count + shapes.count + strokes.count + textLabels.count + (extraLiveHighlighterStroke == nil ? 0 : 1)
+        )
+
+        for (i, img) in placedImages.enumerated() {
+            if let vis = visibleRect {
+                let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
+                if !img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad).intersects(vis) { continue }
+            }
+            entries.append((.image(img), rank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i)))
+        }
+        for (i, f) in fills.enumerated() {
+            if let vis = visibleRect {
+                let b = f.boundingBox()
+                if b.isNull || !b.intersects(vis) { continue }
+            }
+            entries.append((.fill(f), rank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i)))
+        }
+        for (i, sh) in shapes.enumerated() {
+            if let vis = visibleRect, !sh.rotatedBoundingBox().intersects(vis) { continue }
+            entries.append((.shape(sh), rank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i)))
+        }
+        for (i, s) in strokes.enumerated() {
+            if skipEraserStrokes && s.isEraser { continue }
+            if let vis = visibleRect, !GeometryEngine.strokeBounds(s).intersects(vis) { continue }
+            entries.append((.stroke(s), rank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)))
+        }
+        if let liveH = extraLiveHighlighterStroke, liveH.isHighlighter, !liveH.isEraser {
+            if visibleRect == nil || GeometryEngine.strokeBounds(liveH).intersects(visibleRect!) {
+                entries.append((.stroke(liveH), (1, liveH.zOrder ?? Int.max, strokes.count)))
+            }
+        }
+        for (i, lbl) in textLabels.enumerated() {
+            if lbl.id == skipTextId || lbl.text.isEmpty { continue }
+            if let vis = visibleRect, !lbl.rotatedBoundingBox().intersects(vis) { continue }
+            entries.append((.text(lbl), rank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i)))
+        }
+
+        entries.sort { $0.rank < $1.rank }
+
+        var idx = 0
+        while idx < entries.count {
+            switch entries[idx].item {
+            case .image(let img):
+                drawPlacedImage(img, in: ctx, cachedImage: imageLookup?(img), isDarkMode: isDarkMode)
+                idx += 1
+            case .fill(let f):
+                drawFill(f, in: ctx, fillPresets: resolvedFillPresets, cachedPath: fillPathLookup?(f))
+                idx += 1
+            case .shape(let sh):
+                drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: resolvedBg)
+                idx += 1
+            case .text(let lbl):
+                drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
+                idx += 1
+            case .stroke(let s):
+                if s.isHighlighter && !s.isEraser {
+                    let opacityKey = Int((s.highlighterOpacity * 100).rounded())
+                    var batch: [Stroke] = [s]
+                    var next = idx + 1
+                    while next < entries.count {
+                        if case .stroke(let ns) = entries[next].item,
+                           ns.isHighlighter && !ns.isEraser,
+                           Int((ns.highlighterOpacity * 100).rounded()) == opacityKey {
+                            batch.append(ns)
+                            next += 1
+                        } else {
+                            break
+                        }
+                    }
+                    drawHighlighterBatch(
+                        batch,
+                        in: ctx,
+                        penPresets: penPresets,
+                        sharpiePresets: sharpiePresets,
+                        highlighterPresets: highlighterPresets,
+                        isDarkMode: isDarkMode,
+                        isTransparentBackground: isTransparentBackground,
+                        pdfPageAppearance: pdfPageAppearance,
+                        pathLookup: pathLookup,
+                        simplifyStrokes: simplifyStrokes
+                    )
+                    idx = next
+                } else {
+                    let drawnStroke: Stroke
+                    if simplifyStrokes && !s.isEraser && s.points.count > 4 {
+                        var copy = s
+                        copy.points = GeometryEngine.simplifyRDP(s.points, tolerance: 0.4)
+                        drawnStroke = copy
+                    } else {
+                        drawnStroke = s
+                    }
+                    drawStroke(
+                        drawnStroke,
+                        in: ctx,
+                        penPresets: penPresets,
+                        sharpiePresets: sharpiePresets,
+                        highlighterPresets: highlighterPresets,
+                        isDarkMode: isDarkMode,
+                        isTransparentBackground: isTransparentBackground,
+                        eraserWidthOverride: eraserWidthOverride,
+                        cachedPath: simplifyStrokes ? nil : pathLookup?(s),
+                        pdfPageAppearance: pdfPageAppearance
+                    )
+                    idx += 1
+                }
+            }
+        }
     }
 
     static func resolveFillColor(for fill: FillShape, fillPresets: [Color]) -> Color {
@@ -417,11 +677,27 @@ enum StrokeRenderer {
         in ctx: CGContext,
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         isDarkMode: Bool,
+        isTransparentBackground: Bool = false,
         eraserWidthOverride: CGFloat? = nil,
         cachedPath: CGPath? = nil,
         pdfPageAppearance: PDFPageAppearance? = nil
     ) {
+        if stroke.isHighlighter && !stroke.isEraser {
+            drawHighlighterBatch(
+                [stroke],
+                in: ctx,
+                penPresets: penPresets,
+                sharpiePresets: sharpiePresets,
+                highlighterPresets: highlighterPresets,
+                isDarkMode: isDarkMode,
+                isTransparentBackground: isTransparentBackground,
+                pdfPageAppearance: pdfPageAppearance,
+                pathLookup: cachedPath.map { path in { _ in path } }
+            )
+            return
+        }
         guard let path = cachedPath ?? GeometryEngine.makeCGPath(for: stroke) else { return }
 
         ctx.saveGState()
@@ -434,7 +710,7 @@ enum StrokeRenderer {
             ctx.addPath(path)
             ctx.strokePath()
         } else if stroke.isSharpie, let pdfApp = pdfPageAppearance {
-            let highlightColor = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets)
+            let highlightColor = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets)
             let highlightWidth = max(stroke.lineWidth * 3.2, 10)
             if pdfApp == .smartInvert {
                 ctx.setBlendMode(.normal)
@@ -448,7 +724,7 @@ enum StrokeRenderer {
             ctx.strokePath()
         } else if stroke.isSharpie {
             ctx.setBlendMode(.normal)
-            let glowColor = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets)
+            let glowColor = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets)
             ctx.setStrokeColor(cgColor(from: glowColor))
             ctx.setLineWidth(stroke.lineWidth + 3)
             ctx.addPath(path)
@@ -461,7 +737,7 @@ enum StrokeRenderer {
             ctx.strokePath()
         } else {
             ctx.setBlendMode(.normal)
-            let color = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets)
+            let color = resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets)
             ctx.setStrokeColor(cgColor(from: color))
             ctx.setLineWidth(stroke.lineWidth)
             ctx.addPath(path)
@@ -481,6 +757,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -506,25 +783,24 @@ enum StrokeRenderer {
         ctx.translateBy(x: -offset.x * scale, y: CGFloat(h) + offset.y * scale)
         ctx.scaleBy(x: scale, y: -scale)
 
-        for img in placedImages {
-            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
-        }
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for f in fills {
-            drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
-        }
         let pngBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: false)
-        for sh in shapes {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: pngBg)
-        }
-        for s in strokes {
-            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-        }
-        for lbl in textLabels {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
-        }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: isDarkMode,
+            isTransparentBackground: true,
+            canvasBackgroundColor: pngBg
+        )
 
         guard let image = ctx.makeImage(),
               let cfData = CFDataCreateMutable(nil, 0),
@@ -546,6 +822,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -579,24 +856,23 @@ enum StrokeRenderer {
         ctx.translateBy(x: -offset.x * scale, y: CGFloat(h) + offset.y * scale)
         ctx.scaleBy(x: scale, y: -scale)
 
-        for img in placedImages {
-            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
-        }
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for f in fills {
-            drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
-        }
-        for sh in shapes {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: bgColor)
-        }
-        for s in strokes {
-            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-        }
-        for lbl in textLabels {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
-        }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: isDarkMode,
+            isTransparentBackground: false,
+            canvasBackgroundColor: bgColor
+        )
         ctx.endTransparencyLayer()
 
         guard let image = ctx.makeImage(),
@@ -620,6 +896,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -637,36 +914,28 @@ enum StrokeRenderer {
         }
 
         pdf.beginPDFPage(nil)
-        if isDarkMode {
-            pdf.setFillColor(CGColor(gray: 0, alpha: 1))
-        } else if isWarmPaper {
-            pdf.setFillColor(CGColor(red: 250.0 / 255.0, green: 245.0 / 255.0, blue: 235.0 / 255.0, alpha: 1))
-        } else {
-            pdf.setFillColor(CGColor(gray: 1, alpha: 1))
-        }
+        let pdfBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
+        pdf.setFillColor(pdfBg)
         pdf.fill(CGRect(origin: .zero, size: size))
         pdf.translateBy(x: -offset.x, y: size.height + offset.y)
         pdf.scaleBy(x: 1, y: -1)
 
-        for img in placedImages {
-            drawPlacedImage(img, in: pdf, isDarkMode: isDarkMode)
-        }
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for f in fills {
-            drawFill(f, in: pdf, fillPresets: resolvedFillPresets)
-        }
-        let pdfBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
-        for sh in shapes {
-            drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: pdfBg)
-        }
-        for s in strokes {
-            drawStroke(s, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-        }
-        for lbl in textLabels {
-            drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
-        }
+        drawCanvasItemsInZOrder(
+            in: pdf,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: isDarkMode,
+            canvasBackgroundColor: pdfBg
+        )
         pdf.endPDFPage()
         pdf.closePDF()
         return cfData as Data
@@ -682,6 +951,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -697,19 +967,11 @@ enum StrokeRenderer {
             return nil
         }
 
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
+        let sceneBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
         for scene in scenes {
             pdf.beginPDFPage(nil)
             pdf.saveGState()
-            if isDarkMode {
-                pdf.setFillColor(CGColor(gray: 0, alpha: 1))
-            } else if isWarmPaper {
-                pdf.setFillColor(CGColor(red: 250.0 / 255.0, green: 245.0 / 255.0, blue: 235.0 / 255.0, alpha: 1))
-            } else {
-                pdf.setFillColor(CGColor(gray: 1, alpha: 1))
-            }
+            pdf.setFillColor(sceneBg)
             pdf.fill(CGRect(origin: .zero, size: pageSize))
 
             pdf.translateBy(x: 0, y: pageSize.height)
@@ -721,14 +983,22 @@ enum StrokeRenderer {
             )
             pdf.scaleBy(x: s, y: s)
 
-            for img in placedImages { drawPlacedImage(img, in: pdf, isDarkMode: isDarkMode) }
-            for f in fills { drawFill(f, in: pdf, fillPresets: resolvedFillPresets) }
-            let sceneBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
-            for sh in shapes { drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: sceneBg) }
-            for st in strokes {
-                drawStroke(st, in: pdf, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-            }
-            for lbl in textLabels { drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: isDarkMode) }
+            drawCanvasItemsInZOrder(
+                in: pdf,
+                strokes: strokes,
+                placedImages: placedImages,
+                fills: fills,
+                shapes: shapes,
+                textLabels: textLabels,
+                penPresets: penPresets,
+                sharpiePresets: sharpiePresets,
+                highlighterPresets: highlighterPresets,
+                fillPresets: fillPresets,
+                shapePresets: shapePresets,
+                textPresets: textPresets,
+                isDarkMode: isDarkMode,
+                canvasBackgroundColor: sceneBg
+            )
             pdf.restoreGState()
             pdf.endPDFPage()
         }
@@ -747,6 +1017,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -769,13 +1040,10 @@ enum StrokeRenderer {
 
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: 1, y: -1)
-        if isDarkMode {
-            ctx.setFillColor(CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1))
-        } else if isWarmPaper {
-            ctx.setFillColor(CGColor(red: 250.0 / 255.0, green: 245.0 / 255.0, blue: 235.0 / 255.0, alpha: 1))
-        } else {
-            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
-        }
+        let thumbSceneBg = isDarkMode
+            ? CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1)
+            : canvasBackgroundCGColor(isDarkMode: false, isWarmPaper: isWarmPaper)
+        ctx.setFillColor(thumbSceneBg)
         ctx.fill(CGRect(origin: .zero, size: size))
 
         let refScale = (size.width / 1000.0) * min(max(scene.cgScale, 0.3), 5.0)
@@ -785,19 +1053,22 @@ enum StrokeRenderer {
         )
         ctx.scaleBy(x: refScale, y: refScale)
 
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for img in placedImages { drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode) }
-        for f in fills { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
-        let thumbSceneBg = isDarkMode
-            ? CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1)
-            : canvasBackgroundCGColor(isDarkMode: false, isWarmPaper: isWarmPaper)
-        for sh in shapes { drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: thumbSceneBg) }
-        for st in strokes {
-            drawStroke(st, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-        }
-        for lbl in textLabels { drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode) }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: isDarkMode,
+            canvasBackgroundColor: thumbSceneBg
+        )
 
         guard let cgImg = ctx.makeImage() else { return nil }
         #if os(iOS)
@@ -823,6 +1094,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = []
@@ -834,17 +1106,7 @@ enum StrokeRenderer {
             return nil
         }
 
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
         let whiteBg = CGColor(gray: 1.0, alpha: 1.0)
-
-        func simplifyForExport(_ stroke: Stroke) -> Stroke {
-            guard stroke.points.count > 4 else { return stroke }
-            var copy = stroke
-            copy.points = GeometryEngine.simplifyRDP(stroke.points, tolerance: 0.4)
-            return copy
-        }
 
         func naturalSize(forPageIndex pageIndex: Int) -> CGSize? {
             if let kitPage = kitDoc?.page(at: pageIndex) {
@@ -913,28 +1175,25 @@ enum StrokeRenderer {
                     )
                 }
 
-                for img in pageImages {
-                    drawPlacedImage(img, in: ctx, isDarkMode: false)
-                }
-                for f in pageFills {
-                    drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
-                }
-                for sh in pageShapes {
-                    drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
-                }
-                for s in pageStrokes {
-                    drawStroke(
-                        simplifyForExport(s),
-                        in: ctx,
-                        penPresets: penPresets,
-                        sharpiePresets: sharpiePresets,
-                        isDarkMode: false,
-                        pdfPageAppearance: .original
-                    )
-                }
-                for lbl in pageTexts {
-                    drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
-                }
+                drawCanvasItemsInZOrder(
+                    in: ctx,
+                    strokes: pageStrokes,
+                    placedImages: pageImages,
+                    fills: pageFills,
+                    shapes: pageShapes,
+                    textLabels: pageTexts,
+                    penPresets: penPresets,
+                    sharpiePresets: sharpiePresets,
+                    highlighterPresets: highlighterPresets,
+                    fillPresets: fillPresets,
+                    shapePresets: shapePresets,
+                    textPresets: textPresets,
+                    isDarkMode: false,
+                    canvasBackgroundColor: whiteBg,
+                    pdfPageAppearance: .original,
+                    skipEraserStrokes: true,
+                    simplifyStrokes: true
+                )
                 if !pdfDocument.stickyNotes.isEmpty {
                     PDFMarkupCanvasRenderer.drawStickyNotes(
                         pdfDocument.stickyNotes,
@@ -1048,31 +1307,26 @@ enum StrokeRenderer {
                 pdf.scaleBy(x: sx, y: -sy)
                 pdf.translateBy(x: -pageRect.minX, y: -pageRect.minY)
 
-                for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
-                    drawPlacedImage(img, in: pdf, isDarkMode: false)
-                }
-                for f in fills {
-                    let b = f.boundingBox()
-                    if !b.isNull, b.intersects(pageRect) {
-                        drawFill(f, in: pdf, fillPresets: resolvedFillPresets)
-                    }
-                }
-                for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
-                    drawShape(sh, in: pdf, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
-                }
-                for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
-                    drawStroke(
-                        simplifyForExport(s),
-                        in: pdf,
-                        penPresets: penPresets,
-                        sharpiePresets: sharpiePresets,
-                        isDarkMode: false,
-                        pdfPageAppearance: .original
-                    )
-                }
-                for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
-                    drawTextLabel(lbl, in: pdf, textPresets: resolvedTextPresets, isDarkMode: false)
-                }
+                drawCanvasItemsInZOrder(
+                    in: pdf,
+                    strokes: strokes,
+                    placedImages: placedImages,
+                    fills: fills,
+                    shapes: shapes,
+                    textLabels: textLabels,
+                    penPresets: penPresets,
+                    sharpiePresets: sharpiePresets,
+                    highlighterPresets: highlighterPresets,
+                    fillPresets: fillPresets,
+                    shapePresets: shapePresets,
+                    textPresets: textPresets,
+                    isDarkMode: false,
+                    canvasBackgroundColor: whiteBg,
+                    pdfPageAppearance: .original,
+                    visibleRect: pageRect,
+                    skipEraserStrokes: true,
+                    simplifyStrokes: true
+                )
                 pdf.restoreGState()
             }
 
@@ -1094,6 +1348,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -1139,27 +1394,26 @@ enum StrokeRenderer {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: effScale, y: -effScale)
         ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
         let whiteBg = CGColor(gray: 1, alpha: 1)
-
-        for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
-            drawPlacedImage(img, in: ctx, isDarkMode: false)
-        }
-        for f in fills {
-            let b = f.boundingBox()
-            if !b.isNull, b.intersects(pageRect) { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
-        }
-        for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
-        }
-        for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
-            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: false, pdfPageAppearance: .original)
-        }
-        for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
-        }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: false,
+            canvasBackgroundColor: whiteBg,
+            pdfPageAppearance: .original,
+            visibleRect: pageRect,
+            skipEraserStrokes: true
+        )
         ctx.restoreGState()
 
         guard let cgImg = ctx.makeImage(),
@@ -1190,6 +1444,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -1281,27 +1536,26 @@ enum StrokeRenderer {
         ctx.scaleBy(x: sc, y: -sc)
         ctx.translateBy(x: -pageRect.minX, y: -pageRect.minY)
 
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
         let whiteBg = CGColor(gray: 1, alpha: 1)
-
-        for img in placedImages where img.rotatedBoundingBox().intersects(pageRect) {
-            drawPlacedImage(img, in: ctx, isDarkMode: false)
-        }
-        for f in fills {
-            let b = f.boundingBox()
-            if !b.isNull, b.intersects(pageRect) { drawFill(f, in: ctx, fillPresets: resolvedFillPresets) }
-        }
-        for sh in shapes where sh.rotatedBoundingBox().intersects(pageRect) {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: whiteBg)
-        }
-        for s in strokes where !s.isEraser && GeometryEngine.strokeBounds(s).intersects(pageRect) {
-            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: false, pdfPageAppearance: .original)
-        }
-        for lbl in textLabels where !lbl.text.isEmpty && lbl.rotatedBoundingBox().intersects(pageRect) {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: false)
-        }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: false,
+            canvasBackgroundColor: whiteBg,
+            pdfPageAppearance: .original,
+            visibleRect: pageRect,
+            skipEraserStrokes: true
+        )
         ctx.restoreGState()
 
         guard let cgImg = ctx.makeImage() else { return nil }
@@ -1322,6 +1576,7 @@ enum StrokeRenderer {
         textLabels: [TextLabel] = [],
         penPresets: [Color],
         sharpiePresets: [Color],
+        highlighterPresets: [Color] = [],
         fillPresets: [Color] = [],
         shapePresets: [Color] = [],
         textPresets: [Color] = [],
@@ -1352,25 +1607,24 @@ enum StrokeRenderer {
         ctx.translateBy(x: ox, y: CGFloat(h) - oy)
         ctx.scaleBy(x: sc, y: -sc)
 
-        for img in placedImages {
-            drawPlacedImage(img, in: ctx, isDarkMode: isDarkMode)
-        }
-        let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
-        let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
-        let resolvedTextPresets = textPresets.isEmpty ? penPresets : textPresets
-        for f in fills {
-            drawFill(f, in: ctx, fillPresets: resolvedFillPresets)
-        }
         let pngBg = canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: false)
-        for sh in shapes {
-            drawShape(sh, in: ctx, shapePresets: resolvedShapePresets, canvasBackgroundColor: pngBg)
-        }
-        for s in strokes where !s.isEraser {
-            drawStroke(s, in: ctx, penPresets: penPresets, sharpiePresets: sharpiePresets, isDarkMode: isDarkMode)
-        }
-        for lbl in textLabels {
-            drawTextLabel(lbl, in: ctx, textPresets: resolvedTextPresets, isDarkMode: isDarkMode)
-        }
+        drawCanvasItemsInZOrder(
+            in: ctx,
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            shapes: shapes,
+            textLabels: textLabels,
+            penPresets: penPresets,
+            sharpiePresets: sharpiePresets,
+            highlighterPresets: highlighterPresets,
+            fillPresets: fillPresets,
+            shapePresets: shapePresets,
+            textPresets: textPresets,
+            isDarkMode: isDarkMode,
+            canvasBackgroundColor: pngBg,
+            skipEraserStrokes: true
+        )
 
         guard let cgImg = ctx.makeImage() else { return nil }
         #if os(macOS)

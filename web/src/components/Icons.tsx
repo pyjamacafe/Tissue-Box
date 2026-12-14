@@ -3,12 +3,16 @@ import React from 'react';
 export type IconName =
   | 'pen'
   | 'sharpie'
+  | 'highlighter'
   | 'fill'
   | 'shape'
   | 'text'
   | 'eraser'
   | 'pointer'
   | 'select'
+  | 'cut'
+  | 'bringToFront'
+  | 'sendToBack'
   | 'rectShape'
   | 'ellipseShape'
   | 'triangleShape'
@@ -171,12 +175,48 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
         </svg>
       );
     case 'sharpie':
-      // highlighter chisel-tip silhouette
+      // bold felt-tip marker silhouette
+      return (
+        <svg {...common}>
+          <path d="M10 3.5H14L15 9.5H9L10 3.5Z" fill="currentColor" stroke="none" />
+          <path d="M10 3.5H14L15 9.5H9L10 3.5Z" />
+          <path d="M7.5 9.5H16.5L17.2 20.5H6.8L7.5 9.5Z" />
+          <path d="M7.3 14H16.7" />
+        </svg>
+      );
+    case 'highlighter':
+      // chisel-tip highlighter silhouette with translucent highlight bar
       return (
         <svg {...common}>
           <path d="M9.5 4L14.5 6.5V11H9.5V4Z" />
-          <path d="M7.5 11H16.5L17.5 20.5H6.5L7.5 11Z" />
-          <path d="M7.2 15.5H16.8" />
+          <path d="M7.5 11H16.5L17.5 19.5H6.5L7.5 11Z" />
+          <path d="M5 21.5H19" strokeWidth={2.4} opacity={0.55} />
+        </svg>
+      );
+    case 'cut':
+      // scissors silhouette
+      return (
+        <svg {...common}>
+          <circle cx="6.5" cy="6.5" r="2.75" />
+          <circle cx="6.5" cy="17.5" r="2.75" />
+          <path d="M8.7 8.4L19.5 17.5" />
+          <path d="M8.7 15.6L19.5 6.5" />
+        </svg>
+      );
+    case 'bringToFront':
+      // overlapping squares with top-left square solid in front
+      return (
+        <svg {...common}>
+          <rect x="9.5" y="9.5" width="10.5" height="10.5" rx="1.8" opacity={0.55} />
+          <rect x="4" y="4" width="10.5" height="10.5" rx="1.8" fill="currentColor" />
+        </svg>
+      );
+    case 'sendToBack':
+      // overlapping squares with bottom-right square solid behind
+      return (
+        <svg {...common}>
+          <rect x="9.5" y="9.5" width="10.5" height="10.5" rx="1.8" fill="currentColor" />
+          <rect x="4" y="4" width="10.5" height="10.5" rx="1.8" />
         </svg>
       );
     case 'fill':

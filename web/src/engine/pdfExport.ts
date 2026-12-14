@@ -66,7 +66,17 @@ import {
 } from './geometry';
 import { pdfPageRect } from './pdfLayout';
 import { applyFormFieldsAndMetadataToPDF } from './pdfFormsAndSecurity';
-import { resolveShapeColor, resolveStrokeColor, resolveTextColor } from './renderer';
+import {
+  DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
+  strokeHighlighterOpacity,
+} from '../types/model';
+import {
+  compareZOrderRank,
+  effectiveZOrderRank,
+  resolveShapeColor,
+  resolveStrokeColor,
+  resolveTextColor,
+} from './renderer';
 import {
   codeBlockHeaderHeight,
   MARKDOWN_CODE_BLOCK_GAP_Y,
@@ -132,6 +142,7 @@ async function drawPageContent(
     textLabels?: TextLabel[];
     penPresets: CodableColor[];
     sharpiePresets: CodableColor[];
+    highlighterPresets?: CodableColor[];
     fillPresets: CodableColor[];
     shapePresets?: CodableColor[];
     textPresets?: CodableColor[];
@@ -145,6 +156,7 @@ async function drawPageContent(
   const { pageWidth, pageHeight, offsetX, offsetY, scale } = params;
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
+  const highlighterPresets = params.highlighterPresets ?? DEFAULT_HIGHLIGHTER_LIGHT_PRESETS;
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
   const bgR = params.isPDFOverlay ? 1 : params.isDarkMode ? 0 : params.isWarmPaper ? 250 / 255 : 1;
@@ -160,6 +172,31 @@ async function drawPageContent(
   // Coordinate helper: canvas (y-down) -> PDF (y-up)
   const mapX = (cx: number) => cx * scale + offsetX;
   const mapY = (cy: number) => pageHeight - (cy * scale + offsetY);
+
+  const highlighterGsCache = new Map<string, string>();
+  const getHighlighterExtGState = (opacity: number): string => {
+    const pct = Math.round(Math.max(0.1, Math.min(0.9, opacity)) * 100);
+    const bm = params.isDarkMode && !params.isPDFOverlay ? 'Screen' : 'Multiply';
+    const key = `${bm}_${pct}`;
+    const cached = highlighterGsCache.get(key);
+    if (cached) return cached;
+    const name = `TBHL_${key}`;
+    const gsDict = doc.context.obj({
+      Type: 'ExtGState',
+      BM: PDFName.of(bm),
+      CA: pct / 100,
+      ca: pct / 100,
+    });
+    page.node.setExtGState(PDFName.of(name), doc.context.register(gsDict));
+    highlighterGsCache.set(key, name);
+    return name;
+  };
+
+  // Sort strokes by Z-order and draw highlighters with Multiply/Screen ExtGState
+  const sortedStrokes = [...params.strokes]
+    .map((s, idx) => ({ s, rank: effectiveZOrderRank(s.zOrder, 3, idx) }))
+    .sort((a, b) => compareZOrderRank(a.rank, b.rank))
+    .map((e) => e.s);
 
   // 1. Placed images (with rotation, optional feathered edges, 1pt theme border & tiny monospace caption)
   for (const img of params.placedImages) {
@@ -768,14 +805,15 @@ async function drawPageContent(
     }
   }
 
-  // 4. Vector Strokes (Pen & two-pass Sharpie)
-  for (const s of params.strokes) {
+  // 4. Vector Strokes (Pen, two-pass Sharpie, and translucent Highlighter)
+  for (let si = 0; si < sortedStrokes.length; si++) {
+    const s = sortedStrokes[si];
     if (s.isEraser || s.points.length < 2) continue;
 
-    const buildPathOps = () => {
+    const buildPathOpsFor = (st: Stroke) => {
       const pathOps = [];
-      if (s.isCatmullRom && s.points.length >= 3) {
-        const sm = smoothCatmullRom(s.points);
+      if (st.isCatmullRom && st.points.length >= 3) {
+        const sm = smoothCatmullRom(st.points);
         pathOps.push(moveTo(mapX(sm[0].x), mapY(sm[0].y)));
         let i = 1;
         while (i + 2 < sm.length) {
@@ -796,15 +834,44 @@ async function drawPageContent(
           i += 1;
         }
       } else {
-        pathOps.push(moveTo(mapX(s.points[0].x), mapY(s.points[0].y)));
-        for (let i = 1; i < s.points.length; i++) {
-          pathOps.push(lineTo(mapX(s.points[i].x), mapY(s.points[i].y)));
+        pathOps.push(moveTo(mapX(st.points[0].x), mapY(st.points[0].y)));
+        for (let i = 1; i < st.points.length; i++) {
+          pathOps.push(lineTo(mapX(st.points[i].x), mapY(st.points[i].y)));
         }
       }
       return pathOps;
     };
+    const buildPathOps = () => buildPathOpsFor(s);
 
-    const resolved = resolveStrokeColor(s, params.penPresets, params.sharpiePresets);
+    const resolved = resolveStrokeColor(s, params.penPresets, params.sharpiePresets, highlighterPresets);
+    if (s.isHighlighter) {
+      const op = strokeHighlighterOpacity(s);
+      const gsName = getHighlighterExtGState(op);
+      const colKey = `${resolved.r.toFixed(3)}_${resolved.g.toFixed(3)}_${resolved.b.toFixed(3)}_${s.lineWidth.toFixed(2)}_${Math.round(op * 100)}`;
+      const combinedPathOps: PDFOperator[] = [...buildPathOps()];
+      while (si + 1 < sortedStrokes.length) {
+        const nextS = sortedStrokes[si + 1];
+        if (!nextS.isHighlighter || nextS.isEraser || nextS.points.length < 2) break;
+        const nr = resolveStrokeColor(nextS, params.penPresets, params.sharpiePresets, highlighterPresets);
+        const nop = strokeHighlighterOpacity(nextS);
+        const nKey = `${nr.r.toFixed(3)}_${nr.g.toFixed(3)}_${nr.b.toFixed(3)}_${nextS.lineWidth.toFixed(2)}_${Math.round(nop * 100)}`;
+        if (nKey !== colKey) break;
+        combinedPathOps.push(...buildPathOpsFor(nextS));
+        si += 1;
+      }
+      page.pushOperators(
+        pushGraphicsState(),
+        setGraphicsState(PDFName.of(gsName)),
+        setLineCap(LineCapStyle.Round),
+        setLineJoin(LineJoinStyle.Round),
+        setStrokingColor(toPdfRgb(resolved)),
+        setLineWidth(s.lineWidth * scale),
+        ...combinedPathOps,
+        stroke(),
+        popGraphicsState()
+      );
+      continue;
+    }
     if (s.isSharpie) {
       if (params.isPDFOverlay && params.sharpieExtGStateName) {
         page.pushOperators(
@@ -1205,6 +1272,7 @@ export async function exportCanvasPDFBytes(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1247,6 +1315,7 @@ export async function exportScenesPDFBytes(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];
@@ -1288,6 +1357,7 @@ export async function exportAnnotatedPDFBytes(params: {
   textLabels?: TextLabel[];
   penPresets: CodableColor[];
   sharpiePresets: CodableColor[];
+  highlighterPresets?: CodableColor[];
   fillPresets: CodableColor[];
   shapePresets?: CodableColor[];
   textPresets?: CodableColor[];

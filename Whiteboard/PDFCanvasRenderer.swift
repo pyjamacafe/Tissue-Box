@@ -769,6 +769,7 @@ enum PDFCanvasRenderer {
         let pageLabelBg = pagePaperCGColor(for: appearance)
         let penPresets = model.penPresets
         let sharpiePresets = model.sharpiePresets
+        let highlighterPresets = model.highlighterPresets
         let fillPresets = model.fillPresets
         let shapePresets = model.shapePresets
         let textPresets = model.textPresets
@@ -862,58 +863,48 @@ enum PDFCanvasRenderer {
                 PDFTextEngine.drawLiveTextSelection(liveSel, forPage: pageIdx, pageRect: pageRect, in: ctx)
             }
 
-            // Placed images intersecting page
-            for img in model.placedImages {
-                let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
-                let imgBox = img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad)
-                guard imgBox.intersects(pageRect) else { continue }
-                let cached: PlatformImage? = {
+            let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true && model.activeDrawingPDFPageIndex == pageIdx)
+                ? model.currentStroke
+                : nil
+            let pageStrokeIndices = model.spatialGrid.queryIndices(in: pageRect)
+            let pageStrokes: [Stroke] = pageStrokeIndices.compactMap { idx in
+                let s = model.strokes[idx]
+                return s.isEraser ? nil : s
+            }
+            StrokeRenderer.drawCanvasItemsInZOrder(
+                in: ctx,
+                strokes: pageStrokes,
+                placedImages: model.placedImages,
+                fills: model.fills,
+                shapes: model.shapes,
+                textLabels: model.textLabels,
+                penPresets: penPresets,
+                sharpiePresets: sharpiePresets,
+                highlighterPresets: highlighterPresets,
+                fillPresets: fillPresets,
+                shapePresets: shapePresets,
+                textPresets: textPresets,
+                isDarkMode: appearance == .smartInvert,
+                canvasBackgroundColor: pageLabelBg,
+                pdfPageAppearance: appearance,
+                visibleRect: pageRect,
+                imageLookup: { img in
                     if let hit = model.imageCache[img.id] { return hit }
                     if let decoded = PlatformImage(data: img.imageData) {
                         model.imageCache[img.id] = decoded
                         return decoded
                     }
                     return nil
-                }()
-                StrokeRenderer.drawPlacedImage(img, in: ctx, cachedImage: cached, isDarkMode: appearance == .smartInvert)
-            }
-
-            // Fills intersecting page
-            for fill in model.fills {
-                let box = fill.boundingBox()
-                guard !box.isNull, box.intersects(pageRect) else { continue }
-                StrokeRenderer.drawFill(fill, in: ctx, fillPresets: fillPresets)
-            }
-
-            // Shapes intersecting page
-            for sh in model.shapes {
-                guard sh.rotatedBoundingBox().intersects(pageRect) else { continue }
-                StrokeRenderer.drawShape(sh, in: ctx, shapePresets: shapePresets, canvasBackgroundColor: pageLabelBg)
-            }
-
-            // Strokes intersecting page (Sharpie uses `.multiply` in `.original`/`.dim`, translucent normal in `.smartInvert`)
-            let strokeIndices = model.spatialGrid.queryIndices(in: pageRect)
-            for idx in strokeIndices {
-                let stroke = model.strokes[idx]
-                guard !stroke.isEraser, let entry = pathCache.entry(for: stroke) else { continue }
-                StrokeRenderer.drawStroke(
-                    stroke,
-                    in: ctx,
-                    penPresets: penPresets,
-                    sharpiePresets: sharpiePresets,
-                    isDarkMode: appearance == .smartInvert,
-                    eraserWidthOverride: stroke.isEraser ? eraserWidth : nil,
-                    cachedPath: entry.cgPath,
-                    pdfPageAppearance: appearance
-                )
-            }
-
-            // Text labels intersecting page
-            for lbl in model.textLabels {
-                if model.isEditingText && model.editingTextId == lbl.id { continue }
-                guard !lbl.text.isEmpty, lbl.rotatedBoundingBox().intersects(pageRect) else { continue }
-                StrokeRenderer.drawTextLabel(lbl, in: ctx, textPresets: textPresets, isDarkMode: appearance == .smartInvert)
-            }
+                },
+                pathLookup: { stroke in
+                    if stroke.id == liveHighlighter?.id { return nil }
+                    return pathCache.entry(for: stroke)?.cgPath
+                },
+                skipTextId: model.isEditingText ? model.editingTextId : nil,
+                skipEraserStrokes: true,
+                eraserWidthOverride: eraserWidth,
+                extraLiveHighlighterStroke: liveHighlighter
+            )
 
             // Phase 2: Loupes, Sticky Notes & Redaction overlays
             if !pdf.loupes.isEmpty {

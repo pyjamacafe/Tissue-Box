@@ -4,12 +4,10 @@ import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import {
   canvasBackgroundFill,
   drawBackgroundGrid,
+  drawCanvasItemsInZOrder,
   drawCanvasShape,
-  drawFillShape,
   drawPDFDeskBackdrop,
-  drawPlacedImage,
   drawStroke,
-  drawTextLabel,
   loadHtmlImage,
 } from '../engine/renderer';
 import { imageBase64ToDataUrl } from '../engine/wbCodec';
@@ -17,18 +15,12 @@ import {
   boundingBox,
   CONNECTOR_EDGE_ANCHORS,
   distanceSquared,
-  fillBoundingBox,
-  imageRotatedBoundingBox,
   imageRotatedCorners,
   isLineLikeShape,
-  rectsIntersect,
   shapeAnchorPoint,
   shapeContainsInteriorPoint,
   shapeContainsPoint,
-  shapeRotatedBoundingBox,
   shapeRotatedCorners,
-  strokeBounds,
-  textLabelRotatedBoundingBox,
   textLabelRotatedCorners,
 } from '../engine/geometry';
 import {
@@ -714,6 +706,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       case 'select':
       case 'pen':
       case 'sharpie':
+      case 'highlighter':
       case 'eraser':
       case 'fill':
         return 'default';
@@ -1344,15 +1337,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     const penPresets = drawingStore.penPresets;
     const sharpiePresets = drawingStore.sharpiePresets;
+    const highlighterPresets = drawingStore.highlighterPresets;
     const fillPresets = drawingStore.fillPresets;
     const shapePresets = drawingStore.shapePresets;
     const textPresets = drawingStore.textPresets;
+
+    const lookupCachedImage = (img: (typeof state.placedImages)[number]) => {
+      const cached = imageCacheRef.current.get(img.id);
+      if (cached) return cached;
+      loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
+        .then((el) => {
+          imageCacheRef.current.set(img.id, el);
+          setViewport((v) => ({ ...v }));
+        })
+        .catch(() => {});
+      return null;
+    };
 
     const pdfDoc = state.pdfDocument;
     if (pdfDoc && pdfDoc.pageSizes.length > 0) {
       const visiblePages = pdfVisiblePageIndices(pdfDoc, visibleRect, state.currentPDFPageIndex);
       const cache = pdfCacheRef.current;
-      const pdfSharpieMode = pdfDoc.appearance === 'smartInvert' ? 'translucent' : 'multiply';
       const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
       const pagesNeedingUpgrade: number[] = [];
 
@@ -1423,55 +1428,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           drawPDFSearchHighlights(ctx, state.pdfSearchMatches, activeMatchId, pageIdx, pr);
         }
 
-        for (const img of state.placedImages) {
-          if (!rectsIntersect(imageRotatedBoundingBox(img), pr)) continue;
-          const cached = imageCacheRef.current.get(img.id);
-          if (cached) {
-            drawPlacedImage(ctx, img, cached, state.appSettings.isDarkMode);
-          } else {
-            loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
-              .then((el) => {
-                imageCacheRef.current.set(img.id, el);
-                setViewport((v) => ({ ...v }));
-              })
-              .catch(() => {});
-          }
-        }
-
-        for (const fill of state.fills) {
-          const fb = fillBoundingBox(fill);
-          if (fb && !rectsIntersect(fb, pr)) continue;
-          drawFillShape(ctx, fill, fillPresets);
-        }
-
-        for (const sh of state.shapes) {
-          if (!rectsIntersect(shapeRotatedBoundingBox(sh), pr)) continue;
-          drawCanvasShape(ctx, sh, shapePresets, pageBgCss);
-        }
-
         const pageStrokeIndices = drawingStore.spatialGrid.queryIndices(pr);
-        for (const idx of pageStrokeIndices) {
-          const s = state.strokes[idx];
-          if (!s.isEraser) {
-            const sb = strokeBounds(s);
-            if (sb && !rectsIntersect(sb, pr)) continue;
-            drawStroke(
-              ctx,
-              s,
-              penPresets,
-              sharpiePresets,
-              state.appSettings.isDarkMode,
-              undefined,
-              pdfSharpieMode
-            );
-          }
-        }
-
-        for (const lbl of state.textLabels) {
-          if (state.isEditingText && state.editingTextId === lbl.id) continue;
-          if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)) continue;
-          drawTextLabel(ctx, lbl, textPresets, state.appSettings.isDarkMode);
-        }
+        const pageStrokes = pageStrokeIndices
+          .map((idx) => state.strokes[idx])
+          .filter((s) => !s.isEraser);
+        const livePageHighlighter =
+          state.currentStroke?.isHighlighter && state.activeDrawingPDFPageIndex === pageIdx
+            ? state.currentStroke
+            : null;
+        drawCanvasItemsInZOrder(ctx, {
+          strokes: pageStrokes,
+          placedImages: state.placedImages,
+          fills: state.fills,
+          shapes: state.shapes,
+          textLabels: state.textLabels,
+          penPresets,
+          sharpiePresets,
+          highlighterPresets,
+          fillPresets,
+          shapePresets,
+          textPresets,
+          isDarkMode: pdfDoc.appearance === 'smartInvert',
+          canvasBgCss: pageBgCss,
+          pdfAppearance: pdfDoc.appearance,
+          visibleRect: pr,
+          imageLookup: lookupCachedImage,
+          skipTextId: state.isEditingText ? state.editingTextId : null,
+          skipEraserStrokes: true,
+          extraLiveHighlighterStroke: livePageHighlighter,
+        });
 
         if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
           drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
@@ -1509,48 +1494,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    for (const img of state.placedImages) {
-      if (!rectsIntersect(imageRotatedBoundingBox(img), visibleRect)) continue;
-      const cached = imageCacheRef.current.get(img.id);
-      if (cached) {
-        drawPlacedImage(ctx, img, cached, state.appSettings.isDarkMode);
-      } else {
-        loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
-          .then((el) => {
-            imageCacheRef.current.set(img.id, el);
-            setViewport((v) => ({ ...v }));
-          })
-          .catch(() => {});
-      }
-    }
-
-    for (const fill of state.fills) {
-      drawFillShape(ctx, fill, fillPresets);
-    }
-
     const canvasBgCss = canvasBackgroundFill(
       state.appSettings.isDarkMode,
       state.appSettings.isWarmPaper
     );
-    for (const sh of state.shapes) {
-      if (!rectsIntersect(shapeRotatedBoundingBox(sh), visibleRect)) continue;
-      drawCanvasShape(ctx, sh, shapePresets, canvasBgCss);
-    }
-
     drawingStore.spatialGrid.sync(state.strokes);
     const visibleIndices = drawingStore.spatialGrid.queryIndices(visibleRect);
-    for (const idx of visibleIndices) {
-      const s = state.strokes[idx];
-      if (!s.isEraser) {
-        drawStroke(ctx, s, penPresets, sharpiePresets, state.appSettings.isDarkMode);
-      }
-    }
+    const visibleStrokes = visibleIndices.map((idx) => state.strokes[idx]);
+    const liveHighlighterStroke = state.currentStroke?.isHighlighter ? state.currentStroke : null;
 
-    for (const lbl of state.textLabels) {
-      if (state.isEditingText && state.editingTextId === lbl.id) continue;
-      if (!rectsIntersect(textLabelRotatedBoundingBox(lbl), visibleRect)) continue;
-      drawTextLabel(ctx, lbl, textPresets, state.appSettings.isDarkMode);
-    }
+    drawCanvasItemsInZOrder(ctx, {
+      strokes: visibleStrokes,
+      placedImages: state.placedImages,
+      fills: state.fills,
+      shapes: state.shapes,
+      textLabels: state.textLabels,
+      penPresets,
+      sharpiePresets,
+      highlighterPresets,
+      fillPresets,
+      shapePresets,
+      textPresets,
+      isDarkMode: state.appSettings.isDarkMode,
+      canvasBgCss,
+      visibleRect,
+      imageLookup: lookupCachedImage,
+      skipTextId: state.isEditingText ? state.editingTextId : null,
+      skipEraserStrokes: true,
+      extraLiveHighlighterStroke: liveHighlighterStroke,
+    });
     ctx.restore();
   }, [
     canvasSize,
@@ -1558,6 +1530,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     pdfTileRevision,
     state.pdfDocument,
     state.currentPDFPageIndex,
+    state.activeDrawingPDFPageIndex,
     state.pdfSearchMatches,
     state.pdfActiveSearchMatchIndex,
     state.appSettings.showPDFPageShadow,
@@ -1571,6 +1544,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     state.editingTextId,
     state.appSettings.isDarkMode,
     state.appSettings.isWarmPaper,
+    state.currentStroke?.isHighlighter ? state.currentStroke : null,
   ]);
 
   // Layer 3: Live Stroke + Active Shape + Selection Lasso / Boundary / Handles / Rotation Handle & Badge
@@ -1620,7 +1594,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         : undefined;
 
       // Active drawing / erasing stroke
-      if (state.currentStroke) {
+      // (Live highlighter strokes render inside Layer 2's unified no-overlap transparency layer.)
+      if (state.currentStroke && !state.currentStroke.isHighlighter) {
         ctx.save();
         ctx.translate(viewport.offsetX, viewport.offsetY);
         ctx.scale(safeScale, safeScale);
@@ -2895,7 +2870,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     drawingStore.beginStroke(cp, state.currentTool === 'eraser');
     if (
-      (state.currentTool === 'pen' || state.currentTool === 'sharpie') &&
+      (state.currentTool === 'pen' || state.currentTool === 'sharpie' || state.currentTool === 'highlighter') &&
       drawingStore.getSnapshot().currentStroke !== null
     ) {
       scheduleShapeHold(cp);
@@ -3157,7 +3132,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     for (const ev of eventsToProcess) {
       const pt = toCanvas(ev.clientX, ev.clientY);
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-      if (state.currentTool === 'pen' || state.currentTool === 'sharpie') {
+      if (state.currentTool === 'pen' || state.currentTool === 'sharpie' || state.currentTool === 'highlighter') {
         if (Math.hypot(pt.x - shapeHoldAnchor.current.x, pt.y - shapeHoldAnchor.current.y) > 6 / Math.max(scale, 0.1)) {
           scheduleShapeHold(pt);
         }

@@ -18,6 +18,8 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
     let presetIndex: Int
     let isCatmullRom: Bool
     let isSharpie: Bool
+    let isHighlighter: Bool
+    var zOrder: Int? = nil
 
     init(
         id: UUID = UUID(),
@@ -27,7 +29,9 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         isEraser: Bool,
         presetIndex: Int = -1,
         isCatmullRom: Bool = false,
-        isSharpie: Bool = false
+        isSharpie: Bool = false,
+        isHighlighter: Bool = false,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.points = points
@@ -37,6 +41,8 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         self.presetIndex = presetIndex
         self.isCatmullRom = isCatmullRom
         self.isSharpie = isSharpie
+        self.isHighlighter = isHighlighter
+        self.zOrder = zOrder
     }
 
     init(
@@ -47,7 +53,9 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         isEraser: Bool,
         presetIndex: Int = -1,
         isCatmullRom: Bool = false,
-        isSharpie: Bool = false
+        isSharpie: Bool = false,
+        isHighlighter: Bool = false,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.points = points
@@ -57,10 +65,12 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         self.presetIndex = presetIndex
         self.isCatmullRom = isCatmullRom
         self.isSharpie = isSharpie
+        self.isHighlighter = isHighlighter
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, points, color, lineWidth, isEraser, presetIndex, isCatmullRom, isSharpie
+        case id, points, color, lineWidth, isEraser, presetIndex, isCatmullRom, isSharpie, isHighlighter, zOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -73,16 +83,26 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         presetIndex = try c.decodeIfPresent(Int.self, forKey: .presetIndex) ?? -1
         isCatmullRom = try c.decodeIfPresent(Bool.self, forKey: .isCatmullRom) ?? false
         isSharpie = try c.decodeIfPresent(Bool.self, forKey: .isSharpie) ?? false
+        isHighlighter = try c.decodeIfPresent(Bool.self, forKey: .isHighlighter) ?? false
+        zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
     }
 
     var uiColor: Color { color.color }
+
+    /// Layer translucency for no-overlap highlighter strokes (stored in `color.a` when < 0.95, else default 0.38).
+    var highlighterOpacity: Double {
+        let a = color.a
+        if a >= 0.1 && a < 0.95 { return a }
+        return HighlighterSettings.defaultOpacity
+    }
 
     @MainActor
     func displayColor(for model: DrawingModel) -> Color {
         StrokeRenderer.resolveDisplayColor(
             for: self,
             penPresets: model.penPresets,
-            sharpiePresets: model.sharpiePresets
+            sharpiePresets: model.sharpiePresets,
+            highlighterPresets: model.highlighterPresets
         )
     }
 }
@@ -123,9 +143,10 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
     var hasBorder: Bool = false
     var blurEdges: Bool = false
     var caption: String? = nil
+    var zOrder: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, position, size, imageData, rotation, hasBorder, blurEdges, caption
+        case id, position, size, imageData, rotation, hasBorder, blurEdges, caption, zOrder
     }
 
     init(
@@ -136,7 +157,8 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
         rotation: Double = 0,
         hasBorder: Bool = false,
         blurEdges: Bool = false,
-        caption: String? = nil
+        caption: String? = nil,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.position = CodablePoint(position)
@@ -147,6 +169,7 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
         self.blurEdges = blurEdges
         let trimmed = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.caption = (trimmed?.isEmpty == false) ? trimmed : nil
+        self.zOrder = zOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -172,6 +195,7 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
         blurEdges = try c.decodeIfPresent(Bool.self, forKey: .blurEdges) ?? false
         let rawCaption = try c.decodeIfPresent(String.self, forKey: .caption)?.trimmingCharacters(in: .whitespacesAndNewlines)
         caption = (rawCaption?.isEmpty == false) ? rawCaption : nil
+        zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
     }
 
     var cgPosition: CGPoint { position.cgPoint }
@@ -182,7 +206,8 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
         id: UUID? = nil,
         position: CGPoint? = nil,
         size: CGSize? = nil,
-        rotation: Double? = nil
+        rotation: Double? = nil,
+        zOrder: Int?? = nil
     ) -> PlacedImage {
         PlacedImage(
             id: id ?? self.id,
@@ -192,7 +217,8 @@ nonisolated struct PlacedImage: Identifiable, Codable, Sendable {
             rotation: rotation ?? self.rotation,
             hasBorder: self.hasBorder,
             blurEdges: self.blurEdges,
-            caption: self.caption
+            caption: self.caption,
+            zOrder: zOrder ?? self.zOrder
         )
     }
     var cgCenter: CGPoint {
@@ -517,11 +543,12 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     var endArrowhead: ConnectorArrowhead
     var strokeDash: StrokeDashStyle
     var label: String?
+    var zOrder: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, start, end, color, presetIndex, lineWidth, isFilled, rotation
         case connectorStyle, startBinding, endBinding
-        case startArrowhead, endArrowhead, strokeDash, label
+        case startArrowhead, endArrowhead, strokeDash, label, zOrder
     }
 
     init(
@@ -540,7 +567,8 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         startArrowhead: ConnectorArrowhead = .none,
         endArrowhead: ConnectorArrowhead? = nil,
         strokeDash: StrokeDashStyle = .solid,
-        label: String? = nil
+        label: String? = nil,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -559,6 +587,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.strokeDash = strokeDash
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+        self.zOrder = zOrder
     }
 
     init(
@@ -577,7 +606,8 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         startArrowhead: ConnectorArrowhead = .none,
         endArrowhead: ConnectorArrowhead? = nil,
         strokeDash: StrokeDashStyle = .solid,
-        label: String? = nil
+        label: String? = nil,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -596,6 +626,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         self.strokeDash = strokeDash
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+        self.zOrder = zOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -617,6 +648,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         strokeDash = try c.decodeIfPresent(StrokeDashStyle.self, forKey: .strokeDash) ?? .solid
         let rawLabel = try c.decodeIfPresent(String.self, forKey: .label)?.trimmingCharacters(in: .whitespacesAndNewlines)
         label = (rawLabel?.isEmpty == false) ? rawLabel : nil
+        zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -648,6 +680,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         if let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedLabel.isEmpty {
             try c.encode(trimmedLabel, forKey: .label)
         }
+        try c.encodeIfPresent(zOrder, forKey: .zOrder)
     }
 
     var uiColor: Color { color.color }
@@ -1260,9 +1293,10 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
     var presetIndex: Int
     var isBold: Bool
     var rotation: Double // radians, clockwise in canvas (y-down) coordinates
+    var zOrder: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, text, position, fontSize, color, presetIndex, isBold, rotation
+        case id, text, position, fontSize, color, presetIndex, isBold, rotation, zOrder
     }
 
     init(
@@ -1273,7 +1307,8 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
         color: Color,
         presetIndex: Int = -1,
         isBold: Bool = false,
-        rotation: Double = 0
+        rotation: Double = 0,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.text = text
@@ -1283,6 +1318,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
         self.presetIndex = presetIndex
         self.isBold = isBold
         self.rotation = rotation
+        self.zOrder = zOrder
     }
 
     init(
@@ -1293,7 +1329,8 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
         codableColor: CodableColor,
         presetIndex: Int = -1,
         isBold: Bool = false,
-        rotation: Double = 0
+        rotation: Double = 0,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.text = text
@@ -1303,6 +1340,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
         self.presetIndex = presetIndex
         self.isBold = isBold
         self.rotation = rotation
+        self.zOrder = zOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -1315,6 +1353,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
         presetIndex = try c.decodeIfPresent(Int.self, forKey: .presetIndex) ?? -1
         isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
     }
 
     var uiColor: Color { color.color }
@@ -1371,7 +1410,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum Tool: String, CaseIterable {
-    case pen, sharpie, fill, shape, text, eraser, pointer, select
+    case pen, sharpie, highlighter, fill, shape, text, eraser, pointer, select
 
     var isSelectionTool: Bool {
         self == .select || self == .pointer
@@ -1457,6 +1496,7 @@ enum ToolbarDockEdge: String, CaseIterable, Codable {
 nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case pen
     case sharpie
+    case highlighter
     case fill
     case shape
     case text
@@ -1468,8 +1508,11 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     case undo
     case redo
     case clear
+    case cut
     case copy
     case paste
+    case bringToFront
+    case sendToBack
     case importPhoto
     case importImage
     case center
@@ -1490,7 +1533,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     var id: String { rawValue }
 
     static let defaultPinned: [ToolbarItemID] = [
-        .pen, .sharpie, .fill, .eraser, .pointer, .select, .scenes
+        .pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes
     ]
 
     static var platformCases: [ToolbarItemID] {
@@ -1505,6 +1548,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         switch self {
         case .pen: return "Pen"
         case .sharpie: return "Sharpie"
+        case .highlighter: return "Highlighter"
         case .fill: return "Fill"
         case .shape: return "Shapes"
         case .text: return "Text"
@@ -1516,8 +1560,11 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .undo: return "Undo"
         case .redo: return "Redo"
         case .clear: return "Clear / Delete"
+        case .cut: return "Cut"
         case .copy: return "Copy"
         case .paste: return "Paste"
+        case .bringToFront: return "Bring to Front"
+        case .sendToBack: return "Send to Back"
         case .importPhoto: return "Photos"
         case .importImage: return "Import Image"
         case .center: return "Center Canvas"
@@ -1540,7 +1587,8 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     var systemImage: String {
         switch self {
         case .pen: return "pencil.tip"
-        case .sharpie: return "highlighter"
+        case .sharpie: return "pencil.line"
+        case .highlighter: return "highlighter"
         case .fill: return "paint.bucket.classic"
         case .shape: return "square.on.circle"
         case .text: return "character.textbox"
@@ -1552,8 +1600,11 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
         case .clear: return "trash"
+        case .cut: return "scissors"
         case .copy: return "doc.on.doc"
         case .paste: return "doc.on.clipboard"
+        case .bringToFront: return "square.2.layers.3d.top.filled"
+        case .sendToBack: return "square.2.layers.3d.bottom.filled"
         case .importPhoto: return "photo.on.rectangle"
         case .importImage: return "photo"
         case .center: return "viewfinder"
@@ -1577,12 +1628,39 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         switch self {
         case .pen: return .pen
         case .sharpie: return .sharpie
+        case .highlighter: return .highlighter
         case .fill: return .fill
         case .shape: return .shape
         case .text: return .text
         case .eraser: return .eraser
         case .pointer: return .pointer
         case .select: return .select
+        default: return nil
+        }
+    }
+
+    var shortcutLabel: String? {
+        switch self {
+        case .pen: return "P"
+        case .sharpie: return "S"
+        case .highlighter: return "M"
+        case .fill: return "F"
+        case .shape: return "R"
+        case .text: return "T"
+        case .eraser: return "E"
+        case .pointer: return "V"
+        case .select: return "⇧S"
+        case .home: return "H"
+        case .undo: return "⌘Z"
+        case .redo: return "⌘⇧Z"
+        case .cut: return "⌘X"
+        case .copy: return "⌘C"
+        case .paste: return "⌘V"
+        case .bringToFront: return "⌘]"
+        case .sendToBack: return "⌘["
+        case .importImage: return "⌘I"
+        case .exportWB: return "⌘S"
+        case .openFile: return "⌘O"
         default: return nil
         }
     }
@@ -1925,6 +2003,38 @@ struct SharpieSettings {
     ]
 }
 
+struct HighlighterSettings {
+    nonisolated static let defaultOpacity: Double = 0.38
+    var lightColor: Color = Color(red: 1.0, green: 0.92, blue: 0.18)
+    var darkColor: Color = Color(red: 1.0, green: 0.92, blue: 0.25)
+    var thickness: CGFloat = 18
+    let widthOptions: [CGFloat] = [10, 14, 18, 26, 36]
+    var opacity: Double = defaultOpacity
+    let opacityOptions: [Double] = [0.25, 0.38, 0.52]
+    var lightPresets: [Color] = [
+        Color(red: 1.0, green: 0.92, blue: 0.18),   // Yellow
+        Color(red: 0.46, green: 0.94, blue: 0.40),  // Lime Green
+        Color(red: 0.36, green: 0.84, blue: 1.0),   // Sky Blue
+        Color(red: 1.0, green: 0.52, blue: 0.78),   // Pink
+        Color(red: 1.0, green: 0.68, blue: 0.26),   // Orange
+        Color(red: 0.78, green: 0.56, blue: 1.0),   // Lavender
+        Color(red: 1.0, green: 0.45, blue: 0.42),   // Coral Red
+        Color(red: 0.35, green: 0.92, blue: 0.78),  // Mint
+        Color(red: 0.95, green: 0.84, blue: 0.35),  // Custom slot 9
+    ]
+    var darkPresets: [Color] = [
+        Color(red: 1.0, green: 0.92, blue: 0.25),
+        Color(red: 0.42, green: 0.95, blue: 0.46),
+        Color(red: 0.38, green: 0.85, blue: 1.0),
+        Color(red: 1.0, green: 0.52, blue: 0.80),
+        Color(red: 1.0, green: 0.70, blue: 0.30),
+        Color(red: 0.80, green: 0.58, blue: 1.0),
+        Color(red: 1.0, green: 0.48, blue: 0.46),
+        Color(red: 0.38, green: 0.94, blue: 0.82),
+        Color(red: 0.96, green: 0.86, blue: 0.40),
+    ]
+}
+
 enum FillOverlapMode: String, CaseIterable {
     case replace = "Replace"
     case blend = "Blend"
@@ -1975,6 +2085,7 @@ enum EraseTarget: String, CaseIterable {
     case all = "All"
     case pen = "Pen"
     case sharpie = "Sharpie"
+    case highlighter = "Highlighter"
     case fill = "Fill"
 }
 
@@ -2078,6 +2189,9 @@ final class DrawingModel {
     var sharpiePresetIndex: Int = 0 {
         didSet { scheduleSettingsSave() }
     }
+    var highlighterPresetIndex: Int = 0 {
+        didSet { scheduleSettingsSave() }
+    }
     var fillPresetIndex: Int = 5 {
         didSet { scheduleSettingsSave() }
     }
@@ -2093,6 +2207,9 @@ final class DrawingModel {
         didSet { scheduleSettingsSave() }
     }
     var sharpieSettings = SharpieSettings() {
+        didSet { scheduleSettingsSave() }
+    }
+    var highlighterSettings = HighlighterSettings() {
         didSet { scheduleSettingsSave() }
     }
     var fillSettings = FillSettings() {
@@ -2847,6 +2964,16 @@ final class DrawingModel {
         var eraseTarget: String?
     }
 
+    struct PortableHighlighterSettings: Codable, Equatable {
+        var lightColor: CodableColor?
+        var darkColor: CodableColor?
+        var thickness: CGFloat?
+        var opacity: Double?
+        var presetIndex: Int?
+        var lightPresets: [CodableColor]?
+        var darkPresets: [CodableColor]?
+    }
+
     struct PortableSettingsFile: Codable, Equatable {
         var format: String?
         var version: Int?
@@ -2855,6 +2982,7 @@ final class DrawingModel {
         var currentTool: String?
         var pen: PortablePenSettings?
         var sharpie: PortablePenSettings?
+        var highlighter: PortableHighlighterSettings?
         var fill: PortableFillSettings?
         var shape: PortableShapeSettings?
         var text: PortableTextSettings?
@@ -2863,7 +2991,7 @@ final class DrawingModel {
 
         var hasAnySettingsSection: Bool {
             appSettings != nil || currentTool != nil || pen != nil || sharpie != nil ||
-            fill != nil || shape != nil || text != nil || eraser != nil || pinnedToolbarItems != nil
+            highlighter != nil || fill != nil || shape != nil || text != nil || eraser != nil || pinnedToolbarItems != nil
         }
     }
 
@@ -2909,6 +3037,7 @@ final class DrawingModel {
         case "all": return .all
         case "pen": return .pen
         case "sharpie": return .sharpie
+        case "highlighter": return .highlighter
         case "fill": return .fill
         default: return nil
         }
@@ -2931,6 +3060,7 @@ final class DrawingModel {
             case .all: return "all"
             case .pen: return "pen"
             case .sharpie: return "sharpie"
+            case .highlighter: return "highlighter"
             case .fill: return "fill"
             }
         }()
@@ -2978,6 +3108,15 @@ final class DrawingModel {
                 presetIndex: sharpiePresetIndex,
                 lightPresets: sharpieSettings.lightPresets.map { CodableColor($0) },
                 darkPresets: sharpieSettings.darkPresets.map { CodableColor($0) }
+            ),
+            highlighter: PortableHighlighterSettings(
+                lightColor: CodableColor(highlighterSettings.lightColor),
+                darkColor: CodableColor(highlighterSettings.darkColor),
+                thickness: highlighterSettings.thickness,
+                opacity: highlighterSettings.opacity,
+                presetIndex: highlighterPresetIndex,
+                lightPresets: highlighterSettings.lightPresets.map { CodableColor($0) },
+                darkPresets: highlighterSettings.darkPresets.map { CodableColor($0) }
             ),
             fill: PortableFillSettings(
                 lightColor: CodableColor(fillSettings.lightColor),
@@ -3165,6 +3304,22 @@ final class DrawingModel {
             if let t = sharpie.thickness, t > 0 { sharpieSettings.thickness = min(max(t, 1), 24) }
             if let idx = sharpie.presetIndex, sharpieSettings.lightPresets.indices.contains(idx) {
                 sharpiePresetIndex = idx
+            }
+        }
+
+        if let hl = file.highlighter {
+            if let lp = hl.lightPresets, !lp.isEmpty {
+                highlighterSettings.lightPresets = paddedPresets(lp, defaults: HighlighterSettings().lightPresets)
+            }
+            if let dp = hl.darkPresets, !dp.isEmpty {
+                highlighterSettings.darkPresets = paddedPresets(dp, defaults: HighlighterSettings().darkPresets)
+            }
+            if let lc = hl.lightColor { highlighterSettings.lightColor = clampColor(lc).color }
+            if let dc = hl.darkColor { highlighterSettings.darkColor = clampColor(dc).color }
+            if let t = hl.thickness, t > 0 { highlighterSettings.thickness = min(max(t, 4), 60) }
+            if let op = hl.opacity { highlighterSettings.opacity = min(max(op, 0.15), 0.75) }
+            if let idx = hl.presetIndex, highlighterSettings.lightPresets.indices.contains(idx) {
+                highlighterPresetIndex = idx
             }
         }
 
@@ -3405,6 +3560,7 @@ final class DrawingModel {
         userDefaults.removeObject(forKey: "pdfShowPageShadow")
         penSettings = PenSettings()
         sharpieSettings = SharpieSettings()
+        highlighterSettings = HighlighterSettings()
         fillSettings = FillSettings()
         shapeSettings = ShapeSettings()
         textSettings = TextSettings()
@@ -3417,6 +3573,7 @@ final class DrawingModel {
         previousTool = .pen
         penPresetIndex = 0
         sharpiePresetIndex = 0
+        highlighterPresetIndex = 0
         fillPresetIndex = 5
         shapePresetIndex = 0
         textPresetIndex = 0
@@ -4034,6 +4191,7 @@ final class DrawingModel {
 
     var penPresets: [Color] { appSettings.isDarkMode ? penSettings.darkPresets : penSettings.lightPresets }
     var sharpiePresets: [Color] { appSettings.isDarkMode ? sharpieSettings.darkPresets : sharpieSettings.lightPresets }
+    var highlighterPresets: [Color] { appSettings.isDarkMode ? highlighterSettings.darkPresets : highlighterSettings.lightPresets }
     var fillPresets: [Color] { appSettings.isDarkMode ? fillSettings.darkPresets : fillSettings.lightPresets }
     var shapePresets: [Color] { appSettings.isDarkMode ? shapeSettings.darkPresets : shapeSettings.lightPresets }
     var textPresets: [Color] { appSettings.isDarkMode ? textSettings.darkPresets : textSettings.lightPresets }
@@ -4050,6 +4208,13 @@ final class DrawingModel {
             return sharpiePresets[sharpiePresetIndex]
         }
         return appSettings.isDarkMode ? sharpieSettings.darkColor : sharpieSettings.lightColor
+    }
+
+    var highlighterColor: Color {
+        if highlighterPresets.indices.contains(highlighterPresetIndex) {
+            return highlighterPresets[highlighterPresetIndex]
+        }
+        return appSettings.isDarkMode ? highlighterSettings.darkColor : highlighterSettings.lightColor
     }
 
     var fillColor: Color {
@@ -4094,6 +4259,14 @@ final class DrawingModel {
         sharpiePresetIndex = index
         sharpieSettings.lightColor = sharpieSettings.lightPresets[index]
         sharpieSettings.darkColor = sharpieSettings.darkPresets[index]
+    }
+
+    func selectHighlighterPreset(_ index: Int) {
+        guard highlighterSettings.lightPresets.indices.contains(index),
+              highlighterSettings.darkPresets.indices.contains(index) else { return }
+        highlighterPresetIndex = index
+        highlighterSettings.lightColor = highlighterSettings.lightPresets[index]
+        highlighterSettings.darkColor = highlighterSettings.darkPresets[index]
     }
 
     func selectFillPreset(_ index: Int) {
@@ -4170,6 +4343,7 @@ final class DrawingModel {
         switch tool {
         case .pen: return dark ? penSettings.darkPresets : penSettings.lightPresets
         case .sharpie: return dark ? sharpieSettings.darkPresets : sharpieSettings.lightPresets
+        case .highlighter: return dark ? highlighterSettings.darkPresets : highlighterSettings.lightPresets
         case .fill: return dark ? fillSettings.darkPresets : fillSettings.lightPresets
         case .shape: return dark ? shapeSettings.darkPresets : shapeSettings.lightPresets
         case .text: return dark ? textSettings.darkPresets : textSettings.lightPresets
@@ -4198,6 +4372,16 @@ final class DrawingModel {
                 guard sharpieSettings.lightPresets.indices.contains(index) else { return }
                 sharpieSettings.lightPresets[index] = color
                 if sharpiePresetIndex == index { sharpieSettings.lightColor = color }
+            }
+        case .highlighter:
+            if dark {
+                guard highlighterSettings.darkPresets.indices.contains(index) else { return }
+                highlighterSettings.darkPresets[index] = color
+                if highlighterPresetIndex == index { highlighterSettings.darkColor = color }
+            } else {
+                guard highlighterSettings.lightPresets.indices.contains(index) else { return }
+                highlighterSettings.lightPresets[index] = color
+                if highlighterPresetIndex == index { highlighterSettings.lightColor = color }
             }
         case .fill:
             if dark {
@@ -5075,8 +5259,11 @@ final class DrawingModel {
         let dy = shape.cgEnd.y - shape.cgStart.y
         guard hypot(dx, dy) >= 4 else { return }
         let finalShape: CanvasShape
+        let z = nextZOrder()
         if shape.kind.isLineLike {
-            finalShape = shape
+            var s = shape
+            s.zOrder = z
+            finalShape = s
         } else {
             let r = shape.rect
             guard r.width >= 4 || r.height >= 4 else { return }
@@ -5093,7 +5280,8 @@ final class DrawingModel {
                 startArrowhead: shape.startArrowhead,
                 endArrowhead: shape.endArrowhead,
                 strokeDash: shape.strokeDash,
-                label: shape.label
+                label: shape.label,
+                zOrder: z
             )
         }
         saveState()
@@ -5203,7 +5391,8 @@ final class DrawingModel {
                 codableColor: color,
                 presetIndex: presetIdx,
                 isBold: isBold,
-                rotation: rotation
+                rotation: rotation,
+                zOrder: nextZOrder()
             )
             textLabels.append(newLabel)
             updateUndoRedo()
@@ -5231,20 +5420,42 @@ final class DrawingModel {
                 activeDrawingPDFPageIndex = nil
             }
         }
-        let isSharpie = currentTool == .sharpie
+        let isSharpie = !isEraser && currentTool == .sharpie
+        let isHighlighter = !isEraser && currentTool == .highlighter
         let pIdx: Int
         if isEraser { pIdx = -1 }
         else if isSharpie { pIdx = sharpiePresetIndex }
+        else if isHighlighter { pIdx = highlighterPresetIndex }
         else { pIdx = penPresetIndex }
+
+        let strokeColor: CodableColor
+        if isEraser {
+            strokeColor = CodableColor(.white)
+        } else if isSharpie {
+            strokeColor = CodableColor(sharpieColor)
+        } else if isHighlighter {
+            let rgb = CodableColor(highlighterColor)
+            strokeColor = CodableColor(r: rgb.r, g: rgb.g, b: rgb.b, a: highlighterSettings.opacity)
+        } else {
+            strokeColor = CodableColor(penColor)
+        }
+
+        let width: CGFloat
+        if isEraser { width = eraserSettings.size }
+        else if isSharpie { width = sharpieSettings.thickness }
+        else if isHighlighter { width = highlighterSettings.thickness }
+        else { width = penSettings.thickness }
+
         isCurrentStrokeSnapped = false
         currentStroke = Stroke(
             points: [point],
-            color: isEraser ? .white : isSharpie ? sharpieColor : penColor,
-            lineWidth: isEraser ? eraserSettings.size : isSharpie ? sharpieSettings.thickness : penSettings.thickness,
+            codableColor: strokeColor,
+            lineWidth: width,
             isEraser: isEraser,
             presetIndex: pIdx,
             isCatmullRom: !isEraser,
-            isSharpie: isSharpie
+            isSharpie: isSharpie,
+            isHighlighter: isHighlighter
         )
     }
 
@@ -5261,7 +5472,7 @@ final class DrawingModel {
         currentStroke?.points.append(point)
     }
 
-    /// Snaps the active pen/sharpie stroke into a crisp geometric line, circle/ellipse, or rectangle
+    /// Snaps the active pen/sharpie/highlighter stroke into a crisp geometric line, circle/ellipse, or rectangle
     /// when the user pauses briefly ("Draw & Hold"). Returns `true` if snapped.
     @discardableResult
     func snapCurrentStrokeToShape() -> Bool {
@@ -5271,12 +5482,14 @@ final class DrawingModel {
         stroke = Stroke(
             id: stroke.id,
             points: snapped,
-            color: stroke.uiColor,
+            codableColor: stroke.color,
             lineWidth: stroke.lineWidth,
             isEraser: false,
             presetIndex: stroke.presetIndex,
             isCatmullRom: false,
-            isSharpie: stroke.isSharpie
+            isSharpie: stroke.isSharpie,
+            isHighlighter: stroke.isHighlighter,
+            zOrder: stroke.zOrder
         )
         isCurrentStrokeSnapped = true
         currentStroke = stroke
@@ -5346,7 +5559,9 @@ final class DrawingModel {
 
         guard stroke.points.count >= 2 else { return }
         saveState()
-        strokes.append(stroke)
+        var committed = stroke
+        committed.zOrder = nextZOrder()
+        strokes.append(committed)
         spatialGrid.sync(with: strokes)
         updateUndoRedo()
         scheduleAutoSave()
@@ -5574,7 +5789,7 @@ final class DrawingModel {
 
     private func hitTestStroke(at point: CGPoint, scale: CGFloat) -> Stroke? {
         let baseRadius = max(10, 12 / max(scale, 0.1))
-        let queryRadius = baseRadius + 12
+        let queryRadius = baseRadius + 24
         let queryRect = CGRect(
             x: point.x - queryRadius,
             y: point.y - queryRadius,
@@ -5582,7 +5797,10 @@ final class DrawingModel {
             height: queryRadius * 2
         )
         spatialGrid.sync(with: strokes)
-        let candidates = spatialGrid.queryIndices(in: queryRect).sorted(by: >)
+        let candidates = spatialGrid.queryIndices(in: queryRect).sorted { a, b in
+            effectiveZOrderRank(explicit: strokes[a].zOrder, legacyBucket: 3, arrayIndex: a)
+                > effectiveZOrderRank(explicit: strokes[b].zOrder, legacyBucket: 3, arrayIndex: b)
+        }
         for idx in candidates {
             let stroke = strokes[idx]
             guard !stroke.isEraser, !stroke.points.isEmpty else { continue }
@@ -5631,51 +5849,66 @@ final class DrawingModel {
         ]
     }
 
-    /// Selects the single topmost element (Text Label, Pen/Sharpie stroke, Shape, Fill, or Placed Image)
-    /// under `point`. Returns `true` if an element was found and selected.
+    /// Selects the single topmost element (ordered by unified Z-Order) under `point`.
+    /// Returns `true` if an element was found and selected.
     @discardableResult
     func selectElement(at point: CGPoint, scale: CGFloat = 1.0) -> Bool {
-        if let lbl = hitTestTextLabel(at: point) {
-            saveState()
-            clearSelection()
-            selectedTextIds = [lbl.id]
-            updateUndoRedo()
-            return true
+        enum HitCandidate {
+            case text(TextLabel)
+            case stroke(Stroke)
+            case shape(CanvasShape)
+            case fill(FillShape)
+            case image(UUID)
         }
-        if let stroke = hitTestStroke(at: point, scale: scale) {
-            saveState()
-            clearSelection()
+        var best: (rank: (Int, Int, Int), candidate: HitCandidate)? = nil
+
+        func consider(_ rank: (Int, Int, Int), _ candidate: HitCandidate) {
+            if let current = best {
+                if rank > current.rank { best = (rank, candidate) }
+            } else {
+                best = (rank, candidate)
+            }
+        }
+
+        for (i, lbl) in textLabels.enumerated() where !lbl.text.isEmpty && lbl.containsPoint(point) {
+            consider(effectiveZOrderRank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i), .text(lbl))
+        }
+        if let stroke = hitTestStroke(at: point, scale: scale),
+           let idx = strokes.firstIndex(where: { $0.id == stroke.id }) {
+            consider(effectiveZOrderRank(explicit: stroke.zOrder, legacyBucket: 3, arrayIndex: idx), .stroke(stroke))
+        }
+        for (i, sh) in shapes.enumerated() where sh.containsPoint(point, tolerance: max(10, 12 / max(scale, 0.1))) {
+            consider(effectiveZOrderRank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i), .shape(sh))
+        }
+        for (i, fill) in fills.enumerated() where fill.makeCGPath().contains(point, using: .evenOdd) {
+            consider(effectiveZOrderRank(explicit: fill.zOrder, legacyBucket: 1, arrayIndex: i), .fill(fill))
+        }
+        for (i, img) in placedImages.enumerated() where img.containsPoint(point) {
+            consider(effectiveZOrderRank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i), .image(img.id))
+        }
+
+        guard let winner = best?.candidate else { return false }
+        saveState()
+        clearSelection()
+        switch winner {
+        case .text(let lbl):
+            selectedTextIds = [lbl.id]
+        case .stroke(let stroke):
             selectedStrokeIds = [stroke.id]
             if let box = GeometryEngine.boundingBox(of: [stroke], images: [], fills: [], padding: 8) {
                 selectionBoundary = paddedBoundingPolygon(for: box)
             }
-            updateUndoRedo()
-            return true
-        }
-        if let shape = hitTestShape(at: point, scale: scale) {
-            saveState()
-            clearSelection()
+        case .shape(let shape):
             selectedShapeIds = [shape.id]
-            updateUndoRedo()
-            return true
-        }
-        if let fill = hitTestFill(at: point) {
-            saveState()
-            clearSelection()
+        case .fill(let fill):
             selectedFillIds = [fill.id]
             let box = fill.boundingBox().insetBy(dx: -8, dy: -8)
             selectionBoundary = paddedBoundingPolygon(for: box)
-            updateUndoRedo()
-            return true
-        }
-        if let imgId = hitTestImage(point) {
-            saveState()
-            clearSelection()
+        case .image(let imgId):
             selectedImageIds = [imgId]
-            updateUndoRedo()
-            return true
         }
-        return false
+        updateUndoRedo()
+        return true
     }
 
     var hasAnySelectionOrLasso: Bool {
@@ -6040,12 +6273,14 @@ final class DrawingModel {
                 return Stroke(
                     id: s.id,
                     points: origPoints.map(rotatePt),
-                    color: s.uiColor,
+                    codableColor: s.color,
                     lineWidth: s.lineWidth,
                     isEraser: s.isEraser,
                     presetIndex: s.presetIndex,
                     isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
                 )
             }
         }
@@ -6055,9 +6290,10 @@ final class DrawingModel {
                 return FillShape(
                     id: f.id,
                     contours: origContours.map { $0.map(rotatePt) },
-                    color: f.uiColor,
+                    codableColor: f.color,
                     opacity: f.opacity,
-                    presetIndex: f.presetIndex
+                    presetIndex: f.presetIndex,
+                    zOrder: f.zOrder
                 )
             }
         }
@@ -6092,7 +6328,8 @@ final class DrawingModel {
                         startArrowhead: orig.startArrowhead,
                         endArrowhead: orig.endArrowhead,
                         strokeDash: orig.strokeDash,
-                        label: orig.label
+                        label: orig.label,
+                        zOrder: sh.zOrder
                     )
                 } else {
                     let origCenter = orig.cgCenter
@@ -6113,7 +6350,8 @@ final class DrawingModel {
                         startArrowhead: orig.startArrowhead,
                         endArrowhead: orig.endArrowhead,
                         strokeDash: orig.strokeDash,
-                        label: orig.label
+                        label: orig.label,
+                        zOrder: sh.zOrder
                     )
                 }
             }
@@ -6133,7 +6371,8 @@ final class DrawingModel {
                     codableColor: lbl.color,
                     presetIndex: lbl.presetIndex,
                     isBold: lbl.isBold,
-                    rotation: newRot
+                    rotation: newRot,
+                    zOrder: lbl.zOrder
                 )
             }
         }
@@ -6225,12 +6464,14 @@ final class DrawingModel {
                     return Stroke(
                         id: s.id,
                         points: s.points.map(rotatePt),
-                        color: s.uiColor,
+                        codableColor: s.color,
                         lineWidth: s.lineWidth,
                         isEraser: s.isEraser,
                         presetIndex: s.presetIndex,
                         isCatmullRom: s.isCatmullRom,
-                        isSharpie: s.isSharpie
+                        isSharpie: s.isSharpie,
+                        isHighlighter: s.isHighlighter,
+                        zOrder: s.zOrder
                     )
                 }
             }
@@ -6240,9 +6481,10 @@ final class DrawingModel {
                     return FillShape(
                         id: f.id,
                         contours: f.contours.map { $0.map(rotatePt) },
-                        color: f.uiColor,
+                        codableColor: f.color,
                         opacity: f.opacity,
-                        presetIndex: f.presetIndex
+                        presetIndex: f.presetIndex,
+                        zOrder: f.zOrder
                     )
                 }
             }
@@ -6277,7 +6519,8 @@ final class DrawingModel {
                             startArrowhead: sh.startArrowhead,
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
-                            label: sh.label
+                            label: sh.label,
+                            zOrder: sh.zOrder
                         )
                     } else {
                         let c = sh.cgCenter
@@ -6297,7 +6540,8 @@ final class DrawingModel {
                             startArrowhead: sh.startArrowhead,
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
-                            label: sh.label
+                            label: sh.label,
+                            zOrder: sh.zOrder
                         )
                     }
                 }
@@ -6310,7 +6554,7 @@ final class DrawingModel {
                     let nc = rotatePt(lbl.cgCenter)
                     let newOrigin = CGPoint(x: nc.x - s.width / 2, y: nc.y - s.height / 2)
                     let newRot = Double(GeometryEngine.normalizeAngle(lbl.cgRotation + delta))
-                    return TextLabel(id: lbl.id, text: lbl.text, position: newOrigin, fontSize: lbl.fontSize, codableColor: lbl.color, presetIndex: lbl.presetIndex, isBold: lbl.isBold, rotation: newRot)
+                    return TextLabel(id: lbl.id, text: lbl.text, position: newOrigin, fontSize: lbl.fontSize, codableColor: lbl.color, presetIndex: lbl.presetIndex, isBold: lbl.isBold, rotation: newRot, zOrder: lbl.zOrder)
                 }
             }
             if !selectionBoundary.isEmpty {
@@ -6335,7 +6579,7 @@ final class DrawingModel {
             if !selectedTextIds.isEmpty {
                 textLabels = textLabels.map { lbl in
                     guard selectedTextIds.contains(lbl.id) else { return lbl }
-                    return TextLabel(id: lbl.id, text: lbl.text, position: lbl.cgPosition, fontSize: lbl.fontSize, codableColor: lbl.color, presetIndex: lbl.presetIndex, isBold: lbl.isBold, rotation: 0)
+                    return TextLabel(id: lbl.id, text: lbl.text, position: lbl.cgPosition, fontSize: lbl.fontSize, codableColor: lbl.color, presetIndex: lbl.presetIndex, isBold: lbl.isBold, rotation: 0, zOrder: lbl.zOrder)
                 }
             }
         }
@@ -6547,7 +6791,8 @@ final class DrawingModel {
                             startArrowhead: sh.startArrowhead,
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
-                            label: sh.label
+                            label: sh.label,
+                            zOrder: sh.zOrder
                         )
                     }
                     return
@@ -6605,7 +6850,8 @@ final class DrawingModel {
                         startArrowhead: sh.startArrowhead,
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
-                        label: sh.label
+                        label: sh.label,
+                        zOrder: sh.zOrder
                     )
                 }
                 resizeStartRect = finalRect
@@ -6673,12 +6919,14 @@ final class DrawingModel {
                 return Stroke(
                     id: s.id,
                     points: s.points.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) },
-                    color: s.uiColor,
+                    codableColor: s.color,
                     lineWidth: s.lineWidth,
                     isEraser: s.isEraser,
                     presetIndex: s.presetIndex,
                     isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
                 )
             }
         }
@@ -6694,7 +6942,7 @@ final class DrawingModel {
                 let shifted = fill.contours.map { loop in
                     loop.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
                 }
-                return FillShape(id: fill.id, contours: shifted, color: fill.uiColor, opacity: fill.opacity, presetIndex: fill.presetIndex)
+                return FillShape(id: fill.id, contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: fill.zOrder)
             }
         }
         if !selectedShapeIds.isEmpty {
@@ -6718,7 +6966,8 @@ final class DrawingModel {
                     startArrowhead: sh.startArrowhead,
                     endArrowhead: sh.endArrowhead,
                     strokeDash: sh.strokeDash,
-                    label: sh.label
+                    label: sh.label,
+                    zOrder: sh.zOrder
                 )
             }
             refreshBoundConnectors()
@@ -6734,7 +6983,8 @@ final class DrawingModel {
                     codableColor: lbl.color,
                     presetIndex: lbl.presetIndex,
                     isBold: lbl.isBold,
-                    rotation: lbl.rotation
+                    rotation: lbl.rotation,
+                    zOrder: lbl.zOrder
                 )
             }
         }
@@ -6784,6 +7034,156 @@ final class DrawingModel {
         scheduleAutoSave()
     }
 
+    // MARK: - Unified Z-Order Layer Management
+
+    /// Deterministic sort key matching legacy type buckets when `zOrder` is nil:
+    /// images (0) < fills (1) < shapes (2) < strokes (3) < text labels (4).
+    func effectiveZOrderRank(explicit: Int?, legacyBucket: Int, arrayIndex: Int) -> (Int, Int, Int) {
+        if let z = explicit {
+            return (1, z, arrayIndex)
+        }
+        return (0, legacyBucket, arrayIndex)
+    }
+
+    /// Returns the next Z-Order value above all currently placed elements.
+    func nextZOrder() -> Int {
+        var maxZ = -1
+        for s in strokes { if let z = s.zOrder, z > maxZ { maxZ = z } }
+        for img in placedImages { if let z = img.zOrder, z > maxZ { maxZ = z } }
+        for f in fills { if let z = f.zOrder, z > maxZ { maxZ = z } }
+        for sh in shapes { if let z = sh.zOrder, z > maxZ { maxZ = z } }
+        for lbl in textLabels { if let z = lbl.zOrder, z > maxZ { maxZ = z } }
+        let total = strokes.count + placedImages.count + fills.count + shapes.count + textLabels.count
+        return max(maxZ + 1, total)
+    }
+
+    private enum ZOrderElementRef {
+        case image(Int)
+        case fill(Int)
+        case shape(Int)
+        case stroke(Int)
+        case text(Int)
+    }
+
+    private func sortedElementRefsByZOrder() -> [(ref: ZOrderElementRef, isSelected: Bool, rank: (Int, Int, Int))] {
+        var entries: [(ref: ZOrderElementRef, isSelected: Bool, rank: (Int, Int, Int))] = []
+        entries.reserveCapacity(placedImages.count + fills.count + shapes.count + strokes.count + textLabels.count)
+        for (i, img) in placedImages.enumerated() {
+            entries.append((.image(i), selectedImageIds.contains(img.id), effectiveZOrderRank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i)))
+        }
+        for (i, f) in fills.enumerated() {
+            entries.append((.fill(i), selectedFillIds.contains(f.id), effectiveZOrderRank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i)))
+        }
+        for (i, sh) in shapes.enumerated() {
+            entries.append((.shape(i), selectedShapeIds.contains(sh.id), effectiveZOrderRank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i)))
+        }
+        for (i, s) in strokes.enumerated() where !s.isEraser {
+            entries.append((.stroke(i), selectedStrokeIds.contains(s.id), effectiveZOrderRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)))
+        }
+        for (i, lbl) in textLabels.enumerated() {
+            entries.append((.text(i), selectedTextIds.contains(lbl.id), effectiveZOrderRank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i)))
+        }
+        entries.sort { $0.rank < $1.rank }
+        return entries
+    }
+
+    private func applyCompactZOrders(_ orderedRefs: [ZOrderElementRef]) {
+        var nextImages = placedImages
+        var nextFills = fills
+        var nextShapes = shapes
+        var nextStrokes = strokes
+        var nextTexts = textLabels
+        for (z, ref) in orderedRefs.enumerated() {
+            switch ref {
+            case .image(let i): nextImages[i].zOrder = z
+            case .fill(let i): nextFills[i].zOrder = z
+            case .shape(let i): nextShapes[i].zOrder = z
+            case .stroke(let i): nextStrokes[i].zOrder = z
+            case .text(let i): nextTexts[i].zOrder = z
+            }
+        }
+        placedImages = nextImages
+        fills = nextFills
+        shapes = nextShapes
+        strokes = nextStrokes
+        textLabels = nextTexts
+    }
+
+    /// Moves all currently selected items to the very top of the unified Z-Order stack (`⌘]`).
+    func bringSelectedToFront() {
+        guard hasSelectedItems else { return }
+        let entries = sortedElementRefsByZOrder()
+        let unselected = entries.filter { !$0.isSelected }.map(\.ref)
+        let selected = entries.filter { $0.isSelected }.map(\.ref)
+        guard !selected.isEmpty, !unselected.isEmpty else { return }
+        let newOrder = unselected + selected
+        saveState()
+        applyCompactZOrders(newOrder)
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    /// Moves all currently selected items to the very bottom of the unified Z-Order stack (`⌘[`).
+    func sendSelectedToBack() {
+        guard hasSelectedItems else { return }
+        let entries = sortedElementRefsByZOrder()
+        let unselected = entries.filter { !$0.isSelected }.map(\.ref)
+        let selected = entries.filter { $0.isSelected }.map(\.ref)
+        guard !selected.isEmpty, !unselected.isEmpty else { return }
+        let newOrder = selected + unselected
+        saveState()
+        applyCompactZOrders(newOrder)
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    /// Moves selected items one step forward in the unified Z-Order stack (`⌥⌘]`).
+    func bringSelectedForward() {
+        guard hasSelectedItems else { return }
+        var entries = sortedElementRefsByZOrder()
+        var moved = false
+        if entries.count >= 2 {
+            for i in stride(from: entries.count - 2, through: 0, by: -1) {
+                if entries[i].isSelected && !entries[i + 1].isSelected {
+                    entries.swapAt(i, i + 1)
+                    moved = true
+                }
+            }
+        }
+        guard moved else { return }
+        saveState()
+        applyCompactZOrders(entries.map(\.ref))
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    /// Moves selected items one step backward in the unified Z-Order stack (`⌥⌘[`).
+    func sendSelectedBackward() {
+        guard hasSelectedItems else { return }
+        var entries = sortedElementRefsByZOrder()
+        var moved = false
+        if entries.count >= 2 {
+            for i in 1..<entries.count {
+                if entries[i].isSelected && !entries[i - 1].isSelected {
+                    entries.swapAt(i, i - 1)
+                    moved = true
+                }
+            }
+        }
+        guard moved else { return }
+        saveState()
+        applyCompactZOrders(entries.map(\.ref))
+        updateUndoRedo()
+        scheduleAutoSave()
+    }
+
+    /// Copies the current selection to the clipboard and deletes it in a single undoable step (`⌘X`).
+    func cutSelected() {
+        guard hasSelectedItems else { return }
+        copySelected()
+        deleteSelected()
+    }
+
     // MARK: - Copy / Paste / Duplicate / Recolor / Transform
 
     /// Duplicates the current lasso selection in-place with a (+24, +24) offset without touching the system clipboard.
@@ -6796,28 +7196,34 @@ final class DrawingModel {
         var newFillIds = Set<UUID>()
         var newShapeIds = Set<UUID>()
         var newTextIds = Set<UUID>()
+        var nextZ = nextZOrder()
 
         for s in strokes where selectedStrokeIds.contains(s.id) {
             let copy = Stroke(
                 points: s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
-                color: s.uiColor,
+                codableColor: s.color,
                 lineWidth: s.lineWidth,
                 isEraser: false,
                 presetIndex: s.presetIndex,
                 isCatmullRom: s.isCatmullRom,
-                isSharpie: s.isSharpie
+                isSharpie: s.isSharpie,
+                isHighlighter: s.isHighlighter,
+                zOrder: nextZ
             )
+            nextZ += 1
             newStrokeIds.insert(copy.id)
             strokes.append(copy)
         }
         for img in placedImages where selectedImageIds.contains(img.id) {
-            let copy = img.withGeometry(id: UUID(), position: CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy))
+            let copy = img.withGeometry(id: UUID(), position: CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy), zOrder: nextZ)
+            nextZ += 1
             newImageIds.insert(copy.id)
             placedImages.append(copy)
         }
         for fill in fills where selectedFillIds.contains(fill.id) {
             let shifted = fill.contours.map { loop in loop.map { CGPoint(x: $0.x + dx, y: $0.y + dy) } }
-            let copy = FillShape(contours: shifted, color: fill.uiColor, opacity: fill.opacity, presetIndex: fill.presetIndex)
+            let copy = FillShape(contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: nextZ)
+            nextZ += 1
             newFillIds.insert(copy.id)
             fills.append(copy)
         }
@@ -6850,8 +7256,10 @@ final class DrawingModel {
                 startArrowhead: sh.startArrowhead,
                 endArrowhead: sh.endArrowhead,
                 strokeDash: sh.strokeDash,
-                label: sh.label
+                label: sh.label,
+                zOrder: nextZ
             )
+            nextZ += 1
             newShapeIds.insert(copy.id)
             shapes.append(copy)
         }
@@ -6863,8 +7271,10 @@ final class DrawingModel {
                 codableColor: lbl.color,
                 presetIndex: lbl.presetIndex,
                 isBold: lbl.isBold,
-                rotation: lbl.rotation
+                rotation: lbl.rotation,
+                zOrder: nextZ
             )
+            nextZ += 1
             newTextIds.insert(copy.id)
             textLabels.append(copy)
         }
@@ -6885,32 +7295,53 @@ final class DrawingModel {
         scheduleAutoSave()
     }
 
+    private func colorsApproximatelyEqual(_ a: CodableColor, _ b: CodableColor) -> Bool {
+        abs(a.r - b.r) < 0.015 && abs(a.g - b.g) < 0.015 && abs(a.b - b.b) < 0.015
+    }
+
+    private func resolvedPresetIndex(for targetColor: CodableColor, candidateIndex: Int, in palette: [Color]) -> Int {
+        guard candidateIndex >= 0, palette.indices.contains(candidateIndex) else { return -1 }
+        return colorsApproximatelyEqual(targetColor, CodableColor(palette[candidateIndex])) ? candidateIndex : -1
+    }
+
     /// Recolors all currently selected strokes, fills, shapes, and text labels in one undoable step.
+    /// Automatically keeps `presetIndex` only when the target color actually matches that element's palette
+    /// at `presetIndex`; otherwise stores `-1` so custom / eyedropper / cross-palette colors always render accurately.
     func recolorSelected(to color: Color, presetIndex: Int = -1) {
         guard !selectedStrokeIds.isEmpty || !selectedFillIds.isEmpty || !selectedShapeIds.isEmpty || !selectedTextIds.isEmpty else { return }
+        let targetRGB = CodableColor(color)
         saveState()
         if !selectedStrokeIds.isEmpty {
             strokes = strokes.map { s in
                 guard selectedStrokeIds.contains(s.id) else { return s }
+                let palette = s.isHighlighter ? highlighterPresets : (s.isSharpie ? sharpiePresets : penPresets)
+                let pIdx = resolvedPresetIndex(for: targetRGB, candidateIndex: presetIndex, in: palette)
+                let finalColor: CodableColor = s.isHighlighter
+                    ? CodableColor(r: targetRGB.r, g: targetRGB.g, b: targetRGB.b, a: s.highlighterOpacity)
+                    : targetRGB
                 return Stroke(
                     id: s.id,
                     points: s.points,
-                    color: color,
+                    codableColor: finalColor,
                     lineWidth: s.lineWidth,
                     isEraser: s.isEraser,
-                    presetIndex: presetIndex,
+                    presetIndex: pIdx,
                     isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
                 )
             }
         }
         if !selectedFillIds.isEmpty {
+            let pIdx = resolvedPresetIndex(for: targetRGB, candidateIndex: presetIndex, in: fillPresets)
             fills = fills.map { f in
                 guard selectedFillIds.contains(f.id) else { return f }
-                return FillShape(id: f.id, contours: f.contours, color: color, opacity: f.opacity, presetIndex: presetIndex)
+                return FillShape(id: f.id, contours: f.contours, codableColor: targetRGB, opacity: f.opacity, presetIndex: pIdx, zOrder: f.zOrder)
             }
         }
         if !selectedShapeIds.isEmpty {
+            let pIdx = resolvedPresetIndex(for: targetRGB, candidateIndex: presetIndex, in: shapePresets)
             shapes = shapes.map { sh in
                 guard selectedShapeIds.contains(sh.id) else { return sh }
                 return CanvasShape(
@@ -6918,8 +7349,8 @@ final class DrawingModel {
                     kind: sh.kind,
                     start: sh.cgStart,
                     end: sh.cgEnd,
-                    color: color,
-                    presetIndex: presetIndex,
+                    codableColor: targetRGB,
+                    presetIndex: pIdx,
                     lineWidth: sh.lineWidth,
                     isFilled: sh.isFilled,
                     rotation: sh.rotation,
@@ -6929,11 +7360,13 @@ final class DrawingModel {
                     startArrowhead: sh.startArrowhead,
                     endArrowhead: sh.endArrowhead,
                     strokeDash: sh.strokeDash,
-                    label: sh.label
+                    label: sh.label,
+                    zOrder: sh.zOrder
                 )
             }
         }
         if !selectedTextIds.isEmpty {
+            let pIdx = resolvedPresetIndex(for: targetRGB, candidateIndex: presetIndex, in: textPresets)
             textLabels = textLabels.map { lbl in
                 guard selectedTextIds.contains(lbl.id) else { return lbl }
                 return TextLabel(
@@ -6941,10 +7374,11 @@ final class DrawingModel {
                     text: lbl.text,
                     position: lbl.cgPosition,
                     fontSize: lbl.fontSize,
-                    color: color,
-                    presetIndex: presetIndex,
+                    codableColor: targetRGB,
+                    presetIndex: pIdx,
                     isBold: lbl.isBold,
-                    rotation: lbl.rotation
+                    rotation: lbl.rotation,
+                    zOrder: lbl.zOrder
                 )
             }
         }
@@ -6979,12 +7413,14 @@ final class DrawingModel {
                 return Stroke(
                     id: s.id,
                     points: s.points.map(xform),
-                    color: s.uiColor,
+                    codableColor: s.color,
                     lineWidth: max(0.5, s.lineWidth * scale),
                     isEraser: s.isEraser,
                     presetIndex: s.presetIndex,
                     isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
                 )
             }
         }
@@ -6994,9 +7430,10 @@ final class DrawingModel {
                 return FillShape(
                     id: f.id,
                     contours: f.contours.map { $0.map(xform) },
-                    color: f.uiColor,
+                    codableColor: f.color,
                     opacity: f.opacity,
-                    presetIndex: f.presetIndex
+                    presetIndex: f.presetIndex,
+                    zOrder: f.zOrder
                 )
             }
         }
@@ -7037,7 +7474,8 @@ final class DrawingModel {
                         startArrowhead: sh.startArrowhead,
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
-                        label: sh.label
+                        label: sh.label,
+                        zOrder: sh.zOrder
                     )
                 } else {
                     let newCenter = xform(sh.cgCenter)
@@ -7057,7 +7495,8 @@ final class DrawingModel {
                         startArrowhead: sh.startArrowhead,
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
-                        label: sh.label
+                        label: sh.label,
+                        zOrder: sh.zOrder
                     )
                 }
             }
@@ -7079,7 +7518,8 @@ final class DrawingModel {
                     codableColor: lbl.color,
                     presetIndex: lbl.presetIndex,
                     isBold: lbl.isBold,
-                    rotation: newRot
+                    rotation: newRot,
+                    zOrder: lbl.zOrder
                 )
             }
         }
@@ -7228,24 +7668,29 @@ final class DrawingModel {
         var pastedFillIds = Set<UUID>()
         var pastedShapeIds = Set<UUID>()
         var pastedTextIds = Set<UUID>()
+        var nextZ = nextZOrder()
 
         for s in decodedStrokes {
             let newPoints = s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
             let newStroke = Stroke(
                 points: newPoints,
-                color: s.uiColor,
+                codableColor: s.color,
                 lineWidth: s.lineWidth,
                 isEraser: false,
                 presetIndex: s.presetIndex,
                 isCatmullRom: s.isCatmullRom,
-                isSharpie: s.isSharpie
+                isSharpie: s.isSharpie,
+                isHighlighter: s.isHighlighter,
+                zOrder: nextZ
             )
+            nextZ += 1
             pastedStrokeIds.insert(newStroke.id)
             strokes.append(newStroke)
         }
         for img in decodedImages {
             let newPos = CGPoint(x: img.cgPosition.x + dx, y: img.cgPosition.y + dy)
-            let newImg = img.withGeometry(id: UUID(), position: newPos)
+            let newImg = img.withGeometry(id: UUID(), position: newPos, zOrder: nextZ)
+            nextZ += 1
             pastedImageIds.insert(newImg.id)
             placedImages.append(newImg)
         }
@@ -7255,10 +7700,12 @@ final class DrawingModel {
             }
             let newFill = FillShape(
                 contours: shiftedContours,
-                color: fill.uiColor,
+                codableColor: fill.color,
                 opacity: fill.opacity,
-                presetIndex: fill.presetIndex
+                presetIndex: fill.presetIndex,
+                zOrder: nextZ
             )
+            nextZ += 1
             pastedFillIds.insert(newFill.id)
             fills.append(newFill)
         }
@@ -7290,8 +7737,10 @@ final class DrawingModel {
                 startArrowhead: sh.startArrowhead,
                 endArrowhead: sh.endArrowhead,
                 strokeDash: sh.strokeDash,
-                label: sh.label
+                label: sh.label,
+                zOrder: nextZ
             )
+            nextZ += 1
             pastedShapeIds.insert(newShape.id)
             shapes.append(newShape)
         }
@@ -7303,8 +7752,10 @@ final class DrawingModel {
                 codableColor: lbl.color,
                 presetIndex: lbl.presetIndex,
                 isBold: lbl.isBold,
-                rotation: lbl.rotation
+                rotation: lbl.rotation,
+                zOrder: nextZ
             )
+            nextZ += 1
             pastedTextIds.insert(newLbl.id)
             textLabels.append(newLbl)
         }
@@ -7481,7 +7932,7 @@ final class DrawingModel {
             pos.y = min(max(pos.y, pr.minY), maxY)
         }
         saveState()
-        let img = PlacedImage(position: pos, size: finalSize, imageData: encodedData)
+        let img = PlacedImage(position: pos, size: finalSize, imageData: encodedData, zOrder: nextZOrder())
         placedImages.append(img)
         selectTool(.select)
         selectedImageIds = [img.id]
@@ -7541,16 +7992,17 @@ final class DrawingModel {
             switch prior {
             case .pen: eraserSettings.eraseTarget = .pen
             case .sharpie: eraserSettings.eraseTarget = .sharpie
+            case .highlighter: eraserSettings.eraseTarget = .highlighter
             case .fill: eraserSettings.eraseTarget = .fill
             default: eraserSettings.eraseTarget = .all
             }
         }
     }
 
-    /// Cycles through drawing/selection tools (Pen → Sharpie → Fill → Select → Pen),
+    /// Cycles through drawing/selection tools (Pen → Sharpie → Highlighter → Fill → Select → Pen),
     /// used by Apple Pencil Pro squeeze when configured for cycling.
     func cycleToolFromPencil() {
-        let order: [Tool] = [.pen, .sharpie, .fill, .select]
+        let order: [Tool] = [.pen, .sharpie, .highlighter, .fill, .select]
         if let idx = order.firstIndex(of: currentTool) {
             selectTool(order[(idx + 1) % order.count])
         } else {
@@ -8818,6 +9270,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: penSettings.lightPresets,
             sharpiePresets: sharpieSettings.lightPresets,
+            highlighterPresets: highlighterSettings.lightPresets,
             fillPresets: fillSettings.lightPresets,
             shapePresets: shapeSettings.lightPresets,
             textPresets: textSettings.lightPresets
@@ -10065,10 +10518,11 @@ final class DrawingModel {
     func migratePresetIndices() {
         let penCandidates = appSettings.isDarkMode ? penSettings.darkPresets : penSettings.lightPresets
         let sharpieCandidates = appSettings.isDarkMode ? sharpieSettings.darkPresets : sharpieSettings.lightPresets
+        let highlighterCandidates = appSettings.isDarkMode ? highlighterSettings.darkPresets : highlighterSettings.lightPresets
 
         for i in strokes.indices where strokes[i].presetIndex == -1 && !strokes[i].isEraser {
             let s = strokes[i]
-            let candidates = s.isSharpie ? sharpieCandidates : penCandidates
+            let candidates = s.isHighlighter ? highlighterCandidates : (s.isSharpie ? sharpieCandidates : penCandidates)
             let tr = s.color.r, tg = s.color.g, tb = s.color.b
             var bestIdx = -1
             var bestDist = Double.infinity
@@ -10082,12 +10536,14 @@ final class DrawingModel {
                 strokes[i] = Stroke(
                     id: s.id,
                     points: s.points,
-                    color: s.uiColor,
+                    codableColor: s.color,
                     lineWidth: s.lineWidth,
                     isEraser: s.isEraser,
                     presetIndex: bestIdx,
                     isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
                 )
             }
         }
@@ -10176,6 +10632,7 @@ final class DrawingModel {
 
     var exportPenPresets: [Color] { exportIsDarkMode ? penSettings.darkPresets : penSettings.lightPresets }
     var exportSharpiePresets: [Color] { exportIsDarkMode ? sharpieSettings.darkPresets : sharpieSettings.lightPresets }
+    var exportHighlighterPresets: [Color] { exportIsDarkMode ? highlighterSettings.darkPresets : highlighterSettings.lightPresets }
     var exportFillPresets: [Color] { exportIsDarkMode ? fillSettings.darkPresets : fillSettings.lightPresets }
     var exportShapePresets: [Color] { exportIsDarkMode ? shapeSettings.darkPresets : shapeSettings.lightPresets }
     var exportTextPresets: [Color] { exportIsDarkMode ? textSettings.darkPresets : textSettings.lightPresets }
@@ -10199,6 +10656,7 @@ final class DrawingModel {
                 textLabels: textLabels,
                 penPresets: penSettings.lightPresets,
                 sharpiePresets: sharpieSettings.lightPresets,
+                highlighterPresets: highlighterSettings.lightPresets,
                 fillPresets: fillSettings.lightPresets,
                 shapePresets: shapeSettings.lightPresets,
                 textPresets: textSettings.lightPresets,
@@ -10214,6 +10672,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10236,6 +10695,7 @@ final class DrawingModel {
                 textLabels: textLabels,
                 penPresets: penSettings.lightPresets,
                 sharpiePresets: sharpieSettings.lightPresets,
+                highlighterPresets: highlighterSettings.lightPresets,
                 fillPresets: fillSettings.lightPresets,
                 shapePresets: shapeSettings.lightPresets,
                 textPresets: textSettings.lightPresets,
@@ -10252,6 +10712,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10300,6 +10761,7 @@ final class DrawingModel {
                 textLabels: save.textLabels,
                 penPresets: penSettings.lightPresets,
                 sharpiePresets: sharpieSettings.lightPresets,
+                highlighterPresets: highlighterSettings.lightPresets,
                 fillPresets: fillSettings.lightPresets,
                 shapePresets: shapeSettings.lightPresets,
                 textPresets: textSettings.lightPresets,
@@ -10318,6 +10780,7 @@ final class DrawingModel {
             textLabels: save.textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10341,6 +10804,7 @@ final class DrawingModel {
                 textLabels: save.textLabels,
                 penPresets: penSettings.lightPresets,
                 sharpiePresets: sharpieSettings.lightPresets,
+                highlighterPresets: highlighterSettings.lightPresets,
                 fillPresets: fillSettings.lightPresets,
                 shapePresets: shapeSettings.lightPresets,
                 textPresets: textSettings.lightPresets,
@@ -10360,6 +10824,7 @@ final class DrawingModel {
             textLabels: save.textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10384,6 +10849,7 @@ final class DrawingModel {
                 textLabels: save.textLabels,
                 penPresets: penSettings.lightPresets,
                 sharpiePresets: sharpieSettings.lightPresets,
+                highlighterPresets: highlighterSettings.lightPresets,
                 fillPresets: fillSettings.lightPresets,
                 shapePresets: shapeSettings.lightPresets,
                 textPresets: textSettings.lightPresets
@@ -10400,6 +10866,7 @@ final class DrawingModel {
             textLabels: save.textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10421,6 +10888,7 @@ final class DrawingModel {
             textLabels: save.textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10441,6 +10909,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10461,6 +10930,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10479,6 +10949,7 @@ final class DrawingModel {
             textLabels: textLabels,
             penPresets: exportPenPresets,
             sharpiePresets: exportSharpiePresets,
+            highlighterPresets: exportHighlighterPresets,
             fillPresets: exportFillPresets,
             shapePresets: exportShapePresets,
             textPresets: exportTextPresets,
@@ -10506,6 +10977,7 @@ final class DrawingModel {
         let textsCopy = textLabels
         let pen = penPresets
         let sharpie = sharpiePresets
+        let highlighter = highlighterPresets
         let fillP = fillPresets
         let shapeP = shapePresets
         let textP = textPresets
@@ -10520,6 +10992,7 @@ final class DrawingModel {
                 textLabels: textsCopy,
                 penPresets: pen,
                 sharpiePresets: sharpie,
+                highlighterPresets: highlighter,
                 fillPresets: fillP,
                 shapePresets: shapeP,
                 textPresets: textP,
@@ -10551,11 +11024,13 @@ final class DrawingModel {
 
         let penP = penPresets
         let sharpieP = sharpiePresets
+        let highlighterP = highlighterPresets
         let fillP = fillPresets
         let shapeP = shapePresets
         let textP = textPresets
         let lightPenP = penSettings.lightPresets
         let lightSharpieP = sharpieSettings.lightPresets
+        let lightHighlighterP = highlighterSettings.lightPresets
         let lightFillP = fillSettings.lightPresets
         let lightShapeP = shapeSettings.lightPresets
         let lightTextP = textSettings.lightPresets
@@ -10607,6 +11082,7 @@ final class DrawingModel {
                         textLabels: save.textLabels,
                         penPresets: lightPenP,
                         sharpiePresets: lightSharpieP,
+                        highlighterPresets: lightHighlighterP,
                         fillPresets: lightFillP,
                         shapePresets: lightShapeP,
                         textPresets: lightTextP,
@@ -10626,6 +11102,7 @@ final class DrawingModel {
                         textLabels: save.textLabels,
                         penPresets: penP,
                         sharpiePresets: sharpieP,
+                        highlighterPresets: highlighterP,
                         fillPresets: fillP,
                         shapePresets: shapeP,
                         textPresets: textP,

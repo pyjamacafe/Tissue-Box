@@ -30,12 +30,22 @@ import {
   type ThemeMode,
   type Tool,
   type ToolbarDockEdge,
+  type ToolbarItemID,
 } from '../types/model';
 import { resolveTabbedSwipeActions } from '../utils/tabbedSidebar';
 import { Icon, type IconName } from './Icons';
 
-type PaletteTool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
-type SettingsTabId = 'appearance' | 'tools' | 'palettes' | 'pdf' | 'markdown' | 'backup' | 'diagnostics' | 'updates';
+type PaletteTool = 'pen' | 'sharpie' | 'highlighter' | 'fill' | 'shape' | 'text';
+export type SettingsTabId =
+  | 'appearance'
+  | 'tools'
+  | 'toolbar'
+  | 'palettes'
+  | 'pdf'
+  | 'markdown'
+  | 'backup'
+  | 'diagnostics'
+  | 'updates';
 
 interface SettingsTabDef {
   id: SettingsTabId;
@@ -47,19 +57,61 @@ interface SettingsTabDef {
 const PALETTE_TOOLS: { tool: PaletteTool; label: string; icon: IconName }[] = [
   { tool: 'pen', label: 'Pen', icon: 'pen' },
   { tool: 'sharpie', label: 'Sharpie', icon: 'sharpie' },
+  { tool: 'highlighter', label: 'Highlighter', icon: 'highlighter' },
   { tool: 'fill', label: 'Fill', icon: 'fill' },
   { tool: 'shape', label: 'Shapes', icon: 'shape' },
   { tool: 'text', label: 'Text', icon: 'text' },
 ];
 
+const TOOLBAR_ITEM_INFO: Record<ToolbarItemID, { label: string; icon: IconName }> = {
+  pen: { label: 'Pen', icon: 'pen' },
+  sharpie: { label: 'Sharpie', icon: 'sharpie' },
+  highlighter: { label: 'Highlighter', icon: 'highlighter' },
+  fill: { label: 'Fill', icon: 'fill' },
+  shape: { label: 'Shapes', icon: 'shape' },
+  text: { label: 'Text', icon: 'text' },
+  eraser: { label: 'Eraser', icon: 'eraser' },
+  pointer: { label: 'Pointer', icon: 'pointer' },
+  select: { label: 'Lasso', icon: 'select' },
+  scenes: { label: 'Scenes', icon: 'scenes' },
+  home: { label: 'Home', icon: 'home' },
+  undo: { label: 'Undo', icon: 'undo' },
+  redo: { label: 'Redo', icon: 'redo' },
+  clear: { label: 'Clear / Delete', icon: 'trash' },
+  cut: { label: 'Cut', icon: 'cut' },
+  copy: { label: 'Copy', icon: 'copy' },
+  paste: { label: 'Paste', icon: 'paste' },
+  bringToFront: { label: 'Bring to Front', icon: 'bringToFront' },
+  sendToBack: { label: 'Send to Back', icon: 'sendToBack' },
+  importImage: { label: 'Import Image', icon: 'image' },
+  center: { label: 'Center Canvas', icon: 'center' },
+  fitContent: { label: 'Fit All Content', icon: 'fit' },
+  darkMode: { label: 'Theme', icon: 'moon' },
+  warmPaper: { label: 'Warm Paper', icon: 'warmPaper' },
+  renameTissue: { label: 'Rename Tissue', icon: 'rename' },
+  singleTapOptions: { label: 'Single-Tap Options', icon: 'handTap' },
+  pencilOnly: { label: 'Stylus Only', icon: 'pencilOnly' },
+  exportWB: { label: 'Save .wb', icon: 'saveWB' },
+  exportPNG: { label: 'Export PNG', icon: 'exportPNG' },
+  exportJPEG: { label: 'Export JPEG', icon: 'exportJPEG' },
+  exportPDF: { label: 'Export PDF', icon: 'exportPDF' },
+  openFile: { label: 'Open .wb', icon: 'openFile' },
+  help: { label: 'Help & Shortcuts', icon: 'help' },
+  about: { label: 'About Tissue Box', icon: 'about' },
+};
+
 interface SettingsModalProps {
   onClose: () => void;
+  initialTab?: SettingsTabId;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTab }) => {
   const state = useDrawingState();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? 'appearance');
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [banner, setBanner] = useState<{ message: string; isError: boolean } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [paletteDark, setPaletteDark] = useState(state.appSettings.isDarkMode);
@@ -147,6 +199,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         return paletteDark ? state.penSettings.darkPresets : state.penSettings.lightPresets;
       case 'sharpie':
         return paletteDark ? state.sharpieSettings.darkPresets : state.sharpieSettings.lightPresets;
+      case 'highlighter':
+        return paletteDark
+          ? state.highlighterSettings.darkPresets
+          : state.highlighterSettings.lightPresets;
       case 'fill':
         return paletteDark ? state.fillSettings.darkPresets : state.fillSettings.lightPresets;
       case 'shape':
@@ -193,13 +249,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     {
       id: 'tools',
       label: 'Tools & Input',
-      subtitle: 'Default tool, stroke widths, shapes, fill, and eraser.',
+      subtitle: 'Default tool, stroke widths, highlighter, shapes, fill, and eraser.',
       icon: 'pen',
+    },
+    {
+      id: 'toolbar',
+      label: 'Toolbar',
+      subtitle: 'Pin, unpin, and reorder tools in the floating toolbar and dock edge.',
+      icon: 'dock',
     },
     {
       id: 'palettes',
       label: 'Color Palettes',
-      subtitle: 'Customize the 8 preset swatches for Light and Dark mode.',
+      subtitle: 'Customize the 9 preset swatches for Light and Dark mode.',
       icon: 'fill',
     },
     {
@@ -727,6 +789,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                       >
                         <option value="pen">Pen</option>
                         <option value="sharpie">Sharpie</option>
+                        <option value="highlighter">Highlighter</option>
                         <option value="fill">Fill</option>
                         <option value="shape">Shapes</option>
                         <option value="text">Text</option>
@@ -782,6 +845,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                         {state.sharpieSettings.widthOptions.map((w) => (
                           <option key={w} value={w}>
                             {w} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Highlighter Width</span>
+                      <select
+                        className="settings-select"
+                        value={state.highlighterSettings.thickness}
+                        onChange={(e) => drawingStore.setHighlighterThickness(Number(e.target.value))}
+                      >
+                        {state.highlighterSettings.widthOptions.map((w) => (
+                          <option key={w} value={w}>
+                            {w} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>Highlighter Opacity</span>
+                      <select
+                        className="settings-select"
+                        value={state.highlighterSettings.opacity}
+                        onChange={(e) => drawingStore.setHighlighterOpacity(Number(e.target.value))}
+                      >
+                        {state.highlighterSettings.opacityOptions.map((op) => (
+                          <option key={op} value={op}>
+                            {Math.round(op * 100)}%
                           </option>
                         ))}
                       </select>
@@ -890,6 +983,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                         <option value="all">All</option>
                         <option value="pen">Pen</option>
                         <option value="sharpie">Sharpie</option>
+                        <option value="highlighter">Highlighter</option>
                         <option value="fill">Fill</option>
                       </select>
                     </label>
@@ -911,6 +1005,135 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   </div>
                 </section>
               )}
+
+              {currentTab.id === 'toolbar' && (() => {
+                const pinned = state.pinnedToolbarItems.filter((id) => id !== 'home');
+                const available = drawingStore.unpinnedToolbarItems.filter((id) => id !== 'home');
+                return (
+                  <section className="help-section">
+                    <h3>Toolbar Customization</h3>
+                    <p className="settings-hint">
+                      Pin tools like Shapes, Text, Highlighter, Cut, or Layer Order directly onto your
+                      floating toolbar, or right-click the toolbar anytime for quick customization.
+                    </p>
+                    <div className="help-card settings-card">
+                      <label className="settings-row">
+                        <span>Dock Position</span>
+                        <select
+                          className="settings-select"
+                          value={state.appSettings.toolbarDockEdge}
+                          onChange={(e) =>
+                            drawingStore.setAppSettings({
+                              toolbarDockEdge: e.target.value as ToolbarDockEdge,
+                            })
+                          }
+                        >
+                          <option value="top">Top</option>
+                          <option value="bottom">Bottom</option>
+                          <option value="left">Left</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </label>
+                      <div className="settings-row">
+                        <span>Default Layout</span>
+                        <button
+                          type="button"
+                          className="secondary-pill-btn settings-inline-btn"
+                          onClick={() => {
+                            drawingStore.resetToolbarLayout();
+                            setBanner({ message: 'Toolbar layout reset to defaults.', isError: false });
+                          }}
+                        >
+                          <Icon name="restore" size={13} />
+                          <span>Reset Default Toolbar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <h3 style={{ marginTop: 14 }}>Pinned Tools ({pinned.length})</h3>
+                    <div className="help-card settings-card settings-toolbar-list">
+                      {pinned.map((item, idx) => {
+                        const info = TOOLBAR_ITEM_INFO[item];
+                        return (
+                          <div key={item} className="settings-toolbar-row">
+                            <span className="settings-toolbar-item-info">
+                              <Icon name={info.icon} size={15} />
+                              <span>{info.label}</span>
+                            </span>
+                            <div className="settings-toolbar-item-actions">
+                              <button
+                                type="button"
+                                className="row-icon-btn"
+                                disabled={idx === 0}
+                                title="Move Up"
+                                aria-label={`Move ${info.label} up`}
+                                onClick={() => {
+                                  if (idx > 0) drawingStore.pinToolbarItem(item, pinned[idx - 1]);
+                                }}
+                              >
+                                <Icon name="arrowUp" size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="row-icon-btn"
+                                disabled={idx === pinned.length - 1}
+                                title="Move Down"
+                                aria-label={`Move ${info.label} down`}
+                                onClick={() => {
+                                  if (idx < pinned.length - 1) {
+                                    drawingStore.pinToolbarItem(pinned[idx + 1], item);
+                                  }
+                                }}
+                              >
+                                <Icon name="arrowDown" size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="row-icon-btn"
+                                title="Unpin from Toolbar"
+                                aria-label={`Unpin ${info.label}`}
+                                onClick={() => drawingStore.unpinToolbarItem(item)}
+                              >
+                                <Icon name="minus" size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {available.length > 0 && (
+                      <>
+                        <h3 style={{ marginTop: 14 }}>Available Tools ({available.length})</h3>
+                        <div className="help-card settings-card settings-toolbar-list">
+                          {available.map((item) => {
+                            const info = TOOLBAR_ITEM_INFO[item];
+                            return (
+                              <div key={item} className="settings-toolbar-row">
+                                <span className="settings-toolbar-item-info">
+                                  <Icon name={info.icon} size={15} />
+                                  <span>{info.label}</span>
+                                </span>
+                                <div className="settings-toolbar-item-actions">
+                                  <button
+                                    type="button"
+                                    className="secondary-pill-btn settings-inline-btn"
+                                    aria-label={`Pin ${info.label}`}
+                                    onClick={() => drawingStore.pinToolbarItem(item)}
+                                  >
+                                    <Icon name="plus" size={12} />
+                                    <span>Pin</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </section>
+                );
+              })()}
 
               {currentTab.id === 'palettes' && (
                 <section className="help-section">

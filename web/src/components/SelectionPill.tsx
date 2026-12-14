@@ -1,6 +1,14 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { drawingStore, useDrawingState } from '../store/drawingStore';
-import { colorToCss, isSelectionTool, type ConnectorArrowhead, type StrokeDashStyle } from '../types/model';
+import {
+  colorToCss,
+  colorToHex,
+  hexToColor,
+  isSelectionTool,
+  type CodableColor,
+  type ConnectorArrowhead,
+  type StrokeDashStyle,
+} from '../types/model';
 import { Icon, type IconName } from './Icons';
 
 const ARROWHEAD_META: Record<ConnectorArrowhead, { label: string; icon: IconName }> = {
@@ -27,6 +35,7 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
   onEditImageCaption,
 }) => {
   const state = useDrawingState();
+  const customColorInputRef = useRef<HTMLInputElement>(null);
   const hasSelection =
     state.selectedStrokeIds.length > 0 ||
     state.selectedFillIds.length > 0 ||
@@ -44,15 +53,56 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
   if (mode === 'docked' && isImageOnlySelection) return null;
   if (mode === 'floatingImage' && !isImageOnlySelection) return null;
 
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+
   const canReset = drawingStore.canResetSelectionRotation;
-  const presets = drawingStore.penPresets.slice(0, 6);
+
+  const selectionRecolorPresets = (): CodableColor[] => {
+    const hasStrokes = state.selectedStrokeIds.length > 0;
+    const hasFills = state.selectedFillIds.length > 0;
+    const hasShapes = state.selectedShapeIds.length > 0;
+    const hasTexts = state.selectedTextIds.length > 0;
+    if (hasStrokes && !hasFills && !hasShapes && !hasTexts) {
+      const selSet = new Set(state.selectedStrokeIds);
+      const selStrokes = state.strokes.filter((s) => selSet.has(s.id));
+      if (selStrokes.length > 0 && selStrokes.every((s) => Boolean(s.isHighlighter))) {
+        return drawingStore.highlighterPresets;
+      }
+      if (selStrokes.length > 0 && selStrokes.every((s) => Boolean(s.isSharpie) && !s.isHighlighter)) {
+        return drawingStore.sharpiePresets;
+      }
+      return drawingStore.penPresets;
+    }
+    if (!hasStrokes && hasFills && !hasShapes && !hasTexts) return drawingStore.fillPresets;
+    if (!hasStrokes && !hasFills && hasShapes && !hasTexts) return drawingStore.shapePresets;
+    if (!hasStrokes && !hasFills && !hasShapes && hasTexts) return drawingStore.textPresets;
+    return drawingStore.penPresets;
+  };
+  const presets = selectionRecolorPresets();
 
   return (
     <div className="glass-capsule selection-pill" onPointerDown={(e) => e.stopPropagation()}>
+      <input
+        ref={customColorInputRef}
+        type="color"
+        className="sr-only"
+        onChange={(e) => {
+          drawingStore.recolorSelected(hexToColor(e.target.value), -1);
+        }}
+      />
       <button
         type="button"
         className="sel-btn"
-        title="Copy Selection"
+        title={`Cut Selection (${modKey}X)`}
+        onClick={() => drawingStore.cutSelected()}
+      >
+        <Icon name="cut" size={14} />
+      </button>
+      <button
+        type="button"
+        className="sel-btn"
+        title={`Copy Selection (${modKey}C)`}
         onClick={() => drawingStore.copySelected()}
       >
         <Icon name="copy" size={14} />
@@ -60,10 +110,29 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
       <button
         type="button"
         className="sel-btn"
-        title="Duplicate Selection"
+        title={`Duplicate Selection (${modKey}D)`}
         onClick={() => drawingStore.duplicateSelected()}
       >
         <Icon name="duplicate" size={14} />
+      </button>
+
+      <div className="pill-divider short" />
+
+      <button
+        type="button"
+        className="sel-btn"
+        title={`Bring to Front (${modKey}])`}
+        onClick={() => drawingStore.bringSelectedToFront()}
+      >
+        <Icon name="bringToFront" size={14} />
+      </button>
+      <button
+        type="button"
+        className="sel-btn"
+        title={`Send to Back (${modKey}[)`}
+        onClick={() => drawingStore.sendSelectedToBack()}
+      >
+        <Icon name="sendToBack" size={14} />
       </button>
 
       {(state.selectedStrokeIds.length > 0 ||
@@ -79,10 +148,23 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
                 type="button"
                 className="sel-swatch"
                 style={{ backgroundColor: colorToCss(c) }}
-                title="Recolor Selection"
+                title={`Recolor Selection (${idx + 1})`}
                 onClick={() => drawingStore.recolorSelected(c, idx)}
               />
             ))}
+            <button
+              type="button"
+              className="sel-swatch sel-custom-color"
+              title="Custom Color…"
+              onClick={() => {
+                if (customColorInputRef.current) {
+                  customColorInputRef.current.value = colorToHex(presets[0] ?? { r: 0, g: 0, b: 0, a: 1 });
+                  customColorInputRef.current.click();
+                }
+              }}
+            >
+              <Icon name="palette" size={11} />
+            </button>
           </div>
         </>
       )}
@@ -290,6 +372,17 @@ export const QuickSelectionMenu: React.FC = () => {
         </button>
       ) : (
         <>
+          <button
+            type="button"
+            className="quick-menu-btn"
+            onClick={() => {
+              drawingStore.cutSelected();
+              drawingStore.setQuickMenu(false);
+            }}
+          >
+            <Icon name="cut" size={14} />
+            <span>Cut</span>
+          </button>
           <button
             type="button"
             className="quick-menu-btn"

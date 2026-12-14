@@ -1371,8 +1371,9 @@ export function eraseStrokes(
 
   const isTargeted = (s: Stroke) => {
     if (target === 'all') return true;
-    if (target === 'pen') return !s.isSharpie;
+    if (target === 'pen') return !s.isSharpie && !s.isHighlighter;
     if (target === 'sharpie') return s.isSharpie;
+    if (target === 'highlighter') return Boolean(s.isHighlighter);
     return false;
   };
 

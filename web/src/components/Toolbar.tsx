@@ -56,11 +56,13 @@ interface ToolbarProps {
   onShowHelp: () => void;
   onShowAbout: () => void;
   onShowSettings: () => void;
+  onShowToolbarSettings?: () => void;
 }
 
 const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: Tool }> = {
   pen: { title: 'Pen (P)', icon: 'pen', tool: 'pen' },
   sharpie: { title: 'Sharpie (S)', icon: 'sharpie', tool: 'sharpie' },
+  highlighter: { title: 'Highlighter (M)', icon: 'highlighter', tool: 'highlighter' },
   fill: { title: 'Fill (F)', icon: 'fill', tool: 'fill' },
   shape: { title: 'Shapes (R)', icon: 'shape', tool: 'shape' },
   text: { title: 'Text (T)', icon: 'text', tool: 'text' },
@@ -72,8 +74,11 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   undo: { title: 'Undo', icon: 'undo' },
   redo: { title: 'Redo', icon: 'redo' },
   clear: { title: 'Clear / Delete', icon: 'trash' },
+  cut: { title: 'Cut', icon: 'cut' },
   copy: { title: 'Copy', icon: 'copy' },
   paste: { title: 'Paste', icon: 'paste' },
+  bringToFront: { title: 'Bring to Front', icon: 'bringToFront' },
+  sendToBack: { title: 'Send to Back', icon: 'sendToBack' },
   importImage: { title: 'Import Image', icon: 'image' },
   center: { title: 'Center Canvas', icon: 'center' },
   fitContent: { title: 'Fit All Content', icon: 'fit' },
@@ -103,8 +108,23 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
   const [activeMoreTab, setActiveMoreTab] = useState<'tools' | 'actions' | 'export' | 'config'>('tools');
   const [isEditingPageNum, setIsEditingPageNum] = useState(false);
   const [pageNumDraft, setPageNumDraft] = useState('');
+  const [toolbarCtxMenu, setToolbarCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const pageInputRef = useRef<HTMLInputElement>(null);
   const prevJumpTriggerRef = useRef(props.pageJumpFocusTrigger ?? 0);
+
+  useEffect(() => {
+    if (!toolbarCtxMenu) return;
+    const onDismiss = () => setToolbarCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setToolbarCtxMenu(null);
+    };
+    window.addEventListener('pointerdown', onDismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [toolbarCtxMenu]);
 
   const isVertical =
     state.appSettings.toolbarDockEdge === 'left' || state.appSettings.toolbarDockEdge === 'right';
@@ -159,6 +179,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     switch (id) {
       case 'pen': return 'P';
       case 'sharpie': return 'S';
+      case 'highlighter': return 'M';
       case 'fill': return 'F';
       case 'shape': return 'R';
       case 'text': return 'T';
@@ -169,8 +190,11 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       case 'home': return 'H';
       case 'undo': return `${modKey}Z`;
       case 'redo': return `${modKey}⇧Z`;
+      case 'cut': return `${modKey}X`;
       case 'copy': return `${modKey}C`;
       case 'paste': return `${modKey}V`;
+      case 'bringToFront': return `${modKey}]`;
+      case 'sendToBack': return `${modKey}[`;
       case 'importImage': return `${modKey}I`;
       case 'exportWB': return `${modKey}S`;
       case 'openFile': return `${modKey}O`;
@@ -229,7 +253,9 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     if (id === 'undo') return !state.canUndo;
     if (id === 'redo') return !state.canRedo;
     if (id === 'clear') return isEmptyCanvas;
-    if (id === 'copy') return !hasSelection;
+    if (id === 'cut' || id === 'copy' || id === 'bringToFront' || id === 'sendToBack') {
+      return !hasSelection;
+    }
     if (id === 'renameTissue') return !props.hasActiveBoard;
     return false;
   };
@@ -243,6 +269,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
     }
     if (tool === 'sharpie') {
       const c = drawingStore.activeSharpieColor;
+      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
+    }
+    if (tool === 'highlighter') {
+      const c = drawingStore.activeHighlighterColor;
       return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
     }
     if (tool === 'fill') {
@@ -305,12 +335,24 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         if (hasSelection) drawingStore.deleteSelected();
         else props.onClearConfirm();
         break;
+      case 'cut':
+        drawingStore.cutSelected();
+        if (closeMore) props.setShowMore(false);
+        break;
       case 'copy':
         drawingStore.copySelected();
         if (closeMore) props.setShowMore(false);
         break;
       case 'paste':
         drawingStore.pasteInternal();
+        if (closeMore) props.setShowMore(false);
+        break;
+      case 'bringToFront':
+        drawingStore.bringSelectedToFront();
+        if (closeMore) props.setShowMore(false);
+        break;
+      case 'sendToBack':
+        drawingStore.sendSelectedToBack();
         if (closeMore) props.setShowMore(false);
         break;
       case 'importImage':
@@ -391,6 +433,17 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           props.isCustomizing ? 'customizing' : ''
         }`}
         onPointerDown={(e) => e.stopPropagation()}
+        onContextMenu={(e) => {
+          if (isPDFMode) return;
+          e.preventDefault();
+          e.stopPropagation();
+          props.setShowMore(false);
+          props.setSettingsTool(null);
+          setToolbarCtxMenu({
+            x: Math.max(12, Math.min(window.innerWidth - 220, e.clientX)),
+            y: Math.max(12, Math.min(window.innerHeight - 250, e.clientY)),
+          });
+        }}
         onDragOver={(e) => {
           if (props.isCustomizing) e.preventDefault();
         }}
@@ -1252,7 +1305,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
             );
           })}
           <div className="toolbar-divider" />
-          {(['pen', 'sharpie', 'fill', 'shape', 'text', 'eraser'] as ToolbarItemID[]).map((item) => {
+          {(['pen', 'sharpie', 'highlighter', 'fill', 'shape', 'text', 'eraser'] as ToolbarItemID[]).map((item) => {
             const tipLabel = getTooltip(item);
             const tipKey = getShortcut(item);
             return (
@@ -1390,6 +1443,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           [
             'pen',
             'sharpie',
+            'highlighter',
             'fill',
             'eraser',
             'pointer',
@@ -1404,7 +1458,17 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           ] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
         const actionItems: ToolbarItemID[] = (
-          ['copy', 'paste', 'center', 'fitContent', 'openFile', 'renameTissue'] as ToolbarItemID[]
+          [
+            'cut',
+            'copy',
+            'paste',
+            'bringToFront',
+            'sendToBack',
+            'center',
+            'fitContent',
+            'openFile',
+            'renameTissue',
+          ] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
         const exportItems: ToolbarItemID[] = (
           ['exportWB', 'exportPNG', 'exportJPEG', 'exportPDF'] as ToolbarItemID[]
@@ -1595,6 +1659,75 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           </>
         );
       })()}
+
+      {/* Toolbar Right-Click Context Menu */}
+      {toolbarCtxMenu && !isPDFMode && (
+        <div
+          className="glass-surface toolbar-context-menu"
+          role="menu"
+          aria-label="Toolbar Actions"
+          style={{ left: toolbarCtxMenu.x, top: toolbarCtxMenu.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="toolbar-ctx-item"
+            onClick={() => {
+              setToolbarCtxMenu(null);
+              props.setShowMore(false);
+              props.setIsCustomizing(!props.isCustomizing);
+            }}
+          >
+            <Icon name="sliders" size={14} />
+            <span>{props.isCustomizing ? 'Done Customizing' : 'Customize Toolbar…'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="toolbar-ctx-item"
+            onClick={() => {
+              setToolbarCtxMenu(null);
+              props.setShowMore(false);
+              if (props.onShowToolbarSettings) props.onShowToolbarSettings();
+              else props.onShowSettings();
+            }}
+          >
+            <Icon name="settings" size={14} />
+            <span>Toolbar Settings…</span>
+          </button>
+          <div className="toolbar-ctx-divider" />
+          <div className="toolbar-ctx-label">Dock Position</div>
+          <div className="toolbar-ctx-dock-row">
+            {(['top', 'bottom', 'left', 'right'] as const).map((edge) => (
+              <button
+                key={edge}
+                type="button"
+                className={`toolbar-ctx-dock-btn ${state.appSettings.toolbarDockEdge === edge ? 'active' : ''}`}
+                onClick={() => {
+                  drawingStore.setAppSettings({ toolbarDockEdge: edge });
+                  setToolbarCtxMenu(null);
+                }}
+              >
+                {edge.charAt(0).toUpperCase() + edge.slice(1)}
+              </button>
+            ))}
+          </div>
+          <div className="toolbar-ctx-divider" />
+          <button
+            type="button"
+            role="menuitem"
+            className="toolbar-ctx-item"
+            onClick={() => {
+              drawingStore.resetToolbarLayout();
+              setToolbarCtxMenu(null);
+            }}
+          >
+            <Icon name="restore" size={14} />
+            <span>Reset Default Toolbar</span>
+          </button>
+        </div>
+      )}
 
       {/* Customize Toolbar Tray */}
       {props.isCustomizing && (

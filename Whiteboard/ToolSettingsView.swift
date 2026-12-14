@@ -16,6 +16,7 @@ struct ToolSettingsView: View {
                     switch tool {
                     case .pen: penSettings
                     case .sharpie: sharpieSettings
+                    case .highlighter: highlighterSettings
                     case .fill: fillSettings
                     case .shape: shapeSettings
                     case .text: EmptyView()
@@ -117,6 +118,7 @@ struct ToolSettingsView: View {
 
     @State private var lastPenTapIndex: Int?
     @State private var lastSharpieTapIndex: Int?
+    @State private var lastHighlighterTapIndex: Int?
     @State private var lastFillTapIndex: Int?
     @State private var lastShapeTapIndex: Int?
     @State private var lastTextTapIndex: Int?
@@ -180,6 +182,75 @@ struct ToolSettingsView: View {
                     .pointingHand()
                 }
             }
+        }
+    }
+
+    // MARK: - Highlighter
+
+    private var highlighterSettings: some View {
+        HStack(spacing: 12) {
+            squarePresetRow(
+                presets: model.appSettings.isDarkMode ? $model.highlighterSettings.darkPresets : $model.highlighterSettings.lightPresets,
+                selected: model.appSettings.isDarkMode ? $model.highlighterSettings.darkColor : $model.highlighterSettings.lightColor,
+                selectedIndex: $model.highlighterPresetIndex,
+                lastTapIndex: $lastHighlighterTapIndex
+            )
+
+            Divider().frame(height: 24)
+
+            // Width picker (10–36pt)
+            HStack(spacing: 4) {
+                ForEach(model.highlighterSettings.widthOptions, id: \.self) { w in
+                    let dotSize = min(22, 6 + w * 0.42)
+                    Button(action: { model.highlighterSettings.thickness = w }) {
+                        Circle()
+                            .fill(abs(model.highlighterSettings.thickness - w) < 0.5 ? Color.accentColor : Color.primary.opacity(0.4))
+                            .frame(width: dotSize, height: dotSize)
+                            .overlay(
+                                abs(model.highlighterSettings.thickness - w) < 0.5 ?
+                                Circle().stroke(Color.primary, lineWidth: 1) : nil
+                            )
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                            .pencilHoverEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Width \(Int(w)) pt")
+                    .pointingHand()
+                }
+            }
+
+            Divider().frame(height: 24)
+
+            // Opacity cycle button (25% -> 38% -> 52%)
+            Button(action: cycleHighlighterOpacity) {
+                ZStack {
+                    CheckerboardSwatch()
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
+                }
+                .frame(width: 26, height: 26)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.primary.opacity(0.25), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .help("Opacity: \(Int((model.highlighterSettings.opacity * 100).rounded()))% (tap to cycle 25% / 38% / 52%)")
+            .pointingHand()
+        }
+    }
+
+    private func cycleHighlighterOpacity() {
+        let options = model.highlighterSettings.opacityOptions
+        guard !options.isEmpty else { return }
+        if let idx = options.firstIndex(where: { abs($0 - model.highlighterSettings.opacity) < 0.02 }) {
+            model.highlighterSettings.opacity = options[(idx + 1) % options.count]
+        } else {
+            model.highlighterSettings.opacity = options[0]
         }
     }
 
@@ -308,7 +379,8 @@ struct ToolSettingsView: View {
         switch model.eraserSettings.eraseTarget {
         case .all: return "square.stack.3d.up"
         case .pen: return "pencil.tip"
-        case .sharpie: return "highlighter"
+        case .sharpie: return "pencil.line"
+        case .highlighter: return "highlighter"
         case .fill: return "paint.bucket.classic"
         }
     }
@@ -736,7 +808,7 @@ struct ToolSettingsView: View {
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
-            .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle All / Pen / Sharpie / Fill)")
+            .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle All / Pen / Sharpie / Highlighter / Fill)")
             .pointingHand()
 
             Divider().frame(height: 24)

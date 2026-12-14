@@ -19,7 +19,7 @@ interface ToolSettingsPillProps {
   tool: Tool;
 }
 
-type PresetKind = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text';
+type PresetKind = 'pen' | 'sharpie' | 'highlighter' | 'fill' | 'shape' | 'text';
 
 const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: IconName }[] = [
   { kind: 'rectangle', label: 'Rectangle', icon: 'rectShape' },
@@ -104,13 +104,15 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
       ? 'wand'
       : 'arrowsH';
 
-  const eraseTargetIcon =
+  const eraseTargetIcon: IconName =
     state.eraserSettings.eraseTarget === 'all'
       ? 'layers'
       : state.eraserSettings.eraseTarget === 'pen'
       ? 'pen'
       : state.eraserSettings.eraseTarget === 'sharpie'
       ? 'sharpie'
+      : state.eraserSettings.eraseTarget === 'highlighter'
+      ? 'highlighter'
       : 'fill';
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
@@ -134,6 +136,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
           const color = hexToColor(e.target.value);
           if (slot.kind === 'pen') drawingStore.updatePenPresetColor(slot.index, color);
           else if (slot.kind === 'sharpie') drawingStore.updateSharpiePresetColor(slot.index, color);
+          else if (slot.kind === 'highlighter') drawingStore.updateHighlighterPresetColor(slot.index, color);
           else if (slot.kind === 'fill') drawingStore.updateFillPresetColor(slot.index, color);
           else if (slot.kind === 'shape') drawingStore.updateShapePresetColor(slot.index, color);
           else drawingStore.updateTextPresetColor(slot.index, color);
@@ -181,6 +184,48 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
               </button>
             ))}
           </div>
+        </>
+      )}
+
+      {tool === 'highlighter' && (
+        <>
+          {renderPresetRow(
+            'highlighter',
+            drawingStore.highlighterPresets,
+            state.highlighterPresetIndex,
+            (i) => drawingStore.selectHighlighterPreset(i)
+          )}
+          <div className="pill-divider" />
+          <div className="width-row">
+            {state.highlighterSettings.widthOptions.map((w) => (
+              <button
+                key={w}
+                type="button"
+                className={`width-btn ${state.highlighterSettings.thickness === w ? 'active' : ''}`}
+                title={`Highlighter Width ${w} pt`}
+                onClick={() => drawingStore.setHighlighterThickness(w)}
+              >
+                <span className="width-dot" style={{ width: 6 + w * 0.32, height: 6 + w * 0.32 }} />
+              </button>
+            ))}
+          </div>
+          <div className="pill-divider" />
+          <button
+            type="button"
+            className="opacity-swatch-btn"
+            title={`Highlighter Opacity: ${Math.round(state.highlighterSettings.opacity * 100)}% (click to cycle 25% / 38% / 52%)`}
+            onClick={() => drawingStore.cycleHighlighterOpacity()}
+          >
+            <span
+              className="opacity-swatch-fill"
+              style={{
+                backgroundColor: colorToCss(
+                  drawingStore.activeHighlighterColor,
+                  state.highlighterSettings.opacity
+                ),
+              }}
+            />
+          </button>
         </>
       )}
 
@@ -588,7 +633,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
           <button
             type="button"
             className={`mini-icon-btn lg ${state.eraserSettings.eraseTarget !== 'all' ? 'active' : ''}`}
-            title={`Erase Target: ${state.eraserSettings.eraseTarget} (tap to cycle All / Pen / Sharpie / Fill)`}
+            title={`Erase Target: ${state.eraserSettings.eraseTarget} (tap to cycle All / Pen / Sharpie / Highlighter / Fill)`}
             onClick={() => drawingStore.cycleEraseTarget()}
           >
             <Icon name={eraseTargetIcon} size={16} />

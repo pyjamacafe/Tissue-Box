@@ -11,19 +11,22 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
     let color: CodableColor
     let opacity: Double
     let presetIndex: Int
+    var zOrder: Int? = nil
 
     init(
         id: UUID = UUID(),
         contours: [[CGPoint]],
         color: Color,
         opacity: Double = 1.0,
-        presetIndex: Int = -1
+        presetIndex: Int = -1,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.contours = contours
         self.color = CodableColor(color)
         self.opacity = opacity
         self.presetIndex = presetIndex
+        self.zOrder = zOrder
     }
 
     init(
@@ -31,17 +34,19 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         contours: [[CGPoint]],
         codableColor: CodableColor,
         opacity: Double = 1.0,
-        presetIndex: Int = -1
+        presetIndex: Int = -1,
+        zOrder: Int? = nil
     ) {
         self.id = id
         self.contours = contours
         self.color = codableColor
         self.opacity = opacity
         self.presetIndex = presetIndex
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, contours, color, opacity, presetIndex
+        case id, contours, color, opacity, presetIndex, zOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -51,6 +56,7 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         color = try c.decode(CodableColor.self, forKey: .color)
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
         presetIndex = try c.decodeIfPresent(Int.self, forKey: .presetIndex) ?? -1
+        zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
     }
 
     var uiColor: Color { color.color }

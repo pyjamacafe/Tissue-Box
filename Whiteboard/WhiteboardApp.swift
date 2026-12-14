@@ -350,6 +350,9 @@ private struct AppMenuCommands: Commands {
         let isCurrentBookmarked = activeModel?.isCurrentPDFPageBookmarked ?? false
         let isZoomLocked = activeModel?.isPDFZoomLocked ?? false
         let isToolbarVisible = activeModel?.isToolbarVisible ?? true
+        let hasSelectedItems = activeModel?.hasSelectedItems ?? false
+        let isEditingText = activeModel?.isEditingText ?? false
+        let disableSelectionArrange = disableCanvasTools || isEditingText || !hasSelectedItems
 
         CommandGroup(replacing: .appInfo) {
             Button("About Tissue Box") { activeModel?.showAbout = true }
@@ -538,6 +541,9 @@ private struct AppMenuCommands: Commands {
             Button("Sharpie") { activeModel?.selectTool(.sharpie) }
                 .keyboardShortcut("s", modifiers: [])
                 .disabled(disableCanvasTools)
+            Button("Highlighter") { activeModel?.selectTool(.highlighter) }
+                .keyboardShortcut("m", modifiers: [])
+                .disabled(disableCanvasTools)
             Button("Fill") { activeModel?.selectTool(.fill) }
                 .keyboardShortcut("f", modifiers: [])
                 .disabled(disableCanvasTools)
@@ -565,6 +571,23 @@ private struct AppMenuCommands: Commands {
             }
             .keyboardShortcut(.tab, modifiers: [])
             .disabled(disableCanvasTools)
+        }
+        CommandMenu("Arrange") {
+            Button("Bring to Front") { activeModel?.bringSelectedToFront() }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(disableSelectionArrange)
+            Button("Bring Forward") { activeModel?.bringSelectedForward() }
+                .keyboardShortcut("]", modifiers: [.command, .option])
+                .disabled(disableSelectionArrange)
+            Button("Send Backward") { activeModel?.sendSelectedBackward() }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+                .disabled(disableSelectionArrange)
+            Button("Send to Back") { activeModel?.sendSelectedToBack() }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(disableSelectionArrange)
+            Divider()
+            Button("Cut Selection") { activeModel?.cutSelected() }
+                .disabled(disableSelectionArrange)
         }
     }
 }

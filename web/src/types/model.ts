@@ -26,6 +26,8 @@ export interface Stroke {
   presetIndex: number;
   isCatmullRom: boolean;
   isSharpie: boolean;
+  isHighlighter?: boolean;
+  zOrder?: number;
 }
 
 export interface FillShape {
@@ -34,6 +36,7 @@ export interface FillShape {
   color: CodableColor;
   opacity: number;
   presetIndex: number;
+  zOrder?: number;
 }
 
 export interface PlacedImage {
@@ -50,6 +53,7 @@ export interface PlacedImage {
   blurEdges?: boolean;
   /** Optional tiny monospace caption rendered centered below the image */
   caption?: string;
+  zOrder?: number;
 }
 
 export interface CanvasScene {
@@ -120,6 +124,7 @@ export interface CanvasShape {
   endArrowhead?: ConnectorArrowhead;
   strokeDash?: StrokeDashStyle;
   label?: string;
+  zOrder?: number;
 }
 
 export interface TextLabel {
@@ -132,6 +137,7 @@ export interface TextLabel {
   isBold: boolean;
   /** Radians, clockwise in canvas (y-down) coordinates */
   rotation: number;
+  zOrder?: number;
 }
 
 export type PDFScrollMode = 'continuous' | 'continuousHorizontal' | 'singlePage' | 'twoPage';
@@ -364,7 +370,7 @@ export interface TrashEntry {
   data?: SaveData;
 }
 
-export type Tool = 'pen' | 'sharpie' | 'fill' | 'shape' | 'text' | 'eraser' | 'pointer' | 'select';
+export type Tool = 'pen' | 'sharpie' | 'highlighter' | 'fill' | 'shape' | 'text' | 'eraser' | 'pointer' | 'select';
 
 export function isSelectionTool(tool: Tool): boolean {
   return tool === 'select' || tool === 'pointer';
@@ -404,11 +410,12 @@ export type FillOverlapMode = 'replace' | 'blend';
 
 export type EraserMode = 'partial' | 'full';
 
-export type EraseTarget = 'all' | 'pen' | 'sharpie' | 'fill';
+export type EraseTarget = 'all' | 'pen' | 'sharpie' | 'highlighter' | 'fill';
 
 export type ToolbarItemID =
   | 'pen'
   | 'sharpie'
+  | 'highlighter'
   | 'fill'
   | 'shape'
   | 'text'
@@ -420,8 +427,11 @@ export type ToolbarItemID =
   | 'undo'
   | 'redo'
   | 'clear'
+  | 'cut'
   | 'copy'
   | 'paste'
+  | 'bringToFront'
+  | 'sendToBack'
   | 'importImage'
   | 'center'
   | 'fitContent'
@@ -441,6 +451,7 @@ export type ToolbarItemID =
 export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'pen',
   'sharpie',
+  'highlighter',
   'fill',
   'shape',
   'text',
@@ -452,8 +463,11 @@ export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'undo',
   'redo',
   'clear',
+  'cut',
   'copy',
   'paste',
+  'bringToFront',
+  'sendToBack',
   'importImage',
   'center',
   'fitContent',
@@ -474,6 +488,7 @@ export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
 export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'pen',
   'sharpie',
+  'highlighter',
   'fill',
   'eraser',
   'pointer',
@@ -558,6 +573,51 @@ export interface PenSettings {
   widthOptions: number[];
   lightPresets: CodableColor[];
   darkPresets: CodableColor[];
+}
+
+export interface HighlighterSettings {
+  lightColor: CodableColor;
+  darkColor: CodableColor;
+  thickness: number;
+  widthOptions: number[];
+  opacity: number;
+  opacityOptions: number[];
+  lightPresets: CodableColor[];
+  darkPresets: CodableColor[];
+}
+
+export const DEFAULT_HIGHLIGHTER_OPACITY = 0.38;
+
+export const DEFAULT_HIGHLIGHTER_LIGHT_PRESETS: CodableColor[] = [
+  { r: 1.0, g: 0.92, b: 0.18, a: 1 },  // Yellow
+  { r: 0.46, g: 0.94, b: 0.4, a: 1 },  // Lime Green
+  { r: 0.36, g: 0.84, b: 1.0, a: 1 },  // Sky Blue
+  { r: 1.0, g: 0.52, b: 0.78, a: 1 },  // Pink
+  { r: 1.0, g: 0.68, b: 0.26, a: 1 },  // Orange
+  { r: 0.78, g: 0.56, b: 1.0, a: 1 },  // Lavender
+  { r: 1.0, g: 0.45, b: 0.42, a: 1 },  // Coral Red
+  { r: 0.35, g: 0.92, b: 0.78, a: 1 }, // Mint
+  { r: 0.95, g: 0.84, b: 0.35, a: 1 }, // Custom slot 9
+];
+
+export const DEFAULT_HIGHLIGHTER_DARK_PRESETS: CodableColor[] = [
+  { r: 1.0, g: 0.92, b: 0.25, a: 1 },
+  { r: 0.42, g: 0.95, b: 0.46, a: 1 },
+  { r: 0.38, g: 0.85, b: 1.0, a: 1 },
+  { r: 1.0, g: 0.52, b: 0.8, a: 1 },
+  { r: 1.0, g: 0.7, b: 0.3, a: 1 },
+  { r: 0.8, g: 0.58, b: 1.0, a: 1 },
+  { r: 1.0, g: 0.48, b: 0.46, a: 1 },
+  { r: 0.38, g: 0.94, b: 0.82, a: 1 },
+  { r: 0.96, g: 0.86, b: 0.4, a: 1 },
+];
+
+export function strokeHighlighterOpacity(stroke: Stroke): number {
+  const a = stroke.color?.a;
+  if (typeof a === 'number' && Number.isFinite(a) && a >= 0.1 && a < 0.95) {
+    return a;
+  }
+  return DEFAULT_HIGHLIGHTER_OPACITY;
 }
 
 export interface FillSettings {
@@ -716,6 +776,19 @@ export function defaultSharpieSettings(): PenSettings {
     widthOptions: [2, 2.5, 3, 3.5, 4],
     lightPresets: DEFAULT_LIGHT_PRESETS.map((c) => ({ ...c })),
     darkPresets: DEFAULT_DARK_PRESETS.map((c) => ({ ...c })),
+  };
+}
+
+export function defaultHighlighterSettings(): HighlighterSettings {
+  return {
+    lightColor: { ...DEFAULT_HIGHLIGHTER_LIGHT_PRESETS[0] },
+    darkColor: { ...DEFAULT_HIGHLIGHTER_DARK_PRESETS[0] },
+    thickness: 18,
+    widthOptions: [10, 14, 18, 26, 36],
+    opacity: DEFAULT_HIGHLIGHTER_OPACITY,
+    opacityOptions: [0.25, 0.38, 0.52],
+    lightPresets: DEFAULT_HIGHLIGHTER_LIGHT_PRESETS.map((c) => ({ ...c })),
+    darkPresets: DEFAULT_HIGHLIGHTER_DARK_PRESETS.map((c) => ({ ...c })),
   };
 }
 

@@ -473,8 +473,9 @@ nonisolated enum GeometryEngine {
         let isTargeted: (Stroke) -> Bool = { stroke in
             switch target {
             case .all: return true
-            case .pen: return !stroke.isSharpie
+            case .pen: return !stroke.isSharpie && !stroke.isHighlighter
             case .sharpie: return stroke.isSharpie
+            case .highlighter: return stroke.isHighlighter
             case .fill: return false
             }
         }
@@ -556,12 +557,14 @@ nonisolated enum GeometryEngine {
                     if segment.count >= 2 {
                         result.append(Stroke(
                             points: segment,
-                            color: pen.uiColor,
+                            codableColor: pen.color,
                             lineWidth: pen.lineWidth,
                             isEraser: false,
                             presetIndex: pen.presetIndex,
                             isCatmullRom: pen.isCatmullRom,
-                            isSharpie: pen.isSharpie
+                            isSharpie: pen.isSharpie,
+                            isHighlighter: pen.isHighlighter,
+                            zOrder: pen.zOrder
                         ))
                     }
                     segment = erasedPoint ? [] : [pp]
@@ -572,12 +575,14 @@ nonisolated enum GeometryEngine {
             if segment.count >= 2 {
                 result.append(Stroke(
                     points: segment,
-                    color: pen.uiColor,
+                    codableColor: pen.color,
                     lineWidth: pen.lineWidth,
                     isEraser: false,
                     presetIndex: pen.presetIndex,
                     isCatmullRom: pen.isCatmullRom,
-                    isSharpie: pen.isSharpie
+                    isSharpie: pen.isSharpie,
+                    isHighlighter: pen.isHighlighter,
+                    zOrder: pen.zOrder
                 ))
             }
         }

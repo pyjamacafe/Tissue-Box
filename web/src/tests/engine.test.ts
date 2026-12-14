@@ -885,7 +885,7 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(store.getSnapshot().selectedTextIds).toEqual([lblId]);
     store.transformSelected(1.2, 0);
     expect(store.getSnapshot().textLabels[0].fontSize).toBeCloseTo(36, 1);
-    store.recolorSelected(DEFAULT_LIGHT_PRESETS[4], 4);
+    store.recolorSelected(store.textPresets[4], 4);
     expect(store.getSnapshot().textLabels[0].presetIndex).toBe(4);
     store.duplicateSelected();
     expect(store.getSnapshot().textLabels.length).toBe(2);
@@ -1150,7 +1150,16 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(dest.getSnapshot().shapeSettings.darkPresets[1]).not.toEqual(customSwatch);
 
     // Default toolbar layout and 3-way theme cycle (light -> dark -> system -> light)
-    expect(dest.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'sharpie', 'fill', 'eraser', 'pointer', 'select', 'scenes']);
+    expect(dest.getSnapshot().pinnedToolbarItems).toEqual([
+      'pen',
+      'sharpie',
+      'highlighter',
+      'fill',
+      'eraser',
+      'pointer',
+      'select',
+      'scenes',
+    ]);
     expect(dest.getSnapshot().appSettings.themeMode).toBe('light');
     dest.cycleThemeMode();
     expect(dest.getSnapshot().appSettings.themeMode).toBe('dark');
@@ -3804,11 +3813,12 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(clamped.x).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
     expect(clamped.y).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
 
-    // 5. Ring tool order mirrors visible pinnedToolbarItems (Pointer & Scenes by default, no Shapes/Text unless pinned)
+    // 5. Ring tool order mirrors visible pinnedToolbarItems (Highlighter, Pointer & Scenes by default, no Shapes/Text unless pinned)
     const store = new DrawingStore(false);
     expect(resolveRadialToolbarItems(store.getSnapshot().pinnedToolbarItems, false)).toEqual([
       'pen',
       'sharpie',
+      'highlighter',
       'fill',
       'eraser',
       'pointer',

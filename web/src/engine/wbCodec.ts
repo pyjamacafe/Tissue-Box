@@ -153,6 +153,8 @@ export function encodeWBJson(data: SaveData): string {
       presetIndex: s.presetIndex,
       isCatmullRom: s.isCatmullRom,
       isSharpie: s.isSharpie,
+      ...(s.isHighlighter ? { isHighlighter: true } : {}),
+      ...(typeof s.zOrder === 'number' && Number.isFinite(s.zOrder) ? { zOrder: Math.trunc(s.zOrder) } : {}),
     })),
     placedImages: data.placedImages.map((img) => ({
       id: img.id,
@@ -163,6 +165,7 @@ export function encodeWBJson(data: SaveData): string {
       ...(img.hasBorder ? { hasBorder: true } : {}),
       ...(img.blurEdges ? { blurEdges: true } : {}),
       ...(img.caption?.trim() ? { caption: img.caption.trim() } : {}),
+      ...(typeof img.zOrder === 'number' && Number.isFinite(img.zOrder) ? { zOrder: Math.trunc(img.zOrder) } : {}),
     })),
     fills: data.fills.map((f) => ({
       id: f.id,
@@ -170,6 +173,7 @@ export function encodeWBJson(data: SaveData): string {
       color: f.color,
       opacity: f.opacity,
       presetIndex: f.presetIndex,
+      ...(typeof f.zOrder === 'number' && Number.isFinite(f.zOrder) ? { zOrder: Math.trunc(f.zOrder) } : {}),
     })),
     scenes: data.scenes.map((sc) => ({
       id: sc.id,
@@ -203,6 +207,7 @@ export function encodeWBJson(data: SaveData): string {
         ...(endArrow !== defaultEnd ? { endArrowhead: endArrow } : {}),
         ...(dash !== 'solid' ? { strokeDash: dash } : {}),
         ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        ...(typeof sh.zOrder === 'number' && Number.isFinite(sh.zOrder) ? { zOrder: Math.trunc(sh.zOrder) } : {}),
       };
     }),
     textLabels: (data.textLabels ?? []).map((t) => ({
@@ -214,6 +219,7 @@ export function encodeWBJson(data: SaveData): string {
       presetIndex: t.presetIndex,
       isBold: t.isBold,
       rotation: t.rotation || 0,
+      ...(typeof t.zOrder === 'number' && Number.isFinite(t.zOrder) ? { zOrder: Math.trunc(t.zOrder) } : {}),
     })),
     ...(data.pdfDocument
       ? {
@@ -261,6 +267,8 @@ export function decodeWBJson(jsonText: string): SaveData {
       presetIndex: typeof o.presetIndex === 'number' ? o.presetIndex : -1,
       isCatmullRom: Boolean(o.isCatmullRom),
       isSharpie: Boolean(o.isSharpie),
+      ...(o.isHighlighter ? { isHighlighter: true } : {}),
+      ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
     };
   });
 
@@ -280,6 +288,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       ...(o.hasBorder ? { hasBorder: true } : {}),
       ...(o.blurEdges ? { blurEdges: true } : {}),
       ...(rawCaption ? { caption: rawCaption } : {}),
+      ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
     };
   });
 
@@ -296,6 +305,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       color: decodeColor(o.color),
       opacity: typeof o.opacity === 'number' ? o.opacity : 1.0,
       presetIndex: typeof o.presetIndex === 'number' ? o.presetIndex : -1,
+      ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
     };
   });
 
@@ -378,6 +388,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       ...(endArrowhead && endArrowhead !== defaultEnd ? { endArrowhead } : {}),
       ...(strokeDash && strokeDash !== 'solid' ? { strokeDash } : {}),
       ...(rawLabel ? { label: rawLabel } : {}),
+      ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
     };
   });
 
@@ -393,6 +404,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       presetIndex: typeof o.presetIndex === 'number' ? o.presetIndex : -1,
       isBold: Boolean(o.isBold),
       rotation: typeof o.rotation === 'number' && Number.isFinite(o.rotation) ? o.rotation : 0,
+      ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
     };
   });
 
@@ -505,6 +517,8 @@ const TBWB_FLAG_IMAGE_STYLES = 0x0002;
 const TBWB_FLAG_PDF_DOCUMENT = 0x0004;
 const TBWB_FLAG_PDF_EXTRAS = 0x0008;
 export const TBWB_FLAG_MARKDOWN_DOCUMENT = 0x0010;
+export const TBWB_FLAG_Z_ORDER = 0x0020;
+const TBWB_Z_ORDER_NONE = -2147483648; // Int32.min sentinel matching Swift WBBinaryCodec
 const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
 const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
@@ -961,6 +975,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     if (s.isEraser) flags |= 1 << 0;
     if (s.isCatmullRom) flags |= 1 << 1;
     if (s.isSharpie) flags |= 1 << 2;
+    if (s.isHighlighter) flags |= 1 << 3;
     writer.writeUInt8(flags);
     writer.writeUInt32(s.points.length);
     for (const pt of s.points) {
@@ -1131,6 +1146,29 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeString(JSON.stringify(toPortableMarkdownDocument(mdDoc)));
   }
 
+  // Optional trailing Z-order section (immediately after Markdown section)
+  const hasZOrder =
+    strokes.some((s) => typeof s.zOrder === 'number') ||
+    placedImages.some((i) => typeof i.zOrder === 'number') ||
+    fills.some((f) => typeof f.zOrder === 'number') ||
+    shapes.some((sh) => typeof sh.zOrder === 'number') ||
+    textLabels.some((t) => typeof t.zOrder === 'number');
+  if (hasZOrder) {
+    const writeZ = (z?: number) => {
+      if (typeof z === 'number' && Number.isFinite(z)) {
+        const clamped = Math.max(-2147483647, Math.min(2147483647, Math.trunc(z)));
+        writer.writeInt32(clamped);
+      } else {
+        writer.writeInt32(TBWB_Z_ORDER_NONE);
+      }
+    };
+    for (const s of strokes) writeZ(s.zOrder);
+    for (const img of placedImages) writeZ(img.zOrder);
+    for (const f of fills) writeZ(f.zOrder);
+    for (const sh of shapes) writeZ(sh.zOrder);
+    for (const t of textLabels) writeZ(t.zOrder);
+  }
+
   const uncompressedVector = writer.finish();
   const uncompressedLen = uncompressedVector.length;
 
@@ -1139,7 +1177,8 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     (hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0) |
     (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0) |
     (hasPDFExtras ? TBWB_FLAG_PDF_EXTRAS : 0) |
-    (hasMarkdownDocument ? TBWB_FLAG_MARKDOWN_DOCUMENT : 0);
+    (hasMarkdownDocument ? TBWB_FLAG_MARKDOWN_DOCUMENT : 0) |
+    (hasZOrder ? TBWB_FLAG_Z_ORDER : 0);
   let vectorPayload = uncompressedVector;
   if (uncompressedLen > 0) {
     const compressed = await deflateRaw(uncompressedVector);
@@ -1237,6 +1276,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     for (let j = 0; j < pointCount; j++) {
       points[j] = { x: reader.readFloat64(), y: reader.readFloat64() };
     }
+    const isHighlighter = (flags & (1 << 3)) !== 0;
     strokes[i] = {
       id,
       points,
@@ -1246,6 +1286,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       presetIndex,
       isCatmullRom: (flags & (1 << 1)) !== 0,
       isSharpie: (flags & (1 << 2)) !== 0,
+      ...(isHighlighter ? { isHighlighter: true } : {}),
     };
   }
 
@@ -1478,6 +1519,33 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
       markdownDocument = decodeMarkdownDocument(JSON.parse(mdStr));
     } catch {
       // Ignore malformed optional Markdown document payload
+    }
+  }
+
+  if ((headerFlags & TBWB_FLAG_Z_ORDER) !== 0) {
+    const readZ = (): number | undefined => {
+      const raw = reader.readInt32();
+      return raw === TBWB_Z_ORDER_NONE ? undefined : raw;
+    };
+    for (let i = 0; i < strokeCount; i++) {
+      const z = readZ();
+      if (z !== undefined) strokes[i].zOrder = z;
+    }
+    for (let i = 0; i < imageCount; i++) {
+      const z = readZ();
+      if (z !== undefined) placedImages[i].zOrder = z;
+    }
+    for (let i = 0; i < fillCount; i++) {
+      const z = readZ();
+      if (z !== undefined) fills[i].zOrder = z;
+    }
+    for (let i = 0; i < shapeCount; i++) {
+      const z = readZ();
+      if (z !== undefined) shapes[i].zOrder = z;
+    }
+    for (let i = 0; i < textLabelCount; i++) {
+      const z = readZ();
+      if (z !== undefined) textLabels[i].zOrder = z;
     }
   }
 

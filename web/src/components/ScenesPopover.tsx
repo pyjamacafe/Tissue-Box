@@ -34,6 +34,7 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({
           textLabels: state.textLabels,
           penPresets: drawingStore.penPresets,
           sharpiePresets: drawingStore.sharpiePresets,
+          highlighterPresets: drawingStore.highlighterPresets,
           fillPresets: drawingStore.fillPresets,
           shapePresets: drawingStore.shapePresets,
           textPresets: drawingStore.textPresets,

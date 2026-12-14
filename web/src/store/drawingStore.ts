@@ -17,6 +17,7 @@ import type {
   FillOverlapMode,
   FillSettings,
   FillShape,
+  HighlighterSettings,
   MarkdownBookmark,
   MarkdownDocument,
   PDFBookmark,
@@ -65,13 +66,16 @@ import {
   defaultEraserSettings,
   isValidTabbedSwipeAction,
   defaultFillSettings,
+  defaultHighlighterSettings,
   defaultPenSettings,
   defaultSharpieSettings,
   defaultShapeSettings,
   defaultTextSettings,
   generateId,
   isSelectionTool,
+  strokeHighlighterOpacity,
 } from '../types/model';
+import { compareZOrderRank, effectiveZOrderRank, type ZOrderRank } from '../engine/renderer';
 import {
   boundingBox,
   CONNECTOR_EDGE_ANCHORS,
@@ -235,11 +239,13 @@ export interface DrawingState {
 
   penPresetIndex: number;
   sharpiePresetIndex: number;
+  highlighterPresetIndex: number;
   fillPresetIndex: number;
   shapePresetIndex: number;
   textPresetIndex: number;
   penSettings: PenSettings;
   sharpieSettings: PenSettings;
+  highlighterSettings: HighlighterSettings;
   fillSettings: FillSettings;
   shapeSettings: ShapeSettings;
   textSettings: TextSettings;
@@ -382,11 +388,13 @@ export class DrawingStore {
       quickMenuLocation: { x: 0, y: 0 },
       penPresetIndex: 0,
       sharpiePresetIndex: 0,
+      highlighterPresetIndex: 0,
       fillPresetIndex: 5,
       shapePresetIndex: 0,
       textPresetIndex: 0,
       penSettings: defaultPenSettings(),
       sharpieSettings: defaultSharpieSettings(),
+      highlighterSettings: defaultHighlighterSettings(),
       fillSettings: defaultFillSettings(),
       shapeSettings: defaultShapeSettings(),
       textSettings: defaultTextSettings(),
@@ -1643,6 +1651,7 @@ export class DrawingStore {
         JSON.stringify({
           penSettings: s.penSettings,
           sharpieSettings: s.sharpieSettings,
+          highlighterSettings: s.highlighterSettings,
           fillSettings: s.fillSettings,
           shapeSettings: s.shapeSettings,
           textSettings: s.textSettings,
@@ -1650,6 +1659,7 @@ export class DrawingStore {
           appSettings: s.appSettings,
           penPresetIndex: s.penPresetIndex,
           sharpiePresetIndex: s.sharpiePresetIndex,
+          highlighterPresetIndex: s.highlighterPresetIndex,
           fillPresetIndex: s.fillPresetIndex,
           shapePresetIndex: s.shapePresetIndex,
           textPresetIndex: s.textPresetIndex,
@@ -1774,6 +1784,20 @@ export class DrawingStore {
             darkPresets: ensurePresets(parsed.sharpieSettings.darkPresets, this.state.sharpieSettings.darkPresets),
           };
         }
+        if (parsed.highlighterSettings) {
+          this.state.highlighterSettings = {
+            ...this.state.highlighterSettings,
+            ...parsed.highlighterSettings,
+            lightPresets: ensurePresets(
+              parsed.highlighterSettings.lightPresets,
+              this.state.highlighterSettings.lightPresets
+            ),
+            darkPresets: ensurePresets(
+              parsed.highlighterSettings.darkPresets,
+              this.state.highlighterSettings.darkPresets
+            ),
+          };
+        }
         if (parsed.fillSettings) {
           this.state.fillSettings = {
             ...this.state.fillSettings,
@@ -1806,6 +1830,9 @@ export class DrawingStore {
         }
         if (typeof parsed.penPresetIndex === 'number') this.state.penPresetIndex = parsed.penPresetIndex;
         if (typeof parsed.sharpiePresetIndex === 'number') this.state.sharpiePresetIndex = parsed.sharpiePresetIndex;
+        if (typeof parsed.highlighterPresetIndex === 'number') {
+          this.state.highlighterPresetIndex = parsed.highlighterPresetIndex;
+        }
         if (typeof parsed.fillPresetIndex === 'number') this.state.fillPresetIndex = parsed.fillPresetIndex;
         if (typeof parsed.shapePresetIndex === 'number') this.state.shapePresetIndex = parsed.shapePresetIndex;
         if (typeof parsed.textPresetIndex === 'number') this.state.textPresetIndex = parsed.textPresetIndex;
@@ -1870,6 +1897,12 @@ export class DrawingStore {
       : this.state.sharpieSettings.lightPresets;
   }
 
+  get highlighterPresets(): CodableColor[] {
+    return this.state.appSettings.isDarkMode
+      ? this.state.highlighterSettings.darkPresets
+      : this.state.highlighterSettings.lightPresets;
+  }
+
   get fillPresets(): CodableColor[] {
     return this.state.appSettings.isDarkMode
       ? this.state.fillSettings.darkPresets
@@ -1894,6 +1927,10 @@ export class DrawingStore {
 
   get activeSharpieColor(): CodableColor {
     return this.sharpiePresets[this.state.sharpiePresetIndex] ?? this.sharpiePresets[0];
+  }
+
+  get activeHighlighterColor(): CodableColor {
+    return this.highlighterPresets[this.state.highlighterPresetIndex] ?? this.highlighterPresets[0];
   }
 
   get activeFillColor(): CodableColor {
@@ -2170,6 +2207,61 @@ export class DrawingStore {
   setSharpieThickness(thickness: number): void {
     this.emit({ sharpieSettings: { ...this.state.sharpieSettings, thickness } });
     this.persistSettings();
+  }
+
+  selectHighlighterPreset(index: number): void {
+    if (index < 0 || index >= this.highlighterPresets.length) return;
+    const color = this.highlighterPresets[index];
+    this.emit({
+      highlighterPresetIndex: index,
+      highlighterSettings: {
+        ...this.state.highlighterSettings,
+        ...(this.state.appSettings.isDarkMode ? { darkColor: color } : { lightColor: color }),
+      },
+    });
+    this.persistSettings();
+  }
+
+  updateHighlighterPresetColor(index: number, color: CodableColor): void {
+    const isDark = this.state.appSettings.isDarkMode;
+    const opaque: CodableColor = { r: color.r, g: color.g, b: color.b, a: 1 };
+    const nextPresets = (
+      isDark ? this.state.highlighterSettings.darkPresets : this.state.highlighterSettings.lightPresets
+    ).map((c, i) => (i === index ? opaque : c));
+    this.emit(
+      {
+        highlighterSettings: {
+          ...this.state.highlighterSettings,
+          ...(isDark ? { darkPresets: nextPresets } : { lightPresets: nextPresets }),
+          ...(this.state.highlighterPresetIndex === index
+            ? isDark
+              ? { darkColor: opaque }
+              : { lightColor: opaque }
+            : {}),
+        },
+      },
+      true
+    );
+    this.persistSettings();
+  }
+
+  setHighlighterThickness(thickness: number): void {
+    this.emit({ highlighterSettings: { ...this.state.highlighterSettings, thickness } });
+    this.persistSettings();
+  }
+
+  setHighlighterOpacity(opacity: number): void {
+    const clamped = Math.max(0.15, Math.min(0.75, opacity));
+    this.emit({ highlighterSettings: { ...this.state.highlighterSettings, opacity: clamped } });
+    this.persistSettings();
+  }
+
+  cycleHighlighterOpacity(): void {
+    const opts = this.state.highlighterSettings.opacityOptions;
+    const cur = this.state.highlighterSettings.opacity;
+    const idx = opts.findIndex((v) => Math.abs(v - cur) < 0.02);
+    const next = opts[(idx + 1) % opts.length] ?? opts[0];
+    this.setHighlighterOpacity(next);
   }
 
   selectFillPreset(index: number): void {
@@ -2469,6 +2561,9 @@ export class DrawingStore {
       sharpiePresets: dark
         ? this.state.sharpieSettings.darkPresets
         : this.state.sharpieSettings.lightPresets,
+      highlighterPresets: dark
+        ? this.state.highlighterSettings.darkPresets
+        : this.state.highlighterSettings.lightPresets,
       fillPresets: dark ? this.state.fillSettings.darkPresets : this.state.fillSettings.lightPresets,
       shapePresets: dark
         ? this.state.shapeSettings.darkPresets
@@ -3118,7 +3213,7 @@ export class DrawingStore {
     }
     let finalShape: CanvasShape;
     if (isLineLikeShape(cur.kind)) {
-      finalShape = { ...cur, start: { ...cur.start }, end: { ...cur.end }, rotation: 0 };
+      finalShape = { ...cur, start: { ...cur.start }, end: { ...cur.end }, rotation: 0, zOrder: this.nextZOrder() };
     } else {
       const r = shapeRect(cur);
       if (r.width < 4 && r.height < 4) {
@@ -3130,6 +3225,7 @@ export class DrawingStore {
         start: { x: r.x, y: r.y },
         end: { x: r.x + r.width, y: r.y + r.height },
         rotation: 0,
+        zOrder: this.nextZOrder(),
       };
     }
     this.recordUndo();
@@ -3289,6 +3385,7 @@ export class DrawingStore {
         presetIndex,
         isBold,
         rotation,
+        zOrder: this.nextZOrder(),
       };
       this.emit(
         {
@@ -3421,7 +3518,7 @@ export class DrawingStore {
   }
 
   updateToolPresetColor(
-    tool: 'pen' | 'sharpie' | 'fill' | 'shape' | 'text',
+    tool: 'pen' | 'sharpie' | 'highlighter' | 'fill' | 'shape' | 'text',
     index: number,
     dark: boolean,
     color: CodableColor
@@ -3456,6 +3553,26 @@ export class DrawingStore {
               ...s,
               ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
               ...colorPatch(this.state.sharpiePresetIndex),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'highlighter': {
+        const s = this.state.highlighterSettings;
+        const opaque: CodableColor = { r: color.r, g: color.g, b: color.b, a: 1 };
+        const presets = (dark ? s.darkPresets : s.lightPresets).map((c, i) => (i === index ? opaque : c));
+        this.emit(
+          {
+            highlighterSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets } : { lightPresets: presets }),
+              ...(this.state.highlighterPresetIndex === index
+                ? dark
+                  ? { darkColor: opaque }
+                  : { lightColor: opaque }
+                : {}),
             },
           },
           true
@@ -3512,7 +3629,7 @@ export class DrawingStore {
   }
 
   resetToolPresets(
-    tool: 'pen' | 'sharpie' | 'fill' | 'shape' | 'text',
+    tool: 'pen' | 'sharpie' | 'highlighter' | 'fill' | 'shape' | 'text',
     dark: boolean
   ): void {
     const freshList = () => {
@@ -3521,6 +3638,8 @@ export class DrawingStore {
           return (dark ? defaultPenSettings().darkPresets : defaultPenSettings().lightPresets).map((c) => ({ ...c }));
         case 'sharpie':
           return (dark ? defaultSharpieSettings().darkPresets : defaultSharpieSettings().lightPresets).map((c) => ({ ...c }));
+        case 'highlighter':
+          return (dark ? defaultHighlighterSettings().darkPresets : defaultHighlighterSettings().lightPresets).map((c) => ({ ...c }));
         case 'fill':
           return (dark ? defaultFillSettings().darkPresets : defaultFillSettings().lightPresets).map((c) => ({ ...c }));
         case 'shape':
@@ -3552,6 +3671,20 @@ export class DrawingStore {
         this.emit(
           {
             sharpieSettings: {
+              ...s,
+              ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
+            },
+          },
+          true
+        );
+        break;
+      }
+      case 'highlighter': {
+        const s = this.state.highlighterSettings;
+        const active = presets[this.state.highlighterPresetIndex] ?? presets[0];
+        this.emit(
+          {
+            highlighterSettings: {
               ...s,
               ...(dark ? { darkPresets: presets, darkColor: active } : { lightPresets: presets, lightColor: active }),
             },
@@ -3653,6 +3786,15 @@ export class DrawingStore {
         presetIndex: s.sharpiePresetIndex,
         lightPresets: s.sharpieSettings.lightPresets,
         darkPresets: s.sharpieSettings.darkPresets,
+      },
+      highlighter: {
+        lightColor: s.highlighterSettings.lightColor,
+        darkColor: s.highlighterSettings.darkColor,
+        thickness: s.highlighterSettings.thickness,
+        opacity: s.highlighterSettings.opacity,
+        presetIndex: s.highlighterPresetIndex,
+        lightPresets: s.highlighterSettings.lightPresets,
+        darkPresets: s.highlighterSettings.darkPresets,
       },
       fill: {
         lightColor: s.fillSettings.lightColor,
@@ -3894,6 +4036,29 @@ export class DrawingStore {
       }
     }
 
+    const nextHighlighter: HighlighterSettings = { ...this.state.highlighterSettings };
+    let nextHighlighterIdx = this.state.highlighterPresetIndex;
+    if (parsed.highlighter && typeof parsed.highlighter === 'object') {
+      const h = parsed.highlighter as Record<string, unknown>;
+      const lp = parseColorArray(h.lightPresets);
+      const dp = parseColorArray(h.darkPresets);
+      if (lp) nextHighlighter.lightPresets = lp;
+      if (dp) nextHighlighter.darkPresets = dp;
+      const lc = parseColor(h.lightColor);
+      const dc = parseColor(h.darkColor);
+      if (lc) nextHighlighter.lightColor = lc;
+      if (dc) nextHighlighter.darkColor = dc;
+      if (typeof h.thickness === 'number' && h.thickness > 0) {
+        nextHighlighter.thickness = clamp(h.thickness, 6, 60);
+      }
+      if (typeof h.opacity === 'number' && h.opacity > 0) {
+        nextHighlighter.opacity = clamp(h.opacity, 0.15, 0.75);
+      }
+      if (typeof h.presetIndex === 'number' && h.presetIndex >= 0 && h.presetIndex < nextHighlighter.lightPresets.length) {
+        nextHighlighterIdx = Math.floor(h.presetIndex);
+      }
+    }
+
     const nextFill: FillSettings = { ...this.state.fillSettings };
     let nextFillIdx = this.state.fillPresetIndex;
     if (parsed.fill && typeof parsed.fill === 'object') {
@@ -4001,7 +4166,7 @@ export class DrawingStore {
       }
       if (typeof er.eraseTarget === 'string') {
         const t = er.eraseTarget.toLowerCase();
-        if (t === 'all' || t === 'pen' || t === 'sharpie' || t === 'fill') {
+        if (t === 'all' || t === 'pen' || t === 'sharpie' || t === 'highlighter' || t === 'fill') {
           nextEraser.eraseTarget = t;
         }
       }
@@ -4010,7 +4175,17 @@ export class DrawingStore {
     let nextTool: Tool = this.state.currentTool;
     if (typeof parsed.currentTool === 'string') {
       const tl = parsed.currentTool.toLowerCase();
-      if (tl === 'pen' || tl === 'sharpie' || tl === 'fill' || tl === 'shape' || tl === 'text' || tl === 'eraser' || tl === 'select') {
+      if (
+        tl === 'pen' ||
+        tl === 'sharpie' ||
+        tl === 'highlighter' ||
+        tl === 'fill' ||
+        tl === 'shape' ||
+        tl === 'text' ||
+        tl === 'eraser' ||
+        tl === 'pointer' ||
+        tl === 'select'
+      ) {
         nextTool = tl;
       }
     }
@@ -4034,12 +4209,14 @@ export class DrawingStore {
         appSettings: nextApp,
         penSettings: nextPen,
         sharpieSettings: nextSharpie,
+        highlighterSettings: nextHighlighter,
         fillSettings: nextFill,
         shapeSettings: nextShape,
         textSettings: nextText,
         eraserSettings: nextEraser,
         penPresetIndex: nextPenIdx,
         sharpiePresetIndex: nextSharpieIdx,
+        highlighterPresetIndex: nextHighlighterIdx,
         fillPresetIndex: nextFillIdx,
         shapePresetIndex: nextShapeIdx,
         textPresetIndex: nextTextIdx,
@@ -4059,12 +4236,14 @@ export class DrawingStore {
         appSettings: defaultAppSettings(),
         penSettings: defaultPenSettings(),
         sharpieSettings: defaultSharpieSettings(),
+        highlighterSettings: defaultHighlighterSettings(),
         fillSettings: defaultFillSettings(),
         shapeSettings: defaultShapeSettings(),
         textSettings: defaultTextSettings(),
         eraserSettings: defaultEraserSettings(),
         penPresetIndex: 0,
         sharpiePresetIndex: 0,
+        highlighterPresetIndex: 0,
         fillPresetIndex: 5,
         shapePresetIndex: 0,
         textPresetIndex: 0,
@@ -4217,21 +4396,33 @@ export class DrawingStore {
       if (activePageIdx === null) return;
     }
     const isSharpie = !isEraser && this.state.currentTool === 'sharpie';
-    const color = isEraser
+    const isHighlighter = !isEraser && this.state.currentTool === 'highlighter';
+    const color: CodableColor = isEraser
       ? { r: 1, g: 0, b: 0, a: 0.25 }
-      : isSharpie
-      ? this.activeSharpieColor
-      : this.activePenColor;
+      : isHighlighter
+        ? {
+            r: this.activeHighlighterColor.r,
+            g: this.activeHighlighterColor.g,
+            b: this.activeHighlighterColor.b,
+            a: this.state.highlighterSettings.opacity,
+          }
+        : isSharpie
+          ? this.activeSharpieColor
+          : this.activePenColor;
     const lineWidth = isEraser
       ? this.state.eraserSettings.size
-      : isSharpie
-      ? this.state.sharpieSettings.thickness
-      : this.state.penSettings.thickness;
+      : isHighlighter
+        ? this.state.highlighterSettings.thickness
+        : isSharpie
+          ? this.state.sharpieSettings.thickness
+          : this.state.penSettings.thickness;
     const presetIndex = isEraser
       ? -1
-      : isSharpie
-      ? this.state.sharpiePresetIndex
-      : this.state.penPresetIndex;
+      : isHighlighter
+        ? this.state.highlighterPresetIndex
+        : isSharpie
+          ? this.state.sharpiePresetIndex
+          : this.state.penPresetIndex;
 
     this.isCurrentStrokeSnapped = false;
     this.emit({
@@ -4245,6 +4436,8 @@ export class DrawingStore {
         presetIndex,
         isCatmullRom: !isEraser,
         isSharpie,
+        ...(isHighlighter ? { isHighlighter: true } : {}),
+        ...(isEraser ? {} : { zOrder: this.nextZOrder() }),
       },
       showQuickMenu: false,
     });
@@ -4347,6 +4540,7 @@ export class DrawingStore {
     const finalStroke: Stroke = {
       ...stroke,
       points: stroke.points.map((p) => ({ x: p.x, y: p.y })),
+      zOrder: stroke.zOrder ?? this.nextZOrder(),
     };
     this.recordUndo();
     const nextStrokes = [...this.state.strokes, finalStroke];
@@ -4706,10 +4900,15 @@ export class DrawingStore {
 
   private hitTestStroke(point: Point, scale: number): Stroke | null {
     const baseRadius = Math.max(10, 12 / Math.max(scale, 0.1));
-    const qR = baseRadius + 12;
+    const qR = baseRadius + 24;
     const queryRect: Rect = { x: point.x - qR, y: point.y - qR, width: qR * 2, height: qR * 2 };
     this.spatialGrid.sync(this.state.strokes);
-    const candidates = this.spatialGrid.queryIndices(queryRect).sort((a, b) => b - a);
+    const candidates = this.spatialGrid.queryIndices(queryRect).sort((a, b) =>
+      compareZOrderRank(
+        effectiveZOrderRank(this.state.strokes[b].zOrder, 3, b),
+        effectiveZOrderRank(this.state.strokes[a].zOrder, 3, a)
+      )
+    );
     for (const idx of candidates) {
       const s = this.state.strokes[idx];
       if (s.isEraser || s.points.length === 0) continue;
@@ -4807,31 +5006,78 @@ export class DrawingStore {
   }
 
   selectElement(point: Point, scale = 1): boolean {
-    const lbl = this.hitTestTextLabel(point);
-    if (lbl) {
-      this.recordUndo();
-      this.resetSelectionRotationTracking();
+    type Candidate =
+      | { kind: 'text'; item: TextLabel }
+      | { kind: 'stroke'; item: Stroke }
+      | { kind: 'shape'; item: CanvasShape }
+      | { kind: 'fill'; item: FillShape }
+      | { kind: 'image'; id: string };
+
+    let best: { rank: ZOrderRank; candidate: Candidate } | null = null;
+    const consider = (rank: ZOrderRank, candidate: Candidate) => {
+      if (!best || compareZOrderRank(rank, best.rank) > 0) {
+        best = { rank, candidate };
+      }
+    };
+
+    for (let i = 0; i < this.state.textLabels.length; i++) {
+      const lbl = this.state.textLabels[i];
+      if (textLabelContainsPoint(lbl, point, 6)) {
+        consider(effectiveZOrderRank(lbl.zOrder, 4, i), { kind: 'text', item: lbl });
+      }
+    }
+
+    const stroke = this.hitTestStroke(point, scale);
+    if (stroke) {
+      const idx = this.state.strokes.findIndex((s) => s.id === stroke.id);
+      if (idx >= 0) {
+        consider(effectiveZOrderRank(stroke.zOrder, 3, idx), { kind: 'stroke', item: stroke });
+      }
+    }
+
+    const shapeTol = Math.max(10, 12 / Math.max(scale, 0.1));
+    for (let i = 0; i < this.state.shapes.length; i++) {
+      const sh = this.state.shapes[i];
+      if (shapeContainsPoint(sh, point, shapeTol)) {
+        consider(effectiveZOrderRank(sh.zOrder, 2, i), { kind: 'shape', item: sh });
+      }
+    }
+
+    for (let i = 0; i < this.state.fills.length; i++) {
+      const f = this.state.fills[i];
+      if (fillContainsPoint(f, point)) {
+        consider(effectiveZOrderRank(f.zOrder, 1, i), { kind: 'fill', item: f });
+      }
+    }
+
+    for (let i = 0; i < this.state.placedImages.length; i++) {
+      const img = this.state.placedImages[i];
+      if (imageContainsPoint(img, point)) {
+        consider(effectiveZOrderRank(img.zOrder, 0, i), { kind: 'image', id: img.id });
+      }
+    }
+
+    if (!best) return false;
+    const winner = (best as { rank: ZOrderRank; candidate: Candidate }).candidate;
+
+    this.recordUndo();
+    this.resetSelectionRotationTracking();
+    if (winner.kind === 'text') {
       this.emit({
         selectedStrokeIds: [],
         selectedFillIds: [],
         selectedImageIds: [],
         selectedShapeIds: [],
-        selectedTextIds: [lbl.id],
+        selectedTextIds: [winner.item.id],
         selectionBoundary: [],
         selectionLasso: [],
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
-      return true;
-    }
-
-    const stroke = this.hitTestStroke(point, scale);
-    if (stroke) {
-      this.recordUndo();
-      this.resetSelectionRotationTracking();
-      const box = boundingBox([stroke], [], [], 8);
+    } else if (winner.kind === 'stroke') {
+      const box = boundingBox([winner.item], [], [], 8);
       this.emit({
-        selectedStrokeIds: [stroke.id],
+        selectedStrokeIds: [winner.item.id],
         selectedFillIds: [],
         selectedImageIds: [],
         selectedShapeIds: [],
@@ -4841,38 +5087,26 @@ export class DrawingStore {
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
-      return true;
-    }
-
-    const shape = this.hitTestShape(point, scale);
-    if (shape) {
-      this.recordUndo();
-      this.resetSelectionRotationTracking();
+    } else if (winner.kind === 'shape') {
       this.emit({
         selectedStrokeIds: [],
         selectedFillIds: [],
         selectedImageIds: [],
-        selectedShapeIds: [shape.id],
+        selectedShapeIds: [winner.item.id],
         selectedTextIds: [],
         selectionBoundary: [],
         selectionLasso: [],
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
-      return true;
-    }
-
-    const fill = this.hitTestFill(point);
-    if (fill) {
-      this.recordUndo();
-      this.resetSelectionRotationTracking();
-      const fb = fillBoundingBox(fill);
+    } else if (winner.kind === 'fill') {
+      const fb = fillBoundingBox(winner.item);
       const box = fb
         ? { x: fb.x - 8, y: fb.y - 8, width: fb.width + 16, height: fb.height + 16 }
         : null;
       this.emit({
         selectedStrokeIds: [],
-        selectedFillIds: [fill.id],
+        selectedFillIds: [winner.item.id],
         selectedImageIds: [],
         selectedShapeIds: [],
         selectedTextIds: [],
@@ -4881,17 +5115,11 @@ export class DrawingStore {
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
-      return true;
-    }
-
-    const imgId = this.hitTestImage(point);
-    if (imgId) {
-      this.recordUndo();
-      this.resetSelectionRotationTracking();
+    } else {
       this.emit({
         selectedStrokeIds: [],
         selectedFillIds: [],
-        selectedImageIds: [imgId],
+        selectedImageIds: [winner.id],
         selectedShapeIds: [],
         selectedTextIds: [],
         selectionBoundary: [],
@@ -4899,10 +5127,8 @@ export class DrawingStore {
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
-      return true;
     }
-
-    return false;
+    return true;
   }
 
   resetSelectionRotationTracking(): void {
@@ -5957,7 +6183,172 @@ export class DrawingStore {
     }
   }
 
-  // MARK: - Selection Actions (Delete, Duplicate, Recolor, Scale, Copy/Paste)
+  // MARK: - Unified Z-Order Layer Arrangement & Selection Actions
+
+  nextZOrder(): number {
+    let maxZ = -1;
+    for (const s of this.state.strokes) if (typeof s.zOrder === 'number' && s.zOrder > maxZ) maxZ = s.zOrder;
+    for (const im of this.state.placedImages) if (typeof im.zOrder === 'number' && im.zOrder > maxZ) maxZ = im.zOrder;
+    for (const f of this.state.fills) if (typeof f.zOrder === 'number' && f.zOrder > maxZ) maxZ = f.zOrder;
+    for (const sh of this.state.shapes) if (typeof sh.zOrder === 'number' && sh.zOrder > maxZ) maxZ = sh.zOrder;
+    for (const lbl of this.state.textLabels) if (typeof lbl.zOrder === 'number' && lbl.zOrder > maxZ) maxZ = lbl.zOrder;
+    const total =
+      this.state.strokes.length +
+      this.state.placedImages.length +
+      this.state.fills.length +
+      this.state.shapes.length +
+      this.state.textLabels.length;
+    return Math.max(maxZ + 1, total);
+  }
+
+  private sortedZOrderEntries() {
+    type Ref =
+      | { kind: 'image'; index: number }
+      | { kind: 'fill'; index: number }
+      | { kind: 'shape'; index: number }
+      | { kind: 'stroke'; index: number }
+      | { kind: 'text'; index: number };
+
+    const selS = new Set(this.state.selectedStrokeIds);
+    const selI = new Set(this.state.selectedImageIds);
+    const selF = new Set(this.state.selectedFillIds);
+    const selSh = new Set(this.state.selectedShapeIds);
+    const selT = new Set(this.state.selectedTextIds);
+
+    const entries: { ref: Ref; isSelected: boolean; rank: ZOrderRank }[] = [];
+    this.state.placedImages.forEach((im, i) =>
+      entries.push({ ref: { kind: 'image', index: i }, isSelected: selI.has(im.id), rank: effectiveZOrderRank(im.zOrder, 0, i) })
+    );
+    this.state.fills.forEach((f, i) =>
+      entries.push({ ref: { kind: 'fill', index: i }, isSelected: selF.has(f.id), rank: effectiveZOrderRank(f.zOrder, 1, i) })
+    );
+    this.state.shapes.forEach((sh, i) =>
+      entries.push({ ref: { kind: 'shape', index: i }, isSelected: selSh.has(sh.id), rank: effectiveZOrderRank(sh.zOrder, 2, i) })
+    );
+    this.state.strokes.forEach((s, i) => {
+      if (!s.isEraser) {
+        entries.push({ ref: { kind: 'stroke', index: i }, isSelected: selS.has(s.id), rank: effectiveZOrderRank(s.zOrder, 3, i) });
+      }
+    });
+    this.state.textLabels.forEach((lbl, i) =>
+      entries.push({ ref: { kind: 'text', index: i }, isSelected: selT.has(lbl.id), rank: effectiveZOrderRank(lbl.zOrder, 4, i) })
+    );
+    entries.sort((a, b) => compareZOrderRank(a.rank, b.rank));
+    return entries;
+  }
+
+  private applyCompactZOrders(
+    orderedRefs: Array<
+      | { kind: 'image'; index: number }
+      | { kind: 'fill'; index: number }
+      | { kind: 'shape'; index: number }
+      | { kind: 'stroke'; index: number }
+      | { kind: 'text'; index: number }
+    >
+  ): void {
+    const nextImages = this.state.placedImages.map((im) => ({ ...im }));
+    const nextFills = this.state.fills.map((f) => ({ ...f }));
+    const nextShapes = this.state.shapes.map((sh) => ({ ...sh }));
+    const nextStrokes = this.state.strokes.map((s) => ({ ...s }));
+    const nextTexts = this.state.textLabels.map((lbl) => ({ ...lbl }));
+
+    orderedRefs.forEach((ref, z) => {
+      switch (ref.kind) {
+        case 'image':
+          nextImages[ref.index].zOrder = z;
+          break;
+        case 'fill':
+          nextFills[ref.index].zOrder = z;
+          break;
+        case 'shape':
+          nextShapes[ref.index].zOrder = z;
+          break;
+        case 'stroke':
+          nextStrokes[ref.index].zOrder = z;
+          break;
+        case 'text':
+          nextTexts[ref.index].zOrder = z;
+          break;
+      }
+    });
+
+    this.emit(
+      {
+        placedImages: nextImages,
+        fills: nextFills,
+        shapes: nextShapes,
+        strokes: nextStrokes,
+        textLabels: nextTexts,
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
+    this.scheduleAutoSave();
+  }
+
+  bringSelectedToFront(): void {
+    if (!this.hasSelection) return;
+    const entries = this.sortedZOrderEntries();
+    if (entries.length < 2) return;
+    const unselected = entries.filter((e) => !e.isSelected);
+    const selected = entries.filter((e) => e.isSelected);
+    if (selected.length === 0 || unselected.length === 0) return;
+    this.recordUndo();
+    this.applyCompactZOrders([...unselected.map((e) => e.ref), ...selected.map((e) => e.ref)]);
+  }
+
+  sendSelectedToBack(): void {
+    if (!this.hasSelection) return;
+    const entries = this.sortedZOrderEntries();
+    if (entries.length < 2) return;
+    const selected = entries.filter((e) => e.isSelected);
+    const unselected = entries.filter((e) => !e.isSelected);
+    if (selected.length === 0 || unselected.length === 0) return;
+    this.recordUndo();
+    this.applyCompactZOrders([...selected.map((e) => e.ref), ...unselected.map((e) => e.ref)]);
+  }
+
+  bringSelectedForward(): void {
+    if (!this.hasSelection) return;
+    const entries = this.sortedZOrderEntries();
+    if (entries.length < 2) return;
+    let moved = false;
+    for (let i = entries.length - 2; i >= 0; i--) {
+      if (entries[i].isSelected && !entries[i + 1].isSelected) {
+        const tmp = entries[i];
+        entries[i] = entries[i + 1];
+        entries[i + 1] = tmp;
+        moved = true;
+      }
+    }
+    if (!moved) return;
+    this.recordUndo();
+    this.applyCompactZOrders(entries.map((e) => e.ref));
+  }
+
+  sendSelectedBackward(): void {
+    if (!this.hasSelection) return;
+    const entries = this.sortedZOrderEntries();
+    if (entries.length < 2) return;
+    let moved = false;
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i].isSelected && !entries[i - 1].isSelected) {
+        const tmp = entries[i];
+        entries[i] = entries[i - 1];
+        entries[i - 1] = tmp;
+        moved = true;
+      }
+    }
+    if (!moved) return;
+    this.recordUndo();
+    this.applyCompactZOrders(entries.map((e) => e.ref));
+  }
+
+  cutSelected(): void {
+    if (!this.hasSelection) return;
+    this.copySelected();
+    this.deleteSelected();
+  }
 
   deleteSelected(): void {
     if (!this.hasSelection && this.state.selectionBoundary.length === 0) return;
@@ -6026,6 +6417,7 @@ export class DrawingStore {
     const selSh = new Set(this.state.selectedShapeIds);
     const selT = new Set(this.state.selectedTextIds);
 
+    let nextZ = this.nextZOrder();
     const newStrokes: Stroke[] = [];
     const newStrokeIds: string[] = [];
     for (const s of this.state.strokes) {
@@ -6035,6 +6427,7 @@ export class DrawingStore {
         id: generateId(),
         points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
         isEraser: false,
+        zOrder: nextZ++,
       };
       newStrokes.push(copy);
       newStrokeIds.push(copy.id);
@@ -6049,6 +6442,7 @@ export class DrawingStore {
         id: generateId(),
         position: { x: img.position.x + dx, y: img.position.y + dy },
         size: { ...img.size },
+        zOrder: nextZ++,
       };
       newImages.push(copy);
       newImageIds.push(copy.id);
@@ -6062,6 +6456,7 @@ export class DrawingStore {
         ...f,
         id: generateId(),
         contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
+        zOrder: nextZ++,
       };
       newFills.push(copy);
       newFillIds.push(copy.id);
@@ -6090,6 +6485,7 @@ export class DrawingStore {
         start: { x: sh.start.x + dx, y: sh.start.y + dy },
         end: { x: sh.end.x + dx, y: sh.end.y + dy },
         color: { ...sh.color },
+        zOrder: nextZ++,
         ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
       };
       newShapes.push(copy);
@@ -6105,6 +6501,7 @@ export class DrawingStore {
         id: generateId(),
         position: { x: lbl.position.x + dx, y: lbl.position.y + dy },
         color: { ...lbl.color },
+        zOrder: nextZ++,
       };
       newTexts.push(copy);
       newTextIds.push(copy.id);
@@ -6148,22 +6545,55 @@ export class DrawingStore {
     ) {
       return;
     }
+    const matchingPresetIndex = (presets: CodableColor[]): number => {
+      if (presetIndex < 0 || presetIndex >= presets.length) return -1;
+      const p = presets[presetIndex];
+      const eps = 0.025;
+      if (
+        Math.abs(p.r - color.r) <= eps &&
+        Math.abs(p.g - color.g) <= eps &&
+        Math.abs(p.b - color.b) <= eps
+      ) {
+        return presetIndex;
+      }
+      return -1;
+    };
+
+    const penIdx = matchingPresetIndex(this.penPresets);
+    const sharpieIdx = matchingPresetIndex(this.sharpiePresets);
+    const highlighterIdx = matchingPresetIndex(this.highlighterPresets);
+    const fillIdx = matchingPresetIndex(this.fillPresets);
+    const shapeIdx = matchingPresetIndex(this.shapePresets);
+    const textIdx = matchingPresetIndex(this.textPresets);
+
     this.recordUndo();
     const selS = new Set(this.state.selectedStrokeIds);
     const selF = new Set(this.state.selectedFillIds);
     const selSh = new Set(this.state.selectedShapeIds);
     const selT = new Set(this.state.selectedTextIds);
-    const nextStrokes = this.state.strokes.map((s) =>
-      selS.has(s.id) ? { ...s, color: { ...color }, presetIndex } : s
-    );
+    const nextStrokes = this.state.strokes.map((s) => {
+      if (!selS.has(s.id)) return s;
+      if (s.isHighlighter) {
+        return {
+          ...s,
+          color: { r: color.r, g: color.g, b: color.b, a: strokeHighlighterOpacity(s) },
+          presetIndex: highlighterIdx,
+        };
+      }
+      return {
+        ...s,
+        color: { ...color },
+        presetIndex: s.isSharpie ? sharpieIdx : penIdx,
+      };
+    });
     const nextFills = this.state.fills.map((f) =>
-      selF.has(f.id) ? { ...f, color: { ...color }, presetIndex } : f
+      selF.has(f.id) ? { ...f, color: { ...color }, presetIndex: fillIdx } : f
     );
     const nextShapes = this.state.shapes.map((sh) =>
-      selSh.has(sh.id) ? { ...sh, color: { ...color }, presetIndex } : sh
+      selSh.has(sh.id) ? { ...sh, color: { ...color }, presetIndex: shapeIdx } : sh
     );
     const nextTexts = this.state.textLabels.map((lbl) =>
-      selT.has(lbl.id) ? { ...lbl, color: { ...color }, presetIndex } : lbl
+      selT.has(lbl.id) ? { ...lbl, color: { ...color }, presetIndex: textIdx } : lbl
     );
     this.emit(
       { strokes: nextStrokes, fills: nextFills, shapes: nextShapes, textLabels: nextTexts, ...this.syncUndoFlags() },
@@ -6384,22 +6814,26 @@ export class DrawingStore {
     }
 
     this.recordUndo();
+    let nextZ = this.nextZOrder();
     const newStrokes = clip.strokes.map((s) => ({
       ...s,
       id: generateId(),
       points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
       isEraser: false,
+      zOrder: nextZ++,
     }));
     const newFills = clip.fills.map((f) => ({
       ...f,
       id: generateId(),
       contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
+      zOrder: nextZ++,
     }));
     const newImages = clip.placedImages.map((img) => ({
       ...img,
       id: generateId(),
       position: { x: img.position.x + dx, y: img.position.y + dy },
       size: { ...img.size },
+      zOrder: nextZ++,
     }));
     const pasteShapeMap = new Map<string, string>();
     for (const sh of clip.shapes) {
@@ -6420,6 +6854,7 @@ export class DrawingStore {
         start: { x: sh.start.x + dx, y: sh.start.y + dy },
         end: { x: sh.end.x + dx, y: sh.end.y + dy },
         color: { ...sh.color },
+        zOrder: nextZ++,
         ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
       };
     });
@@ -6428,6 +6863,7 @@ export class DrawingStore {
       id: generateId(),
       position: { x: lbl.position.x + dx, y: lbl.position.y + dy },
       color: { ...lbl.color },
+      zOrder: nextZ++,
     }));
 
     const nextStrokes = [...this.state.strokes, ...newStrokes];
@@ -6507,6 +6943,7 @@ export class DrawingStore {
       size: { width, height },
       imageDataBase64: stripDataUrlPrefix(dataUrl),
       rotation: 0,
+      zOrder: this.nextZOrder(),
     };
 
     this.resetSelectionRotationTracking();
