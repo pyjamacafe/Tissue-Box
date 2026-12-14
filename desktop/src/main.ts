@@ -236,6 +236,7 @@ const pendingFilesByWindow = new WeakMap<BrowserWindow, string[]>();
 const readyWindows = new WeakSet<BrowserWindow>();
 const windowLaunchTime = new WeakMap<BrowserWindow, number>();
 const windowHasAssignedFile = new WeakSet<BrowserWindow>();
+const standaloneExternalWindows = new WeakSet<BrowserWindow>();
 const startupFilePaths: string[] = [];
 let appIsReady = false;
 const diagnosticsController = new DesktopDiagnosticsController();
@@ -345,7 +346,10 @@ function extractSupportedFilesFromArgv(argv: string[], workingDirectory?: string
   return results;
 }
 
-function readOpenFilePayload(filePath: string): DesktopOpenFilePayload | null {
+function readOpenFilePayload(
+  filePath: string,
+  isExternalLaunch = false
+): DesktopOpenFilePayload | null {
   try {
     if (!existsSync(filePath) || !statSync(filePath).isFile()) return null;
     const buf = readFileSync(filePath);
@@ -355,6 +359,7 @@ function readOpenFilePayload(filePath: string): DesktopOpenFilePayload | null {
       name: basename(filePath),
       filePath,
       bytes,
+      ...(isExternalLaunch ? { isExternalLaunch: true } : {}),
     };
   } catch {
     return null;
@@ -400,8 +405,9 @@ function dispatchOrQueueFile(filePath: string): void {
       pending.length === 0
     ) {
       windowHasAssignedFile.add(onlyWin);
+      standaloneExternalWindows.add(onlyWin);
       if (readyWindows.has(onlyWin)) {
-        const payload = readOpenFilePayload(filePath);
+        const payload = readOpenFilePayload(filePath, true);
         if (payload) {
           onlyWin.webContents.send('desktop:open-file', payload);
         }
@@ -478,9 +484,10 @@ function registerIpcHandlers(): void {
     const queue = pendingFilesByWindow.get(win);
     if (!queue || queue.length === 0) return [];
     const files = queue.splice(0, queue.length);
+    const isExternal = standaloneExternalWindows.has(win);
     const payloads: DesktopOpenFilePayload[] = [];
     for (const filePath of files) {
-      const payload = readOpenFilePayload(filePath);
+      const payload = readOpenFilePayload(filePath, isExternal);
       if (payload) payloads.push(payload);
     }
     return payloads;
@@ -663,7 +670,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('desktop:close-current-window', (event): boolean => {
     const senderWin = BrowserWindow.fromWebContents(event.sender);
     if (!senderWin || senderWin.isDestroyed()) return false;
-    if (openWindows.size <= 1) return false;
+    const isExternal = standaloneExternalWindows.has(senderWin);
+    if (!isExternal && openWindows.size <= 1) return false;
     senderWin.close();
     return true;
   });
@@ -1021,6 +1029,7 @@ function createMainWindow(
   if (initialFiles.length > 0) {
     pendingFilesByWindow.set(win, [...initialFiles]);
     windowHasAssignedFile.add(win);
+    standaloneExternalWindows.add(win);
   } else {
     pendingFilesByWindow.set(win, []);
   }
@@ -1097,6 +1106,7 @@ function createMainWindow(
   });
 
   win.on('closed', () => {
+    const wasStandaloneExternal = standaloneExternalWindows.has(win);
     unwatchMarkdownForWindow(win);
     openWindows.delete(win);
     if (dedicatedBoardId && dedicatedBoardWindows.get(dedicatedBoardId) === win) {
@@ -1106,6 +1116,10 @@ function createMainWindow(
     pendingFilesByWindow.delete(win);
     windowLaunchTime.delete(win);
     windowHasAssignedFile.delete(win);
+    standaloneExternalWindows.delete(win);
+    if (wasStandaloneExternal && openWindows.size === 0) {
+      app.quit();
+    }
   });
 
   const baseUrl = process.env.TISSUEBOX_DEV_URL
@@ -1117,6 +1131,10 @@ function createMainWindow(
     if (options.dedicated) {
       targetUrl.searchParams.set('window', 'dedicated');
     }
+    void win.loadURL(targetUrl.toString());
+  } else if (initialFiles.length > 0) {
+    const targetUrl = new URL(baseUrl);
+    targetUrl.searchParams.set('external', '1');
     void win.loadURL(targetUrl.toString());
   } else {
     void win.loadURL(baseUrl);

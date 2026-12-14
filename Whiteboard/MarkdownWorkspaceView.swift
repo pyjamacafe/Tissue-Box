@@ -1511,9 +1511,8 @@ struct MarkdownWorkspaceView: View {
     private var isDark: Bool { model.appSettings.isDarkMode }
 
     private var currentBoardName: String {
-        if let id = model.currentBoardId,
-           let board = model.boards.first(where: { $0.id == id }) {
-            return board.name
+        if model.hasOpenDocument {
+            return model.activeDisplayTitle
         }
         return doc.fileName?.replacingOccurrences(of: ".md", with: "") ?? "Untitled Markdown"
     }
@@ -1648,7 +1647,7 @@ struct MarkdownWorkspaceView: View {
             handleEscapeKey() ? .handled : .ignored
         }
         .onAppear {
-            let boardId = model.currentBoardId
+            let boardId = model.activeLocationBoardId
             mountedBoardId = boardId
             wireWebControllerCallbacks()
             if let saved = model.fileLocationStore.location(for: boardId), saved.kind == .markdown {
@@ -1664,13 +1663,21 @@ struct MarkdownWorkspaceView: View {
             rebuildRenderedHTML(immediate: true)
             model.startMarkdownFileWatcherIfLinked()
         }
+        .onChange(of: model.currentBoardId) { _, newId in
+            if let newId, !newId.isEmpty {
+                mountedBoardId = newId
+                if let loc = latestMarkdownLocation {
+                    model.fileLocationStore.save(loc, for: newId)
+                }
+            }
+        }
         .onDisappear {
             renderDebounceWork?.cancel()
-            if let loc = latestMarkdownLocation, let id = mountedBoardId {
+            if let loc = latestMarkdownLocation, let id = model.activeLocationBoardId ?? mountedBoardId {
                 model.fileLocationStore.save(loc, for: id)
             }
             model.fileLocationStore.flush()
-            if model.currentBoardId == mountedBoardId || model.showWelcome {
+            if model.activeLocationBoardId == mountedBoardId || model.showWelcome {
                 model.stopMarkdownFileWatcher()
                 model.flushAutoSave()
             }
@@ -1795,7 +1802,7 @@ struct MarkdownWorkspaceView: View {
                         onSwitchToEdit: {
                             webController.clearSelection()
                             previewSelection = nil
-                            model.updateMarkdownDocument { $0.viewMode = .edit }
+                            model.updateMarkdownDocument({ $0.viewMode = .edit }, isContentModification: false)
                             editorController.requestFocus()
                         },
                         onDismiss: {
@@ -1874,7 +1881,7 @@ struct MarkdownWorkspaceView: View {
             fontSize: doc.fontSize,
             controller: editorController,
             onScrollRatio: { ratio in
-                let boardId = mountedBoardId ?? model.currentBoardId
+                let boardId = model.activeLocationBoardId ?? mountedBoardId
                 let prev = latestMarkdownLocation
                 let next = FileLastLocation.markdown(
                     scrollRatio: doc.viewMode == .edit ? ratio : (prev?.scrollRatio ?? ratio),
@@ -1975,7 +1982,7 @@ struct MarkdownWorkspaceView: View {
                     let selected = doc.viewMode == mode
                     let shortcut = mode == .read ? "⌘1" : (mode == .split ? "⌘2" : "⌘3")
                     Button {
-                        model.updateMarkdownDocument { $0.viewMode = mode }
+                        model.updateMarkdownDocument({ $0.viewMode = mode }, isContentModification: false)
                     } label: {
                         Image(systemName: mode.systemImage)
                             .font(.system(size: 12.5, weight: .semibold))
@@ -2116,7 +2123,7 @@ struct MarkdownWorkspaceView: View {
                 toolbarIconButton(
                     systemName: "xmark",
                     isActive: false,
-                    tooltip: "Close to Library (⌘W)"
+                    tooltip: model.isExternalFileSession ? "Close Window (⌘W)" : "Close to Library (⌘W)"
                 ) {
                     model.closeBoard()
                 }
@@ -2167,15 +2174,15 @@ struct MarkdownWorkspaceView: View {
             HStack(spacing: 2) {
                 themeSubToolbarButton(title: "Light", icon: "sun.max", isSelected: !isDark && !doc.warmPaper) {
                     model.setThemeMode(.light)
-                    model.updateMarkdownDocument { $0.warmPaper = false }
+                    model.updateMarkdownDocument({ $0.warmPaper = false }, isContentModification: false)
                 }
                 themeSubToolbarButton(title: "Warm", icon: "doc.plaintext", isSelected: !isDark && doc.warmPaper) {
                     model.setThemeMode(.light)
-                    model.updateMarkdownDocument { $0.warmPaper = true }
+                    model.updateMarkdownDocument({ $0.warmPaper = true }, isContentModification: false)
                 }
                 themeSubToolbarButton(title: "Dark", icon: "moon.fill", isSelected: isDark) {
                     model.setThemeMode(.dark)
-                    model.updateMarkdownDocument { $0.warmPaper = false }
+                    model.updateMarkdownDocument({ $0.warmPaper = false }, isContentModification: false)
                 }
             }
             .padding(2)
@@ -2189,7 +2196,7 @@ struct MarkdownWorkspaceView: View {
                 ForEach(MarkdownFontFamily.allCases, id: \.self) { fam in
                     let selected = doc.fontFamily == fam
                     Button {
-                        model.updateMarkdownDocument { $0.fontFamily = fam }
+                        model.updateMarkdownDocument({ $0.fontFamily = fam }, isContentModification: false)
                     } label: {
                         Text(fam.title)
                             .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
@@ -2214,7 +2221,7 @@ struct MarkdownWorkspaceView: View {
             // Font Size Stepper (12...26pt)
             HStack(spacing: 4) {
                 Button {
-                    model.updateMarkdownDocument { $0.fontSize = max(12, $0.fontSize - 1) }
+                    model.updateMarkdownDocument({ $0.fontSize = max(12, $0.fontSize - 1) }, isContentModification: false)
                 } label: {
                     Text("A−")
                         .font(.system(size: 11, weight: .semibold))
@@ -2235,7 +2242,7 @@ struct MarkdownWorkspaceView: View {
                     .frame(minWidth: 30)
 
                 Button {
-                    model.updateMarkdownDocument { $0.fontSize = min(26, $0.fontSize + 1) }
+                    model.updateMarkdownDocument({ $0.fontSize = min(26, $0.fontSize + 1) }, isContentModification: false)
                 } label: {
                     Text("A+")
                         .font(.system(size: 12, weight: .semibold))
@@ -2259,7 +2266,7 @@ struct MarkdownWorkspaceView: View {
                     let selected = doc.pageWidth == w
                     let shortLabel: String = (w == .comfortable) ? "Normal" : w.title
                     Button {
-                        model.updateMarkdownDocument { $0.pageWidth = w }
+                        model.updateMarkdownDocument({ $0.pageWidth = w }, isContentModification: false)
                     } label: {
                         Text(shortLabel)
                             .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
@@ -2895,7 +2902,7 @@ struct MarkdownWorkspaceView: View {
             }
         }
         webController.onScrollPosition = { ratio, scrollY, maxScroll in
-            let boardId = mountedBoardId ?? model.currentBoardId
+            let boardId = model.activeLocationBoardId ?? mountedBoardId
             let next = FileLastLocation.markdown(
                 scrollRatio: ratio,
                 scrollTop: scrollY,
@@ -2914,7 +2921,7 @@ struct MarkdownWorkspaceView: View {
                   model.markdownDocument?.viewMode == .read else { return }
             previewSelection = nil
             webController.clearSelection()
-            model.updateMarkdownDocument { $0.viewMode = .edit }
+            model.updateMarkdownDocument({ $0.viewMode = .edit }, isContentModification: false)
             editorController.requestFocus()
         }
         webController.onTextSelection = { text, x, top, bottom in
@@ -2949,7 +2956,7 @@ struct MarkdownWorkspaceView: View {
         if model.appSettings.markdownDoubleClickToEdit,
            model.markdownDocument?.viewMode == .edit {
             editorController.resignFocus()
-            model.updateMarkdownDocument { $0.viewMode = .read }
+            model.updateMarkdownDocument({ $0.viewMode = .read }, isContentModification: false)
             return true
         }
         return false
@@ -2992,7 +2999,7 @@ struct MarkdownWorkspaceView: View {
         }
         model.markdownActiveHeadingId = id
         if doc.viewMode == .edit {
-            model.updateMarkdownDocument { $0.viewMode = .split }
+            model.updateMarkdownDocument({ $0.viewMode = .split }, isContentModification: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 webController.scrollToHeading(id)
             }
@@ -3041,7 +3048,7 @@ struct MarkdownWorkspaceView: View {
             closeSearchBar()
         } else {
             if doc.viewMode == .edit {
-                model.updateMarkdownDocument { $0.viewMode = .split }
+                model.updateMarkdownDocument({ $0.viewMode = .split }, isContentModification: false)
             }
             model.showMarkdownSearch = true
             isSearchFieldFocused = true

@@ -2353,24 +2353,13 @@ struct WelcomeView: View {
         var seen = Set<String>()
         var result: [BoardMeta] = []
 
-        // Include recently opened boards first (persisted across launches)
+        // Strictly include only recently opened boards that belong to Tissue Box
         for url in model.recentFiles {
             let id = url.deletingPathExtension().lastPathComponent
             guard !seen.contains(id), let board = byId[id] else { continue }
             seen.insert(id)
             result.append(board)
             if result.count >= 12 { break }
-        }
-
-        // Fill with most recently modified boards so Recents is never unexpectedly empty
-        // when boards exist (e.g. freshly seeded starter tissue, imported PDFs, or restored tissues).
-        if result.count < 12 {
-            for board in model.boards.sorted(by: { $0.modified > $1.modified }) {
-                guard !seen.contains(board.id) else { continue }
-                seen.insert(board.id)
-                result.append(board)
-                if result.count >= 12 { break }
-            }
         }
         return result
     }

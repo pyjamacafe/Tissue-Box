@@ -164,11 +164,14 @@ function naturalCompare(a: string, b: string): number {
 }
 
 export function buildTabbedRecentBoards(boards: readonly BoardMeta[], limit = 10): BoardMeta[] {
-  return [...boards]
+  // Strictly include only boards in Tissue Box that were recently opened
+  return boards
+    .filter((b) => typeof b.lastOpened === 'number' && b.lastOpened > 0)
     .sort((a, b) => {
-      const aRec = Math.max(a.modified, a.lastOpened ?? 0);
-      const bRec = Math.max(b.modified, b.lastOpened ?? 0);
-      if (aRec !== bRec) return bRec - aRec;
+      const aOpened = a.lastOpened ?? 0;
+      const bOpened = b.lastOpened ?? 0;
+      if (aOpened !== bOpened) return bOpened - aOpened;
+      if (a.modified !== b.modified) return b.modified - a.modified;
       return naturalCompare(a.name, b.name);
     })
     .slice(0, limit);

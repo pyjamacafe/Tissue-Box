@@ -61,6 +61,7 @@ import {
   flushPendingFileLocations,
   loadFileLastLocation,
   removeFileLastLocation,
+  saveFileLastLocation,
 } from './utils/fileLastLocation';
 import {
   downloadBlob,
@@ -112,6 +113,7 @@ import { drawingStore, useDrawingState } from './store/drawingStore';
 import {
   buildBoardUrl,
   isDedicatedWindowFromLocation,
+  isExternalLaunchFromLocation,
   parseBoardIdFromLocation,
   syncBrowserBoardUrl,
 } from './utils/boardUrl';
@@ -170,6 +172,15 @@ function applyInitialBoardViewportLocation(boardId: string, data: SaveData): voi
   }
 }
 
+interface PendingExternalFile {
+  kind: 'wb' | 'pdf' | 'markdown';
+  displayName: string;
+  locationKey: string;
+  sourceHash: string;
+  linkedFilePath?: string;
+  webHandle?: WebFileSystemFileHandle;
+}
+
 export const App: React.FC = () => {
   const state = useDrawingState();
 
@@ -178,6 +189,11 @@ export const App: React.FC = () => {
   const [isDedicatedWindow, setIsDedicatedWindow] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isDedicatedWindowFromLocation(window.location.search) : false
   );
+  const [isStandaloneExternalSession, setIsStandaloneExternalSession] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isExternalLaunchFromLocation(window.location.search) : false
+  );
+  const [pendingExternalFile, setPendingExternalFile] = useState<PendingExternalFile | null>(null);
+  const [workspaceSessionKey, setWorkspaceSessionKey] = useState<string>('workspace');
   const [tabbedSidebarVisible, setTabbedSidebarVisible] = useState<boolean>(() =>
     loadTabbedSidebarVisible()
   );
@@ -188,11 +204,13 @@ export const App: React.FC = () => {
   const [isNarrowTabbedViewport, setIsNarrowTabbedViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 720px)').matches : false
   );
-  const isTabbedMode = !isDedicatedWindow && viewMode === 'tabbed';
+  const isTabbedMode =
+    !isDedicatedWindow && !isStandaloneExternalSession && viewMode === 'tabbed';
   const [showWelcome, setShowWelcome] = useState(true);
   const [isResolvingInitialUrl, setIsResolvingInitialUrl] = useState(() =>
     typeof window !== 'undefined'
-      ? parseBoardIdFromLocation(window.location.search, window.location.hash) !== null
+      ? parseBoardIdFromLocation(window.location.search, window.location.hash) !== null ||
+        isExternalLaunchFromLocation(window.location.search)
       : false
   );
   const [boards, setBoards] = useState<BoardMeta[]>([]);
@@ -232,6 +250,8 @@ export const App: React.FC = () => {
   const [pendingLockedPDF, setPendingLockedPDF] = useState<{
     bytes: Uint8Array;
     fileName: string;
+    isExternalLaunch?: boolean;
+    linkedFilePath?: string;
   } | null>(null);
   const [pdfUnlockError, setPdfUnlockError] = useState<string | null>(null);
   const [isUnlockingPDF, setIsUnlockingPDF] = useState(false);
@@ -271,6 +291,11 @@ export const App: React.FC = () => {
   isTabbedModeRef.current = isTabbedMode;
   const isDedicatedWindowRef = useRef<boolean>(isDedicatedWindow);
   isDedicatedWindowRef.current = isDedicatedWindow;
+  const isStandaloneExternalSessionRef = useRef<boolean>(isStandaloneExternalSession);
+  isStandaloneExternalSessionRef.current = isStandaloneExternalSession;
+  const pendingExternalFileRef = useRef<PendingExternalFile | null>(pendingExternalFile);
+  pendingExternalFileRef.current = pendingExternalFile;
+  const promotingExternalRef = useRef<boolean>(false);
   const tabbedSidebarVisibleRef = useRef<boolean>(tabbedSidebarVisible);
   tabbedSidebarVisibleRef.current = tabbedSidebarVisible;
   const showWelcomeRef = useRef<boolean>(showWelcome);
@@ -284,8 +309,11 @@ export const App: React.FC = () => {
   const windowInstanceIdRef = useRef<string>(generateId());
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
+  const activeDocumentLocationKey = currentBoardId ?? pendingExternalFile?.locationKey ?? null;
   const currentBoardName =
-    boards.find((b) => b.id === currentBoardId)?.name ?? 'Tissue';
+    boards.find((b) => b.id === currentBoardId)?.name ??
+    pendingExternalFile?.displayName ??
+    'Tissue';
 
   const { outline: pdfOutline, loading: pdfOutlineLoading } = usePDFOutline(
     state.pdfDocument?.pdfDataBase64 ?? null
@@ -597,7 +625,11 @@ export const App: React.FC = () => {
 
       const urlBoardId = parseBoardIdFromLocation(window.location.search, window.location.hash);
       const urlDedicated = isDedicatedWindowFromLocation(window.location.search);
-      if (urlBoardId) {
+      const urlExternal = isExternalLaunchFromLocation(window.location.search);
+      if (urlExternal) {
+        setIsStandaloneExternalSession(true);
+        isStandaloneExternalSessionRef.current = true;
+      } else if (urlBoardId) {
         const exists = initialBoards.some((b) => b.id === urlBoardId);
         if (exists) {
           const data = (await boardStore.loadBoard(urlBoardId)) ?? {
@@ -606,7 +638,11 @@ export const App: React.FC = () => {
             fills: [],
             scenes: [],
           };
+          setPendingExternalFile(null);
+          pendingExternalFileRef.current = null;
+          setWorkspaceSessionKey(urlBoardId);
           setCurrentBoardId(urlBoardId);
+          currentBoardIdRef.current = urlBoardId;
           saveLastTabbedBoardId(urlBoardId);
           drawingStore.loadSaveData(data);
           if (data.pdfDocument) {
@@ -624,7 +660,8 @@ export const App: React.FC = () => {
         const lastId = loadLastTabbedBoardId();
         const candidate =
           (lastId && initialBoards.find((b) => b.id === lastId)) ||
-          buildTabbedRecentBoards(initialBoards, 1)[0];
+          buildTabbedRecentBoards(initialBoards, 1)[0] ||
+          initialBoards[0];
         if (candidate) {
           const data = (await boardStore.loadBoard(candidate.id)) ?? {
             strokes: [],
@@ -633,7 +670,11 @@ export const App: React.FC = () => {
             scenes: [],
           };
           if (!data.pdfDocument || data.pdfDocument.pdfDataBase64) {
+            setPendingExternalFile(null);
+            pendingExternalFileRef.current = null;
+            setWorkspaceSessionKey(candidate.id);
             setCurrentBoardId(candidate.id);
+            currentBoardIdRef.current = candidate.id;
             saveLastTabbedBoardId(candidate.id);
             drawingStore.loadSaveData(data);
             if (data.pdfDocument) {
@@ -645,7 +686,9 @@ export const App: React.FC = () => {
           }
         }
       }
-      setIsResolvingInitialUrl(false);
+      if (!urlExternal) {
+        setIsResolvingInitialUrl(false);
+      }
       setLibraryReady(true);
     })();
   }, []);
@@ -746,9 +789,18 @@ export const App: React.FC = () => {
         setTrashedBoards(trash);
         setSelectedTrashId((prev) => (prev && trash.some((t) => t.id === prev) ? prev : null));
         const activeId = currentBoardIdRef.current;
-        if (activeId && !idx.boards.some((b) => b.id === activeId)) {
+        if (activeId && !promotingExternalRef.current && !idx.boards.some((b) => b.id === activeId)) {
           setCurrentBoardId(null);
-          setShowWelcome(true);
+          if (isStandaloneExternalSessionRef.current) {
+            const desktop = getDesktopBridge();
+            if (desktop?.closeCurrentWindow) {
+              void desktop.closeCurrentWindow();
+            } else {
+              window.close();
+            }
+          } else {
+            setShowWelcome(true);
+          }
         }
       } catch {
         // non-fatal
@@ -832,7 +884,106 @@ export const App: React.FC = () => {
     [broadcastIndexSync]
   );
 
-  // Wire auto-save hook to IndexedDB
+  // Promote an unmodified double-clicked external file into the Tissue Box library & Recents on first real edit
+  const promotePendingExternalFileToLibrary = useCallback(() => {
+    if (currentBoardIdRef.current !== null || promotingExternalRef.current) return;
+    const pending = pendingExternalFileRef.current;
+    if (!pending) return;
+
+    promotingExternalRef.current = true;
+    const id = generateId();
+    const now = Date.now();
+    const data = drawingStore.exportSaveData();
+    const existingNames = new Set(boardsRef.current.map((b) => b.name));
+    const fallbackName =
+      pending.kind === 'pdf'
+        ? 'Imported PDF'
+        : pending.kind === 'markdown'
+          ? 'Markdown Document'
+          : 'Imported Tissue';
+    const baseName = pending.displayName.trim() || fallbackName;
+    let candidate = baseName;
+    let n = 2;
+    while (existingNames.has(candidate)) {
+      candidate = `${baseName} ${n}`;
+      n += 1;
+    }
+
+    const pdfDoc = data.pdfDocument ?? null;
+    const mdDoc = data.markdownDocument ?? null;
+    const meta: BoardMeta = {
+      id,
+      name: candidate,
+      created: now,
+      modified: now,
+      lastOpened: now,
+      isPinned: false,
+      ...(pdfDoc
+        ? {
+            isPDF: true,
+            pdfPageCount: pdfDoc.pageSizes.length,
+            ...(pending.kind === 'pdf' ? { sourcePDFHash: pending.sourceHash } : {}),
+          }
+        : {}),
+      ...(mdDoc
+        ? {
+            isMarkdown: true,
+            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            ...(pending.kind === 'markdown' ? { sourceMarkdownHash: pending.sourceHash } : {}),
+            ...(mdDoc.linkedFilePath || (pending.kind === 'markdown' && pending.linkedFilePath)
+              ? { linkedMarkdownPath: mdDoc.linkedFilePath ?? pending.linkedFilePath }
+              : {}),
+          }
+        : {}),
+      ...(pending.kind === 'wb'
+        ? {
+            sourceWBHash: pending.sourceHash,
+            ...(pending.linkedFilePath ? { linkedWBPath: pending.linkedFilePath } : {}),
+          }
+        : {}),
+    };
+
+    // Synchronously transfer active board identity & location/file handle so immediate edits/autosaves target `id`
+    // while keeping `workspaceSessionKey` untouched so CanvasStage / MarkdownWorkspace do not remount mid-edit.
+    currentBoardIdRef.current = id;
+    pendingExternalFileRef.current = null;
+    const existingLoc = loadFileLastLocation(pending.locationKey);
+    if (existingLoc) {
+      saveFileLastLocation(id, existingLoc);
+      removeFileLastLocation(pending.locationKey);
+    }
+    if (pending.webHandle) {
+      registerMarkdownWebHandle(id, pending.webHandle);
+      unregisterMarkdownWebHandle(pending.locationKey);
+    }
+
+    const nextBoards = [meta, ...boardsRef.current];
+    boardsRef.current = nextBoards;
+    setBoards(nextBoards);
+    setPendingExternalFile(null);
+    setCurrentBoardId(id);
+
+    pendingLocalSaveAtRef.current = now;
+    void (async () => {
+      try {
+        await boardStore.saveBoard(id, data);
+        await persistIndex(boardsRef.current, foldersRef.current);
+        await boardStore.invalidateThumbnails(id);
+        broadcastBoardContentSync(id);
+      } finally {
+        promotingExternalRef.current = false;
+      }
+    })();
+  }, [persistIndex, broadcastBoardContentSync]);
+
+  // Wire content-modification promotion hook & auto-save hook to IndexedDB
+  useEffect(() => {
+    drawingStore.setContentModifiedHook(() => {
+      promotePendingExternalFileToLibrary();
+    });
+    return () => drawingStore.setContentModifiedHook(null);
+  }, [promotePendingExternalFileToLibrary]);
+
   useEffect(() => {
     drawingStore.setAutoSaveHook((data: SaveData) => {
       const id = currentBoardIdRef.current;
@@ -951,7 +1102,11 @@ export const App: React.FC = () => {
     await persistIndex(nextBoards, nextFolders);
 
     setSelectedTrashId(null);
+    setPendingExternalFile(null);
+    pendingExternalFileRef.current = null;
+    setWorkspaceSessionKey(id);
     setCurrentBoardId(id);
+    currentBoardIdRef.current = id;
     saveLastTabbedBoardId(id);
     drawingStore.loadSaveData(saveData);
     if (pdfDoc) {
@@ -1012,7 +1167,11 @@ export const App: React.FC = () => {
       return next;
     });
     void persistIndex(updatedBoards, currentFolders);
+    setPendingExternalFile(null);
+    pendingExternalFileRef.current = null;
+    setWorkspaceSessionKey(id);
     setCurrentBoardId(id);
+    currentBoardIdRef.current = id;
     saveLastTabbedBoardId(id);
     drawingStore.loadSaveData(data);
     setShowWelcome(false);
@@ -1063,7 +1222,8 @@ export const App: React.FC = () => {
         const candidate =
           (lastId && boardsRef.current.find((b) => b.id === lastId)) ||
           (curId && boardsRef.current.find((b) => b.id === curId)) ||
-          buildTabbedRecentBoards(boardsRef.current, 1)[0];
+          buildTabbedRecentBoards(boardsRef.current, 1)[0] ||
+          boardsRef.current[0];
         if (candidate) {
           void openBoard(candidate.id, true);
         } else {
@@ -1110,6 +1270,15 @@ export const App: React.FC = () => {
   const closeBoard = useCallback((syncUrl = true) => {
     flushPendingFileLocations();
     drawingStore.flushAutoSave();
+    if (isStandaloneExternalSessionRef.current) {
+      const desktop = getDesktopBridge();
+      if (desktop?.closeCurrentWindow) {
+        void desktop.closeCurrentWindow();
+        return;
+      }
+      window.close();
+      return;
+    }
     if (isDedicatedWindowRef.current) {
       const desktop = getDesktopBridge();
       if (desktop?.closeCurrentWindow) {
@@ -1292,12 +1461,269 @@ export const App: React.FC = () => {
 
   // MARK: - Import / Export (.wb, PNG, Vector PDF, Scenes PDF)
 
-  const handleImportWBFile = async (file: File, folderId?: string) => {
+  const handleImportWBFile = async (
+    file: File,
+    folderId?: string,
+    linkedFilePath?: string
+  ) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const decoded = await decodeWBFile(bytes);
+      const wbHash = await computePDFContentHash(bytes);
       const baseName = file.name.replace(/\.wb$/i, '');
-      await createBoard(folderId, decoded, baseName);
+      await createBoard(folderId, decoded, baseName, {
+        sourceWBHash: wbHash,
+        ...(linkedFilePath ? { linkedWBPath: linkedFilePath } : {}),
+      });
+    } catch {
+      drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
+    }
+  };
+
+  const finishExternalPDFBytes = async (
+    bytes: Uint8Array,
+    fileName: string,
+    sessionPassword?: string,
+    linkedFilePath?: string,
+    sourceContentHash?: string
+  ) => {
+    setIsStandaloneExternalSession(true);
+    isStandaloneExternalSessionRef.current = true;
+
+    const dataHash = await computePDFContentHash(bytes);
+    const pdfHash = sourceContentHash ?? dataHash;
+    const existingMatch =
+      (await boardStore.findExistingPDFBoardByHash(pdfHash, bytes.byteLength)) ??
+      (pdfHash !== dataHash
+        ? await boardStore.findExistingPDFBoardByHash(dataHash, bytes.byteLength)
+        : null);
+    if (existingMatch) {
+      if (sessionPassword) {
+        setPDFSessionPassword(bytesToBase64(bytes), sessionPassword);
+      }
+      const freshIndex = await boardStore.loadIndex();
+      setBoards(freshIndex.boards);
+      setFolders(freshIndex.folders);
+      boardsRef.current = freshIndex.boards;
+      foldersRef.current = freshIndex.folders;
+      await openBoard(existingMatch.id, false);
+      return;
+    }
+
+    const pageSizes = await extractPDFPageSizes(bytes, sessionPassword);
+    if (pageSizes.length === 0) {
+      drawingStore.setError('This PDF contains no pages.');
+      return;
+    }
+    const pdfDataBase64 = bytesToBase64(bytes);
+    if (sessionPassword) {
+      setPDFSessionPassword(pdfDataBase64, sessionPassword);
+    }
+    const appSettings = drawingStore.getSnapshot().appSettings;
+    const pdfDocument: PDFCanvasDocument = {
+      pdfDataBase64,
+      pageSizes,
+      pageGap: PDF_DEFAULT_PAGE_GAP,
+      scrollMode: appSettings.defaultPDFScrollMode ?? 'continuous',
+      appearance: appSettings.defaultPDFAppearance ?? 'original',
+    };
+    const saveData: SaveData = {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      shapes: [],
+      textLabels: [],
+      scenes: [],
+      pdfDocument,
+    };
+    const displayName = fileName.replace(/\.pdf$/i, '').trim() || 'PDF Document';
+    const locationKey = `ext:pdf:${pdfHash}`;
+
+    flushPendingFileLocations();
+    drawingStore.flushAutoSave();
+    setSelectedTrashId(null);
+    setCurrentBoardId(null);
+    currentBoardIdRef.current = null;
+    const pending: PendingExternalFile = {
+      kind: 'pdf',
+      displayName,
+      locationKey,
+      sourceHash: pdfHash,
+      ...(linkedFilePath ? { linkedFilePath } : {}),
+    };
+    setPendingExternalFile(pending);
+    pendingExternalFileRef.current = pending;
+    setWorkspaceSessionKey(locationKey);
+    drawingStore.loadSaveData(saveData);
+    setShowPDFSidebar(Boolean(appSettings.defaultShowPDFSidebar));
+    setShowWelcome(false);
+    setSettingsTool(null);
+    setShowScenes(false);
+    setActivePDFSubBar('none');
+    setShowMore(false);
+    setIsCustomizing(false);
+    applyInitialBoardViewportLocation(locationKey, saveData);
+  };
+
+  const handleOpenExternalPDFFile = async (file: File, linkedFilePath?: string) => {
+    try {
+      setIsStandaloneExternalSession(true);
+      isStandaloneExternalSessionRef.current = true;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      diagnosticsLogger.log('info', 'pdf:open-external', `Opening external PDF (${bytes.byteLength} bytes)`);
+      const check = await checkAndUnlockPDF(bytes);
+      if (check.status === 'password_required') {
+        setPendingLockedPDF({
+          bytes,
+          fileName: file.name,
+          isExternalLaunch: true,
+          ...(linkedFilePath ? { linkedFilePath } : {}),
+        });
+        setPdfUnlockError(null);
+        setShowWelcome(false);
+        return;
+      }
+      if (check.status === 'error') {
+        drawingStore.setError(check.message || 'Could not read PDF file.');
+        return;
+      }
+      const lockedOrRawHash = await computePDFContentHash(bytes);
+      await finishExternalPDFBytes(
+        check.bytes,
+        file.name,
+        undefined,
+        linkedFilePath,
+        lockedOrRawHash
+      );
+    } catch {
+      drawingStore.setError('Could not read PDF file. Ensure it is a valid PDF.');
+    }
+  };
+
+  const handleOpenExternalMarkdownFile = async (
+    file: File,
+    linkedFilePath?: string,
+    webHandle?: WebFileSystemFileHandle
+  ) => {
+    try {
+      setIsStandaloneExternalSession(true);
+      isStandaloneExternalSessionRef.current = true;
+      const text = await file.text();
+      const contentHash = await computePDFContentHash(new TextEncoder().encode(text));
+      const existing = await boardStore.findExistingMarkdownBoard(linkedFilePath, contentHash);
+      if (existing) {
+        if (linkedFilePath) {
+          const loaded = await boardStore.loadBoard(existing.id);
+          if (loaded?.markdownDocument && loaded.markdownDocument.source !== text) {
+            await boardStore.saveBoard(existing.id, {
+              ...loaded,
+              markdownDocument: { ...loaded.markdownDocument, source: text, linkedFilePath },
+            });
+          }
+        }
+        if (webHandle) registerMarkdownWebHandle(existing.id, webHandle);
+        await openBoard(existing.id, false);
+        return;
+      }
+
+      const appSettings = drawingStore.getSnapshot().appSettings;
+      const displayName = file.name.replace(/\.(md|markdown)$/i, '').trim() || 'Markdown';
+      const locSeed = linkedFilePath || `${file.name}:${contentHash}`;
+      const locHash = await computePDFContentHash(new TextEncoder().encode(locSeed));
+      const locationKey = `ext:md:${locHash}`;
+      const mdDoc: MarkdownDocument = {
+        source: text,
+        fileName: file.name,
+        viewMode: appSettings.defaultMarkdownViewMode ?? 'read',
+        fontSize: 16,
+        fontFamily: 'sans',
+        pageWidth: 'comfortable',
+        warmPaper: appSettings.isWarmPaper,
+        ...(linkedFilePath ? { linkedFilePath } : {}),
+      };
+      const saveData: SaveData = {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        shapes: [],
+        textLabels: [],
+        scenes: [],
+        markdownDocument: mdDoc,
+      };
+
+      flushPendingFileLocations();
+      drawingStore.flushAutoSave();
+      setSelectedTrashId(null);
+      setCurrentBoardId(null);
+      currentBoardIdRef.current = null;
+      if (webHandle) {
+        registerMarkdownWebHandle(locationKey, webHandle);
+      }
+      const pending: PendingExternalFile = {
+        kind: 'markdown',
+        displayName,
+        locationKey,
+        sourceHash: contentHash,
+        ...(linkedFilePath ? { linkedFilePath } : {}),
+        ...(webHandle ? { webHandle } : {}),
+      };
+      setPendingExternalFile(pending);
+      pendingExternalFileRef.current = pending;
+      setWorkspaceSessionKey(locationKey);
+      drawingStore.loadSaveData(saveData);
+      setShowWelcome(false);
+      setSettingsTool(null);
+      setShowScenes(false);
+      setActivePDFSubBar('none');
+      setShowMore(false);
+      setIsCustomizing(false);
+    } catch {
+      drawingStore.setError('Could not read Markdown file.');
+    }
+  };
+
+  const handleOpenExternalWBFile = async (file: File, linkedFilePath?: string) => {
+    try {
+      setIsStandaloneExternalSession(true);
+      isStandaloneExternalSessionRef.current = true;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = await decodeWBFile(bytes);
+      const wbHash = await computePDFContentHash(bytes);
+      const existing = await boardStore.findExistingWBBoard(linkedFilePath, wbHash);
+      if (existing) {
+        await openBoard(existing.id, false);
+        return;
+      }
+
+      const displayName = file.name.replace(/\.wb$/i, '').trim() || 'Tissue';
+      const locationKey = `ext:wb:${wbHash}`;
+
+      flushPendingFileLocations();
+      drawingStore.flushAutoSave();
+      setSelectedTrashId(null);
+      setCurrentBoardId(null);
+      currentBoardIdRef.current = null;
+      const pending: PendingExternalFile = {
+        kind: 'wb',
+        displayName,
+        locationKey,
+        sourceHash: wbHash,
+        ...(linkedFilePath ? { linkedFilePath } : {}),
+      };
+      setPendingExternalFile(pending);
+      pendingExternalFileRef.current = pending;
+      setWorkspaceSessionKey(locationKey);
+      drawingStore.loadSaveData(decoded);
+      if (decoded.pdfDocument) {
+        setShowPDFSidebar(Boolean(drawingStore.getSnapshot().appSettings.defaultShowPDFSidebar));
+      }
+      setShowWelcome(false);
+      setSettingsTool(null);
+      setShowScenes(false);
+      setActivePDFSubBar('none');
+      setShowMore(false);
+      setIsCustomizing(false);
+      applyInitialBoardViewportLocation(locationKey, decoded);
     } catch {
       drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
     }
@@ -1394,7 +1820,11 @@ export const App: React.FC = () => {
         return copy;
       });
       await persistIndex(updatedBoards, foldersRef.current);
+      setPendingExternalFile(null);
+      pendingExternalFileRef.current = null;
+      setWorkspaceSessionKey(legacyExisting.id);
       setCurrentBoardId(legacyExisting.id);
+      currentBoardIdRef.current = legacyExisting.id;
       drawingStore.loadSaveData(rehydrated);
       setShowPDFSidebar(Boolean(appSettings.defaultShowPDFSidebar));
       setShowWelcome(false);
@@ -1566,6 +1996,12 @@ export const App: React.FC = () => {
   handleImportPDFFileRef.current = handleImportPDFFile;
   const handleImportMarkdownFileRef = useRef(handleImportMarkdownFile);
   handleImportMarkdownFileRef.current = handleImportMarkdownFile;
+  const handleOpenExternalWBFileRef = useRef(handleOpenExternalWBFile);
+  handleOpenExternalWBFileRef.current = handleOpenExternalWBFile;
+  const handleOpenExternalPDFFileRef = useRef(handleOpenExternalPDFFile);
+  handleOpenExternalPDFFileRef.current = handleOpenExternalPDFFile;
+  const handleOpenExternalMarkdownFileRef = useRef(handleOpenExternalMarkdownFile);
+  handleOpenExternalMarkdownFileRef.current = handleOpenExternalMarkdownFile;
   const handleCreateMarkdownRef = useRef(handleCreateMarkdown);
   handleCreateMarkdownRef.current = handleCreateMarkdown;
   const selectedTrashIdRef = useRef(selectedTrashId);
@@ -1596,13 +2032,13 @@ export const App: React.FC = () => {
 
         const canPlaceImagesBefore =
           !showWelcomeRef.current &&
-          currentBoardIdRef.current !== null &&
+          (currentBoardIdRef.current !== null || pendingExternalFileRef.current !== null) &&
           selectedTrashIdRef.current === null &&
           !drawingStore.getSnapshot().markdownDocument;
 
         for (const entry of docEntries) {
           if (entry.kind === 'wb') {
-            await handleImportWBFileRef.current(entry.file, options?.folderId);
+            await handleImportWBFileRef.current(entry.file, options?.folderId, entry.linkedFilePath);
           } else if (entry.kind === 'pdf') {
             await handleImportPDFFileRef.current(entry.file, options?.folderId);
           } else if (entry.kind === 'markdown') {
@@ -1739,14 +2175,25 @@ export const App: React.FC = () => {
     const openIncomingFile = async (
       file: File,
       linkedFilePath?: string,
-      webHandle?: WebFileSystemFileHandle
+      webHandle?: WebFileSystemFileHandle,
+      isExternalLaunch = true
     ) => {
+      if (isExternalLaunch) {
+        if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+          await handleOpenExternalPDFFileRef.current(file, linkedFilePath);
+        } else if (isMarkdownFileName(file.name, file.type)) {
+          await handleOpenExternalMarkdownFileRef.current(file, linkedFilePath, webHandle);
+        } else if (file.name.toLowerCase().endsWith('.wb')) {
+          await handleOpenExternalWBFileRef.current(file, linkedFilePath);
+        }
+        return;
+      }
       if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
         await handleImportPDFFileRef.current(file);
       } else if (isMarkdownFileName(file.name, file.type)) {
         await handleImportMarkdownFileRef.current(file, linkedFilePath, webHandle);
       } else if (file.name.toLowerCase().endsWith('.wb')) {
-        await handleImportWBFileRef.current(file);
+        await handleImportWBFileRef.current(file, undefined, linkedFilePath);
       }
     };
 
@@ -1769,13 +2216,28 @@ export const App: React.FC = () => {
     let unsubscribeOpenFile: (() => void) | undefined;
     if (desktop) {
       unsubscribeOpenFile = desktop.onOpenFile((payload) => {
-        void openIncomingFile(payloadToFile(payload), payload.filePath);
+        void openIncomingFile(
+          payloadToFile(payload),
+          payload.filePath,
+          undefined,
+          payload.isExternalLaunch !== false
+        ).finally(() => setIsResolvingInitialUrl(false));
       });
-      void desktop.consumePendingFiles().then(async (pending) => {
-        for (const payload of pending) {
-          await openIncomingFile(payloadToFile(payload), payload.filePath);
-        }
-      });
+      void desktop
+        .consumePendingFiles()
+        .then(async (pending) => {
+          for (const payload of pending) {
+            await openIncomingFile(
+              payloadToFile(payload),
+              payload.filePath,
+              undefined,
+              payload.isExternalLaunch !== false
+            );
+          }
+        })
+        .finally(() => setIsResolvingInitialUrl(false));
+    } else if (isExternalLaunchFromLocation(window.location.search)) {
+      setIsResolvingInitialUrl(false);
     }
 
     const win = window as unknown as {
@@ -1793,7 +2255,7 @@ export const App: React.FC = () => {
         for (const handle of launchParams.files) {
           try {
             const file = await handle.getFile();
-            await openIncomingFile(file, undefined, handle);
+            await openIncomingFile(file, undefined, handle, true);
           } catch {
             // ignore unreadable handle
           }
@@ -1833,7 +2295,18 @@ export const App: React.FC = () => {
         const target = pendingLockedPDF;
         setPendingLockedPDF(null);
         setIsUnlockingPDF(false);
-        await finishImportPDFBytes(res.bytes, target.fileName, res.password ?? password);
+        if (target.isExternalLaunch) {
+          const lockedHash = await computePDFContentHash(target.bytes);
+          await finishExternalPDFBytes(
+            res.bytes,
+            target.fileName,
+            res.password ?? password,
+            target.linkedFilePath,
+            lockedHash
+          );
+        } else {
+          await finishImportPDFBytes(res.bytes, target.fileName, res.password ?? password);
+        }
       } else if (res.status === 'password_required') {
         setIsUnlockingPDF(false);
         setPdfUnlockError('Incorrect password. Please try again.');
@@ -2034,7 +2507,7 @@ export const App: React.FC = () => {
           } else if (low.endsWith('.md') || low.endsWith('.markdown')) {
             await handleImportMarkdownFile(file, payload.filePath);
           } else if (low.endsWith('.wb')) {
-            await handleImportWBFile(file);
+            await handleImportWBFile(file, undefined, payload.filePath);
           }
         }
         return;
@@ -3040,19 +3513,22 @@ export const App: React.FC = () => {
               />
             );
           }
-          if (state.markdownDocument && currentBoardId) {
+          if (state.markdownDocument && activeDocumentLocationKey) {
             return (
               <MarkdownWorkspace
-                key={currentBoardId}
-                boardId={currentBoardId}
+                key={workspaceSessionKey}
+                boardId={activeDocumentLocationKey}
                 boardName={currentBoardName}
                 document={state.markdownDocument}
                 isDarkMode={state.appSettings.isDarkMode}
                 doubleClickToEdit={state.appSettings.markdownDoubleClickToEdit !== false}
+                isStandaloneExternal={isStandaloneExternalSession}
                 onClose={() => closeBoard()}
                 onExportWB={() => void handleExportWB()}
                 onOpenFilePicker={() => void handleOpenFilePicker()}
-                onRenameBoard={() => setShowRenameTissue(true)}
+                onRenameBoard={() => {
+                  if (currentBoardId) setShowRenameTissue(true);
+                }}
               />
             );
           }
@@ -3071,8 +3547,8 @@ export const App: React.FC = () => {
 
             <div className="canvas-workspace-pane">
               <CanvasStage
-                key={currentBoardId ?? 'canvas'}
-                boardId={currentBoardId}
+                key={workspaceSessionKey}
+                boardId={activeDocumentLocationKey}
                 showPDFSidebar={showPDFSidebar}
                 onAutoCollapsePDFSidebar={() => setShowPDFSidebar(false)}
                 onBeginDraw={() => {
@@ -3648,9 +4124,13 @@ export const App: React.FC = () => {
           isUnlocking={isUnlockingPDF}
           onUnlock={(pw) => void handleUnlockPendingPDF(pw)}
           onCancel={() => {
+            const wasExternal = Boolean(pendingLockedPDF.isExternalLaunch);
             setPendingLockedPDF(null);
             setPdfUnlockError(null);
             setIsUnlockingPDF(false);
+            if (wasExternal && isStandaloneExternalSessionRef.current && !currentBoardIdRef.current && !pendingExternalFileRef.current) {
+              closeBoard(false);
+            }
           }}
         />
       )}

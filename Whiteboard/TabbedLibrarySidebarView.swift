@@ -100,19 +100,13 @@ enum TabbedSidebarSpec {
         var seen = Set<String>()
         var result: [BoardMeta] = []
 
+        // Strictly include only recently opened boards that were added to Tissue Box
         for url in recentFileURLs {
             let id = url.deletingPathExtension().lastPathComponent
             guard !seen.contains(id), let board = byId[id] else { continue }
             seen.insert(id)
             result.append(board)
             if result.count >= limit { return result }
-        }
-
-        for board in boards.sorted(by: { $0.modified > $1.modified }) {
-            guard !seen.contains(board.id) else { continue }
-            seen.insert(board.id)
-            result.append(board)
-            if result.count >= limit { break }
         }
         return result
     }

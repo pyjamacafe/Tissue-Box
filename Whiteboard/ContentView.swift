@@ -96,7 +96,9 @@ struct ContentView: View {
     }
 
     private var isTabbedMode: Bool {
-        !model.isDedicatedWindow && viewModeRaw == WelcomeView.ViewMode.tabbed.rawValue
+        !model.isDedicatedWindow
+            && !model.isExternalFileSession
+            && viewModeRaw == WelcomeView.ViewMode.tabbed.rawValue
     }
 
     private var isCompactTabbedOverlay: Bool {
@@ -165,7 +167,7 @@ struct ContentView: View {
                 boards: model.boards,
                 recentFileURLs: model.recentFiles,
                 limit: 1
-            ).first?.id
+            ).first?.id ?? model.boards.sorted(by: { $0.modified > $1.modified }).first?.id
         }()
         if let id = candidateId {
             resetTransientWorkspaceOverlays()
@@ -179,9 +181,8 @@ struct ContentView: View {
     }
 
     private var canvasWindowTitle: String {
-        if let id = model.currentBoardId,
-           let board = model.boards.first(where: { $0.id == id }) {
-            return isTabbedMode ? "Tissue Box | \(board.name)" : "Tissue | \(board.name)"
+        if model.hasOpenDocument {
+            return isTabbedMode ? "Tissue Box | \(model.activeDisplayTitle)" : "Tissue | \(model.activeDisplayTitle)"
         }
         return isTabbedMode ? "Tissue Box" : "Tissue"
     }
@@ -258,7 +259,7 @@ struct ContentView: View {
         func buildWorkspace() -> some View {
             if model.isMarkdownMode {
                 MarkdownWorkspaceView(model: model)
-                    .id(model.currentBoardId ?? "markdown")
+                    .id(model.workspaceViewKey)
                     .navigationTitle(canvasWindowTitle)
                     .onDrop(of: ExternalFileDrop.documentDropUTTypes, isTargeted: $isMarkdownFileDragTargeted) { providers in
                         ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
@@ -330,7 +331,7 @@ struct ContentView: View {
                                 isCustomizingToolbar = false
                                 model.dismissPencilSqueezePalette()
                             })
-                            .id(model.currentBoardId ?? "canvas")
+                            .id(model.workspaceViewKey)
                             .ignoresSafeArea()
                             .onPencilDoubleTap { value in
                                 handlePencilDoubleTap(value)
@@ -614,7 +615,7 @@ struct ContentView: View {
                                 model.permanentlyDeleteTrashedBoard(id: entry.id)
                             }
                         )
-                    } else if model.currentBoardId != nil && !model.showWelcome {
+                    } else if model.hasOpenDocument && !model.showWelcome {
                         buildWorkspace()
                     } else {
                         TabbedEmptyDetailView(
@@ -745,7 +746,7 @@ struct ContentView: View {
                                 Text("Drop files to open")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundColor(.primary)
-                                Text(!model.showWelcome && model.currentBoardId != nil && model.selectedTabbedTrashId == nil && !model.isMarkdownMode
+                                Text(!model.showWelcome && model.hasOpenDocument && model.selectedTabbedTrashId == nil && !model.isMarkdownMode
                                      ? "Supports .wb, .pdf, .md, and images onto canvas"
                                      : "Supports .wb, .pdf, and .md files")
                                     .font(.system(size: 12))
@@ -785,7 +786,7 @@ struct ContentView: View {
                 if active {
                     model.setTabbedSidebarVisible(true)
                     ensureTabbedModeSelection()
-                } else if !model.isDedicatedWindow {
+                } else if !model.isDedicatedWindow && !model.isExternalFileSession {
                     model.flushAutoSave()
                     model.selectedTabbedTrashId = nil
                     model.isSidebarTextInputFocused = false
@@ -4386,7 +4387,7 @@ struct ContentView: View {
             }
         }
         let (size, offset) = model.canvasBoundingRect()
-        let baseName = model.currentBoardId.flatMap { id in model.boards.first(where: { $0.id == id })?.name } ?? "Untitled"
+        let baseName = model.hasOpenDocument ? model.activeDisplayTitle : "Untitled"
         switch exportFormat {
         case .wb:
             exportData = model.saveData()
@@ -4550,7 +4551,7 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
     @Binding var showingExporter: Bool
 
     private var activeDocumentTitle: String {
-        model.currentBoardId.flatMap { id in model.boards.first(where: { $0.id == id })?.name } ?? "Document"
+        model.hasOpenDocument ? model.activeDisplayTitle : "Document"
     }
 
     func body(content: Content) -> some View {

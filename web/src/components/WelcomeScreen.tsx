@@ -341,8 +341,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     }
   };
 
-  const boardRecency = (b: BoardMeta) => Math.max(b.modified, b.lastOpened ?? 0);
-
   const uniqueBoards = useMemo(() => {
     const seen = new Set<string>();
     const out: BoardMeta[] = [];
@@ -356,9 +354,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
   const recentBoards = useMemo(() => {
     const cutoff = Date.now() - 30 * 86_400_000;
-    const sorted = [...uniqueBoards].sort((a, b) => boardRecency(b) - boardRecency(a));
-    const withinWindow = sorted.filter((b) => boardRecency(b) >= cutoff);
-    return (withinWindow.length > 0 ? withinWindow : sorted).slice(0, 24);
+    // Strictly show only boards in Tissue Box that have been recently opened
+    const opened = uniqueBoards
+      .filter((b) => typeof b.lastOpened === 'number' && b.lastOpened > 0)
+      .sort((a, b) => {
+        const diff = (b.lastOpened ?? 0) - (a.lastOpened ?? 0);
+        if (diff !== 0) return diff;
+        return b.modified - a.modified;
+      });
+    const withinWindow = opened.filter((b) => (b.lastOpened ?? 0) >= cutoff);
+    return (withinWindow.length > 0 ? withinWindow : opened).slice(0, 24);
   }, [uniqueBoards]);
 
   const folderNameByBoardId = useMemo(() => {

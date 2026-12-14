@@ -341,6 +341,10 @@ export interface BoardMeta {
   markdownWordCount?: number;
   sourceMarkdownHash?: string;
   linkedMarkdownPath?: string;
+  /** Deterministic SHA-256 content fingerprint of an imported/promoted .wb file for double-click deduplication. */
+  sourceWBHash?: string;
+  /** Original disk path of an imported/promoted .wb file (Desktop) for double-click deduplication. */
+  linkedWBPath?: string;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */
   isUnimported?: boolean;
   /** @deprecated Kept optional for backward compatibility with older localStorage/IndexedDB entries. */

@@ -87,19 +87,21 @@ final class TabbedSidebarTests: XCTestCase {
         XCTAssertTrue(pdfSearch.unfiled.boards.isEmpty)
     }
 
-    func testBuildRecentBoardsPrioritizesRecentURLsAndDeduplicates() {
+    func testBuildRecentBoardsStrictlyIncludesOnlyRecentlyOpenedLibraryBoards() {
         let now = Date()
         let b1 = BoardMeta(id: "b1", name: "Old But Opened", created: now, modified: now.addingTimeInterval(-1000))
-        let b2 = BoardMeta(id: "b2", name: "Newest Modified", created: now, modified: now)
-        let b3 = BoardMeta(id: "b3", name: "Middle", created: now, modified: now.addingTimeInterval(-100))
+        let b2 = BoardMeta(id: "b2", name: "Newest Modified But Unopened", created: now, modified: now)
+        let b3 = BoardMeta(id: "b3", name: "Opened Second", created: now, modified: now.addingTimeInterval(-100))
 
         let urls = [
             URL(fileURLWithPath: "/tmp/b1.wb"),
             URL(fileURLWithPath: "/tmp/b1.wb"),
-            URL(fileURLWithPath: "/tmp/missing.wb")
+            URL(fileURLWithPath: "/tmp/missing.wb"),
+            URL(fileURLWithPath: "/tmp/b3.wb")
         ]
-        let recents = TabbedSidebarSpec.buildRecentBoards(boards: [b1, b2, b3], recentFileURLs: urls, limit: 2)
-        XCTAssertEqual(recents.map(\.id), ["b1", "b2"])
+        let recents = TabbedSidebarSpec.buildRecentBoards(boards: [b1, b2, b3], recentFileURLs: urls, limit: 10)
+        // Must NOT backfill unopened board b2 or include missing/unmanaged URLs
+        XCTAssertEqual(recents.map(\.id), ["b1", "b3"])
     }
 
     func testTabbedSidebarVisibilityPersistsAndCloseBoardBehavior() {

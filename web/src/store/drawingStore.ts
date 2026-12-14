@@ -268,6 +268,7 @@ export class DrawingStore {
   readonly spatialGrid = new SpatialHashGrid(256);
   private state: DrawingState;
   private onAutoSaveHook: ((data: SaveData) => void) | null = null;
+  private onContentModifiedHook: (() => void) | null = null;
   private autoSaveTimer: number | null = null;
 
   // Non-reactive interaction tracking
@@ -454,7 +455,14 @@ export class DrawingStore {
     this.onAutoSaveHook = hook;
   }
 
-  private scheduleAutoSave(): void {
+  setContentModifiedHook(hook: (() => void) | null): void {
+    this.onContentModifiedHook = hook;
+  }
+
+  private scheduleAutoSave(isContentModification = true): void {
+    if (isContentModification && this.onContentModifiedHook) {
+      this.onContentModifiedHook();
+    }
     if (!this.onAutoSaveHook) return;
     if (typeof window === 'undefined') {
       this.onAutoSaveHook(this.exportSaveData());
@@ -559,14 +567,14 @@ export class DrawingStore {
 
   setMarkdownDocument(doc: MarkdownDocument | null): void {
     this.emit({ markdownDocument: doc }, true);
-    this.scheduleAutoSave();
+    this.scheduleAutoSave(false);
   }
 
-  updateMarkdownSource(source: string): void {
+  updateMarkdownSource(source: string, options?: { isExternalReload?: boolean }): void {
     const doc = this.state.markdownDocument;
     if (!doc || doc.source === source) return;
     this.emit({ markdownDocument: { ...doc, source } }, true);
-    this.scheduleAutoSave();
+    this.scheduleAutoSave(!options?.isExternalReload);
   }
 
   updateMarkdownSettings(
@@ -591,7 +599,11 @@ export class DrawingStore {
       nextDoc.fontSize = Math.max(12, Math.min(26, Math.round(patch.fontSize)));
     }
     this.emit({ markdownDocument: nextDoc }, true);
-    this.scheduleAutoSave();
+    const isContentChange =
+      patch.embeddedAssets !== undefined ||
+      patch.fileName !== undefined ||
+      patch.linkedFilePath !== undefined;
+    this.scheduleAutoSave(isContentChange);
   }
 
   toggleMarkdownBookmark(heading: { headingId: string; title: string; line: number }): void {
@@ -657,7 +669,7 @@ export class DrawingStore {
       },
       true
     );
-    this.scheduleAutoSave();
+    this.scheduleAutoSave(false);
   }
 
   setPDFScrollMode(scrollMode: PDFScrollMode): void {
@@ -790,7 +802,7 @@ export class DrawingStore {
         },
         true
       );
-      this.scheduleAutoSave();
+      this.scheduleAutoSave(false);
       return;
     }
 
@@ -806,14 +818,14 @@ export class DrawingStore {
       },
       true
     );
-    this.scheduleAutoSave();
+    this.scheduleAutoSave(false);
   }
 
   setPDFAppearance(appearance: PDFPageAppearance): void {
     const doc = this.state.pdfDocument;
     if (!doc || doc.appearance === appearance) return;
     this.emit({ pdfDocument: { ...doc, appearance } }, true);
-    this.scheduleAutoSave();
+    this.scheduleAutoSave(false);
   }
 
   setCurrentPDFPageIndex(idx: number): void {

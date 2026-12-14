@@ -1732,10 +1732,13 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
     var markdownWordCount: Int?
     var sourceMarkdownHash: String?
     var linkedMarkdownPath: String?
+    var sourceWBHash: String?
+    var linkedWBPath: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, created, modified, isPinned, pdfPageCount, isUnimported, linkedPDFPath, sourcePDFHash
         case isMarkdown, markdownWordCount, sourceMarkdownHash, linkedMarkdownPath
+        case sourceWBHash, linkedWBPath
     }
 
     init(
@@ -1751,7 +1754,9 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         isMarkdown: Bool = false,
         markdownWordCount: Int? = nil,
         sourceMarkdownHash: String? = nil,
-        linkedMarkdownPath: String? = nil
+        linkedMarkdownPath: String? = nil,
+        sourceWBHash: String? = nil,
+        linkedWBPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1766,6 +1771,8 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         self.markdownWordCount = markdownWordCount
         self.sourceMarkdownHash = sourceMarkdownHash
         self.linkedMarkdownPath = linkedMarkdownPath
+        self.sourceWBHash = sourceWBHash
+        self.linkedWBPath = linkedWBPath
     }
 
     init(from decoder: Decoder) throws {
@@ -1783,6 +1790,8 @@ nonisolated struct BoardMeta: Codable, Identifiable, Equatable, Sendable {
         markdownWordCount = try c.decodeIfPresent(Int.self, forKey: .markdownWordCount)
         sourceMarkdownHash = try c.decodeIfPresent(String.self, forKey: .sourceMarkdownHash)
         linkedMarkdownPath = try c.decodeIfPresent(String.self, forKey: .linkedMarkdownPath)
+        sourceWBHash = try c.decodeIfPresent(String.self, forKey: .sourceWBHash)
+        linkedWBPath = try c.decodeIfPresent(String.self, forKey: .linkedWBPath)
     }
 }
 

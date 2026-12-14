@@ -36,6 +36,8 @@ export interface DesktopOpenFilePayload {
   name: string;
   filePath: string;
   bytes: Uint8Array;
+  /** True when launched from OS file open / double-click / CLI argument (as opposed to in-app Open dialog). */
+  isExternalLaunch?: boolean;
 }
 
 export interface DesktopSaveFileRequest {

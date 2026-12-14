@@ -28,6 +28,7 @@ export interface DesktopOpenFilePayload {
   name: string;
   filePath: string;
   bytes: Uint8Array;
+  isExternalLaunch?: boolean;
 }
 
 export interface DesktopSaveFileRequest {

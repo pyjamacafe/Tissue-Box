@@ -43,6 +43,7 @@ interface MarkdownWorkspaceProps {
   document: MarkdownDocument;
   isDarkMode: boolean;
   doubleClickToEdit?: boolean;
+  isStandaloneExternal?: boolean;
   onClose: () => void;
   onExportWB: () => void;
   onOpenFilePicker: () => void;
@@ -172,6 +173,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   document: mdDoc,
   isDarkMode,
   doubleClickToEdit = true,
+  isStandaloneExternal = false,
   onClose,
   onExportWB,
   onOpenFilePicker,
@@ -266,8 +268,15 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     toastTimerRef.current = window.setTimeout(() => setStatusToast(null), 2800);
   }, []);
 
-  // Reset disk baseline when switching boards
+  // Reset disk baseline when switching boards (skip when promoting a transient external file into the library)
+  const prevBoardIdForResetRef = useRef<string>(boardId);
   useEffect(() => {
+    const prevId = prevBoardIdForResetRef.current;
+    prevBoardIdForResetRef.current = boardId;
+    if (prevId === boardId) return;
+    if (prevId.startsWith('ext:') && !boardId.startsWith('ext:')) {
+      return;
+    }
     lastDiskSourceRef.current = mdDoc.source;
     setDiskConflictContent(null);
     setBackHistory([]);
@@ -513,7 +522,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       const isDirty = curDoc.source !== lastDiskSourceRef.current;
       if (!isDirty) {
         lastDiskSourceRef.current = payload.content;
-        drawingStore.updateMarkdownSource(payload.content);
+        drawingStore.updateMarkdownSource(payload.content, { isExternalReload: true });
         setDiskConflictContent(null);
         showToast('Reloaded from disk');
       } else {
@@ -553,7 +562,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         const isDirty = curDoc.source !== lastDiskSourceRef.current;
         if (!isDirty) {
           lastDiskSourceRef.current = text;
-          drawingStore.updateMarkdownSource(text);
+          drawingStore.updateMarkdownSource(text, { isExternalReload: true });
           setDiskConflictContent(null);
           showToast('Reloaded from disk');
         } else {
@@ -766,7 +775,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   const handleManualReloadFromDisk = useCallback(async () => {
     if (diskConflictContent !== null) {
       lastDiskSourceRef.current = diskConflictContent;
-      drawingStore.updateMarkdownSource(diskConflictContent);
+      drawingStore.updateMarkdownSource(diskConflictContent, { isExternalReload: true });
       setDiskConflictContent(null);
       showToast('Reloaded from disk');
       return;
@@ -777,7 +786,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         const text = await f.text();
         lastWebMtimeRef.current = f.lastModified;
         lastDiskSourceRef.current = text;
-        drawingStore.updateMarkdownSource(text);
+        drawingStore.updateMarkdownSource(text, { isExternalReload: true });
         showToast('Reloaded from disk');
       } catch {
         drawingStore.setError('Could not read file from disk.');
@@ -955,7 +964,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   // Restore remembered Markdown scroll position on open (and sync across view mode switches)
   useEffect(() => {
     const savedRaw = !hasRestoredScrollRef.current
-      ? loadFileLastLocation(boardId)
+      ? loadFileLastLocation(boardIdRef.current)
       : latestLocationRef.current;
     const saved = savedRaw?.kind === 'markdown' ? savedRaw : null;
     if (saved) {
@@ -1011,7 +1020,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       if (raf1 !== null) cancelAnimationFrame(raf1);
       if (raf2 !== null) cancelAnimationFrame(raf2);
     };
-  }, [boardId, viewMode]);
+  }, [viewMode]);
 
   // Synchronously persist final Markdown scroll position on unmount, pagehide, or tab close
   useEffect(() => {
@@ -1977,7 +1986,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               <button
                 type="button"
                 className="md-tb-btn"
-                title="Close to Library (Ctrl/⌘W)"
+                title={isStandaloneExternal ? 'Close Window (Ctrl/⌘W)' : 'Close to Library (Ctrl/⌘W)'}
                 aria-label="Close"
                 onClick={onClose}
               >

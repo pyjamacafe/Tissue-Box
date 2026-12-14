@@ -135,13 +135,35 @@ private struct WindowSessionView: View {
         if initialDedicatedBoardId != nil || model.isDedicatedWindow {
             return []
         }
-        if model.showWelcome
-            && !hasHandledExternalURL
+        if !hasHandledExternalURL
             && acceptsLaunchExternalURL
-            && ActiveWindowRegistry.shared.windowCount <= 1 {
+            && ActiveWindowRegistry.shared.windowCount <= 1
+            && (model.showWelcome || model.isTabbedModeActive) {
             return ["*"]
         }
         return []
+    }
+
+    private func closeExternalSessionWindow(_ window: NSWindow? = nil) -> Bool {
+        model.flushLastLocations()
+        model.flushAutoSave(drainBackgroundQueue: true)
+        let target = window ?? hostWindow ?? NSApp.keyWindow
+        let otherVisibleWindows = NSApp.windows.filter { win in
+            win !== target
+                && win.isVisible
+                && win.sheetParent == nil
+                && win.parent == nil
+                && win.styleMask.contains(.titled)
+                && !(win is NSPanel)
+        }
+        if ActiveWindowRegistry.shared.windowCount > 1 || !otherVisibleWindows.isEmpty {
+            target?.performClose(nil)
+            return true
+        }
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+        }
+        return true
     }
     #endif
 
@@ -153,8 +175,10 @@ private struct WindowSessionView: View {
             #endif
             .focusedSceneValue(\.activeDrawingModel, model)
             .onChange(of: model.currentBoardId) { _, _ in setTitle() }
+            .onChange(of: model.pendingExternalFile) { _, _ in setTitle() }
+            .onChange(of: model.isExternalFileSession) { _, _ in setTitle() }
             .onChange(of: model.showWelcome) { _, isWelcome in
-                if !isWelcome {
+                if !isWelcome && !model.isTabbedModeActive {
                     acceptsLaunchExternalURL = false
                 }
                 setTitle()
@@ -193,6 +217,11 @@ private struct WindowSessionView: View {
                         acceptsLaunchExternalURL = false
                     }
                 }
+                #if os(macOS)
+                model.onRequestCloseExternalSession = { [weak hostWindow] in
+                    closeExternalSessionWindow(hostWindow)
+                }
+                #endif
                 setTitle()
                 #if os(macOS)
                 updater.checkOnLaunchIfNeeded()
@@ -222,6 +251,9 @@ private struct WindowSessionView: View {
                                 return true
                             }
                         }
+                        model.onRequestCloseExternalSession = { [weak window] in
+                            closeExternalSessionWindow(window)
+                        }
                         setTitle(for: window)
                     }
                 )
@@ -244,7 +276,12 @@ private struct WindowSessionView: View {
         hasHandledExternalURL = true
         acceptsLaunchExternalURL = false
         ActiveWindowRegistry.shared.markActive(model)
-        model.openExternalFile(url: url)
+        #if os(macOS)
+        model.onRequestCloseExternalSession = { [weak hostWindow] in
+            closeExternalSessionWindow(hostWindow)
+        }
+        #endif
+        model.openDoubleClickedExternalFile(url: url)
         setTitle()
     }
 
@@ -257,10 +294,8 @@ private struct WindowSessionView: View {
             if let trashId = model.selectedTabbedTrashId,
                let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
                 t = "Tissue Box | \(entry.name) (Deleted)"
-            } else if !model.showWelcome,
-                      let id = model.currentBoardId,
-                      let board = model.boards.first(where: { $0.id == id }) {
-                t = "Tissue Box | \(board.name)"
+            } else if !model.showWelcome, model.hasOpenDocument {
+                t = "Tissue Box | \(model.activeDisplayTitle)"
             } else {
                 t = "Tissue Box"
             }
@@ -273,9 +308,8 @@ private struct WindowSessionView: View {
         }
         guard !model.showWelcome else { return }
         let t: String
-        if let id = model.currentBoardId,
-           let board = model.boards.first(where: { $0.id == id }) {
-            t = "Tissue | \(board.name)"
+        if model.hasOpenDocument {
+            t = "Tissue | \(model.activeDisplayTitle)"
         } else {
             t = "Tissue"
         }
@@ -350,9 +384,11 @@ private struct AppMenuCommands: Commands {
             .keyboardShortcut("s", modifiers: .command)
             Button("Open…") { activeModel?.openCmd() }
                 .keyboardShortcut("o", modifiers: .command)
-            Button("Close Tissue") {
+            Button(activeModel?.isExternalFileSession == true ? "Close Window" : "Close Tissue") {
                 guard let model = activeModel else { return }
-                if model.isDedicatedWindow {
+                if model.isExternalFileSession {
+                    model.closeBoard()
+                } else if model.isDedicatedWindow {
                     #if os(macOS)
                     if ActiveWindowRegistry.shared.windowCount > 1 {
                         NSApp.keyWindow?.performClose(nil)
@@ -393,15 +429,15 @@ private struct AppMenuCommands: Commands {
         }
         CommandMenu("Markdown") {
             Button("Read Mode") {
-                activeModel?.updateMarkdownDocument { $0.viewMode = .read }
+                activeModel?.updateMarkdownDocument({ $0.viewMode = .read }, isContentModification: false)
             }
             .disabled(!isActiveMarkdown)
             Button("Split Mode") {
-                activeModel?.updateMarkdownDocument { $0.viewMode = .split }
+                activeModel?.updateMarkdownDocument({ $0.viewMode = .split }, isContentModification: false)
             }
             .disabled(!isActiveMarkdown)
             Button("Edit Mode") {
-                activeModel?.updateMarkdownDocument { $0.viewMode = .edit }
+                activeModel?.updateMarkdownDocument({ $0.viewMode = .edit }, isContentModification: false)
             }
             .disabled(!isActiveMarkdown)
             Divider()
@@ -618,7 +654,8 @@ private struct WindowAccessor: NSViewRepresentable {
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
-            model.flushAutoSave()
+            model.flushLastLocations()
+            model.flushAutoSave(drainBackgroundQueue: true)
             let otherVisibleWindows = NSApp.windows.filter { win in
                 win !== sender
                     && win.isVisible
@@ -626,6 +663,15 @@ private struct WindowAccessor: NSViewRepresentable {
                     && win.parent == nil
                     && win.styleMask.contains(.titled)
                     && !(win is NSPanel)
+            }
+            if model.isExternalFileSession {
+                if ActiveWindowRegistry.shared.windowCount > 1 || !otherVisibleWindows.isEmpty {
+                    return true
+                }
+                DispatchQueue.main.async {
+                    NSApp.terminate(nil)
+                }
+                return false
             }
             if ActiveWindowRegistry.shared.windowCount > 1 || !otherVisibleWindows.isEmpty {
                 return true

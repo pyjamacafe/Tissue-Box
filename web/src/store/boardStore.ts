@@ -310,6 +310,22 @@ export class BoardStore {
     return null;
   }
 
+  async findExistingWBBoard(
+    linkedFilePath?: string,
+    contentHash?: string
+  ): Promise<BoardMeta | null> {
+    const idx = await this.loadIndex();
+    if (linkedFilePath) {
+      const byPath = idx.boards.find((b) => b.linkedWBPath === linkedFilePath);
+      if (byPath) return byPath;
+    }
+    if (contentHash) {
+      const byHash = idx.boards.find((b) => b.sourceWBHash === contentHash);
+      if (byHash) return byHash;
+    }
+    return null;
+  }
+
   // MARK: - Board Content (with deduplicated split PDF blob storage)
 
   async deletePDFHandle(boardId: string): Promise<void> {

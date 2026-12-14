@@ -2227,6 +2227,8 @@ final class DrawingModel {
     var pendingLockedPDFData: Data? = nil
     var pendingLockedPDFName: String? = nil
     var pendingLockedPDFFolderId: String? = nil
+    var pendingLockedPDFIsDoubleClick: Bool = false
+    var pendingLockedPDFSourceURL: URL? = nil
     var pdfUnlockError: String? = nil
     var pdfFormWidgets: [PDFFormWidget] = []
     @ObservationIgnored private var pdfSearchToken: UUID = UUID()
@@ -2318,8 +2320,30 @@ final class DrawingModel {
     var canvasWalkthroughStep: Int = 0
     var isToolbarVisible: Bool = true
     var showWelcome: Bool = true
+    enum PendingExternalFileKind: Equatable {
+        case wb
+        case pdf
+        case markdown
+    }
+
+    struct PendingExternalFileInfo: Equatable {
+        let kind: PendingExternalFileKind
+        let displayName: String
+        let locationKey: String
+        let sourceURL: URL?
+        let sourceContentHash: String
+    }
+
     /// True when this window was explicitly opened for a single document (e.g. double-click in Tabbed view).
     var isDedicatedWindow: Bool = false
+    /// True when this window was opened by double-clicking / OS-launching an external file (.wb, .pdf, .md).
+    /// Closing this window never returns to the Welcome/Organizer screen; it closes the window (or quits the app if it was the last window).
+    var isExternalFileSession: Bool = false
+    /// Non-nil while a double-clicked external file is open transiently (not yet added to the Tissue Box library).
+    /// On the first content modification, it is promoted into the library and added to Recents.
+    var pendingExternalFile: PendingExternalFileInfo? = nil
+    /// Stable view identity key for the active workspace so promoting a transient external file into a library board never remounts CanvasView or MarkdownWorkspaceView mid-edit.
+    var workspaceViewKey: String = "workspace"
     /// Mirrors whether this window is actively hosting the 2-pane Tabbed view shell.
     var isTabbedModeActive: Bool = false
     /// Controls visibility of the left library sidebar in Tabbed view (persisted across launches).
@@ -2330,6 +2354,29 @@ final class DrawingModel {
     var isSidebarTextInputFocused: Bool = false
     /// Hook set by macOS WindowSessionView to close a dedicated board window when other windows remain.
     @ObservationIgnored var onRequestCloseDedicatedWindow: (() -> Bool)? = nil
+    /// Hook set by macOS WindowSessionView to close an external-file window (or terminate the app if it is the last window).
+    @ObservationIgnored var onRequestCloseExternalSession: (() -> Bool)? = nil
+
+    /// Location persistence key for the active document (library board ID or deterministic key for an unmodified double-clicked file).
+    var activeLocationBoardId: String? {
+        currentBoardId ?? pendingExternalFile?.locationKey
+    }
+
+    /// Human-readable title for the currently open document (library board or transient external file).
+    var activeDisplayTitle: String {
+        if let id = currentBoardId, let board = boards.first(where: { $0.id == id }) {
+            return board.name
+        }
+        if let pending = pendingExternalFile, !pending.displayName.isEmpty {
+            return pending.displayName
+        }
+        return "Tissue"
+    }
+
+    /// True when either a library board or a transient double-clicked external file is open.
+    var hasOpenDocument: Bool {
+        currentBoardId != nil || pendingExternalFile != nil
+    }
     var needsRecenter: Bool = false
     var needsFitToContent: Bool = false
     var needsResetZoom: Bool = false
@@ -2462,8 +2509,8 @@ final class DrawingModel {
 
         loadDefaults()
         loadToolbarLayout()
-        loadRecents()
         loadBoards()
+        loadRecents()
         if userDefaults.object(forKey: "tabbedSidebarVisible") != nil {
             isTabbedSidebarVisible = userDefaults.bool(forKey: "tabbedSidebarVisible")
         }
@@ -2641,15 +2688,28 @@ final class DrawingModel {
 
     // MARK: - Recents
 
+    private func isManagedLibraryURL(_ url: URL) -> Bool {
+        let isManagedDir = url.deletingLastPathComponent().standardizedFileURL.path
+            == store.baseDirectory.standardizedFileURL.path
+        guard isManagedDir else { return false }
+        let boardId = url.deletingPathExtension().lastPathComponent
+        return !boardId.isEmpty && boards.contains(where: { $0.id == boardId })
+    }
+
     private func loadRecents() {
-        guard let data = userDefaults.data(forKey: recentKey) else { return }
-        if let paths = try? JSONDecoder().decode([String].self, from: data) {
-            recentFiles = paths.map { URL(fileURLWithPath: $0) }
+        guard let data = userDefaults.data(forKey: recentKey) else {
+            recentFiles = []
             return
         }
-        if let urls = (try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [NSURL.self], from: data)) as? [URL] {
-            recentFiles = urls
+        let decoded: [URL]
+        if let paths = try? JSONDecoder().decode([String].self, from: data) {
+            decoded = paths.map { URL(fileURLWithPath: $0) }
+        } else if let urls = (try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [NSURL.self], from: data)) as? [URL] {
+            decoded = urls
+        } else {
+            decoded = []
         }
+        recentFiles = decoded.filter { isManagedLibraryURL($0) }
     }
 
     private func saveRecents() {
@@ -2664,16 +2724,17 @@ final class DrawingModel {
         )
     }
 
-    private func addRecent(_ url: URL) {
+    func addRecent(_ url: URL) {
+        // Strictly allow only files that have been added to the Tissue Box library
+        guard isManagedLibraryURL(url) else { return }
         let normalizedPath = url.standardizedFileURL.path
         let targetId = url.deletingPathExtension().lastPathComponent
-        let isManaged = url.deletingLastPathComponent().standardizedFileURL.path == store.baseDirectory.standardizedFileURL.path
-        var files = recentFiles
+        var files = recentFiles.filter { isManagedLibraryURL($0) }
         files.removeAll { existing in
             if existing.standardizedFileURL.path == normalizedPath || existing.path == url.path {
                 return true
             }
-            if isManaged && existing.deletingPathExtension().lastPathComponent == targetId {
+            if existing.deletingPathExtension().lastPathComponent == targetId {
                 return true
             }
             return false
@@ -3463,6 +3524,8 @@ final class DrawingModel {
             folders[idx].boardIds.insert(id, at: 0)
         }
         saveBoards()
+        pendingExternalFile = nil
+        workspaceViewKey = meta.id
         currentBoardId = meta.id
         openFileURL = store.boardURL(for: meta.id)
         resetCanvasState()
@@ -3559,6 +3622,11 @@ final class DrawingModel {
         }
         boards.removeAll { $0.id == id }
         for fi in folders.indices { folders[fi].boardIds.removeAll { $0 == id } }
+        let beforeRecentCount = recentFiles.count
+        recentFiles.removeAll { $0.deletingPathExtension().lastPathComponent == id }
+        if recentFiles.count != beforeRecentCount {
+            saveRecents()
+        }
         fileLocationStore.remove(for: id)
         invalidateThumbnail(for: id)
         saveBoards()
@@ -3630,7 +3698,7 @@ final class DrawingModel {
     /// Records the active board's current PDF or Canvas viewport position so it resumes from the same spot next time.
     func recordCurrentViewportLocation(immediate: Bool = false) {
         guard canRecordLastLocation,
-              let boardId = currentBoardId,
+              let boardId = activeLocationBoardId,
               !boardId.isEmpty,
               !isMarkdownMode,
               currentViewportScale > 0.05 else { return }
@@ -3760,6 +3828,8 @@ final class DrawingModel {
                     pendingInitialCanvasLocation = nil
                 }
             }
+            pendingExternalFile = nil
+            workspaceViewKey = id
             currentBoardId = id
             openFileURL = store.boardURL(for: id)
             migratePresetIndices()
@@ -3782,7 +3852,10 @@ final class DrawingModel {
         pendingAutoSaveBoardId = nil
     }
 
-    private func scheduleAutoSave() {
+    private func scheduleAutoSave(isContentModification: Bool = true) {
+        if isContentModification && currentBoardId == nil && pendingExternalFile != nil {
+            promotePendingExternalFileToLibrary()
+        }
         guard let boardId = currentBoardId else { return }
         saveWorkItem?.cancel()
         pendingAutoSaveBoardId = boardId
@@ -3791,6 +3864,89 @@ final class DrawingModel {
         }
         saveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
+
+    /// Promotes an unmodified double-clicked external file into the Tissue Box library on first real modification,
+    /// persisting its current edits, migrating its last-location entry, and adding it to Tissue Box Recents.
+    @discardableResult
+    func promotePendingExternalFileToLibrary() -> String? {
+        guard currentBoardId == nil, let pending = pendingExternalFile else { return currentBoardId }
+        if isEditingText { commitTextEditing() }
+
+        let rawBase = pending.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName: String
+        switch pending.kind {
+        case .pdf: fallbackName = "Imported PDF"
+        case .markdown: fallbackName = "Markdown Document"
+        case .wb: fallbackName = "Imported Tissue"
+        }
+        let base = rawBase.isEmpty ? fallbackName : rawBase
+        let existingNames = Set(boards.map(\.name))
+        var candidate = base
+        var n = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(base) \(n)"
+            n += 1
+        }
+
+        let id = String(UUID().uuidString.prefix(8).lowercased())
+        let now = Date()
+        let normalizedSourcePath = pending.sourceURL?.standardizedFileURL.path
+        let embeddedPDFHash: String? = {
+            if pending.kind == .pdf { return pending.sourceContentHash }
+            guard let pdf = pdfDocument, !pdf.pdfData.isEmpty else { return nil }
+            return BoardStore.sha256Hex(pdf.pdfData)
+        }()
+        let md = markdownDocument
+        let meta = BoardMeta(
+            id: id,
+            name: candidate,
+            created: now,
+            modified: now,
+            pdfPageCount: pdfDocument?.pageCount,
+            isUnimported: false,
+            linkedPDFPath: nil,
+            sourcePDFHash: embeddedPDFHash,
+            isMarkdown: md != nil,
+            markdownWordCount: md.map { MarkdownDocumentEngine.quickWordCount($0.source) },
+            sourceMarkdownHash: md.map { MarkdownFileWatcher.contentHash($0.source) },
+            linkedMarkdownPath: md?.linkedFilePath ?? (pending.kind == .markdown ? normalizedSourcePath : nil),
+            sourceWBHash: pending.kind == .wb ? pending.sourceContentHash : nil,
+            linkedWBPath: pending.kind == .wb ? normalizedSourcePath : nil
+        )
+
+        boards.insert(meta, at: 0)
+        saveBoards()
+
+        let snapshot = SaveData(
+            strokes: strokes,
+            placedImages: placedImages,
+            fills: fills,
+            scenes: scenes,
+            shapes: shapes,
+            textLabels: textLabels,
+            pdfDocument: pdfDocument,
+            markdownDocument: markdownDocument
+        )
+        do {
+            try store.saveBoardSync(id: id, saveData: snapshot)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+        invalidateThumbnail(for: id)
+
+        // Migrate any saved viewport/scroll location from the transient locationKey to the new library board ID
+        if let existingLoc = fileLocationStore.location(for: pending.locationKey) {
+            fileLocationStore.save(existingLoc, for: id)
+            fileLocationStore.remove(for: pending.locationKey)
+        }
+
+        // Preserve `workspaceViewKey` and `isExternalFileSession` so active views do not remount mid-edit
+        pendingExternalFile = nil
+        currentBoardId = id
+        openFileURL = store.boardURL(for: id)
+        notifyBoardContentDidSave(boardId: id)
+        return id
     }
 
     private func performAutoSave(for boardId: String) {
@@ -4445,7 +4601,8 @@ final class DrawingModel {
     private func saveState() {
         history.push(makeSnapshot())
         updateUndoRedo()
-        scheduleAutoSave()
+        // Pre-mutation undo snapshot only; the subsequent post-mutation scheduleAutoSave() commits & promotes.
+        scheduleAutoSave(isContentModification: false)
     }
 
     private func updateUndoRedo() {
@@ -7964,7 +8121,7 @@ final class DrawingModel {
         translatePDFAnnotations(from: oldPDF, to: nextPDF)
         pdfDocument = nextPDF
         needsPDFFit = true
-        scheduleAutoSave()
+        scheduleAutoSave(isContentModification: false)
     }
 
     /// Translates all canvas annotations, selection geometry, and undo/redo history snapshots
@@ -8090,7 +8247,7 @@ final class DrawingModel {
         pdf.appearance = appearance
         pdfDocument = pdf
         pdfRenderRevision &+= 1
-        scheduleAutoSave()
+        scheduleAutoSave(isContentModification: false)
     }
 
     func pdfPageThumbnail(for pageIndex: Int) -> PlatformImage? {
@@ -8609,20 +8766,39 @@ final class DrawingModel {
         }
         let name = pendingLockedPDFName
         let folderId = pendingLockedPDFFolderId
+        let wasDoubleClick = pendingLockedPDFIsDoubleClick
+        let sourceURL = pendingLockedPDFSourceURL
         pendingLockedPDFData = nil
         pendingLockedPDFName = nil
         pendingLockedPDFFolderId = nil
+        pendingLockedPDFIsDoubleClick = false
+        pendingLockedPDFSourceURL = nil
         pdfUnlockError = nil
         let lockedHash = BoardStore.sha256Hex(locked)
+        if wasDoubleClick {
+            _ = openDoubleClickedPDFData(
+                unlocked,
+                suggestedName: name,
+                sourceURL: sourceURL,
+                sourceContentHash: lockedHash
+            )
+            return
+        }
         // Open unlocked copy directly as a normal local PDF Tissue (deduplicating against original locked hash)
         _ = importPDFFile(data: unlocked, suggestedName: name, folderId: folderId, sourceContentHash: lockedHash)
     }
 
     func cancelPendingPDFUnlock() {
+        let wasDoubleClick = pendingLockedPDFIsDoubleClick
         pendingLockedPDFData = nil
         pendingLockedPDFName = nil
         pendingLockedPDFFolderId = nil
+        pendingLockedPDFIsDoubleClick = false
+        pendingLockedPDFSourceURL = nil
         pdfUnlockError = nil
+        if wasDoubleClick && isExternalFileSession && !hasOpenDocument {
+            _ = onRequestCloseExternalSession?()
+        }
     }
 
     // Phase 5: Advanced Export (Filters + Redaction Baking + Security) & Print
@@ -8680,7 +8856,7 @@ final class DrawingModel {
             reportError("Nothing to print.")
             return
         }
-        let jobName = currentBoardId.flatMap { id in boards.first(where: { $0.id == id })?.name } ?? "Tissue Box PDF"
+        let jobName = hasOpenDocument ? activeDisplayTitle : "Tissue Box PDF"
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
     }
 
@@ -8797,6 +8973,8 @@ final class DrawingModel {
         }
         saveBoards()
 
+        pendingExternalFile = nil
+        workspaceViewKey = meta.id
         currentBoardId = meta.id
         openFileURL = store.boardURL(for: meta.id)
         resetCanvasState()
@@ -8897,6 +9075,8 @@ final class DrawingModel {
         saveBoards()
 
         selectedTabbedTrashId = nil
+        pendingExternalFile = nil
+        workspaceViewKey = id
         currentBoardId = id
         openFileURL = store.boardURL(for: id)
         resetCanvasState()
@@ -9033,6 +9213,8 @@ final class DrawingModel {
         saveBoards()
 
         selectedTabbedTrashId = nil
+        pendingExternalFile = nil
+        workspaceViewKey = id
         currentBoardId = id
         openFileURL = store.boardURL(for: id)
         resetCanvasState()
@@ -9061,7 +9243,11 @@ final class DrawingModel {
         return true
     }
 
-    func updateMarkdownDocument(_ transform: (inout MarkdownDocument) -> Void, markDiskDirty: Bool = false) {
+    func updateMarkdownDocument(
+        _ transform: (inout MarkdownDocument) -> Void,
+        markDiskDirty: Bool = false,
+        isContentModification: Bool = true
+    ) {
         guard var doc = markdownDocument else { return }
         transform(&doc)
         markdownDocument = doc
@@ -9073,9 +9259,11 @@ final class DrawingModel {
             boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(doc.source)
             boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(doc.source)
             boards[idx].linkedMarkdownPath = doc.linkedFilePath
-            boards[idx].modified = Date()
+            if isContentModification {
+                boards[idx].modified = Date()
+            }
         }
-        scheduleAutoSave()
+        scheduleAutoSave(isContentModification: isContentModification)
     }
 
     func startMarkdownFileWatcherIfLinked() {
@@ -9092,7 +9280,7 @@ final class DrawingModel {
             var updated = doc
             updated.source = diskText
             markdownDocument = updated
-            scheduleAutoSave()
+            scheduleAutoSave(isContentModification: false)
         }
 
         let baseline = markdownDocument?.source ?? doc.source
@@ -9109,7 +9297,7 @@ final class DrawingModel {
                 current.source = newDiskText
                 self.markdownDocument = current
                 self.markdownDiskConflictContent = nil
-                self.scheduleAutoSave()
+                self.scheduleAutoSave(isContentModification: false)
                 self.showMarkdownToast("Reloaded from disk")
             }
         }
@@ -9122,6 +9310,9 @@ final class DrawingModel {
     @discardableResult
     func saveMarkdownToDisk() -> Bool {
         guard let doc = markdownDocument, doc.isLinkedToDisk else { return false }
+        if markdownHasUnsavedDiskEdits && currentBoardId == nil && pendingExternalFile != nil {
+            promotePendingExternalFileToLibrary()
+        }
         do {
             _ = try MarkdownFileWatcher.writeLinkedText(
                 doc.source,
@@ -9149,7 +9340,7 @@ final class DrawingModel {
             doc.linkedFilePath = path
             doc.linkedBookmarkData = bookmark
             doc.fileName = url.lastPathComponent
-        }, markDiskDirty: false)
+        }, markDiskDirty: false, isContentModification: true)
         markdownHasUnsavedDiskEdits = false
         markdownDiskConflictContent = nil
         flushAutoSave()
@@ -9161,7 +9352,7 @@ final class DrawingModel {
         guard let incoming = markdownDiskConflictContent else { return }
         markdownDiskConflictContent = nil
         markdownHasUnsavedDiskEdits = false
-        updateMarkdownDocument({ $0.source = incoming }, markDiskDirty: false)
+        updateMarkdownDocument({ $0.source = incoming }, markDiskDirty: false, isContentModification: false)
         markdownWatcher.acknowledgeDiskState(content: incoming)
         showMarkdownToast("Reloaded from disk")
     }
@@ -9313,7 +9504,12 @@ final class DrawingModel {
 
     /// Imports an external `.wb` file into a new Tissue in the library and opens it on the canvas.
     @discardableResult
-    func importWBFile(data: Data, suggestedName: String? = nil, folderId: String? = nil) -> Bool {
+    func importWBFile(
+        data: Data,
+        suggestedName: String? = nil,
+        folderId: String? = nil,
+        sourceURL: URL? = nil
+    ) -> Bool {
         if isEditingText { commitTextEditing() }
         do {
             let save = try Self.decodeWBData(data)
@@ -9336,6 +9532,7 @@ final class DrawingModel {
                 return BoardStore.sha256Hex(pdf.pdfData)
             }()
             let importedMD = save.markdownDocument
+            let wbHash = BoardStore.sha256Hex(data)
             let meta = BoardMeta(
                 id: id,
                 name: candidate,
@@ -9346,7 +9543,9 @@ final class DrawingModel {
                 isMarkdown: importedMD != nil,
                 markdownWordCount: importedMD.map { MarkdownDocumentEngine.quickWordCount($0.source) },
                 sourceMarkdownHash: importedMD.map { MarkdownFileWatcher.contentHash($0.source) },
-                linkedMarkdownPath: importedMD?.linkedFilePath
+                linkedMarkdownPath: importedMD?.linkedFilePath,
+                sourceWBHash: wbHash,
+                linkedWBPath: sourceURL?.standardizedFileURL.path
             )
             boards.insert(meta, at: 0)
             if let fid = folderId, let idx = folders.firstIndex(where: { $0.id == fid }) {
@@ -9354,6 +9553,8 @@ final class DrawingModel {
             }
             saveBoards()
 
+            pendingExternalFile = nil
+            workspaceViewKey = meta.id
             currentBoardId = meta.id
             openFileURL = store.boardURL(for: meta.id)
             resetCanvasState()
@@ -9438,9 +9639,339 @@ final class DrawingModel {
         do {
             let data = try Data(contentsOf: url)
             let name = url.deletingPathExtension().lastPathComponent
-            _ = importWBFile(data: data, suggestedName: name, folderId: folderId)
+            _ = importWBFile(data: data, suggestedName: name, folderId: folderId, sourceURL: url)
         } catch {
             reportError("Could not open file: \(error.localizedDescription)")
+        }
+    }
+
+    private func findExistingWBBoardIndex(linkedPath: String?, contentHash: String) -> Int? {
+        if let linkedPath, !linkedPath.isEmpty,
+           let byPath = boards.firstIndex(where: { $0.linkedWBPath == linkedPath }) {
+            return byPath
+        }
+        if let byHash = boards.firstIndex(where: { $0.sourceWBHash == contentHash }) {
+            return byHash
+        }
+        return nil
+    }
+
+    /// Opens a file launched via Finder / OS double-click (`.wb`, `.pdf`, `.md`/`.markdown`) in a standalone
+    /// external-file session without automatically adding it to the Tissue Box library or Recents.
+    /// If the file is already present in Tissue Box, opens the existing library board in standalone mode and updates Recents.
+    /// Otherwise opens it transiently and promotes it into the library + Recents only when modified.
+    @discardableResult
+    func openDoubleClickedExternalFile(url: URL) -> Bool {
+        selectedTabbedTrashId = nil
+        isExternalFileSession = true
+        isTabbedModeActive = false
+
+        // If the user double-clicked a managed `.wb` stored inside Tissue Box's library directory, open it directly
+        if isManagedLibraryURL(url) {
+            let boardId = url.deletingPathExtension().lastPathComponent
+            loadBoard(id: boardId)
+            showWelcome = false
+            return true
+        }
+
+        let ext = url.pathExtension.lowercased()
+        if ext == "pdf" || UTType(filenameExtension: ext)?.conforms(to: .pdf) == true {
+            let shouldStop = url.startAccessingSecurityScopedResource()
+            defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let name = url.deletingPathExtension().lastPathComponent
+                return openDoubleClickedPDFData(data, suggestedName: name, sourceURL: url)
+            } catch {
+                reportError("Could not open PDF: \(error.localizedDescription)")
+                return false
+            }
+        }
+
+        if ext == "md" || ext == "markdown" {
+            return openDoubleClickedMarkdownURL(url)
+        }
+
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+
+        if ext != "wb",
+           let utType = UTType(filenameExtension: ext),
+           utType.conforms(to: .image) {
+            if !showWelcome && !isMarkdownMode {
+                addImage(url: url)
+                return true
+            }
+            return false
+        }
+
+        return openDoubleClickedWBURL(url)
+    }
+
+    @discardableResult
+    func openDoubleClickedPDFData(
+        _ data: Data,
+        suggestedName: String? = nil,
+        sourceURL: URL? = nil,
+        sourceContentHash: String? = nil
+    ) -> Bool {
+        if isEditingText { commitTextEditing() }
+        if PDFFormAndSecurityEngine.isPasswordProtected(data) {
+            isExternalFileSession = true
+            isTabbedModeActive = false
+            pendingLockedPDFData = data
+            pendingLockedPDFName = suggestedName
+            pendingLockedPDFFolderId = nil
+            pendingLockedPDFIsDoubleClick = true
+            pendingLockedPDFSourceURL = sourceURL
+            pdfUnlockError = nil
+            showWelcome = false
+            return false
+        }
+        guard let pageSizes = PDFCanvasCache.extractPageSizes(from: data), !pageSizes.isEmpty else {
+            reportError("Could not read PDF document. The file may be encrypted, empty, or corrupted.")
+            return false
+        }
+
+        flushLastLocations()
+        flushAutoSave()
+
+        isExternalFileSession = true
+        isTabbedModeActive = false
+
+        let dataHash = BoardStore.sha256Hex(data)
+        let contentHash = sourceContentHash ?? dataHash
+
+        // If already in Tissue Box, reuse the existing board in this standalone window and update Recents
+        if let existingIdx = findExistingPDFBoardIndex(matchingHash: contentHash, fallbackDataHash: dataHash) {
+            let existingId = boards[existingIdx].id
+            boards[existingIdx].modified = Date()
+            if boards[existingIdx].sourcePDFHash == nil {
+                boards[existingIdx].sourcePDFHash = contentHash
+            }
+            saveBoards()
+            if currentBoardId != existingId || pdfDocument == nil {
+                loadBoard(id: existingId)
+            } else {
+                addRecent(store.boardURL(for: existingId))
+            }
+            selectedTabbedTrashId = nil
+            showWelcome = false
+            return true
+        }
+
+        let rawBase = (suggestedName ?? "PDF Document").trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = rawBase.isEmpty ? "PDF Document" : rawBase
+        let locationKey = "ext:pdf:\(contentHash)"
+
+        let pdfDoc = PDFCanvasDocument(
+            pdfData: data,
+            pageSizes: pageSizes,
+            pageGap: 24.0,
+            scrollMode: appSettings.defaultPDFScrollMode,
+            appearance: appSettings.defaultPDFAppearance
+        )
+
+        currentBoardId = nil
+        openFileURL = nil
+        resetCanvasState()
+        pdfDocument = pdfDoc
+        rebuildPDFCache()
+        applyUniversalPDFDefaultsOnOpen()
+        if let saved = fileLocationStore.location(for: locationKey), saved.kind == .pdf {
+            currentPDFPageIndex = pdfDoc.clampedPageIndex(saved.pageIndex ?? 0)
+            if let savedZoom = saved.zoomMode {
+                pdfZoomMode = savedZoom
+            }
+            pendingInitialPDFLocation = saved
+        } else {
+            currentPDFPageIndex = 0
+            pendingInitialPDFLocation = nil
+        }
+        pendingExternalFile = PendingExternalFileInfo(
+            kind: .pdf,
+            displayName: displayName,
+            locationKey: locationKey,
+            sourceURL: sourceURL,
+            sourceContentHash: contentHash
+        )
+        workspaceViewKey = locationKey
+        selectedTabbedTrashId = nil
+        showWelcome = false
+        updateUndoRedo()
+        return true
+    }
+
+    @discardableResult
+    private func openDoubleClickedMarkdownURL(_ url: URL) -> Bool {
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
+
+        guard let source = MarkdownFileWatcher.readText(at: url) else {
+            reportError("Could not read Markdown file: \(url.lastPathComponent)")
+            return false
+        }
+        let bookmark = MarkdownFileWatcher.createBookmark(for: url)
+        let normalizedPath = url.standardizedFileURL.path
+        let contentHash = MarkdownFileWatcher.contentHash(source)
+
+        flushLastLocations()
+        flushAutoSave()
+
+        isExternalFileSession = true
+        isTabbedModeActive = false
+
+        // If already in Tissue Box, open the existing board in standalone mode and update Recents
+        if let existingIdx = boards.firstIndex(where: { $0.isMarkdown && $0.linkedMarkdownPath == normalizedPath }) {
+            let existingId = boards[existingIdx].id
+            boards[existingIdx].modified = Date()
+            saveBoards()
+            loadBoard(id: existingId)
+            if var md = markdownDocument {
+                md.linkedFilePath = normalizedPath
+                if let bookmark { md.linkedBookmarkData = bookmark }
+                if md.source != source {
+                    md.source = source
+                }
+                markdownDocument = md
+                markdownHasUnsavedDiskEdits = false
+                markdownDiskConflictContent = nil
+                scheduleAutoSave(isContentModification: false)
+                startMarkdownFileWatcherIfLinked()
+            }
+            selectedTabbedTrashId = nil
+            showWelcome = false
+            return true
+        }
+
+        let rawBase = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = rawBase.isEmpty ? "Markdown Document" : rawBase
+        let locationKey = "ext:md:\(BoardStore.sha256Hex(Data(normalizedPath.utf8)))"
+        let mdDoc = MarkdownDocument(
+            source: source,
+            fileName: url.lastPathComponent,
+            viewMode: appSettings.defaultMarkdownViewMode,
+            fontSize: 16.0,
+            fontFamily: .sans,
+            pageWidth: .comfortable,
+            warmPaper: appSettings.isWarmPaper,
+            bookmarks: [],
+            embeddedAssets: nil,
+            linkedFilePath: normalizedPath,
+            linkedBookmarkData: bookmark
+        )
+
+        currentBoardId = nil
+        openFileURL = nil
+        resetCanvasState()
+        markdownDocument = mdDoc
+        showMarkdownSidebar = true
+        pendingExternalFile = PendingExternalFileInfo(
+            kind: .markdown,
+            displayName: displayName,
+            locationKey: locationKey,
+            sourceURL: url,
+            sourceContentHash: contentHash
+        )
+        workspaceViewKey = locationKey
+        startMarkdownFileWatcherIfLinked()
+        selectedTabbedTrashId = nil
+        showWelcome = false
+        updateUndoRedo()
+        return true
+    }
+
+    @discardableResult
+    private func openDoubleClickedWBURL(_ url: URL) -> Bool {
+        do {
+            let data = try Data(contentsOf: url)
+            let save = try Self.decodeWBData(data)
+            let wbHash = BoardStore.sha256Hex(data)
+            let normalizedPath = url.standardizedFileURL.path
+
+            flushLastLocations()
+            flushAutoSave()
+
+            isExternalFileSession = true
+            isTabbedModeActive = false
+
+            // If already in Tissue Box, reuse the existing library board in standalone mode and update Recents
+            if let existingIdx = findExistingWBBoardIndex(linkedPath: normalizedPath, contentHash: wbHash) {
+                let existingId = boards[existingIdx].id
+                loadBoard(id: existingId)
+                selectedTabbedTrashId = nil
+                showWelcome = false
+                return true
+            }
+
+            let rawBase = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = rawBase.isEmpty ? "Tissue" : rawBase
+            let locationKey = "ext:wb:\(wbHash)"
+
+            currentBoardId = nil
+            openFileURL = nil
+            resetCanvasState()
+            strokes = save.strokes
+            placedImages = save.placedImages
+            fills = save.fills
+            shapes = save.shapes
+            textLabels = save.textLabels
+            scenes = save.scenes
+            pdfDocument = save.pdfDocument
+            if var md = save.markdownDocument {
+                md.viewMode = appSettings.defaultMarkdownViewMode
+                markdownDocument = md
+            } else {
+                markdownDocument = nil
+            }
+            rebuildPDFCache()
+            if markdownDocument != nil {
+                showMarkdownSidebar = true
+                startMarkdownFileWatcherIfLinked()
+            } else {
+                stopMarkdownFileWatcher()
+            }
+            activeSceneId = save.scenes.first?.id
+            migratePresetIndices()
+            spatialGrid.rebuild(with: strokes)
+
+            if let pdf = save.pdfDocument {
+                applyUniversalPDFDefaultsOnOpen()
+                if let saved = fileLocationStore.location(for: locationKey), saved.kind == .pdf {
+                    currentPDFPageIndex = pdf.clampedPageIndex(saved.pageIndex ?? 0)
+                    if let savedZoom = saved.zoomMode {
+                        pdfZoomMode = savedZoom
+                    }
+                    pendingInitialPDFLocation = saved
+                } else {
+                    currentPDFPageIndex = 0
+                    pendingInitialPDFLocation = nil
+                }
+            } else if save.markdownDocument == nil {
+                if let saved = fileLocationStore.location(for: locationKey), saved.kind == .canvas {
+                    pendingInitialCanvasLocation = saved
+                    needsRecenter = false
+                } else {
+                    pendingInitialCanvasLocation = nil
+                    needsRecenter = true
+                }
+            }
+
+            pendingExternalFile = PendingExternalFileInfo(
+                kind: .wb,
+                displayName: displayName,
+                locationKey: locationKey,
+                sourceURL: url,
+                sourceContentHash: wbHash
+            )
+            workspaceViewKey = locationKey
+            selectedTabbedTrashId = nil
+            showWelcome = false
+            updateUndoRedo()
+            return true
+        } catch {
+            reportError("Could not open file: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -9495,7 +10026,7 @@ final class DrawingModel {
                 do {
                     let data = try Data(contentsOf: url)
                     let name = url.deletingPathExtension().lastPathComponent
-                    if importWBFile(data: data, suggestedName: name, folderId: folderId) {
+                    if importWBFile(data: data, suggestedName: name, folderId: folderId, sourceURL: url) {
                         handledDocs += 1
                     }
                 } catch {
@@ -9589,6 +10120,20 @@ final class DrawingModel {
     func closeBoard() {
         flushLastLocations()
         flushAutoSave()
+        if isExternalFileSession {
+            stopMarkdownFileWatcher()
+            showPencilSqueezePalette = false
+            if let closeExternal = onRequestCloseExternalSession, closeExternal() {
+                return
+            }
+            #if os(iOS)
+            isExternalFileSession = false
+            pendingExternalFile = nil
+            currentBoardId = nil
+            showWelcome = true
+            #endif
+            return
+        }
         if isDedicatedWindow {
             stopMarkdownFileWatcher()
             showPencilSqueezePalette = false

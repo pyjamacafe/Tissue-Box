@@ -59,14 +59,17 @@ describe('tabbedSidebar helpers', () => {
     expect(filtered.unfiled.boards).toEqual([]);
   });
 
-  it('orders recent boards by max(modified, lastOpened) and selects next after trash', () => {
+  it('strictly includes only recently opened library boards in Recents and selects next after trash', () => {
     const boards: BoardMeta[] = [
       { id: 'a', name: 'Old Opened Recently', created: 1, modified: 10, lastOpened: 900, isPinned: false },
-      { id: 'b', name: 'Fresh Edit', created: 1, modified: 500, isPinned: false },
-      { id: 'c', name: 'Older', created: 1, modified: 50, isPinned: false },
+      { id: 'b', name: 'Opened Earlier', created: 1, modified: 500, lastOpened: 400, isPinned: false },
+      { id: 'c', name: 'Never Opened', created: 1, modified: 1000, isPinned: false },
     ];
-    expect(buildTabbedRecentBoards(boards, 2).map((b) => b.id)).toEqual(['a', 'b']);
+    expect(buildTabbedRecentBoards(boards, 10).map((b) => b.id)).toEqual(['a', 'b']);
+    expect(buildTabbedRecentBoards(boards, 1).map((b) => b.id)).toEqual(['a']);
+    // When no opened boards remain, nextBoardIdAfterTrashing still falls back cleanly to remaining boards
     expect(nextBoardIdAfterTrashing('a', boards.filter((x) => x.id !== 'a'))).toBe('b');
+    expect(nextBoardIdAfterTrashing('b', [boards[2]])).toBe('c');
     expect(nextBoardIdAfterTrashing('a', [])).toBeNull();
   });
 

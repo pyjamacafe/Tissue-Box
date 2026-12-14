@@ -43,6 +43,16 @@ export function isDedicatedWindowFromLocation(search: string): boolean {
   }
 }
 
+export function isExternalLaunchFromLocation(search: string): boolean {
+  try {
+    const params = new URLSearchParams(search);
+    const val = params.get('external')?.trim().toLowerCase();
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function buildBoardUrl(
   currentHref: string,
   boardId: string | null,
