@@ -24,24 +24,192 @@ final class MarkdownFileWatcher {
     private(set) var watchedURL: URL?
     private(set) var isWatching: Bool = false
 
-    private var didStartSecurityScope = false
-    private var fileDescriptor: Int32 = -1
-    private var fsSource: DispatchSourceFileSystemObject?
-    private var pollTimer: DispatchSourceTimer?
-    private var debounceWorkItem: DispatchWorkItem?
-    private var lastKnownMTime: Date?
-    private var lastKnownSize: UInt64 = 0
-    private var lastKnownHash: String = ""
-    private var suppressUntil: Date = .distantPast
+    private var generation: UInt64 = 0
     private var onExternalChange: (@MainActor (String) -> Void)?
 
     private let watchQueue = DispatchQueue(label: "com.tissuebox.markdown.filewatcher", qos: .utility)
+    private let worker: WatchWorker
+
+    init() {
+        self.worker = WatchWorker(queue: watchQueue)
+    }
 
     deinit {
-        fsSource?.cancel()
-        pollTimer?.cancel()
-        if fileDescriptor >= 0 {
-            close(fileDescriptor)
+        let worker = self.worker
+        watchQueue.async {
+            worker.stop()
+        }
+    }
+
+    /// Serial-queue-confined state and file-system monitoring engine so all `stat()`, `open()`,
+    /// file reads, and SHA-256 hashing stay completely off `@MainActor`.
+    private final class WatchWorker: @unchecked Sendable {
+        private let queue: DispatchQueue
+        private var isActive: Bool = false
+        private var generation: UInt64 = 0
+        private var watchedURL: URL?
+        private var securityScopedURL: URL?
+        private var fsSource: DispatchSourceFileSystemObject?
+        private var pollTimer: DispatchSourceTimer?
+        private var debounceWorkItem: DispatchWorkItem?
+        private var pendingReattach: Bool = false
+        private var lastKnownMTime: Date?
+        private var lastKnownSize: UInt64 = 0
+        private var lastKnownHash: String = ""
+        private var suppressUntil: Date = .distantPast
+        private var onChange: (@Sendable (UInt64, String) -> Void)?
+
+        init(queue: DispatchQueue) {
+            self.queue = queue
+        }
+
+        func start(
+            url: URL,
+            securityScopedURL: URL?,
+            generation: UInt64,
+            initialContent: String,
+            onChange: @escaping @Sendable (UInt64, String) -> Void
+        ) {
+            stop()
+            self.watchedURL = url
+            self.securityScopedURL = securityScopedURL
+            self.generation = generation
+            self.onChange = onChange
+            self.lastKnownHash = MarkdownFileWatcher.contentHash(initialContent)
+            self.suppressUntil = .distantPast
+            self.pendingReattach = false
+            self.isActive = true
+
+            captureFileAttributes(for: url)
+            attachFileSystemSource(for: url)
+            startFallbackPollTimer()
+        }
+
+        func stop() {
+            isActive = false
+            pendingReattach = false
+            debounceWorkItem?.cancel()
+            debounceWorkItem = nil
+            fsSource?.cancel()
+            fsSource = nil
+            pollTimer?.cancel()
+            pollTimer = nil
+            if let scoped = securityScopedURL {
+                scoped.stopAccessingSecurityScopedResource()
+                securityScopedURL = nil
+            }
+            watchedURL = nil
+            lastKnownMTime = nil
+            lastKnownSize = 0
+            lastKnownHash = ""
+            suppressUntil = .distantPast
+            onChange = nil
+        }
+
+        func recordSelfWrite(generation: UInt64, content: String, suppressUntil: Date) {
+            guard isActive, self.generation == generation else { return }
+            lastKnownHash = MarkdownFileWatcher.contentHash(content)
+            self.suppressUntil = suppressUntil
+            if let url = watchedURL {
+                captureFileAttributes(for: url)
+            }
+        }
+
+        func acknowledgeDiskState(generation: UInt64, content: String) {
+            guard isActive, self.generation == generation else { return }
+            lastKnownHash = MarkdownFileWatcher.contentHash(content)
+            if let url = watchedURL {
+                captureFileAttributes(for: url)
+            }
+        }
+
+        private func captureFileAttributes(for url: URL) {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
+                lastKnownMTime = attrs[.modificationDate] as? Date
+                lastKnownSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            }
+        }
+
+        private func attachFileSystemSource(for url: URL) {
+            fsSource?.cancel()
+            fsSource = nil
+
+            let fd = open(url.path, O_EVTONLY)
+            guard fd >= 0 else { return }
+
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename, .delete, .extend, .attrib],
+                queue: queue
+            )
+
+            source.setEventHandler { [weak self] in
+                guard let self, self.isActive else { return }
+                let flags = source.data
+                let needsReattach = flags.contains(.rename) || flags.contains(.delete)
+                self.scheduleCheck(reattach: needsReattach)
+            }
+
+            source.setCancelHandler {
+                close(fd)
+            }
+
+            fsSource = source
+            source.resume()
+        }
+
+        private func startFallbackPollTimer() {
+            pollTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(200))
+            timer.setEventHandler { [weak self] in
+                guard let self, self.isActive else { return }
+                self.checkDiskForChanges(reattachIfNeeded: false)
+            }
+            pollTimer = timer
+            timer.resume()
+        }
+
+        private func scheduleCheck(reattach: Bool) {
+            pendingReattach = pendingReattach || reattach
+            debounceWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isActive else { return }
+                let shouldReattach = self.pendingReattach
+                self.pendingReattach = false
+                self.checkDiskForChanges(reattachIfNeeded: shouldReattach)
+            }
+            debounceWorkItem = work
+            queue.asyncAfter(deadline: .now() + 0.14, execute: work)
+        }
+
+        private func checkDiskForChanges(reattachIfNeeded: Bool) {
+            guard isActive, let url = watchedURL else { return }
+
+            if reattachIfNeeded {
+                // Re-attach kernel watcher to the newly renamed/replaced file descriptor
+                attachFileSystemSource(for: url)
+            }
+
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return }
+            let mtime = attrs[.modificationDate] as? Date
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+
+            let metadataChanged = (mtime != lastKnownMTime) || (size != lastKnownSize)
+            guard metadataChanged || reattachIfNeeded else { return }
+
+            lastKnownMTime = mtime
+            lastKnownSize = size
+
+            guard let diskText = MarkdownFileWatcher.readText(at: url) else { return }
+            let newHash = MarkdownFileWatcher.contentHash(diskText)
+            if Date() < suppressUntil && newHash == lastKnownHash {
+                return
+            }
+            guard newHash != lastKnownHash else { return }
+
+            lastKnownHash = newHash
+            onChange?(generation, diskText)
         }
     }
 
@@ -146,156 +314,60 @@ final class MarkdownFileWatcher {
             return
         }
 
+        let didStartScope = url.startAccessingSecurityScopedResource()
+        let securityScopedURL: URL? = didStartScope ? url : nil
+
         self.watchedURL = url
         self.onExternalChange = onExternalChange
-        self.didStartSecurityScope = url.startAccessingSecurityScopedResource()
-        self.lastKnownHash = Self.contentHash(initialContent)
-        self.suppressUntil = .distantPast
         self.isWatching = true
+        self.generation &+= 1
+        let gen = self.generation
+        let worker = self.worker
 
-        captureFileAttributes(for: url)
-        attachFileSystemSource(for: url)
-        startFallbackPollTimer()
+        watchQueue.async { [weak self] in
+            worker.start(
+                url: url,
+                securityScopedURL: securityScopedURL,
+                generation: gen,
+                initialContent: initialContent
+            ) { changedGen, diskText in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isWatching, self.generation == changedGen else { return }
+                    self.onExternalChange?(diskText)
+                }
+            }
+        }
     }
 
     func stop() {
-        debounceWorkItem?.cancel()
-        debounceWorkItem = nil
-        fsSource?.cancel()
-        fsSource = nil
-        if fileDescriptor >= 0 {
-            close(fileDescriptor)
-            fileDescriptor = -1
-        }
-        pollTimer?.cancel()
-        pollTimer = nil
-        if didStartSecurityScope, let url = watchedURL {
-            url.stopAccessingSecurityScopedResource()
-        }
-        didStartSecurityScope = false
+        generation &+= 1
         watchedURL = nil
         onExternalChange = nil
         isWatching = false
+        let worker = self.worker
+        watchQueue.async {
+            worker.stop()
+        }
     }
 
     /// Suppresses self-triggered reload notifications right after Tissue Box writes to disk.
     func recordSelfWrite(content: String) {
-        lastKnownHash = Self.contentHash(content)
-        suppressUntil = Date().addingTimeInterval(1.5)
-        if let url = watchedURL {
-            captureFileAttributes(for: url)
+        guard isWatching else { return }
+        let gen = generation
+        let suppressUntil = Date().addingTimeInterval(1.5)
+        let worker = self.worker
+        watchQueue.async {
+            worker.recordSelfWrite(generation: gen, content: content, suppressUntil: suppressUntil)
         }
     }
 
     /// Updates baseline content hash (e.g., when the user chooses "Keep Mine" or "Reload").
     func acknowledgeDiskState(content: String) {
-        lastKnownHash = Self.contentHash(content)
-        if let url = watchedURL {
-            captureFileAttributes(for: url)
+        guard isWatching else { return }
+        let gen = generation
+        let worker = self.worker
+        watchQueue.async {
+            worker.acknowledgeDiskState(generation: gen, content: content)
         }
-    }
-
-    // MARK: - Internal Monitoring
-
-    private func captureFileAttributes(for url: URL) {
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
-            lastKnownMTime = attrs[.modificationDate] as? Date
-            lastKnownSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-        }
-    }
-
-    private func attachFileSystemSource(for url: URL) {
-        fsSource?.cancel()
-        fsSource = nil
-        if fileDescriptor >= 0 {
-            close(fileDescriptor)
-            fileDescriptor = -1
-        }
-
-        let fd = open(url.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        fileDescriptor = fd
-
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
-            queue: watchQueue
-        )
-
-        source.setEventHandler { [weak self] in
-            let flags = source.data
-            let needsReattach = flags.contains(.rename) || flags.contains(.delete)
-            Task { @MainActor [weak self] in
-                guard let self, self.isWatching else { return }
-                self.scheduleCheck(reattach: needsReattach)
-            }
-        }
-
-        source.setCancelHandler {
-            close(fd)
-        }
-
-        fileDescriptor = -1 // ownership transferred to cancel handler
-        fsSource = source
-        source.resume()
-    }
-
-    private func startFallbackPollTimer() {
-        pollTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: watchQueue)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(200))
-        timer.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.isWatching else { return }
-                self.checkDiskForChanges(reattachIfNeeded: false)
-            }
-        }
-        pollTimer = timer
-        timer.resume()
-    }
-
-    private func scheduleCheck(reattach: Bool) {
-        debounceWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.isWatching else { return }
-                self.checkDiskForChanges(reattachIfNeeded: reattach)
-            }
-        }
-        debounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
-    }
-
-    private func checkDiskForChanges(reattachIfNeeded: Bool) {
-        guard let url = watchedURL else { return }
-
-        if reattachIfNeeded {
-            // Re-attach kernel watcher to the newly renamed/replaced file descriptor
-            attachFileSystemSource(for: url)
-        }
-
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return }
-        let mtime = attrs[.modificationDate] as? Date
-        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-
-        let metadataChanged = (mtime != lastKnownMTime) || (size != lastKnownSize)
-        guard metadataChanged || reattachIfNeeded else { return }
-
-        lastKnownMTime = mtime
-        lastKnownSize = size
-
-        if Date() < suppressUntil {
-            // Still update hash if self-write just settled
-            if let text = Self.readText(at: url), Self.contentHash(text) == lastKnownHash {
-                return
-            }
-        }
-
-        guard let diskText = Self.readText(at: url) else { return }
-        let newHash = Self.contentHash(diskText)
-        guard newHash != lastKnownHash else { return }
-
-        lastKnownHash = newHash
-        onExternalChange?(diskText)
     }
 }

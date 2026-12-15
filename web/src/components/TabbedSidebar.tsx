@@ -83,12 +83,17 @@ export interface TabbedSidebarProps {
   swipeRightSecondaryAction?: TabbedSwipeAction;
 }
 
-function formatCompactRelativeDate(ts: number): string {
-  const diff = Date.now() - ts;
+const compactDateFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+});
+
+export function formatCompactRelativeDate(ts: number, now: number = Date.now()): string {
+  const diff = now - ts;
   if (diff < 60_000) return 'Just now';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return compactDateFormatter.format(ts);
 }
 
 function formatSubtitleKind(board: BoardMeta): string {
@@ -238,6 +243,12 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
   ]);
 
   const isSearching = searchText.trim().length > 0;
+  const renderNow = Date.now();
+
+  const folderById = useMemo(
+    () => new Map(props.folders.map((f) => [f.id, f])),
+    [props.folders]
+  );
 
   const recentBoards = useMemo(
     () => buildTabbedRecentBoards(props.boards, 10),
@@ -474,7 +485,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                   <span className="tabbed-entry-title">{board.name}</span>
                 </span>
                 <span className="tabbed-entry-meta">
-                  {formatCompactRelativeDate(board.modified)} · {formatSubtitleKind(board)}
+                  {formatCompactRelativeDate(board.modified, renderNow)} · {formatSubtitleKind(board)}
                 </span>
               </span>
             </button>
@@ -857,7 +868,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
           })}
 
         {sections.folders.map((folderSec) => {
-          const folder = props.folders.find((f) => f.id === folderSec.folderId);
+          const folder = folderSec.folderId ? folderById.get(folderSec.folderId) : undefined;
           return renderCollapsibleGroup({
             groupKey: folderSec.key,
             title: folderSec.name,
@@ -894,107 +905,112 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
           </div>
         )}
 
-        {(filteredTrash.length > 0 || (!isSearching && props.trashedBoards.length > 0)) && (
-          <details
-            className="tabbed-group tabbed-trash-group"
-            open={isGroupOpen(TABBED_TRASH_KEY)}
-            onToggle={(e) => {
-              const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
-              if (nextOpen !== isGroupOpen(TABBED_TRASH_KEY)) {
-                setGroupOpen(TABBED_TRASH_KEY, nextOpen);
-              }
-            }}
-          >
-            <summary
-              className="tabbed-group-summary muted"
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const pos = clampMenuPos(e.clientX, e.clientY, 200, 64);
-                setBoardContextMenu(null);
-                setFolderContextMenu(null);
-                setTrashContextMenu({ entry: null, ...pos });
+        {(filteredTrash.length > 0 || (!isSearching && props.trashedBoards.length > 0)) && (() => {
+          const trashOpen = isGroupOpen(TABBED_TRASH_KEY);
+          return (
+            <details
+              className="tabbed-group tabbed-trash-group"
+              open={trashOpen}
+              onToggle={(e) => {
+                const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+                if (nextOpen !== trashOpen) {
+                  setGroupOpen(TABBED_TRASH_KEY, nextOpen);
+                }
               }}
             >
-              <Icon name="chevronRight" size={11} className="tabbed-group-chevron" />
-              <Icon name="trash" size={13} className="tabbed-group-icon" />
-              <span className="tabbed-group-label">Recently Deleted</span>
-              <span className="tabbed-group-count" aria-label={`${filteredTrash.length} items`}>
-                {filteredTrash.length}
-              </span>
-            </summary>
-            <div className="tabbed-group-body">
-              <ul className="tabbed-entry-list" role="list">
-                {filteredTrash.map((entry) => {
-                  const rowKey = `trash::${entry.id}`;
-                  const isSel = props.selectedTrashId === entry.id;
-                  const trashLeading: TabbedSwipeButtonDef[] = [
-                    {
-                      id: 'restore',
-                      label: 'Restore',
-                      icon: 'restore',
-                      tone: 'green',
-                      onTrigger: () => props.onRestoreTrash(entry.id),
-                    },
-                  ];
-                  const trashTrailing: TabbedSwipeButtonDef[] = [
-                    {
-                      id: 'permDelete',
-                      label: 'Delete',
-                      icon: 'trash',
-                      tone: 'danger',
-                      onTrigger: () => setPermDeleteTarget(entry),
-                    },
-                  ];
-                  return (
-                    <li key={rowKey} className="tabbed-entry-item">
-                      <TabbedSwipeRow
-                        rowKey={rowKey}
-                        itemName={entry.name}
-                        leadingActions={trashLeading}
-                        trailingActions={trashTrailing}
-                        isOpenRow={openSwipeRowKey === rowKey}
-                        onRevealChange={handleSwipeRevealChange}
-                      >
-                        <div
-                          className={`tabbed-entry-row trash-row${isSel ? ' selected' : ''}`}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setOpenSwipeRowKey(null);
-                            const pos = clampMenuPos(e.clientX, e.clientY, 200, 100);
-                            setBoardContextMenu(null);
-                            setFolderContextMenu(null);
-                            setMoveFolderMenu(null);
-                            setTrashContextMenu({ entry, ...pos });
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="tabbed-entry-main"
-                            aria-current={isSel ? 'page' : undefined}
-                            title={entry.name}
-                            onClick={() => props.onSelectTrash(entry)}
+              <summary
+                className="tabbed-group-summary muted"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const pos = clampMenuPos(e.clientX, e.clientY, 200, 64);
+                  setBoardContextMenu(null);
+                  setFolderContextMenu(null);
+                  setTrashContextMenu({ entry: null, ...pos });
+                }}
+              >
+                <Icon name="chevronRight" size={11} className="tabbed-group-chevron" />
+                <Icon name="trash" size={13} className="tabbed-group-icon" />
+                <span className="tabbed-group-label">Recently Deleted</span>
+                <span className="tabbed-group-count" aria-label={`${filteredTrash.length} items`}>
+                  {filteredTrash.length}
+                </span>
+              </summary>
+              {trashOpen && (
+                <div className="tabbed-group-body">
+                  <ul className="tabbed-entry-list" role="list">
+                    {filteredTrash.map((entry) => {
+                      const rowKey = `trash::${entry.id}`;
+                      const isSel = props.selectedTrashId === entry.id;
+                      const trashLeading: TabbedSwipeButtonDef[] = [
+                        {
+                          id: 'restore',
+                          label: 'Restore',
+                          icon: 'restore',
+                          tone: 'green',
+                          onTrigger: () => props.onRestoreTrash(entry.id),
+                        },
+                      ];
+                      const trashTrailing: TabbedSwipeButtonDef[] = [
+                        {
+                          id: 'permDelete',
+                          label: 'Delete',
+                          icon: 'trash',
+                          tone: 'danger',
+                          onTrigger: () => setPermDeleteTarget(entry),
+                        },
+                      ];
+                      return (
+                        <li key={rowKey} className="tabbed-entry-item">
+                          <TabbedSwipeRow
+                            rowKey={rowKey}
+                            itemName={entry.name}
+                            leadingActions={trashLeading}
+                            trailingActions={trashTrailing}
+                            isOpenRow={openSwipeRowKey === rowKey}
+                            onRevealChange={handleSwipeRevealChange}
                           >
-                            <span className="tabbed-entry-badge kind-trash" aria-hidden="true">
-                              <Icon name="trash" size={12} />
-                            </span>
-                            <span className="tabbed-entry-text">
-                              <span className="tabbed-entry-title">{entry.name}</span>
-                              <span className="tabbed-entry-meta">
-                                Deleted {formatCompactRelativeDate(entry.deletedAt)}
-                              </span>
-                            </span>
-                          </button>
-                        </div>
-                      </TabbedSwipeRow>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          </details>
-        )}
+                            <div
+                              className={`tabbed-entry-row trash-row${isSel ? ' selected' : ''}`}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setOpenSwipeRowKey(null);
+                                const pos = clampMenuPos(e.clientX, e.clientY, 200, 100);
+                                setBoardContextMenu(null);
+                                setFolderContextMenu(null);
+                                setMoveFolderMenu(null);
+                                setTrashContextMenu({ entry, ...pos });
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="tabbed-entry-main"
+                                aria-current={isSel ? 'page' : undefined}
+                                title={entry.name}
+                                onClick={() => props.onSelectTrash(entry)}
+                              >
+                                <span className="tabbed-entry-badge kind-trash" aria-hidden="true">
+                                  <Icon name="trash" size={12} />
+                                </span>
+                                <span className="tabbed-entry-text">
+                                  <span className="tabbed-entry-title">{entry.name}</span>
+                                  <span className="tabbed-entry-meta">
+                                    Deleted {formatCompactRelativeDate(entry.deletedAt, renderNow)}
+                                  </span>
+                                </span>
+                              </button>
+                            </div>
+                          </TabbedSwipeRow>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </details>
+          );
+        })()}
       </nav>
 
       {/* Footer */}
@@ -1619,25 +1635,74 @@ TabbedSidebar.displayName = 'TabbedSidebar';
 export const TabbedSidebarResizeHandle: React.FC<{
   width: number;
   onChangeWidth: (width: number) => void;
+  onCommitWidth?: (width: number) => void;
   onToggleSidebar: () => void;
-}> = ({ width, onChangeWidth, onToggleSidebar }) => {
+}> = ({ width, onChangeWidth, onCommitWidth, onToggleSidebar }) => {
   const [dragging, setDragging] = useState(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+      cleanupDragRef.current = null;
+    };
+  }, []);
+
+  const commitImmediate = (nextW: number) => {
+    const clamped = clampTabbedSidebarWidth(nextW);
+    onChangeWidth(clamped);
+    onCommitWidth?.(clamped);
+  };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    cleanupDragRef.current?.();
     const startX = e.clientX;
     const startW = clampTabbedSidebarWidth(width);
+    let latestW = startW;
+    let lastAppliedW = startW;
+    let rafId: number | null = null;
     setDragging(true);
-    const onMove = (moveEvent: PointerEvent) => {
-      onChangeWidth(clampTabbedSidebarWidth(startW + (moveEvent.clientX - startX)));
+
+    const flushWidth = () => {
+      rafId = null;
+      if (latestW !== lastAppliedW) {
+        lastAppliedW = latestW;
+        onChangeWidth(latestW);
+      }
     };
-    const onUp = () => {
-      setDragging(false);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      latestW = clampTabbedSidebarWidth(startW + (moveEvent.clientX - startX));
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushWidth);
+      }
+    };
+
+    const teardown = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      cleanupDragRef.current = null;
     };
+
+    const onUp = () => {
+      teardown();
+      setDragging(false);
+      if (latestW !== lastAppliedW) {
+        lastAppliedW = latestW;
+        onChangeWidth(latestW);
+      }
+      // Persist once at drag end instead of calling localStorage.setItem on every pointermove pixel.
+      onCommitWidth?.(latestW);
+    };
+
+    cleanupDragRef.current = teardown;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -1656,20 +1721,20 @@ export const TabbedSidebarResizeHandle: React.FC<{
         className={`tabbed-resize-handle${dragging ? ' dragging' : ''}`}
         title="Drag to resize sidebar · Double-click to reset"
         onPointerDown={onPointerDown}
-        onDoubleClick={() => onChangeWidth(TABBED_SIDEBAR_DEFAULT_WIDTH)}
+        onDoubleClick={() => commitImmediate(TABBED_SIDEBAR_DEFAULT_WIDTH)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            onChangeWidth(clampTabbedSidebarWidth(width - 16));
+            commitImmediate(width - 16);
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
-            onChangeWidth(clampTabbedSidebarWidth(width + 16));
+            commitImmediate(width + 16);
           } else if (e.key === 'Home') {
             e.preventDefault();
-            onChangeWidth(TABBED_SIDEBAR_MIN_WIDTH);
+            commitImmediate(TABBED_SIDEBAR_MIN_WIDTH);
           } else if (e.key === 'End') {
             e.preventDefault();
-            onChangeWidth(TABBED_SIDEBAR_MAX_WIDTH);
+            commitImmediate(TABBED_SIDEBAR_MAX_WIDTH);
           }
         }}
       />

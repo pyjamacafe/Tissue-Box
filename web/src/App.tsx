@@ -786,9 +786,15 @@ export const App: React.FC = () => {
     saveTabbedSidebarVisible(tabbedSidebarVisible);
   }, [tabbedSidebarVisible]);
 
-  useEffect(() => {
-    saveTabbedSidebarWidth(tabbedSidebarWidth);
-  }, [tabbedSidebarWidth]);
+  const handleChangeTabbedSidebarWidth = useCallback((w: number) => {
+    setTabbedSidebarWidth(clampTabbedSidebarWidth(w));
+  }, []);
+
+  const handleCommitTabbedSidebarWidth = useCallback((w: number) => {
+    const clamped = clampTabbedSidebarWidth(w);
+    setTabbedSidebarWidth(clamped);
+    saveTabbedSidebarWidth(clamped);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3133,9 +3139,76 @@ export const App: React.FC = () => {
     );
   };
 
+  const hasMarkdownDoc = state.markdownDocument !== null;
+
+  // Keep mutable UI flags & handlers in a ref so global window listeners stay
+  // registered stably across drawing, tool switches, PDF scrolling, and modal toggles.
+  const windowListenersRef = useRef({
+    showWelcome,
+    isTabbedMode,
+    showHelp,
+    showAbout,
+    showSettings,
+    showClearConfirm,
+    showRenameTissue,
+    showImageCaptionModal,
+    showSignatureModal,
+    showContactSheet,
+    showSlideshow,
+    showPageOrganizer,
+    showPDFInspector,
+    showPDFDigitalSignModal,
+    showProtectExport,
+    showPDFExportOptions,
+    hasPendingLockedPDF: pendingLockedPDF !== null,
+    showPDFSearch,
+    showScenes,
+    activePDFSubBar,
+    showMore,
+    isCustomizing,
+    handleExportWB,
+    handleOpenFilePicker,
+    closeBoard,
+    handleOpenPDFInspectorTab,
+    handleOpenPDFFind,
+    handlePrintCurrentPDF,
+    handleRotatePDFPages,
+  });
+  windowListenersRef.current = {
+    showWelcome,
+    isTabbedMode,
+    showHelp,
+    showAbout,
+    showSettings,
+    showClearConfirm,
+    showRenameTissue,
+    showImageCaptionModal,
+    showSignatureModal,
+    showContactSheet,
+    showSlideshow,
+    showPageOrganizer,
+    showPDFInspector,
+    showPDFDigitalSignModal,
+    showProtectExport,
+    showPDFExportOptions,
+    hasPendingLockedPDF: pendingLockedPDF !== null,
+    showPDFSearch,
+    showScenes,
+    activePDFSubBar,
+    showMore,
+    isCustomizing,
+    handleExportWB,
+    handleOpenFilePicker,
+    closeBoard,
+    handleOpenPDFInspectorTab,
+    handleOpenPDFFind,
+    handlePrintCurrentPDF,
+    handleRotatePDFPages,
+  };
+
   // Canvas clipboard handling (copy/cut/paste with Tissue Box priority over stale OS images)
   useEffect(() => {
-    if (showWelcome || state.markdownDocument) return;
+    if (showWelcome || hasMarkdownDoc) return;
     const isEditableTarget = (target: EventTarget | null): boolean =>
       target instanceof HTMLInputElement ||
       target instanceof HTMLTextAreaElement ||
@@ -3202,13 +3275,14 @@ export const App: React.FC = () => {
       window.removeEventListener('cut', onCut);
       window.removeEventListener('paste', onPaste);
     };
-  }, [showWelcome, state.markdownDocument]);
+  }, [showWelcome, hasMarkdownDoc]);
 
   // Global Ctrl/⌘+, Settings, Ctrl/⌘+Alt+S Toggle Library Sidebar & Ctrl/⌘+Shift+N New Markdown shortcuts
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
+      const ctx = windowListenersRef.current;
       if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
-        if (isTabbedMode) {
+        if (ctx.isTabbedMode) {
           e.preventDefault();
           setTabbedSidebarVisible((v) => !v);
         }
@@ -3216,43 +3290,23 @@ export const App: React.FC = () => {
         e.preventDefault();
         setShowSettings((prev) => !prev);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-        if (!showWelcome || isTabbedMode) {
+        if (!ctx.showWelcome || ctx.isTabbedMode) {
           e.preventDefault();
           void handleCreateMarkdownRef.current();
         }
-      } else if (e.key === 'Escape' && showSettings) {
+      } else if (e.key === 'Escape' && ctx.showSettings) {
         e.preventDefault();
         setShowSettings(false);
       }
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [showSettings, showWelcome, isTabbedMode]);
+  }, []);
 
   // Dedicated capture-phase Tab listener to hide/show toolbar cleanly in Web & WebView
   // before browser focus traversal or button handlers consume the Tab keypress.
   useEffect(() => {
-    if (
-      showWelcome ||
-      state.markdownDocument !== null ||
-      showHelp ||
-      showAbout ||
-      showSettings ||
-      showClearConfirm ||
-      showRenameTissue ||
-      showImageCaptionModal ||
-      showSignatureModal ||
-      showContactSheet ||
-      showSlideshow ||
-      showPageOrganizer ||
-      showPDFInspector ||
-      showPDFDigitalSignModal ||
-      showProtectExport ||
-      showPDFExportOptions ||
-      pendingLockedPDF !== null ||
-      state.editingShapeLabelId !== null ||
-      state.showCanvasWalkthrough
-    ) {
+    if (showWelcome || hasMarkdownDoc) {
       return;
     }
 
@@ -3267,7 +3321,32 @@ export const App: React.FC = () => {
     const onTabCapture = (e: KeyboardEvent) => {
       const isTab = e.key === 'Tab' || e.code === 'Tab' || e.keyCode === 9;
       if (!isTab || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (drawingStore.getSnapshot().isEditingText) return;
+      const ctx = windowListenersRef.current;
+      const snap = drawingStore.getSnapshot();
+      if (
+        ctx.showWelcome ||
+        snap.markdownDocument !== null ||
+        ctx.showHelp ||
+        ctx.showAbout ||
+        ctx.showSettings ||
+        ctx.showClearConfirm ||
+        ctx.showRenameTissue ||
+        ctx.showImageCaptionModal ||
+        ctx.showSignatureModal ||
+        ctx.showContactSheet ||
+        ctx.showSlideshow ||
+        ctx.showPageOrganizer ||
+        ctx.showPDFInspector ||
+        ctx.showPDFDigitalSignModal ||
+        ctx.showProtectExport ||
+        ctx.showPDFExportOptions ||
+        ctx.hasPendingLockedPDF ||
+        snap.editingShapeLabelId !== null ||
+        snap.showCanvasWalkthrough ||
+        snap.isEditingText
+      ) {
+        return;
+      }
       const isInsideSidebar = (node: EventTarget | null): boolean =>
         node instanceof HTMLElement &&
         Boolean(node.closest('.tabbed-sidebar, .tabbed-resize-handle, .tabbed-divider-toggle'));
@@ -3291,52 +3370,37 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', onTabCapture, { capture: true });
     return () => window.removeEventListener('keydown', onTabCapture, { capture: true });
-  }, [
-    showWelcome,
-    showHelp,
-    showAbout,
-    showSettings,
-    showClearConfirm,
-    showRenameTissue,
-    showImageCaptionModal,
-    showSignatureModal,
-    showContactSheet,
-    showSlideshow,
-    showPageOrganizer,
-    showPDFInspector,
-    showPDFDigitalSignModal,
-    showProtectExport,
-    showPDFExportOptions,
-    pendingLockedPDF,
-    state.editingShapeLabelId,
-    state.showCanvasWalkthrough,
-    state.markdownDocument,
-  ]);
+  }, [showWelcome, hasMarkdownDoc]);
 
-  // Canvas keyboard shortcuts
+  // Canvas keyboard shortcuts (stable listener reading live store snapshot & UI refs)
   useEffect(() => {
-    if (
-      showWelcome ||
-      state.markdownDocument !== null ||
-      showHelp ||
-      showAbout ||
-      showSettings ||
-      showClearConfirm ||
-      showRenameTissue ||
-      showImageCaptionModal ||
-      showSignatureModal ||
-      showContactSheet ||
-      showSlideshow ||
-      showPageOrganizer ||
-      showPDFInspector ||
-      showPDFDigitalSignModal ||
-      showProtectExport ||
-      showPDFExportOptions ||
-      pendingLockedPDF !== null ||
-      state.editingShapeLabelId !== null ||
-      state.showCanvasWalkthrough
-    ) return;
+    if (showWelcome || hasMarkdownDoc) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const ctx = windowListenersRef.current;
+      const snap = drawingStore.getSnapshot();
+      if (
+        ctx.showWelcome ||
+        snap.markdownDocument !== null ||
+        ctx.showHelp ||
+        ctx.showAbout ||
+        ctx.showSettings ||
+        ctx.showClearConfirm ||
+        ctx.showRenameTissue ||
+        ctx.showImageCaptionModal ||
+        ctx.showSignatureModal ||
+        ctx.showContactSheet ||
+        ctx.showSlideshow ||
+        ctx.showPageOrganizer ||
+        ctx.showPDFInspector ||
+        ctx.showPDFDigitalSignModal ||
+        ctx.showProtectExport ||
+        ctx.showPDFExportOptions ||
+        ctx.hasPendingLockedPDF ||
+        snap.editingShapeLabelId !== null ||
+        snap.showCanvasWalkthrough
+      ) {
+        return;
+      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -3363,35 +3427,35 @@ export const App: React.FC = () => {
         }
         if (key === 's') {
           e.preventDefault();
-          handleExportWB();
+          ctx.handleExportWB();
           return;
         }
         if (key === 'o') {
           e.preventDefault();
-          void handleOpenFilePicker();
+          void ctx.handleOpenFilePicker();
           return;
         }
         if (key === 'w') {
           e.preventDefault();
-          closeBoard();
+          ctx.closeBoard();
           return;
         }
         if (key === 'c') {
-          if (!state.isEditingText && drawingStore.hasSelection) {
+          if (!snap.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.copySelected();
           }
           return;
         }
         if (key === 'x' && !e.shiftKey) {
-          if (!state.isEditingText && drawingStore.hasSelection) {
+          if (!snap.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.cutSelected();
           }
           return;
         }
         if (key === 'v' && !e.shiftKey) {
-          if (!state.isEditingText && drawingStore.shouldPreferInternalClipboard()) {
+          if (!snap.isEditingText && drawingStore.shouldPreferInternalClipboard()) {
             e.preventDefault();
             drawingStore.pasteInternal();
           }
@@ -3399,111 +3463,111 @@ export const App: React.FC = () => {
         }
         if (key === 'i') {
           e.preventDefault();
-          if (state.pdfDocument) {
-            if (showPDFInspector) {
+          if (snap.pdfDocument) {
+            if (ctx.showPDFInspector) {
               setShowPDFInspector(false);
             } else {
-              handleOpenPDFInspectorTab('general');
+              ctx.handleOpenPDFInspectorTab('general');
             }
           } else {
             imageInputRef.current?.click();
           }
           return;
         }
-        if (state.pdfDocument && key === 'k' && e.shiftKey) {
+        if (snap.pdfDocument && key === 'k' && e.shiftKey) {
           e.preventDefault();
           setShowPDFDigitalSignModal(true);
           return;
         }
-        if (state.pdfDocument && key === 'f') {
+        if (snap.pdfDocument && key === 'f') {
           e.preventDefault();
-          handleOpenPDFFind(false);
+          ctx.handleOpenPDFFind(false);
           return;
         }
-        if (state.pdfDocument && key === 'd') {
+        if (snap.pdfDocument && key === 'd') {
           e.preventDefault();
           drawingStore.toggleBookmarkCurrentPDFPage();
           return;
         }
-        if (state.pdfDocument && key === 'p') {
+        if (snap.pdfDocument && key === 'p') {
           e.preventDefault();
-          void handlePrintCurrentPDF();
+          void ctx.handlePrintCurrentPDF();
           return;
         }
-        if (state.pdfDocument && key === 'r') {
+        if (snap.pdfDocument && key === 'r') {
           e.preventDefault();
-          void handleRotatePDFPages([state.currentPDFPageIndex], !e.shiftKey);
+          void ctx.handleRotatePDFPages([snap.currentPDFPageIndex], !e.shiftKey);
           return;
         }
         if (key === '=' || key === '+' || e.code === 'NumpadAdd') {
-          if (state.selectedImageIds.length > 0) {
+          if (snap.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(1.25);
-          } else if (state.pdfDocument) {
+          } else if (snap.pdfDocument) {
             e.preventDefault();
-            if (!state.isPDFZoomLocked) {
+            if (!snap.isPDFZoomLocked) {
               drawingStore.zoomInPDF();
             }
           }
           return;
         }
         if (key === '-' || e.code === 'NumpadSubtract') {
-          if (state.selectedImageIds.length > 0) {
+          if (snap.selectedImageIds.length > 0) {
             e.preventDefault();
             drawingStore.resizeSelectedImages(0.8);
-          } else if (state.pdfDocument) {
+          } else if (snap.pdfDocument) {
             e.preventDefault();
-            if (!state.isPDFZoomLocked) {
+            if (!snap.isPDFZoomLocked) {
               drawingStore.zoomOutPDF();
             }
           }
           return;
         }
-        if ((key === '0' || e.code === 'Numpad0') && state.pdfDocument) {
+        if ((key === '0' || e.code === 'Numpad0') && snap.pdfDocument) {
           e.preventDefault();
-          if (!state.isPDFZoomLocked) {
+          if (!snap.isPDFZoomLocked) {
             drawingStore.setPDFZoomMode('free');
           }
           return;
         }
-        if (state.pdfDocument && key === '\\') {
+        if (snap.pdfDocument && key === '\\') {
           e.preventDefault();
           setShowPDFSidebar((v) => !v);
           return;
         }
-        if (state.pdfDocument && key === 'g') {
+        if (snap.pdfDocument && key === 'g') {
           e.preventDefault();
-          if (!drawingStore.getSnapshot().isToolbarVisible) {
+          if (!snap.isToolbarVisible) {
             drawingStore.toggleToolbarVisible();
           }
           setPdfPageJumpFocusTrigger((n) => n + 1);
           return;
         }
         if (key === '[' || e.code === 'BracketLeft') {
-          if (!state.isEditingText && drawingStore.hasSelection) {
+          if (!snap.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.sendSelectedToBack();
             return;
           }
-          if (state.pdfDocument) {
+          if (snap.pdfDocument) {
             e.preventDefault();
             drawingStore.goBackPDFHistory();
           }
           return;
         }
         if (key === ']' || e.code === 'BracketRight') {
-          if (!state.isEditingText && drawingStore.hasSelection) {
+          if (!snap.isEditingText && drawingStore.hasSelection) {
             e.preventDefault();
             drawingStore.bringSelectedToFront();
             return;
           }
-          if (state.pdfDocument) {
+          if (snap.pdfDocument) {
             e.preventDefault();
             drawingStore.goForwardPDFHistory();
           }
           return;
         }
-        if (state.pdfDocument && key === 'l') {
+        if (snap.pdfDocument && key === 'l') {
           e.preventDefault();
           drawingStore.togglePDFZoomLock();
           return;
@@ -3512,7 +3576,7 @@ export const App: React.FC = () => {
       }
 
       if (mod && e.altKey && !e.shiftKey) {
-        if (!state.isEditingText && drawingStore.hasSelection) {
+        if (!snap.isEditingText && drawingStore.hasSelection) {
           if (key === '[' || e.code === 'BracketLeft') {
             e.preventDefault();
             drawingStore.sendSelectedBackward();
@@ -3529,50 +3593,50 @@ export const App: React.FC = () => {
 
       if (!mod && !e.altKey) {
         if (e.key === 'Escape') {
-          if (state.isEditingText) {
+          if (snap.isEditingText) {
             e.preventDefault();
             drawingStore.commitTextEditing();
             return;
           }
-          if (showPDFSearch) {
+          if (ctx.showPDFSearch) {
             setShowPDFSearch(false);
             setPdfSearchQuery('');
             drawingStore.setPDFSearchState([], 0);
             return;
           }
-          if (state.activePDFOverlayTool !== 'none') {
+          if (snap.activePDFOverlayTool !== 'none') {
             drawingStore.setActivePDFOverlayTool('none');
             return;
           }
-          if (state.activePDFStickyNoteId) {
+          if (snap.activePDFStickyNoteId) {
             drawingStore.setActivePDFStickyNoteId(null);
             return;
           }
-          if (isCustomizing) {
+          if (ctx.isCustomizing) {
             setIsCustomizing(false);
             return;
           }
-          if (activePDFSubBar !== 'none') {
+          if (ctx.activePDFSubBar !== 'none') {
             setActivePDFSubBar('none');
             return;
           }
-          if (showScenes) {
+          if (ctx.showScenes) {
             setShowScenes(false);
             return;
           }
-          if (showMore) {
+          if (ctx.showMore) {
             setShowMore(false);
             return;
           }
           if (
-            isSelectionTool(state.currentTool) &&
-            (drawingStore.hasAnySelectionOrLasso || state.showQuickMenu)
+            isSelectionTool(snap.currentTool) &&
+            (drawingStore.hasAnySelectionOrLasso || snap.showQuickMenu)
           ) {
             e.preventDefault();
             drawingStore.clearLassoSelection();
             return;
           }
-          if (state.showQuickMenu) {
+          if (snap.showQuickMenu) {
             drawingStore.setQuickMenu(false);
             return;
           }
@@ -3586,29 +3650,29 @@ export const App: React.FC = () => {
         }
         const selectToolWithMoreOptions = (tool: Tool) => {
           drawingStore.selectTool(tool);
-          const isUnpinned = !state.pinnedToolbarItems.includes(tool);
+          const isUnpinned = !snap.pinnedToolbarItems.includes(tool);
           setSettingsTool(
-            !isSelectionTool(tool) && tool !== 'text' && (isUnpinned || state.appSettings.revealSettingsOnSingleTap)
+            !isSelectionTool(tool) && tool !== 'text' && (isUnpinned || snap.appSettings.revealSettingsOnSingleTap)
               ? tool
               : null
           );
         };
-        if (key === 'v' && !e.shiftKey && !state.isEditingText) {
+        if (key === 'v' && !e.shiftKey && !snap.isEditingText) {
           selectToolWithMoreOptions('pointer');
           return;
         }
-        if (key === 'h' && !e.shiftKey && !state.isEditingText) {
-          closeBoard();
+        if (key === 'h' && !e.shiftKey && !snap.isEditingText) {
+          ctx.closeBoard();
           return;
         }
-        if (key === 'b' && !e.shiftKey && !state.isEditingText) {
-          if (!state.pdfDocument) {
+        if (key === 'b' && !e.shiftKey && !snap.isEditingText) {
+          if (!snap.pdfDocument) {
             drawingStore.cycleCanvasBackground();
           }
           return;
         }
-        if (key === 'q' && !e.shiftKey && !state.isEditingText) {
-          if (state.pdfDocument && !state.isPDFAnnotationMode) return;
+        if (key === 'q' && !e.shiftKey && !snap.isEditingText) {
+          if (snap.pdfDocument && !snap.isPDFAnnotationMode) return;
           e.preventDefault();
           setShowScenes(false);
           setActivePDFSubBar('none');
@@ -3631,7 +3695,7 @@ export const App: React.FC = () => {
           selectToolWithMoreOptions(e.shiftKey ? 'select' : 'sharpie');
           return;
         }
-        if (key === 'm' && !e.shiftKey && !state.isEditingText) {
+        if (key === 'm' && !e.shiftKey && !snap.isEditingText) {
           selectToolWithMoreOptions('highlighter');
           return;
         }
@@ -3648,7 +3712,7 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'e') {
-          const prior = state.currentTool;
+          const prior = snap.currentTool;
           selectToolWithMoreOptions('eraser');
           drawingStore.setEraserSettings({
             eraseTarget:
@@ -3665,30 +3729,30 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'x' && e.shiftKey) {
-          if (!state.pdfDocument) {
+          if (!snap.pdfDocument) {
             drawingStore.addScene();
           }
           return;
         }
         if (e.key === ',' && !e.shiftKey) {
-          if (state.pdfDocument) drawingStore.previousPDFPage();
+          if (snap.pdfDocument) drawingStore.previousPDFPage();
           else drawingStore.goToPreviousScene();
           return;
         }
         if (e.key === '.' && !e.shiftKey) {
-          if (state.pdfDocument) drawingStore.nextPDFPage();
+          if (snap.pdfDocument) drawingStore.nextPDFPage();
           else drawingStore.goToNextScene();
           return;
         }
         if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
           e.preventDefault();
-          if (state.pdfDocument) {
-            if (e.key === 'ArrowLeft' && state.pdfDocument.scrollMode === 'continuousHorizontal') {
+          if (snap.pdfDocument) {
+            if (e.key === 'ArrowLeft' && snap.pdfDocument.scrollMode === 'continuousHorizontal') {
               drawingStore.panViewportBy(220, 0);
             } else {
               drawingStore.previousPDFPage();
             }
-          } else if (drawingStore.getSnapshot().scenes.length > 1) {
+          } else if (snap.scenes.length > 1) {
             drawingStore.goToPreviousScene();
           } else {
             drawingStore.panViewportBy(120, 0);
@@ -3697,13 +3761,13 @@ export const App: React.FC = () => {
         }
         if (e.key === 'ArrowRight' || e.key === 'PageDown') {
           e.preventDefault();
-          if (state.pdfDocument) {
-            if (e.key === 'ArrowRight' && state.pdfDocument.scrollMode === 'continuousHorizontal') {
+          if (snap.pdfDocument) {
+            if (e.key === 'ArrowRight' && snap.pdfDocument.scrollMode === 'continuousHorizontal') {
               drawingStore.panViewportBy(-220, 0);
             } else {
               drawingStore.nextPDFPage();
             }
-          } else if (drawingStore.getSnapshot().scenes.length > 1) {
+          } else if (snap.scenes.length > 1) {
             drawingStore.goToNextScene();
           } else {
             drawingStore.panViewportBy(-120, 0);
@@ -3712,11 +3776,11 @@ export const App: React.FC = () => {
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          if (state.pdfDocument) {
+          if (snap.pdfDocument) {
             if (
-              state.pdfDocument.scrollMode === 'singlePage' ||
-              state.pdfDocument.scrollMode === 'twoPage' ||
-              state.pdfDocument.scrollMode === 'continuousHorizontal'
+              snap.pdfDocument.scrollMode === 'singlePage' ||
+              snap.pdfDocument.scrollMode === 'twoPage' ||
+              snap.pdfDocument.scrollMode === 'continuousHorizontal'
             ) {
               drawingStore.previousPDFPage();
             } else {
@@ -3729,11 +3793,11 @@ export const App: React.FC = () => {
         }
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          if (state.pdfDocument) {
+          if (snap.pdfDocument) {
             if (
-              state.pdfDocument.scrollMode === 'singlePage' ||
-              state.pdfDocument.scrollMode === 'twoPage' ||
-              state.pdfDocument.scrollMode === 'continuousHorizontal'
+              snap.pdfDocument.scrollMode === 'singlePage' ||
+              snap.pdfDocument.scrollMode === 'twoPage' ||
+              snap.pdfDocument.scrollMode === 'continuousHorizontal'
             ) {
               drawingStore.nextPDFPage();
             } else {
@@ -3744,23 +3808,23 @@ export const App: React.FC = () => {
           }
           return;
         }
-        if (e.key === 'Home' && state.pdfDocument) {
+        if (e.key === 'Home' && snap.pdfDocument) {
           e.preventDefault();
           drawingStore.goToPDFPage(0, undefined, true);
           return;
         }
-        if (e.key === 'End' && state.pdfDocument && state.pdfDocument.pageSizes.length > 0) {
+        if (e.key === 'End' && snap.pdfDocument && snap.pdfDocument.pageSizes.length > 0) {
           e.preventDefault();
-          drawingStore.goToPDFPage(state.pdfDocument.pageSizes.length - 1, undefined, true);
+          drawingStore.goToPDFPage(snap.pdfDocument.pageSizes.length - 1, undefined, true);
           return;
         }
-        if (key === '0' && state.currentTool === 'eraser') {
+        if (key === '0' && snap.currentTool === 'eraser') {
           drawingStore.setEraserSettings({ eraseTarget: 'all' });
           return;
         }
         if (/^[1-9]$/.test(key)) {
           const digit = Number(key);
-          if (state.currentTool === 'eraser') {
+          if (snap.currentTool === 'eraser') {
             if (digit === 1) drawingStore.setEraserSettings({ eraseTarget: 'pen' });
             else if (digit === 2) drawingStore.setEraserSettings({ eraseTarget: 'sharpie' });
             else if (digit === 3) drawingStore.setEraserSettings({ eraseTarget: 'fill' });
@@ -3768,56 +3832,18 @@ export const App: React.FC = () => {
             return;
           }
           const idx = digit - 1;
-          if (state.currentTool === 'pen') drawingStore.selectPenPreset(idx);
-          else if (state.currentTool === 'sharpie') drawingStore.selectSharpiePreset(idx);
-          else if (state.currentTool === 'highlighter') drawingStore.selectHighlighterPreset(idx);
-          else if (state.currentTool === 'fill') drawingStore.selectFillPreset(idx);
-          else if (state.currentTool === 'shape') drawingStore.selectShapePreset(idx);
-          else if (state.currentTool === 'text') drawingStore.selectTextPreset(idx);
+          if (snap.currentTool === 'pen') drawingStore.selectPenPreset(idx);
+          else if (snap.currentTool === 'sharpie') drawingStore.selectSharpiePreset(idx);
+          else if (snap.currentTool === 'highlighter') drawingStore.selectHighlighterPreset(idx);
+          else if (snap.currentTool === 'fill') drawingStore.selectFillPreset(idx);
+          else if (snap.currentTool === 'shape') drawingStore.selectShapePreset(idx);
+          else if (snap.currentTool === 'text') drawingStore.selectTextPreset(idx);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    showWelcome,
-    showHelp,
-    showAbout,
-    showSettings,
-    showClearConfirm,
-    showRenameTissue,
-    showImageCaptionModal,
-    showSignatureModal,
-    showContactSheet,
-    showSlideshow,
-    showPageOrganizer,
-    showPDFInspector,
-    showPDFDigitalSignModal,
-    showProtectExport,
-    showPDFExportOptions,
-    pendingLockedPDF,
-    showPDFSearch,
-    state.activePDFOverlayTool,
-    state.activePDFStickyNoteId,
-    state.currentPDFPageIndex,
-    state.editingShapeLabelId,
-    state.showCanvasWalkthrough,
-    state.currentTool,
-    state.isEditingText,
-    state.pinnedToolbarItems,
-    state.appSettings.revealSettingsOnSingleTap,
-    state.selectedImageIds,
-    state.showQuickMenu,
-    state.pdfDocument,
-    state.markdownDocument,
-    state.isPDFZoomLocked,
-    state.isPDFAnnotationMode,
-    showScenes,
-    activePDFSubBar,
-    showMore,
-    isCustomizing,
-    handleOpenPDFFind,
-  ]);
+  }, [showWelcome, hasMarkdownDoc]);
 
   return (
     <div
@@ -4385,7 +4411,8 @@ export const App: React.FC = () => {
                   {sidebarNode}
                   <TabbedSidebarResizeHandle
                     width={tabbedSidebarWidth}
-                    onChangeWidth={(w) => setTabbedSidebarWidth(clampTabbedSidebarWidth(w))}
+                    onChangeWidth={handleChangeTabbedSidebarWidth}
+                    onCommitWidth={handleCommitTabbedSidebarWidth}
                     onToggleSidebar={() => setTabbedSidebarVisible(false)}
                   />
                 </>

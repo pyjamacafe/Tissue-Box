@@ -13,6 +13,7 @@ import {
   shapeRotatedBoundingBox,
   simplifyRDP,
   smoothCatmullRom,
+  SpatialHashGrid,
   strokeBounds,
 } from './geometry';
 
@@ -31,11 +32,11 @@ export function computeFillContours(
   strokes: Stroke[],
   gapTolerance = 2.5,
   shapes: CanvasShape[] = [],
-  clipRect?: Rect
+  clipRect?: Rect,
+  spatialGrid?: SpatialHashGrid
 ): Point[][] | null {
   if (clipRect && !rectContainsPoint(clipRect, tapPoint)) return null;
-  const barrierStrokes = strokes.filter((s) => !s.isEraser && s.points.length >= 2);
-  if (barrierStrokes.length === 0 && shapes.length === 0) return null;
+  if (strokes.length === 0 && shapes.length === 0) return null;
 
   const initialRadius = 600;
   let searchRect: Rect = {
@@ -53,24 +54,61 @@ export function computeFillContours(
     searchRect = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   }
 
-  let localStrokes: Stroke[] = [];
-  let localShapes: CanvasShape[] = [];
-  let unionBounds: Rect | null = null;
+  if (spatialGrid && strokes.length > 0) {
+    spatialGrid.sync(strokes);
+  }
 
-  for (const s of barrierStrokes) {
-    const b = strokeBounds(s);
-    if (b && rectsIntersect(b, searchRect)) {
-      localStrokes.push(s);
-      unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
-    }
+  // Precompute shape bounding boxes once so expansion pass never re-samples curved connectors/labels
+  const shapeBoxes: Rect[] = new Array(shapes.length);
+  for (let i = 0; i < shapes.length; i++) {
+    shapeBoxes[i] = shapeRotatedBoundingBox(shapes[i]);
   }
-  for (const sh of shapes) {
-    const b = shapeRotatedBoundingBox(sh);
-    if (rectsIntersect(b, searchRect)) {
-      localShapes.push(sh);
-      unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
+
+  const collectLocalBarriers = (rect: Rect): {
+    localStrokes: Stroke[];
+    localShapes: CanvasShape[];
+    unionBounds: Rect | null;
+  } => {
+    const localStrokes: Stroke[] = [];
+    const localShapes: CanvasShape[] = [];
+    let unionBounds: Rect | null = null;
+
+    if (spatialGrid && strokes.length > 0) {
+      const candidateIndices = spatialGrid.queryIndices(rect);
+      for (let i = 0; i < candidateIndices.length; i++) {
+        const idx = candidateIndices[i];
+        const s = strokes[idx];
+        if (!s || s.isEraser || s.points.length < 2) continue;
+        const b = spatialGrid.getBounds(idx) ?? strokeBounds(s);
+        if (b && rectsIntersect(b, rect)) {
+          localStrokes.push(s);
+          unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
+        }
+      }
+    } else {
+      for (let i = 0; i < strokes.length; i++) {
+        const s = strokes[i];
+        if (s.isEraser || s.points.length < 2) continue;
+        const b = strokeBounds(s);
+        if (b && rectsIntersect(b, rect)) {
+          localStrokes.push(s);
+          unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
+        }
+      }
     }
-  }
+
+    for (let i = 0; i < shapes.length; i++) {
+      const b = shapeBoxes[i];
+      if (rectsIntersect(b, rect)) {
+        localShapes.push(shapes[i]);
+        unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
+      }
+    }
+
+    return { localStrokes, localShapes, unionBounds };
+  };
+
+  let { localStrokes, localShapes, unionBounds } = collectLocalBarriers(searchRect);
   if ((localStrokes.length === 0 && localShapes.length === 0) || !unionBounds) return null;
 
   // Pull in neighbors once more if any extended outside initial searchRect
@@ -81,23 +119,7 @@ export function computeFillContours(
     unionBounds.y + unionBounds.height > searchRect.y + searchRect.height
   ) {
     searchRect = rectInset(unionBounds, -20, -20);
-    localStrokes = [];
-    localShapes = [];
-    unionBounds = null;
-    for (const s of barrierStrokes) {
-      const b = strokeBounds(s);
-      if (b && rectsIntersect(b, searchRect)) {
-        localStrokes.push(s);
-        unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
-      }
-    }
-    for (const sh of shapes) {
-      const b = shapeRotatedBoundingBox(sh);
-      if (rectsIntersect(b, searchRect)) {
-        localShapes.push(sh);
-        unionBounds = unionBounds ? rectUnion(unionBounds, b) : b;
-      }
-    }
+    ({ localStrokes, localShapes, unionBounds } = collectLocalBarriers(searchRect));
   }
 
   if (!unionBounds || !rectContainsPoint(unionBounds, tapPoint)) return null;
@@ -129,57 +151,88 @@ export function computeFillContours(
   const seed = findOpenSeed(rawSeedX, rawSeedY, barrier, w, h);
   if (!seed) return null;
 
-  // 3. Scanline flood fill with bleed guard
+  // 3. Scanline flood fill with bleed guard (flat typed-array stack, zero per-span allocations)
   const filled = new Uint8Array(w * h);
   let minFX = seed[0];
   let maxFX = seed[0];
   let minFY = seed[1];
   let maxFY = seed[1];
 
-  const stackX: number[] = [seed[0]];
-  const stackY: number[] = [seed[1]];
+  let stackCap = Math.max(256, Math.min(w * h, 4096));
+  let stackX = new Int32Array(stackCap);
+  let stackY = new Int32Array(stackCap);
+  let sp = 1;
+  stackX[0] = seed[0];
+  stackY[0] = seed[1];
 
-  const isOpen = (x: number, y: number): boolean => {
-    const idx = y * w + x;
-    return filled[idx] === 0 && barrier[idx] < 64;
+  const pushSeed = (px: number, py: number) => {
+    if (sp >= stackCap) {
+      stackCap *= 2;
+      const nextX = new Int32Array(stackCap);
+      const nextY = new Int32Array(stackCap);
+      nextX.set(stackX);
+      nextY.set(stackY);
+      stackX = nextX;
+      stackY = nextY;
+    }
+    stackX[sp] = px;
+    stackY[sp] = py;
+    sp += 1;
   };
 
-  while (stackX.length > 0) {
-    const sx = stackX.pop()!;
-    const sy = stackY.pop()!;
-    if (!isOpen(sx, sy)) continue;
+  while (sp > 0) {
+    sp -= 1;
+    const sx = stackX[sp];
+    const sy = stackY[sp];
+    const rowOffset = sy * w;
+    if (filled[rowOffset + sx] !== 0 || barrier[rowOffset + sx] >= 64) continue;
 
     let lx = sx;
-    while (lx > 0 && isOpen(lx - 1, sy)) lx -= 1;
+    while (lx > 0 && filled[rowOffset + lx - 1] === 0 && barrier[rowOffset + lx - 1] < 64) {
+      lx -= 1;
+    }
     let rx = sx;
-    while (rx < w - 1 && isOpen(rx + 1, sy)) rx += 1;
+    while (rx < w - 1 && filled[rowOffset + rx + 1] === 0 && barrier[rowOffset + rx + 1] < 64) {
+      rx += 1;
+    }
 
     // Bleed check: touching edge of raster region means shape is open -> abort
     if (lx === 0 || rx === w - 1 || sy === 0 || sy === h - 1) {
       return null;
     }
 
-    const rowOffset = sy * w;
-    for (let x = lx; x <= rx; x++) {
-      filled[rowOffset + x] = 1;
-    }
+    filled.fill(1, rowOffset + lx, rowOffset + rx + 1);
     if (lx < minFX) minFX = lx;
     if (rx > maxFX) maxFX = rx;
     if (sy < minFY) minFY = sy;
     if (sy > maxFY) maxFY = sy;
 
-    for (const ny of [sy - 1, sy + 1]) {
-      let inSpan = false;
-      for (let x = lx; x <= rx; x++) {
-        if (isOpen(x, ny)) {
-          if (!inSpan) {
-            stackX.push(x);
-            stackY.push(ny);
-            inSpan = true;
-          }
-        } else {
-          inSpan = false;
+    // Scan above (sy - 1) and below (sy + 1)
+    const upRow = (sy - 1) * w;
+    let inSpanUp = false;
+    for (let x = lx; x <= rx; x++) {
+      const idx = upRow + x;
+      if (filled[idx] === 0 && barrier[idx] < 64) {
+        if (!inSpanUp) {
+          pushSeed(x, sy - 1);
+          inSpanUp = true;
         }
+      } else {
+        inSpanUp = false;
+      }
+    }
+
+    const downRow = (sy + 1) * w;
+    let inSpanDown = false;
+    for (let x = lx; x <= rx; x++) {
+      const idx = downRow + x;
+      if (filled[idx] === 0 && barrier[idx] < 64) {
+        if (!inSpanDown) {
+          pushSeed(x, sy + 1);
+          inSpanDown = true;
+        }
+      } else {
+        inSpanDown = false;
       }
     }
   }
@@ -209,21 +262,17 @@ export function computeFillContours(
     mask = dilateSeparable(mask, pw, ph, expandRadius);
   }
 
-  // 5. Trace closed vector contours (outer boundary + interior holes)
-  const gridLoops = traceContours(mask, pw, ph);
-  if (gridLoops.length === 0) return null;
-
-  // 6. Map back to canvas space, lightly smooth staircases, simplify via RDP
+  // 5. Trace closed vector contours (outer boundary + interior holes) directly into canvas space
   const originX = region.x + (cropMinX - 1) / gridScale;
   const originY = region.y + (cropMinY - 1) / gridScale;
   const invScale = 1.0 / gridScale;
+  const rawLoops = traceContoursToPoints(mask, pw, ph, originX, originY, invScale);
+  if (rawLoops.length === 0) return null;
 
+  // 6. Lightly smooth staircases and simplify via RDP
   const contours: Point[][] = [];
-  for (const loop of gridLoops) {
-    let pts: Point[] = loop.map(([gx, gy]) => ({
-      x: originX + gx * invScale,
-      y: originY + gy * invScale,
-    }));
+  for (let li = 0; li < rawLoops.length; li++) {
+    let pts = rawLoops[li];
     if (pts.length >= 4) {
       pts = chaikinClosed(pts, 0.5 * invScale);
     }
@@ -290,19 +339,16 @@ export function subtractFillContours(existing: FillShape, cut: FillShape): Point
   }
   if (remainingPixels < 4) return null;
 
-  const gridLoops = traceContours(mask, pw, ph);
-  if (gridLoops.length === 0) return null;
-
   const invScale = 1.0 / gridScale;
   const originX = region.x - invScale;
   const originY = region.y - invScale;
+  const rawLoops = traceContoursToPoints(mask, pw, ph, originX, originY, invScale);
+  if (rawLoops.length === 0) return null;
+
   const contours: Point[][] = [];
 
-  for (const loop of gridLoops) {
-    let pts: Point[] = loop.map(([gx, gy]) => ({
-      x: originX + gx * invScale,
-      y: originY + gy * invScale,
-    }));
+  for (let li = 0; li < rawLoops.length; li++) {
+    let pts = rawLoops[li];
     if (pts.length >= 4) {
       pts = chaikinClosed(pts, 0.5 * invScale);
     }
@@ -663,93 +709,144 @@ function dilateSeparable(src: Uint8Array, w: number, h: number, r: number): Uint
   return dst;
 }
 
-type GridPt = [number, number];
+// Cardinal edge directions: 0 = Right (+1,0), 1 = Down (0,+1), 2 = Left (-1,0), 3 = Up (0,-1).
+// Right-turn at checkerboard saddle points is `(prevDir + 1) & 3`.
+const DIR_DX = new Int8Array([1, 0, -1, 0]);
+const DIR_DY = new Int8Array([0, 1, 0, -1]);
 
-function traceContours(mask: Uint8Array, w: number, h: number): GridPt[][] {
-  const outgoing = new Map<number, GridPt[]>();
-  const stride = w + 2;
-  const encode = (x: number, y: number) => y * stride + x;
+/**
+ * Flat bitmask contour tracer: encodes directed boundary edges in a 4-bit-per-vertex
+ * `Uint8Array` (zero `Map` / zero `[x, y]` tuple allocations) while preserving exact
+ * saddle right-turn even-odd hole winding and collinear collapse.
+ */
+function traceContoursToPoints(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  originX: number,
+  originY: number,
+  invScale: number
+): Point[][] {
+  const vw = w + 1;
+  const outMask = new Uint8Array(vw * (h + 1));
 
-  const pushEdge = (x0: number, y0: number, x1: number, y1: number) => {
-    const k = encode(x0, y0);
-    let list = outgoing.get(k);
-    if (!list) {
-      list = [];
-      outgoing.set(k, list);
+  let activeCap = Math.max(256, (w + h) * 4);
+  let activeVerts = new Int32Array(activeCap);
+  let activeCount = 0;
+
+  const addEdge = (vx: number, vy: number, bit: number) => {
+    const idx = vy * vw + vx;
+    const prev = outMask[idx];
+    if (prev === 0) {
+      if (activeCount >= activeCap) {
+        activeCap *= 2;
+        const next = new Int32Array(activeCap);
+        next.set(activeVerts);
+        activeVerts = next;
+      }
+      activeVerts[activeCount++] = idx;
     }
-    list.push([x1, y1]);
+    outMask[idx] = prev | bit;
   };
 
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
     for (let x = 1; x < w - 1; x++) {
       if (mask[row + x] === 0) continue;
-      if (mask[(y - 1) * w + x] === 0) pushEdge(x, y, x + 1, y);
-      if (mask[row + (x + 1)] === 0) pushEdge(x + 1, y, x + 1, y + 1);
-      if (mask[(y + 1) * w + x] === 0) pushEdge(x + 1, y + 1, x, y + 1);
-      if (mask[row + (x - 1)] === 0) pushEdge(x, y + 1, x, y);
+      if (mask[(y - 1) * w + x] === 0) addEdge(x, y, 1); // Right: (x,y) -> (x+1,y)
+      if (mask[row + (x + 1)] === 0) addEdge(x + 1, y, 2); // Down:  (x+1,y) -> (x+1,y+1)
+      if (mask[(y + 1) * w + x] === 0) addEdge(x + 1, y + 1, 4); // Left:  (x+1,y+1) -> (x,y+1)
+      if (mask[row + (x - 1)] === 0) addEdge(x, y + 1, 8); // Up:    (x,y+1) -> (x,y)
     }
   }
 
-  const loops: GridPt[][] = [];
-  while (outgoing.size > 0) {
-    const firstEntry = outgoing.entries().next().value as [number, GridPt[]] | undefined;
-    if (!firstEntry) break;
-    const [startKey, nextList] = firstEntry;
-    if (nextList.length === 0) {
-      outgoing.delete(startKey);
-      continue;
-    }
+  let loopCap = 256;
+  let loopX = new Int32Array(loopCap);
+  let loopY = new Int32Array(loopCap);
 
-    const startX = startKey % stride;
-    const startY = Math.floor(startKey / stride);
-    const start: GridPt = [startX, startY];
-    const loop: GridPt[] = [start];
-    let currX = startX;
-    let currY = startY;
-    let prevDX = 0;
-    let prevDY = 0;
+  const loops: Point[][] = [];
+  for (let ai = 0; ai < activeCount; ai++) {
+    const startIdx = activeVerts[ai];
+    while (outMask[startIdx] !== 0) {
+      const startX = startIdx % vw;
+      const startY = (startIdx - startX) / vw;
+      let loopLen = 1;
+      loopX[0] = startX;
+      loopY[0] = startY;
 
-    while (true) {
-      const ck = encode(currX, currY);
-      const candidates = outgoing.get(ck);
-      if (!candidates || candidates.length === 0) break;
+      let currX = startX;
+      let currY = startY;
+      let currIdx = startIdx;
+      let prevDir = -1;
 
-      let chosenIdx = 0;
-      if (candidates.length > 1 && (prevDX !== 0 || prevDY !== 0)) {
-        const rightDX = -prevDY;
-        const rightDY = prevDX;
-        const found = candidates.findIndex(
-          ([nx, ny]) => nx - currX === rightDX && ny - currY === rightDY
-        );
-        if (found >= 0) chosenIdx = found;
-      }
+      while (true) {
+        const bits = outMask[currIdx];
+        if (bits === 0) break;
 
-      const [nextX, nextY] = candidates.splice(chosenIdx, 1)[0];
-      if (candidates.length === 0) outgoing.delete(ck);
-
-      prevDX = nextX - currX;
-      prevDY = nextY - currY;
-      if (nextX === startX && nextY === startY) break;
-
-      if (loop.length >= 2) {
-        const a = loop[loop.length - 2];
-        const b = loop[loop.length - 1];
-        if ((b[0] - a[0]) * (nextY - b[1]) === (b[1] - a[1]) * (nextX - b[0])) {
-          loop[loop.length - 1] = [nextX, nextY];
+        let dir: number;
+        if (prevDir >= 0 && (bits & (bits - 1)) !== 0) {
+          // Saddle vertex with >1 outgoing edges: prefer right turn `(prevDir + 1) & 3`
+          const rightDir = (prevDir + 1) & 3;
+          if ((bits & (1 << rightDir)) !== 0) {
+            dir = rightDir;
+          } else {
+            dir = (bits & 1) !== 0 ? 0 : (bits & 2) !== 0 ? 1 : (bits & 4) !== 0 ? 2 : 3;
+          }
         } else {
-          loop.push([nextX, nextY]);
+          dir = (bits & 1) !== 0 ? 0 : (bits & 2) !== 0 ? 1 : (bits & 4) !== 0 ? 2 : 3;
         }
-      } else {
-        loop.push([nextX, nextY]);
+
+        outMask[currIdx] = bits & ~(1 << dir);
+
+        const nextX = currX + DIR_DX[dir];
+        const nextY = currY + DIR_DY[dir];
+        prevDir = dir;
+
+        if (nextX === startX && nextY === startY) break;
+
+        if (loopLen >= 2) {
+          const ax = loopX[loopLen - 2];
+          const ay = loopY[loopLen - 2];
+          const bx = loopX[loopLen - 1];
+          const by = loopY[loopLen - 1];
+          if ((bx - ax) * (nextY - by) === (by - ay) * (nextX - bx)) {
+            loopX[loopLen - 1] = nextX;
+            loopY[loopLen - 1] = nextY;
+          } else {
+            if (loopLen >= loopCap) {
+              loopCap *= 2;
+              const nx = new Int32Array(loopCap);
+              const ny = new Int32Array(loopCap);
+              nx.set(loopX);
+              ny.set(loopY);
+              loopX = nx;
+              loopY = ny;
+            }
+            loopX[loopLen] = nextX;
+            loopY[loopLen] = nextY;
+            loopLen += 1;
+          }
+        } else {
+          loopX[loopLen] = nextX;
+          loopY[loopLen] = nextY;
+          loopLen += 1;
+        }
+
+        currX = nextX;
+        currY = nextY;
+        currIdx = currY * vw + currX;
       }
 
-      currX = nextX;
-      currY = nextY;
-    }
-
-    if (loop.length >= 3) {
-      loops.push(loop);
+      if (loopLen >= 3) {
+        const pts: Point[] = new Array(loopLen);
+        for (let i = 0; i < loopLen; i++) {
+          pts[i] = {
+            x: originX + loopX[i] * invScale,
+            y: originY + loopY[i] * invScale,
+          };
+        }
+        loops.push(pts);
+      }
     }
   }
   return loops;

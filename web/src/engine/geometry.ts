@@ -163,11 +163,19 @@ export function fillContainsPoint(fill: FillShape, point: Point): boolean {
   return inside;
 }
 
-/** 2D uniform-grid spatial hash for O(1)-bucket queries over dense boards. */
+const SPATIAL_CELL_BIAS = 0x2000000; // 2^25 = 33,554,432 (supports +/-8.5B px at cellSize=256)
+const SPATIAL_CELL_STRIDE = 0x4000000; // 2^26 = 67,108,864 (max key = 2^52 - 1 < MAX_SAFE_INTEGER)
+const SPATIAL_CELL_MIN = -SPATIAL_CELL_BIAS;
+const SPATIAL_CELL_MAX = SPATIAL_CELL_BIAS - 1;
+
+/** 2D uniform-grid spatial hash for O(1)-bucket queries over dense boards with zero per-query Set/string churn. */
 export class SpatialHashGrid {
   readonly cellSize: number;
-  private buckets = new Map<string, number[]>();
+  private buckets = new Map<number, number[]>();
+  private oversizedIndices: number[] = [];
   private boundsByIndex: (Rect | null)[] = [];
+  private seenStamp = new Uint32Array(0);
+  private queryGen = 0;
   private indexedCount = 0;
   private firstId: string | null = null;
   private lastId: string | null = null;
@@ -176,8 +184,24 @@ export class SpatialHashGrid {
     this.cellSize = Math.max(cellSize, 32);
   }
 
-  private key(x: number, y: number): string {
-    return `${x},${y}`;
+  private cellKey(cx: number, cy: number): number {
+    const bx =
+      cx < SPATIAL_CELL_MIN ? 0 : cx > SPATIAL_CELL_MAX ? SPATIAL_CELL_STRIDE - 1 : cx + SPATIAL_CELL_BIAS;
+    const by =
+      cy < SPATIAL_CELL_MIN ? 0 : cy > SPATIAL_CELL_MAX ? SPATIAL_CELL_STRIDE - 1 : cy + SPATIAL_CELL_BIAS;
+    return bx * SPATIAL_CELL_STRIDE + by;
+  }
+
+  private ensureStampCapacity(count: number): void {
+    if (this.seenStamp.length >= count) return;
+    let next = Math.max(64, this.seenStamp.length * 2);
+    while (next < count) next *= 2;
+    this.seenStamp = new Uint32Array(next);
+    this.queryGen = 0;
+  }
+
+  getBounds(index: number): Rect | null {
+    return this.boundsByIndex[index] ?? null;
   }
 
   sync(strokes: Stroke[]): void {
@@ -196,6 +220,7 @@ export class SpatialHashGrid {
       const idx = this.indexedCount;
       const b = strokeBounds(strokes[idx]);
       this.boundsByIndex.push(b);
+      this.ensureStampCapacity(strokes.length);
       if (b) this.insert(idx, b);
       this.indexedCount = strokes.length;
       this.lastId = last;
@@ -207,7 +232,9 @@ export class SpatialHashGrid {
 
   rebuild(strokes: Stroke[]): void {
     this.buckets.clear();
+    this.oversizedIndices.length = 0;
     this.boundsByIndex = new Array(strokes.length);
+    this.ensureStampCapacity(strokes.length);
     for (let idx = 0; idx < strokes.length; idx++) {
       const b = strokeBounds(strokes[idx]);
       this.boundsByIndex[idx] = b;
@@ -220,6 +247,7 @@ export class SpatialHashGrid {
 
   invalidate(): void {
     this.buckets.clear();
+    this.oversizedIndices.length = 0;
     this.boundsByIndex = [];
     this.indexedCount = 0;
     this.firstId = null;
@@ -253,22 +281,55 @@ export class SpatialHashGrid {
       return result;
     }
 
-    const seen = new Set<number>();
+    let gen = (this.queryGen + 1) >>> 0;
+    if (gen === 0) {
+      this.seenStamp.fill(0);
+      gen = 1;
+    }
+    this.queryGen = gen;
+    const stamps = this.seenStamp;
     const result: number[] = [];
+
     for (let cx = minCX; cx <= maxCX; cx++) {
+      const bx =
+        cx < SPATIAL_CELL_MIN
+          ? 0
+          : cx > SPATIAL_CELL_MAX
+            ? SPATIAL_CELL_STRIDE - 1
+            : cx + SPATIAL_CELL_BIAS;
+      const rowBase = bx * SPATIAL_CELL_STRIDE;
       for (let cy = minCY; cy <= maxCY; cy++) {
-        const list = this.buckets.get(this.key(cx, cy));
+        const by =
+          cy < SPATIAL_CELL_MIN
+            ? 0
+            : cy > SPATIAL_CELL_MAX
+              ? SPATIAL_CELL_STRIDE - 1
+              : cy + SPATIAL_CELL_BIAS;
+        const list = this.buckets.get(rowBase + by);
         if (!list) continue;
-        for (const idx of list) {
-          if (!seen.has(idx)) {
-            seen.add(idx);
+        for (let k = 0; k < list.length; k++) {
+          const idx = list[k];
+          if (stamps[idx] !== gen) {
+            stamps[idx] = gen;
             const b = this.boundsByIndex[idx];
             if (b && rectsIntersect(b, rect)) result.push(idx);
           }
         }
       }
     }
-    result.sort((a, b) => a - b);
+
+    for (let k = 0; k < this.oversizedIndices.length; k++) {
+      const idx = this.oversizedIndices[k];
+      if (stamps[idx] !== gen) {
+        stamps[idx] = gen;
+        const b = this.boundsByIndex[idx];
+        if (b && rectsIntersect(b, rect)) result.push(idx);
+      }
+    }
+
+    if (result.length > 1) {
+      result.sort((a, b) => a - b);
+    }
     return result;
   }
 
@@ -280,11 +341,14 @@ export class SpatialHashGrid {
     const maxCY = Math.floor((bounds.y + bounds.height) / this.cellSize);
     if (minCX > maxCX || minCY > maxCY) return;
 
-    const clampedMaxCX = Math.min(maxCX, minCX + 64);
-    const clampedMaxCY = Math.min(maxCY, minCY + 64);
-    for (let cx = minCX; cx <= clampedMaxCX; cx++) {
-      for (let cy = minCY; cy <= clampedMaxCY; cy++) {
-        const k = this.key(cx, cy);
+    if (maxCX - minCX > 64 || maxCY - minCY > 64) {
+      this.oversizedIndices.push(index);
+      return;
+    }
+
+    for (let cx = minCX; cx <= maxCX; cx++) {
+      for (let cy = minCY; cy <= maxCY; cy++) {
+        const k = this.cellKey(cx, cy);
         let arr = this.buckets.get(k);
         if (!arr) {
           arr = [];

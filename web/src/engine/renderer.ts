@@ -726,6 +726,272 @@ export function canvasBackgroundFill(isDarkMode: boolean, isWarmPaper: boolean):
   return '#ffffff';
 }
 
+interface DotPatternTileEntry {
+  canvas: HTMLCanvasElement;
+}
+
+const MAX_DOT_PATTERN_TILES = 12;
+const dotPatternTileCache = new Map<string, DotPatternTileEntry>();
+const dotPatternByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  { key: string; pattern: CanvasPattern }
+>();
+
+export function clearBackgroundDotPatternCache(): void {
+  for (const entry of dotPatternTileCache.values()) {
+    entry.canvas.width = 0;
+    entry.canvas.height = 0;
+  }
+  dotPatternTileCache.clear();
+}
+
+function getOrCreateDotPattern(
+  ctx: CanvasRenderingContext2D,
+  fillColor: string,
+  tileSize: number,
+  quantizedTileRadius: number
+): CanvasPattern | null {
+  if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
+    return null;
+  }
+  const key = `${fillColor}|${tileSize}|${quantizedTileRadius}`;
+  const cachedForCtx = dotPatternByCtx.get(ctx);
+  if (cachedForCtx && cachedForCtx.key === key) {
+    return cachedForCtx.pattern;
+  }
+
+  let entry = dotPatternTileCache.get(key);
+  if (entry) {
+    // LRU touch
+    dotPatternTileCache.delete(key);
+    dotPatternTileCache.set(key, entry);
+  } else {
+    const tile = document.createElement('canvas');
+    tile.width = tileSize;
+    tile.height = tileSize;
+    const tctx = tile.getContext('2d');
+    if (!tctx) return null;
+    tctx.fillStyle = fillColor;
+    tctx.beginPath();
+    tctx.arc(tileSize * 0.5, tileSize * 0.5, quantizedTileRadius, 0, Math.PI * 2);
+    tctx.fill();
+
+    if (dotPatternTileCache.size >= MAX_DOT_PATTERN_TILES) {
+      const oldestKey = dotPatternTileCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = dotPatternTileCache.get(oldestKey);
+        dotPatternTileCache.delete(oldestKey);
+        if (evicted) {
+          evicted.canvas.width = 0;
+          evicted.canvas.height = 0;
+        }
+      }
+    }
+    entry = { canvas: tile };
+    dotPatternTileCache.set(key, entry);
+  }
+
+  const pattern = ctx.createPattern(entry.canvas, 'repeat');
+  if (!pattern || typeof pattern.setTransform !== 'function') {
+    return null;
+  }
+  dotPatternByCtx.set(ctx, { key, pattern });
+  return pattern;
+}
+
+interface SmartInvertCacheEntry {
+  canvas: HTMLCanvasElement;
+  sourceWidth: number;
+  sourceHeight: number;
+  bytes: number;
+}
+
+const MAX_SMART_INVERT_ENTRIES = 12;
+const MAX_SMART_INVERT_BYTES = 96 * 1024 * 1024;
+const smartInvertTileCache = new Map<HTMLCanvasElement, SmartInvertCacheEntry>();
+let smartInvertCacheBytes = 0;
+
+function releaseSmartInvertEntry(entry: SmartInvertCacheEntry): void {
+  smartInvertCacheBytes = Math.max(0, smartInvertCacheBytes - entry.bytes);
+  entry.canvas.width = 0;
+  entry.canvas.height = 0;
+}
+
+export function clearSmartInvertTileCache(): void {
+  for (const entry of smartInvertTileCache.values()) {
+    releaseSmartInvertEntry(entry);
+  }
+  smartInvertTileCache.clear();
+  smartInvertCacheBytes = 0;
+}
+
+/**
+ * Bakes the PDF `smartInvert` filter (`invert(0.92) hue-rotate(180deg)`) once per
+ * `(sourceCanvas, width, height)` into a bounded byte-budgeted offscreen LRU cache
+ * so panning/zooming/annotating never re-runs `ctx.filter` over multi-megapixel tiles.
+ * Strictly transforms ONLY the PDF page bitmap — never annotations drawn above it.
+ */
+export function getSmartInvertedTileCanvas(
+  sourceCanvas: HTMLCanvasElement
+): HTMLCanvasElement | null {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  if (w <= 0 || h <= 0 || typeof document === 'undefined') return null;
+
+  const existing = smartInvertTileCache.get(sourceCanvas);
+  if (existing && existing.sourceWidth === w && existing.sourceHeight === h) {
+    // LRU touch
+    smartInvertTileCache.delete(sourceCanvas);
+    smartInvertTileCache.set(sourceCanvas, existing);
+    return existing.canvas;
+  }
+  if (existing) {
+    smartInvertTileCache.delete(sourceCanvas);
+    releaseSmartInvertEntry(existing);
+  }
+
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const octx = off.getContext('2d');
+  if (!octx) {
+    off.width = 0;
+    off.height = 0;
+    return null;
+  }
+  octx.filter = 'invert(0.92) hue-rotate(180deg)';
+  octx.drawImage(sourceCanvas, 0, 0, w, h);
+
+  const bytes = w * h * 4;
+  while (
+    smartInvertTileCache.size > 0 &&
+    (smartInvertTileCache.size >= MAX_SMART_INVERT_ENTRIES ||
+      smartInvertCacheBytes + bytes > MAX_SMART_INVERT_BYTES)
+  ) {
+    const oldestKey = smartInvertTileCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = smartInvertTileCache.get(oldestKey);
+    smartInvertTileCache.delete(oldestKey);
+    if (evicted) releaseSmartInvertEntry(evicted);
+  }
+
+  smartInvertTileCache.set(sourceCanvas, {
+    canvas: off,
+    sourceWidth: w,
+    sourceHeight: h,
+    bytes,
+  });
+  smartInvertCacheBytes += bytes;
+  return off;
+}
+
+const PDF_SHADOW_PAD = 28;
+const PDF_SHADOW_CORNER_INSET = 8;
+const PDF_SHADOW_SLICE = PDF_SHADOW_PAD + PDF_SHADOW_CORNER_INSET; // 36
+const PDF_SHADOW_MID = 24;
+const PDF_SHADOW_SPRITE_SIZE = PDF_SHADOW_SLICE * 2 + PDF_SHADOW_MID; // 96
+const pdfShadowSpriteCache: Record<'light' | 'dark', HTMLCanvasElement | null> = {
+  light: null,
+  dark: null,
+};
+
+function getPDFShadowSprite(isDarkMode: boolean): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const mode = isDarkMode ? 'dark' : 'light';
+  if (pdfShadowSpriteCache[mode]) return pdfShadowSpriteCache[mode];
+
+  const off = document.createElement('canvas');
+  off.width = PDF_SHADOW_SPRITE_SIZE;
+  off.height = PDF_SHADOW_SPRITE_SIZE;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+
+  const inner = PDF_SHADOW_SPRITE_SIZE - PDF_SHADOW_PAD * 2;
+  octx.shadowColor = isDarkMode ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.16)';
+  octx.shadowBlur = 18;
+  octx.shadowOffsetX = 0;
+  octx.shadowOffsetY = 5;
+  octx.fillStyle = '#000000';
+  octx.fillRect(PDF_SHADOW_PAD, PDF_SHADOW_PAD, inner, inner);
+
+  // Punch out interior so only the exterior Gaussian shadow halo remains
+  octx.shadowColor = 'transparent';
+  octx.shadowBlur = 0;
+  octx.shadowOffsetY = 0;
+  octx.globalCompositeOperation = 'destination-out';
+  octx.fillRect(PDF_SHADOW_PAD, PDF_SHADOW_PAD, inner, inner);
+
+  pdfShadowSpriteCache[mode] = off;
+  return off;
+}
+
+/**
+ * Draws the PDF page drop shadow and paper sheet using a pre-baked 9-slice shadow sprite
+ * (eliminating per-frame full-page Gaussian `ctx.shadowBlur` compositor passes while
+ * matching `shadowBlur = 18 / safeScale, shadowOffsetY = 5 / safeScale`).
+ */
+export function drawPDFPageBackdropSheet(
+  ctx: CanvasRenderingContext2D,
+  pr: Rect,
+  safeScale: number,
+  pageBgCss: string,
+  showShadow: boolean,
+  isDarkMode: boolean
+): void {
+  if (showShadow) {
+    const sprite = getPDFShadowSprite(isDarkMode);
+    if (sprite) {
+      const p = PDF_SHADOW_PAD / safeScale;
+      const cX = Math.min(PDF_SHADOW_CORNER_INSET / safeScale, pr.width * 0.5);
+      const cY = Math.min(PDF_SHADOW_CORNER_INSET / safeScale, pr.height * 0.5);
+      const x0 = pr.x - p;
+      const x1 = pr.x + cX;
+      const x2 = pr.x + pr.width - cX;
+      const x3 = pr.x + pr.width + p;
+      const y0 = pr.y - p;
+      const y1 = pr.y + cY;
+      const y2 = pr.y + pr.height - cY;
+      const y3 = pr.y + pr.height + p;
+      const s = PDF_SHADOW_SLICE;
+      const m = PDF_SHADOW_MID;
+      const sEnd = s + m;
+
+      // 4 corners
+      ctx.drawImage(sprite, 0, 0, s, s, x0, y0, x1 - x0, y1 - y0);
+      ctx.drawImage(sprite, sEnd, 0, s, s, x2, y0, x3 - x2, y1 - y0);
+      ctx.drawImage(sprite, 0, sEnd, s, s, x0, y2, x1 - x0, y3 - y2);
+      ctx.drawImage(sprite, sEnd, sEnd, s, s, x2, y2, x3 - x2, y3 - y2);
+
+      // 4 edges (skipped if page is narrower than 2 * cornerInset)
+      if (x2 > x1) {
+        ctx.drawImage(sprite, s, 0, m, s, x1, y0, x2 - x1, y1 - y0);
+        ctx.drawImage(sprite, s, sEnd, m, s, x1, y2, x2 - x1, y3 - y2);
+      }
+      if (y2 > y1) {
+        ctx.drawImage(sprite, 0, s, s, m, x0, y1, x1 - x0, y2 - y1);
+        ctx.drawImage(sprite, sEnd, s, s, m, x2, y1, x3 - x2, y2 - y1);
+      }
+
+      ctx.fillStyle = pageBgCss;
+      ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+      return;
+    }
+
+    // Headless/non-DOM fallback
+    ctx.save();
+    ctx.shadowColor = isDarkMode ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.16)';
+    ctx.shadowBlur = 18 / safeScale;
+    ctx.shadowOffsetY = 5 / safeScale;
+    ctx.fillStyle = pageBgCss;
+    ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+    ctx.restore();
+    return;
+  }
+
+  ctx.fillStyle = pageBgCss;
+  ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+}
+
 export function drawBackgroundGrid(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -756,18 +1022,52 @@ export function drawBackgroundGrid(
 
   ctx.save();
   if (background === 'dots') {
-    ctx.fillStyle = isDarkMode
+    const dotFill = isDarkMode
       ? 'rgba(255, 255, 255, 0.18)'
       : isWarmPaper
       ? 'rgba(130, 105, 70, 0.22)'
       : 'rgba(0, 0, 0, 0.18)';
     const r = Math.max(1.1, Math.min(2.0, scale * 1.4));
-    for (let x = startX; x < width; x += spacing) {
-      for (let y = startY; y < height; y += spacing) {
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fill();
+    const approxCols = Math.ceil(width / spacing);
+    const approxRows = Math.ceil(height / spacing);
+    const approxDots = approxCols * approxRows;
+
+    // For dense dot grids (e.g. zoomed out to 0.25x -> ~20k dots), use a scale-quantized
+    // native-DPR CanvasPattern with exact floating-point DOMMatrix spacing (zero fractional drift,
+    // crisp radius `r`, O(1) GPU draw call). For sparse grids or headless contexts without
+    // DOMMatrix/createPattern, batch all dots into a single beginPath() + fill().
+    let drewPattern = false;
+    if (approxDots > 256 && typeof DOMMatrix !== 'undefined') {
+      const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+      const effectiveDpr = m ? Math.max(1, Math.hypot(m.a, m.b)) : 1;
+      const tileSize = Math.max(16, Math.min(256, Math.round(spacing * effectiveDpr)));
+      const tileScale = spacing / tileSize;
+      const tileR = r / tileScale;
+      const quantizedTileR = Math.round(tileR * 20) / 20;
+      const pattern = getOrCreateDotPattern(ctx, dotFill, tileSize, quantizedTileR);
+      if (pattern) {
+        pattern.setTransform(
+          new DOMMatrix()
+            .translate(startX - spacing * 0.5, startY - spacing * 0.5)
+            .scale(tileScale, tileScale)
+        );
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, width, height);
+        drewPattern = true;
       }
+    }
+
+    if (!drewPattern) {
+      ctx.fillStyle = dotFill;
+      ctx.beginPath();
+      const tau = Math.PI * 2;
+      for (let x = startX; x < width; x += spacing) {
+        for (let y = startY; y < height; y += spacing) {
+          ctx.moveTo(x + r, y);
+          ctx.arc(x, y, r, 0, tau);
+        }
+      }
+      ctx.fill();
     }
   } else if (background === 'ruled') {
     ctx.strokeStyle = strokeColor;

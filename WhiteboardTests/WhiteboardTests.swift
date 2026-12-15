@@ -5460,4 +5460,369 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.strokes[0].points[0].x, 0, accuracy: 0.01)
         XCTAssertEqual(model.strokes[0].points[0].y, 0, accuracy: 0.01)
     }
+
+    // MARK: - P2 Engine Optimization Tests
+
+    func testSpatialHashGridGenerationStampedAndAppendRange() {
+        let grid = SpatialHashGrid(cellSize: 128)
+        let s0 = Stroke(
+            points: [CGPoint(x: -200, y: -150), CGPoint(x: 350, y: 260)], // spans many cells
+            color: .black,
+            lineWidth: 4,
+            isEraser: false
+        )
+        let s1 = Stroke(
+            points: [CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 40)],
+            color: .black,
+            lineWidth: 2,
+            isEraser: false
+        )
+        let s2 = Stroke(
+            points: [CGPoint(x: 1500, y: 1500), CGPoint(x: 1600, y: 1600)],
+            color: .black,
+            lineWidth: 2,
+            isEraser: false
+        )
+        var strokes = [s0, s1, s2]
+        grid.rebuild(with: strokes)
+
+        // Multiple queries across generations must deduplicate multi-cell strokes and stay sorted.
+        let nearRect = CGRect(x: -10, y: -10, width: 300, height: 300)
+        for _ in 0..<10 {
+            XCTAssertEqual(grid.queryIndices(in: nearRect), [0, 1])
+        }
+        XCTAssertEqual(grid.queryIndices(in: CGRect(x: 1450, y: 1450, width: 200, height: 200)), [2])
+        XCTAssertEqual(grid.queryIndices(in: CGRect(x: -1000, y: -1000, width: 100, height: 100)), [])
+
+        // Append-only insertion must index new strokes without rebuilding existing ones.
+        let prevCount = strokes.count
+        let s3 = Stroke(
+            points: [CGPoint(x: 15, y: 15), CGPoint(x: 30, y: 30)],
+            color: .blue,
+            lineWidth: 3,
+            isEraser: false
+        )
+        let s4 = Stroke(
+            points: [CGPoint(x: -950, y: -950), CGPoint(x: -920, y: -920)],
+            color: .red,
+            lineWidth: 3,
+            isEraser: false
+        )
+        strokes.append(contentsOf: [s3, s4])
+        grid.appendRange(of: strokes, from: prevCount)
+
+        XCTAssertEqual(grid.queryIndices(in: nearRect), [0, 1, 3])
+        XCTAssertEqual(grid.queryIndices(in: CGRect(x: -1000, y: -1000, width: 100, height: 100)), [4])
+        XCTAssertNotNil(grid.bounds(at: 3))
+        XCTAssertTrue(grid.bounds(at: 3)?.intersects(nearRect) == true)
+
+        // Single-pass tap selection preserves unified Z-order topmost hit and skips non-intersecting fills.
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let bgFill = FillShape(
+            contours: [[CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)]],
+            color: .yellow,
+            opacity: 0.6,
+            zOrder: 1
+        )
+        let farFill = FillShape(
+            contours: [[CGPoint(x: 2000, y: 2000), CGPoint(x: 2100, y: 2000), CGPoint(x: 2100, y: 2100), CGPoint(x: 2000, y: 2100)]],
+            color: .green,
+            opacity: 0.6,
+            zOrder: 5
+        )
+        let topStroke = Stroke(
+            points: [CGPoint(x: 10, y: 50), CGPoint(x: 90, y: 50)],
+            color: .black,
+            lineWidth: 4,
+            isEraser: false,
+            zOrder: 10
+        )
+        model.fills = [bgFill, farFill]
+        model.strokes = [topStroke]
+        model.spatialGrid.rebuild(with: model.strokes)
+
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 50), scale: 1.0))
+        XCTAssertEqual(model.selectedStrokeIds, [topStroke.id])
+        XCTAssertTrue(model.selectedFillIds.isEmpty)
+
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 50, y: 10), scale: 1.0))
+        XCTAssertEqual(model.selectedFillIds, [bgFill.id])
+        XCTAssertTrue(model.selectedStrokeIds.isEmpty)
+
+        XCTAssertFalse(model.selectElement(at: CGPoint(x: 500, y: 500), scale: 1.0))
+    }
+
+    func testFloodFillSpatialIndexedAndFlatBitmaskHoleParity() throws {
+        // Outer 160x160 closed box [0..160] + inner 60x60 closed island [50..110] -> ring with interior hole.
+        let outer = Stroke(
+            points: [
+                CGPoint(x: 0, y: 0), CGPoint(x: 160, y: 0),
+                CGPoint(x: 160, y: 160), CGPoint(x: 0, y: 160),
+                CGPoint(x: 0, y: 0)
+            ],
+            color: .black,
+            lineWidth: 4,
+            isEraser: false,
+            isCatmullRom: false
+        )
+        let inner = Stroke(
+            points: [
+                CGPoint(x: 50, y: 50), CGPoint(x: 110, y: 50),
+                CGPoint(x: 110, y: 110), CGPoint(x: 50, y: 110),
+                CGPoint(x: 50, y: 50)
+            ],
+            color: .black,
+            lineWidth: 4,
+            isEraser: false,
+            isCatmullRom: false
+        )
+        var allStrokes = [outer, inner]
+        // Add 40 distant strokes that SpatialHashGrid should prune completely.
+        for i in 0..<40 {
+            let base = CGFloat(2000 + i * 200)
+            allStrokes.append(Stroke(
+                points: [CGPoint(x: base, y: base), CGPoint(x: base + 80, y: base + 80)],
+                color: .black,
+                lineWidth: 3,
+                isEraser: false
+            ))
+        }
+        let grid = SpatialHashGrid(cellSize: 256)
+        grid.rebuild(with: allStrokes)
+
+        let tapInRing = CGPoint(x: 20, y: 80)
+        let contoursWithGrid = try XCTUnwrap(FloodFillEngine.computeContours(
+            at: tapInRing,
+            strokes: allStrokes,
+            gapTolerance: 2.0,
+            spatialGrid: grid
+        ))
+        let contoursNoGrid = try XCTUnwrap(FloodFillEngine.computeContours(
+            at: tapInRing,
+            strokes: allStrokes,
+            gapTolerance: 2.0,
+            spatialGrid: nil
+        ))
+
+        // Must produce identical contour count (outer loop + interior hole loop) with and without spatialGrid.
+        XCTAssertEqual(contoursWithGrid.count, contoursNoGrid.count)
+        XCTAssertGreaterThanOrEqual(contoursWithGrid.count, 2)
+
+        let fillPath = FillShape(contours: contoursWithGrid, color: .blue, opacity: 0.7).makeCGPath()
+        XCTAssertTrue(fillPath.contains(CGPoint(x: 20, y: 80), using: .evenOdd))   // inside ring
+        XCTAssertTrue(fillPath.contains(CGPoint(x: 140, y: 80), using: .evenOdd))  // opposite side of ring
+        XCTAssertFalse(fillPath.contains(CGPoint(x: 80, y: 80), using: .evenOdd))  // inside interior hole
+        XCTAssertFalse(fillPath.contains(CGPoint(x: -30, y: 80), using: .evenOdd)) // outside outer boundary
+
+        // Open 3-sided shape must abort cleanly via bleed guard.
+        let openU = Stroke(
+            points: [
+                CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0),
+                CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)
+            ],
+            color: .black,
+            lineWidth: 4,
+            isEraser: false,
+            isCatmullRom: false
+        )
+        XCTAssertNil(FloodFillEngine.computeContours(at: CGPoint(x: 50, y: 50), strokes: [openU], gapTolerance: 2.0))
+
+        // Clip bounds (PDF page clipping): tap outside returns nil; tap inside clamps contours to clipBounds.
+        let clipRect = CGRect(x: 0, y: 0, width: 160, height: 160)
+        XCTAssertNil(FloodFillEngine.computeContours(
+            at: CGPoint(x: 200, y: 80),
+            strokes: allStrokes,
+            gapTolerance: 2.0,
+            clipBounds: clipRect,
+            spatialGrid: grid
+        ))
+        let clipped = try XCTUnwrap(FloodFillEngine.computeContours(
+            at: tapInRing,
+            strokes: allStrokes,
+            gapTolerance: 2.0,
+            clipBounds: clipRect,
+            spatialGrid: grid
+        ))
+        for loop in clipped {
+            for pt in loop {
+                XCTAssertGreaterThanOrEqual(pt.x, clipRect.minX)
+                XCTAssertLessThanOrEqual(pt.x, clipRect.maxX)
+                XCTAssertGreaterThanOrEqual(pt.y, clipRect.minY)
+                XCTAssertLessThanOrEqual(pt.y, clipRect.maxY)
+            }
+        }
+
+        // Replace-mode subtractFill punches a clean hole using flat-bitmask traceContours.
+        let baseFill = FillShape(
+            contours: [[CGPoint(x: 0, y: 0), CGPoint(x: 120, y: 0), CGPoint(x: 120, y: 120), CGPoint(x: 0, y: 120)]],
+            color: .red
+        )
+        let cutFill = FillShape(
+            contours: [[CGPoint(x: 40, y: 40), CGPoint(x: 80, y: 40), CGPoint(x: 80, y: 80), CGPoint(x: 40, y: 80)]],
+            color: .blue
+        )
+        let subtracted = try XCTUnwrap(FloodFillEngine.subtractFill(baseFill, removing: cutFill))
+        XCTAssertGreaterThanOrEqual(subtracted.count, 2)
+        let subPath = FillShape(contours: subtracted, color: .red).makeCGPath()
+        XCTAssertTrue(subPath.contains(CGPoint(x: 15, y: 60), using: .evenOdd))
+        XCTAssertFalse(subPath.contains(CGPoint(x: 60, y: 60), using: .evenOdd))
+    }
+
+    func testWBBinaryCodecFastFloat64AndLengthBucketedDedupParity() throws {
+        let preciseStroke = Stroke(
+            id: UUID(),
+            points: [
+                CGPoint(x: Double.pi, y: -Double.pi),
+                CGPoint(x: 123456.7890123456, y: -0.000123456789),
+                CGPoint(x: 0.0, y: 9876543.21098765)
+            ],
+            codableColor: CodableColor(r: 0.123456789012345, g: 0.5, b: 0.876543210987654, a: 0.75),
+            lineWidth: 4.125,
+            isEraser: false,
+            presetIndex: 3,
+            isCatmullRom: true,
+            isSharpie: false,
+            isHighlighter: true,
+            zOrder: 7
+        )
+        let multiContourFill = FillShape(
+            id: UUID(),
+            contours: [
+                [CGPoint(x: 1.5, y: 2.25), CGPoint(x: 101.75, y: 2.25), CGPoint(x: 101.75, y: 102.5), CGPoint(x: 1.5, y: 102.5)],
+                [CGPoint(x: 30.125, y: 30.875), CGPoint(x: 70.625, y: 30.875), CGPoint(x: 70.625, y: 70.375), CGPoint(x: 30.125, y: 70.375)]
+            ],
+            codableColor: CodableColor(r: 0.2, g: 0.4, b: 0.6, a: 0.9),
+            opacity: 0.85,
+            presetIndex: 2,
+            zOrder: 4
+        )
+
+        // Blobs exercising all length-bucketed internBlob branches:
+        // - unique-length large blob (skips SHA-256)
+        // - 4 distinct same-length blobs + 1 duplicate (triggers lazy SHA-256 bucket > 2)
+        // - duplicate pair in a small bucket (bucket <= 2 direct compare)
+        let dupSmall = Data(repeating: 0xAB, count: 4096)
+        var sameLen1 = Data(repeating: 0x11, count: 512); sameLen1[250] = 0x01
+        var sameLen2 = Data(repeating: 0x11, count: 512); sameLen2[250] = 0x02
+        var sameLen3 = Data(repeating: 0x11, count: 512); sameLen3[250] = 0x03
+        var sameLen4 = Data(repeating: 0x11, count: 512); sameLen4[250] = 0x04
+        let uniqueLargePDF = Data((0..<8197).map { UInt8($0 & 0xFF) })
+
+        let images = [
+            PlacedImage(id: UUID(), position: CGPoint(x: 1.5, y: 2.5), size: CGSize(width: 50, height: 60), imageData: dupSmall, rotation: 0.25),
+            PlacedImage(id: UUID(), position: CGPoint(x: 10.5, y: 20.5), size: CGSize(width: 50, height: 60), imageData: dupSmall, rotation: -0.5),
+            PlacedImage(id: UUID(), position: CGPoint(x: 30, y: 40), size: CGSize(width: 20, height: 20), imageData: sameLen1, rotation: 0),
+            PlacedImage(id: UUID(), position: CGPoint(x: 50, y: 60), size: CGSize(width: 20, height: 20), imageData: sameLen2, rotation: 0),
+            PlacedImage(id: UUID(), position: CGPoint(x: 70, y: 80), size: CGSize(width: 20, height: 20), imageData: sameLen3, rotation: 0),
+            PlacedImage(id: UUID(), position: CGPoint(x: 90, y: 100), size: CGSize(width: 20, height: 20), imageData: sameLen4, rotation: 0),
+            PlacedImage(id: UUID(), position: CGPoint(x: 110, y: 120), size: CGSize(width: 20, height: 20), imageData: sameLen3, rotation: 0)
+        ]
+        let pdfDoc = PDFCanvasDocument(pdfData: uniqueLargePDF, pageSizes: [CodablePoint(CGPoint(x: 612, y: 792))])
+        let saveData = SaveData(
+            strokes: [preciseStroke],
+            placedImages: images,
+            fills: [multiContourFill],
+            pdfDocument: pdfDoc
+        )
+
+        let encoded = try WBBinaryCodec.encode(saveData)
+        XCTAssertTrue(WBBinaryCodec.isBinaryWB(encoded))
+        // Deduplication check: dupSmall (4096) + sameLen3 (512) are stored only once.
+        let unDedupedBlobBytes = 4096 * 2 + 512 * 5 + uniqueLargePDF.count
+        XCTAssertLessThan(encoded.count, unDedupedBlobBytes - 3000)
+
+        let decoded = try WBBinaryCodec.decode(encoded)
+        XCTAssertEqual(decoded.strokes.count, 1)
+        let ds = decoded.strokes[0]
+        XCTAssertEqual(ds.id, preciseStroke.id)
+        XCTAssertEqual(ds.points.count, preciseStroke.points.count)
+        for (a, b) in zip(ds.points, preciseStroke.points) {
+            XCTAssertEqual(Double(a.x).bitPattern, Double(b.x).bitPattern)
+            XCTAssertEqual(Double(a.y).bitPattern, Double(b.y).bitPattern)
+        }
+        XCTAssertEqual(ds.color.r.bitPattern, preciseStroke.color.r.bitPattern)
+        XCTAssertEqual(ds.color.b.bitPattern, preciseStroke.color.b.bitPattern)
+        XCTAssertEqual(Double(ds.lineWidth).bitPattern, Double(preciseStroke.lineWidth).bitPattern)
+        XCTAssertEqual(ds.isHighlighter, true)
+        XCTAssertEqual(ds.zOrder, 7)
+
+        XCTAssertEqual(decoded.fills.count, 1)
+        XCTAssertEqual(decoded.fills[0].contours.count, 2)
+        for (ca, cb) in zip(decoded.fills[0].contours, multiContourFill.contours) {
+            for (pa, pb) in zip(ca, cb) {
+                XCTAssertEqual(Double(pa.x).bitPattern, Double(pb.x).bitPattern)
+                XCTAssertEqual(Double(pa.y).bitPattern, Double(pb.y).bitPattern)
+            }
+        }
+
+        XCTAssertEqual(decoded.placedImages.count, images.count)
+        for (ia, ib) in zip(decoded.placedImages, images) {
+            XCTAssertEqual(ia.imageData, ib.imageData)
+        }
+        XCTAssertEqual(decoded.pdfDocument?.pdfData, uniqueLargePDF)
+    }
+
+    func testExternalizedMarkdownAssetsAndLegacyInlineDecodeFallback() throws {
+        // 1. Save a Markdown board with large embeddedAssets -> must externalize into .assets/md_<sha256>.asset
+        let bigAssetA = "data:image/png;base64," + String(repeating: "QUJDREVGR0hJSktMTU5PUA==", count: 1000)
+        let bigAssetB = "data:image/jpeg;base64," + String(repeating: "MTIzNDU2Nzg5MEFCQ0RFRg==", count: 600)
+        let mdDoc = MarkdownDocument(
+            source: "# Notes\n\n![A](assets/a.png)\n![B](assets/b.jpg)\n",
+            fileName: "Notes.md",
+            viewMode: .split,
+            embeddedAssets: [
+                "assets/a.png": bigAssetA,
+                "assets/b.jpg": bigAssetB
+            ]
+        )
+        let saveData = SaveData(strokes: [], placedImages: [], markdownDocument: mdDoc)
+        try store.saveBoardSync(id: "md-externalized", saveData: saveData)
+
+        let wbData = try Data(contentsOf: store.boardURL(for: "md-externalized"))
+        // The .wb binary plist must NOT inline the ~38 KB asset payloads!
+        XCTAssertLessThan(wbData.count, 4096)
+
+        let assetFiles = try FileManager.default.contentsOfDirectory(atPath: store.assetsDirectory.path)
+            .filter { $0.hasPrefix("md_") && $0.hasSuffix(".asset") }
+        XCTAssertEqual(assetFiles.count, 2)
+
+        // Fresh BoardStore instance (cold session) transparently restores externalized embeddedAssets.
+        let freshStore = BoardStore(baseDirectory: tempDir)
+        let loaded = try freshStore.loadBoard(id: "md-externalized")
+        XCTAssertEqual(loaded.markdownDocument?.source, mdDoc.source)
+        XCTAssertEqual(loaded.markdownDocument?.embeddedAssets?["assets/a.png"], bigAssetA)
+        XCTAssertEqual(loaded.markdownDocument?.embeddedAssets?["assets/b.jpg"], bigAssetB)
+
+        // 2. Legacy v7 BinaryBoardData with inline `embeddedAssets` (no `embeddedAssetRefs`) must still decode cleanly.
+        struct LegacyStoredMarkdownRef: Encodable {
+            let source: String
+            let fileName: String?
+            let embeddedAssets: [String: String]
+        }
+        struct LegacyBinaryBoardData: Encodable {
+            let version: Int
+            let strokes: [Stroke]
+            let imageRefs: [Int]
+            let markdownRef: LegacyStoredMarkdownRef
+        }
+        let legacyPayload = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+        let legacyBoard = LegacyBinaryBoardData(
+            version: 7,
+            strokes: [],
+            imageRefs: [],
+            markdownRef: LegacyStoredMarkdownRef(
+                source: "# Legacy Inline",
+                fileName: "Legacy.md",
+                embeddedAssets: ["legacy/pixel.png": legacyPayload]
+            )
+        )
+        let plistEncoder = PropertyListEncoder()
+        plistEncoder.outputFormat = .binary
+        let legacyData = try plistEncoder.encode(legacyBoard)
+        try legacyData.write(to: store.boardURL(for: "md-legacy-inline"), options: .atomic)
+
+        let decodedLegacy = try freshStore.loadBoard(id: "md-legacy-inline")
+        XCTAssertEqual(decodedLegacy.markdownDocument?.source, "# Legacy Inline")
+        XCTAssertEqual(decodedLegacy.markdownDocument?.embeddedAssets?["legacy/pixel.png"], legacyPayload)
+    }
 }

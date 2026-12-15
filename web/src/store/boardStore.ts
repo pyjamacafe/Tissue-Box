@@ -24,6 +24,43 @@ interface StoredTrashEntry extends TrashEntry {
   pdfBlobKey?: string;
 }
 
+type StoredPDFBlob = Uint8Array | string;
+
+function storedPDFBlobToBase64(blob: StoredPDFBlob | ArrayBuffer): string {
+  if (typeof blob === 'string') {
+    // Transparent read fallback for legacy Base64 string entries in STORE_PDF_BLOBS
+    return blob;
+  }
+  if (blob instanceof Uint8Array) {
+    return bytesToBase64(blob);
+  }
+  if (blob instanceof ArrayBuffer) {
+    return bytesToBase64(new Uint8Array(blob));
+  }
+  if (ArrayBuffer.isView(blob)) {
+    const view = blob as ArrayBufferView;
+    return bytesToBase64(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  }
+  return '';
+}
+
+function storedPDFBlobToBytes(blob: StoredPDFBlob | ArrayBuffer): Uint8Array {
+  if (blob instanceof Uint8Array) {
+    return blob;
+  }
+  if (blob instanceof ArrayBuffer) {
+    return new Uint8Array(blob);
+  }
+  if (ArrayBuffer.isView(blob)) {
+    const view = blob as ArrayBufferView;
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  if (typeof blob === 'string') {
+    return base64ToBytes(blob);
+  }
+  return new Uint8Array(0);
+}
+
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -118,9 +155,13 @@ export async function computePDFContentHash(bytes: Uint8Array): Promise<string> 
   const subtle = globalThis.crypto?.subtle;
   if (subtle && typeof subtle.digest === 'function') {
     try {
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const digest = await subtle.digest('SHA-256', copy.buffer);
+      const bufferSource =
+        bytes.buffer instanceof ArrayBuffer &&
+        bytes.byteOffset === 0 &&
+        bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer
+          : bytes.slice().buffer;
+      const digest = await subtle.digest('SHA-256', bufferSource);
       const view = new Uint8Array(digest);
       let hex = '';
       for (let i = 0; i < view.length; i++) {
@@ -170,7 +211,7 @@ export class BoardStore {
   private memoryMeta = new Map<string, unknown>();
   private memoryBoards = new Map<string, StoredBoardRecord>();
   private memoryThumbs = new Map<string, string>();
-  private memoryPDFBlobs = new Map<string, string>();
+  private memoryPDFBlobs = new Map<string, StoredPDFBlob>();
   private persistedPDFKeys = new Set<string>();
   private readonly useMemory: boolean;
 
@@ -304,14 +345,38 @@ export class BoardStore {
 
     for (const board of updatedBoards) {
       if (!board.isPDF || board.sourcePDFHash) continue;
-      const data = await this.loadBoard(board.id);
-      const b64 = data?.pdfDocument?.pdfDataBase64;
-      if (!b64) continue;
-      if (byteLength !== undefined) {
-        const approxLen = estimateBase64ByteLength(b64);
-        if (Math.abs(approxLen - byteLength) > 4) continue;
+      let bytes: Uint8Array | null = null;
+      const rawRecord = this.useMemory
+        ? this.memoryBoards.get(board.id)
+        : await this.idbGet<StoredBoardRecord>(STORE_BOARDS, board.id);
+      if (rawRecord?.pdfBlobKey) {
+        const storedBlob = this.useMemory
+          ? this.memoryPDFBlobs.get(rawRecord.pdfBlobKey)
+          : await this.idbGet<StoredPDFBlob | ArrayBuffer>(STORE_PDF_BLOBS, rawRecord.pdfBlobKey);
+        if (storedBlob !== undefined && storedBlob !== null) {
+          if (typeof storedBlob === 'string') {
+            if (byteLength !== undefined) {
+              const approxLen = estimateBase64ByteLength(storedBlob);
+              if (Math.abs(approxLen - byteLength) > 4) continue;
+            }
+            bytes = base64ToBytes(storedBlob);
+          } else {
+            const rawBytes = storedPDFBlobToBytes(storedBlob);
+            if (byteLength !== undefined && rawBytes.byteLength !== byteLength) continue;
+            bytes = rawBytes;
+          }
+        }
       }
-      const bytes = base64ToBytes(b64);
+      if (!bytes) {
+        const data = await this.loadBoard(board.id);
+        const b64 = data?.pdfDocument?.pdfDataBase64;
+        if (!b64) continue;
+        if (byteLength !== undefined) {
+          const approxLen = estimateBase64ByteLength(b64);
+          if (Math.abs(approxLen - byteLength) > 4) continue;
+        }
+        bytes = base64ToBytes(b64);
+      }
       if (byteLength !== undefined && bytes.byteLength !== byteLength) {
         continue;
       }
@@ -405,17 +470,33 @@ export class BoardStore {
   private async ensurePDFBlobStored(pdfDataBase64: string): Promise<string> {
     const blobKey = computePDFBlobKey(pdfDataBase64);
     if (!this.persistedPDFKeys.has(blobKey)) {
+      const binaryBytes = base64ToBytes(pdfDataBase64);
       if (this.useMemory) {
-        this.memoryPDFBlobs.set(blobKey, pdfDataBase64);
+        if (!this.memoryPDFBlobs.has(blobKey)) {
+          this.memoryPDFBlobs.set(blobKey, binaryBytes);
+        }
       } else {
-        const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
+        const existing = await this.idbGet<StoredPDFBlob | ArrayBuffer>(STORE_PDF_BLOBS, blobKey);
         if (!existing) {
-          await this.idbPut(STORE_PDF_BLOBS, blobKey, pdfDataBase64);
+          await this.idbPut(STORE_PDF_BLOBS, blobKey, binaryBytes);
         }
       }
       this.persistedPDFKeys.add(blobKey);
     }
     return blobKey;
+  }
+
+  /**
+   * Returns the raw value stored in `STORE_PDF_BLOBS` (binary `Uint8Array` for new writes,
+   * or legacy Base64 `string` for pre-existing entries).
+   */
+  async getStoredPDFBlob(blobKey: string): Promise<Uint8Array | string | undefined> {
+    if (this.useMemory) {
+      return this.memoryPDFBlobs.get(blobKey);
+    }
+    const raw = await this.idbGet<StoredPDFBlob | ArrayBuffer>(STORE_PDF_BLOBS, blobKey);
+    if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+    return raw;
   }
 
   private async externalizeBoardRecord(
@@ -459,10 +540,13 @@ export class BoardStore {
       if (!pdfBase64 && blobKey) {
         const blob = this.useMemory
           ? this.memoryPDFBlobs.get(blobKey)
-          : await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
-        if (blob) {
-          pdfBase64 = blob;
-          this.persistedPDFKeys.add(blobKey);
+          : await this.idbGet<StoredPDFBlob | ArrayBuffer>(STORE_PDF_BLOBS, blobKey);
+        if (blob !== undefined && blob !== null) {
+          const decoded = storedPDFBlobToBase64(blob);
+          if (decoded) {
+            pdfBase64 = decoded;
+            this.persistedPDFKeys.add(blobKey);
+          }
         }
       }
       if (!pdfBase64 && options.legacyHandleBoardId) {

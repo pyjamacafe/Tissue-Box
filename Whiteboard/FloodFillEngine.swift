@@ -116,31 +116,50 @@ nonisolated enum FloodFillEngine {
     /// Computes closed vector contours enclosing `tapPoint` bounded by `strokes` (and optional `shapes`).
     /// When `clipBounds` is provided (e.g. a PDF page rect), restricts seed & barriers to that page
     /// and clamps output contours cleanly inside `clipBounds`.
+    /// When `spatialGrid` is provided, uses O(1)-bucket spatial queries + cached stroke bounds
+    /// instead of scanning every stroke on the board.
     /// Returns `nil` if `tapPoint` is not inside an enclosed region.
     static func computeContours(
         at tapPoint: CGPoint,
         strokes: [Stroke],
         shapes: [CanvasShape] = [],
         gapTolerance: CGFloat = 2.5,
-        clipBounds: CGRect? = nil
+        clipBounds: CGRect? = nil,
+        spatialGrid: SpatialHashGrid? = nil
     ) -> [[CGPoint]]? {
         if let clipBounds, !clipBounds.contains(tapPoint) {
             return nil
         }
-        let barrierStrokes = strokes.filter { s in
-            guard !s.isEraser && s.points.count >= 2 else { return false }
-            if let clipBounds {
-                return GeometryEngine.strokeBounds(s).intersects(clipBounds)
-            }
-            return true
-        }
-        let barrierShapes = clipBounds.map { cb in
-            shapes.filter { $0.rotatedBoundingBox().intersects(cb) }
-        } ?? shapes
-        guard !barrierStrokes.isEmpty || !barrierShapes.isEmpty else { return nil }
 
-        // Gather strokes & shapes in a local neighborhood around tapPoint, expanding iteratively
-        // to include connected elements up to a reasonable canvas span.
+        // Precompute shape bounding boxes once (optionally filtered by clipBounds).
+        var barrierShapeEntries: [(CanvasShape, CGRect)] = []
+        if !shapes.isEmpty {
+            barrierShapeEntries.reserveCapacity(shapes.count)
+            for sh in shapes {
+                let b = sh.rotatedBoundingBox()
+                guard !b.isNull else { continue }
+                if let clipBounds, !b.intersects(clipBounds) { continue }
+                barrierShapeEntries.append((sh, b))
+            }
+        }
+
+        // Prepare stroke lookup source: prefer SpatialHashGrid (zero full-board scans) or single-pass bounds cache.
+        var fallbackStrokeEntries: [(Stroke, CGRect)] = []
+        if let grid = spatialGrid {
+            grid.sync(with: strokes)
+            if strokes.isEmpty && barrierShapeEntries.isEmpty { return nil }
+        } else {
+            fallbackStrokeEntries.reserveCapacity(strokes.count)
+            for s in strokes where !s.isEraser && s.points.count >= 2 {
+                let b = GeometryEngine.strokeBounds(s)
+                if let clipBounds, !b.intersects(clipBounds) { continue }
+                fallbackStrokeEntries.append((s, b))
+            }
+            guard !fallbackStrokeEntries.isEmpty || !barrierShapeEntries.isEmpty else { return nil }
+        }
+
+        // Gather strokes & shapes in a local neighborhood around tapPoint, expanding once
+        // if an included barrier extends beyond the initial search window.
         let initialRadius: CGFloat = 600
         var searchRect = CGRect(
             x: tapPoint.x - initialRadius,
@@ -152,42 +171,44 @@ nonisolated enum FloodFillEngine {
         var localStrokes: [Stroke] = []
         var localShapes: [CanvasShape] = []
         var unionBounds = CGRect.null
-        for s in barrierStrokes {
-            let b = GeometryEngine.strokeBounds(s)
-            if b.intersects(searchRect) {
-                localStrokes.append(s)
-                unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
+
+        func gatherLocal(in rect: CGRect) {
+            localStrokes.removeAll(keepingCapacity: true)
+            localShapes.removeAll(keepingCapacity: true)
+            unionBounds = .null
+
+            if let grid = spatialGrid {
+                let indices = grid.queryIndices(in: rect)
+                for idx in indices where idx < strokes.count {
+                    let s = strokes[idx]
+                    guard !s.isEraser && s.points.count >= 2 else { continue }
+                    let b = grid.bounds(at: idx) ?? GeometryEngine.strokeBounds(s)
+                    if let clipBounds, !b.intersects(clipBounds) { continue }
+                    if b.intersects(rect) {
+                        localStrokes.append(s)
+                        unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
+                    }
+                }
+            } else {
+                for (s, b) in fallbackStrokeEntries where b.intersects(rect) {
+                    localStrokes.append(s)
+                    unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
+                }
             }
-        }
-        for sh in barrierShapes {
-            let b = sh.rotatedBoundingBox()
-            if b.intersects(searchRect) {
+
+            for (sh, b) in barrierShapeEntries where b.intersects(rect) {
                 localShapes.append(sh)
                 unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
             }
         }
+
+        gatherLocal(in: searchRect)
         guard (!localStrokes.isEmpty || !localShapes.isEmpty), !unionBounds.isNull else { return nil }
 
         // If any included element extended beyond searchRect, pull in neighbors once more.
         if !searchRect.contains(unionBounds) {
             searchRect = unionBounds.insetBy(dx: -20, dy: -20)
-            localStrokes.removeAll(keepingCapacity: true)
-            localShapes.removeAll(keepingCapacity: true)
-            unionBounds = .null
-            for s in barrierStrokes {
-                let b = GeometryEngine.strokeBounds(s)
-                if b.intersects(searchRect) {
-                    localStrokes.append(s)
-                    unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
-                }
-            }
-            for sh in barrierShapes {
-                let b = sh.rotatedBoundingBox()
-                if b.intersects(searchRect) {
-                    localShapes.append(sh)
-                    unionBounds = unionBounds.isNull ? b : unionBounds.union(b)
-                }
-            }
+            gatherLocal(in: searchRect)
         }
 
         guard !unionBounds.isNull, unionBounds.contains(tapPoint) else { return nil }
@@ -287,8 +308,9 @@ nonisolated enum FloodFillEngine {
             if sy < minFY { minFY = sy }
             if sy > maxFY { maxFY = sy }
 
-            // Queue spans on row above and row below
-            for ny in [sy - 1, sy + 1] {
+            // Queue spans on row above and row below (avoiding per-span array literal allocation)
+            @inline(__always)
+            func enqueueRow(_ ny: Int) {
                 var inSpan = false
                 for x in lx...rx {
                     if isOpen(x, ny) {
@@ -301,6 +323,8 @@ nonisolated enum FloodFillEngine {
                     }
                 }
             }
+            enqueueRow(sy - 1)
+            enqueueRow(sy + 1)
         }
 
         // 4. Expand filled mask slightly under the stroke centerline so there is zero halo.
@@ -531,76 +555,129 @@ nonisolated enum FloodFillEngine {
     }
 
     /// Traces all closed boundary loops (outer + holes) of a 1px-padded binary mask
-    /// by chaining directed boundary edges around filled pixels.
+    /// using a flat 4-bit directed-edge bitmask array (bits 0..3 = E/S/W/N) — eliminating
+    /// per-vertex dictionary/array heap allocations while preserving saddle right-turn
+    /// winding and even-odd interior hole loops.
     private static func traceContours(mask: [UInt8], width w: Int, height h: Int) -> [[GridPoint]] {
-        // Collect directed boundary edges from start vertex -> list of end vertices
-        var outgoing: [GridPoint: [GridPoint]] = [:]
+        // Vertex grid has dimensions (w + 1) x (h + 1).
+        // Direction bits in clockwise y-down order:
+        //   0: East  (+1,  0) -> bit 1 << 0
+        //   1: South ( 0, +1) -> bit 1 << 1
+        //   2: West  (-1,  0) -> bit 1 << 2
+        //   3: North ( 0, -1) -> bit 1 << 3
+        // Right turn in y-down coords for direction `d` is `(d + 1) & 3`.
+        let stride = w + 1
+        let totalVerts = stride * (h + 1)
+        var edges = [UInt8](repeating: 0, count: totalVerts)
+        var minVertIdx = totalVerts
+        var maxVertIdx = -1
 
         for y in 1..<(h - 1) {
             let row = y * w
+            let vRow = y * stride
+            let vNextRow = vRow + stride
             for x in 1..<(w - 1) where mask[row + x] != 0 {
                 if mask[(y - 1) * w + x] == 0 {
-                    outgoing[GridPoint(x: x, y: y), default: []].append(GridPoint(x: x + 1, y: y))
+                    let vi = vRow + x
+                    edges[vi] |= 1 << 0 // East: (x, y) -> (x + 1, y)
+                    if vi < minVertIdx { minVertIdx = vi }
+                    if vi > maxVertIdx { maxVertIdx = vi }
                 }
                 if mask[row + (x + 1)] == 0 {
-                    outgoing[GridPoint(x: x + 1, y: y), default: []].append(GridPoint(x: x + 1, y: y + 1))
+                    let vi = vRow + x + 1
+                    edges[vi] |= 1 << 1 // South: (x + 1, y) -> (x + 1, y + 1)
+                    if vi < minVertIdx { minVertIdx = vi }
+                    if vi > maxVertIdx { maxVertIdx = vi }
                 }
                 if mask[(y + 1) * w + x] == 0 {
-                    outgoing[GridPoint(x: x + 1, y: y + 1), default: []].append(GridPoint(x: x, y: y + 1))
+                    let vi = vNextRow + x + 1
+                    edges[vi] |= 1 << 2 // West: (x + 1, y + 1) -> (x, y + 1)
+                    if vi < minVertIdx { minVertIdx = vi }
+                    if vi > maxVertIdx { maxVertIdx = vi }
                 }
                 if mask[row + (x - 1)] == 0 {
-                    outgoing[GridPoint(x: x, y: y + 1), default: []].append(GridPoint(x: x, y: y))
+                    let vi = vNextRow + x
+                    edges[vi] |= 1 << 3 // North: (x, y + 1) -> (x, y)
+                    if vi < minVertIdx { minVertIdx = vi }
+                    if vi > maxVertIdx { maxVertIdx = vi }
                 }
             }
         }
 
+        guard minVertIdx <= maxVertIdx else { return [] }
+
         var loops: [[GridPoint]] = []
-        while let (start, nextList) = outgoing.first {
-            guard !nextList.isEmpty else {
-                outgoing.removeValue(forKey: start)
+        var scanIdx = minVertIdx
+
+        while scanIdx <= maxVertIdx {
+            if edges[scanIdx] == 0 {
+                scanIdx += 1
                 continue
             }
 
-            var loop: [GridPoint] = [start]
-            var curr = start
-            var prevDir = (0, 0)
+            let startIdx = scanIdx
+            let startX = startIdx % stride
+            let startY = startIdx / stride
+            var loop: [GridPoint] = [GridPoint(x: startX, y: startY)]
+            var currIdx = startIdx
+            var currX = startX
+            var currY = startY
+            var prevDir = -1
 
             while true {
-                guard var candidates = outgoing[curr], !candidates.isEmpty else { break }
-                // Pick continuation (prefer turning right at saddle vertices so loops don't cross)
-                let chosenIdx: Int
-                if candidates.count == 1 || prevDir == (0, 0) {
-                    chosenIdx = 0
-                } else {
-                    // Right turn in y-down coords: (-prevDir.y, prevDir.x)
-                    let rightDir = (-prevDir.1, prevDir.0)
-                    chosenIdx = candidates.firstIndex(where: {
-                        ($0.x - curr.x, $0.y - curr.y) == rightDir
-                    }) ?? 0
-                }
-                let next = candidates.remove(at: chosenIdx)
-                if candidates.isEmpty {
-                    outgoing.removeValue(forKey: curr)
-                } else {
-                    outgoing[curr] = candidates
-                }
+                let bits = edges[currIdx]
+                if bits == 0 { break }
 
-                prevDir = (next.x - curr.x, next.y - curr.y)
-                if next == start { break }
-
-                // Collapse collinear grid vertices on the fly
-                if loop.count >= 2 {
-                    let a = loop[loop.count - 2]
-                    let b = loop[loop.count - 1]
-                    if (b.x - a.x) * (next.y - b.y) == (b.y - a.y) * (next.x - b.x) {
-                        loop[loop.count - 1] = next
+                let dir: Int
+                if (bits & (bits - 1)) == 0 || prevDir < 0 {
+                    dir = bits.trailingZeroBitCount
+                } else {
+                    // Saddle vertex: prefer turning right in y-down coords so loops never cross.
+                    let rightDir = (prevDir + 1) & 3
+                    if (bits & (UInt8(1) << rightDir)) != 0 {
+                        dir = rightDir
                     } else {
-                        loop.append(next)
+                        dir = bits.trailingZeroBitCount
                     }
-                } else {
-                    loop.append(next)
                 }
-                curr = next
+                edges[currIdx] = bits & ~(UInt8(1) << dir)
+
+                let nextIdx: Int
+                let nextX: Int
+                let nextY: Int
+                switch dir {
+                case 0:
+                    nextIdx = currIdx + 1
+                    nextX = currX + 1
+                    nextY = currY
+                case 1:
+                    nextIdx = currIdx + stride
+                    nextX = currX
+                    nextY = currY + 1
+                case 2:
+                    nextIdx = currIdx - 1
+                    nextX = currX - 1
+                    nextY = currY
+                default:
+                    nextIdx = currIdx - stride
+                    nextX = currX
+                    nextY = currY - 1
+                }
+
+                if nextIdx == startIdx { break }
+
+                let nextPt = GridPoint(x: nextX, y: nextY)
+                // Collapse collinear grid vertices on the fly (cardinal step == previous direction)
+                if loop.count >= 2 && dir == prevDir {
+                    loop[loop.count - 1] = nextPt
+                } else {
+                    loop.append(nextPt)
+                }
+
+                prevDir = dir
+                currIdx = nextIdx
+                currX = nextX
+                currY = nextY
             }
 
             if loop.count >= 3 {

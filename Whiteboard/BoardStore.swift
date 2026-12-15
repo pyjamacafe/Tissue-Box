@@ -1887,16 +1887,23 @@ private nonisolated struct StoredMarkdownRef: Codable, Sendable {
     let pageWidth: MarkdownPageWidth
     let warmPaper: Bool
     let bookmarks: [MarkdownBookmark]
+    /// Legacy inline base64/data-URI assets (preserved for backward-compatible decode of older v7 files).
     let embeddedAssets: [String: String]?
+    /// Externalized content-addressed asset filenames inside `.assets/` (maps asset key -> `"md_<sha256>.asset"`).
+    let embeddedAssetRefs: [String: String]?
     let linkedFilePath: String?
     let linkedBookmarkData: Data?
 
     enum CodingKeys: String, CodingKey {
-        case source, fileName, viewMode, fontSize, fontFamily, pageWidth, warmPaper, bookmarks, embeddedAssets
+        case source, fileName, viewMode, fontSize, fontFamily, pageWidth, warmPaper, bookmarks, embeddedAssets, embeddedAssetRefs
         case linkedFilePath, linkedBookmarkData
     }
 
-    init(from doc: MarkdownDocument) {
+    init(
+        from doc: MarkdownDocument,
+        inlineEmbeddedAssets: [String: String]? = nil,
+        embeddedAssetRefs: [String: String]? = nil
+    ) {
         self.source = doc.source
         self.fileName = doc.fileName
         self.viewMode = doc.viewMode
@@ -1905,7 +1912,8 @@ private nonisolated struct StoredMarkdownRef: Codable, Sendable {
         self.pageWidth = doc.pageWidth
         self.warmPaper = doc.warmPaper
         self.bookmarks = doc.bookmarks
-        self.embeddedAssets = doc.embeddedAssets
+        self.embeddedAssets = inlineEmbeddedAssets
+        self.embeddedAssetRefs = embeddedAssetRefs
         self.linkedFilePath = doc.linkedFilePath
         self.linkedBookmarkData = doc.linkedBookmarkData
     }
@@ -1922,11 +1930,12 @@ private nonisolated struct StoredMarkdownRef: Codable, Sendable {
         warmPaper = try c.decodeIfPresent(Bool.self, forKey: .warmPaper) ?? false
         bookmarks = try c.decodeIfPresent([MarkdownBookmark].self, forKey: .bookmarks) ?? []
         embeddedAssets = try c.decodeIfPresent([String: String].self, forKey: .embeddedAssets)
+        embeddedAssetRefs = try c.decodeIfPresent([String: String].self, forKey: .embeddedAssetRefs)
         linkedFilePath = try c.decodeIfPresent(String.self, forKey: .linkedFilePath)
         linkedBookmarkData = try c.decodeIfPresent(Data.self, forKey: .linkedBookmarkData)
     }
 
-    func toMarkdownDocument() -> MarkdownDocument {
+    func toMarkdownDocument(resolvedAssets: [String: String]? = nil) -> MarkdownDocument {
         MarkdownDocument(
             source: source,
             fileName: fileName,
@@ -1936,7 +1945,7 @@ private nonisolated struct StoredMarkdownRef: Codable, Sendable {
             pageWidth: pageWidth,
             warmPaper: warmPaper,
             bookmarks: bookmarks,
-            embeddedAssets: embeddedAssets,
+            embeddedAssets: resolvedAssets ?? embeddedAssets,
             linkedFilePath: linkedFilePath,
             linkedBookmarkData: linkedBookmarkData
         )
@@ -2147,6 +2156,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
     private var pdfHashCache: [PDFHashKey: String] = [:]
     /// Tracks image asset IDs confirmed present on disk in `.assets/` during this session to skip redundant `fileExists` syscalls.
     private var persistedImageAssetIds: Set<UUID> = []
+    /// Tracks externalized Markdown asset filenames (`"md_<sha256>.asset"`) confirmed present in `.assets/`.
+    private var persistedMarkdownAssetNames: Set<String> = []
     /// Single-entry handoff cache allowing async callers to decode a board off-main-thread on `ioQueue`
     /// and pass it seamlessly into `DrawingModel.loadBoard(id:)` without double disk I/O.
     private let preloadLock = NSLock()
@@ -2180,9 +2191,57 @@ nonisolated final class BoardStore: @unchecked Sendable {
         let tail: Data
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    private static func hexString(from digest: SHA256Digest) -> String {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for b in digest {
+            bytes.append(hexDigits[Int(b >> 4)])
+            bytes.append(hexDigits[Int(b & 0x0f)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     static func sha256Hex(_ data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        hexString(from: SHA256.hash(data: data))
+    }
+
+    private func markdownAssetURL(named assetName: String) -> URL {
+        assetsDirectory.appendingPathComponent(assetName)
+    }
+
+    private func externalizeMarkdownAssets(_ assets: [String: String]) throws -> [String: String] {
+        var refs: [String: String] = [:]
+        refs.reserveCapacity(assets.count)
+        for (key, value) in assets {
+            let digestHex: String
+            if let fastHex = value.utf8.withContiguousStorageIfAvailable({ buf in
+                Self.hexString(from: SHA256.hash(data: UnsafeRawBufferPointer(buf)))
+            }) {
+                digestHex = fastHex
+            } else {
+                digestHex = Self.sha256Hex(Data(value.utf8))
+            }
+            let assetName = "md_\(digestHex).asset"
+            hashCacheLock.lock()
+            let alreadyPersisted = persistedMarkdownAssetNames.contains(assetName)
+            hashCacheLock.unlock()
+            if !alreadyPersisted {
+                let url = markdownAssetURL(named: assetName)
+                if !fileManager.fileExists(atPath: url.path) {
+                    try Data(value.utf8).write(to: url, options: .atomic)
+                }
+                hashCacheLock.lock()
+                if persistedMarkdownAssetNames.count > 2048 {
+                    persistedMarkdownAssetNames.removeAll()
+                }
+                persistedMarkdownAssetNames.insert(assetName)
+                hashCacheLock.unlock()
+            }
+            refs[key] = assetName
+        }
+        return refs
     }
 
     private func cachedPDFAssetName(for data: Data) -> String {
@@ -2518,6 +2577,28 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     }
                 }
             }
+            var markdownDocument: MarkdownDocument? = nil
+            if let mdRef = binary.markdownRef {
+                var resolvedAssets = mdRef.embeddedAssets ?? [:]
+                if let assetRefs = mdRef.embeddedAssetRefs, !assetRefs.isEmpty {
+                    for (key, assetName) in assetRefs {
+                        let url = markdownAssetURL(named: assetName)
+                        if let raw = try? Data(contentsOf: url),
+                           let str = String(data: raw, encoding: .utf8) {
+                            resolvedAssets[key] = str
+                            hashCacheLock.lock()
+                            if persistedMarkdownAssetNames.count > 2048 {
+                                persistedMarkdownAssetNames.removeAll()
+                            }
+                            persistedMarkdownAssetNames.insert(assetName)
+                            hashCacheLock.unlock()
+                        }
+                    }
+                }
+                markdownDocument = mdRef.toMarkdownDocument(
+                    resolvedAssets: resolvedAssets.isEmpty ? nil : resolvedAssets
+                )
+            }
             return SaveData(
                 strokes: binary.strokes,
                 placedImages: images,
@@ -2526,7 +2607,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 shapes: binary.shapes,
                 textLabels: binary.textLabels,
                 pdfDocument: pdfDocument,
-                markdownDocument: binary.markdownRef?.toMarkdownDocument()
+                markdownDocument: markdownDocument
             )
         }
         return try JSONDecoder().decode(SaveData.self, from: data)
@@ -2569,7 +2650,10 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     private func encodeBoardData(_ saveData: SaveData) throws -> Data {
-        let needsAssets = !saveData.placedImages.isEmpty || (saveData.pdfDocument != nil && !(saveData.pdfDocument?.pdfData.isEmpty ?? true))
+        let hasMarkdownAssets = !(saveData.markdownDocument?.embeddedAssets?.isEmpty ?? true)
+        let needsAssets = !saveData.placedImages.isEmpty
+            || (saveData.pdfDocument != nil && !(saveData.pdfDocument?.pdfData.isEmpty ?? true))
+            || hasMarkdownAssets
         if needsAssets {
             ensureDirectoryExists(assetsDirectory)
         }
@@ -2631,7 +2715,17 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 caption: $0.caption
             )
         }
-        let markdownRef = saveData.markdownDocument.map { StoredMarkdownRef(from: $0) }
+        let markdownRef: StoredMarkdownRef?
+        if let md = saveData.markdownDocument {
+            if let assets = md.embeddedAssets, !assets.isEmpty {
+                let assetRefs = try externalizeMarkdownAssets(assets)
+                markdownRef = StoredMarkdownRef(from: md, inlineEmbeddedAssets: nil, embeddedAssetRefs: assetRefs)
+            } else {
+                markdownRef = StoredMarkdownRef(from: md, inlineEmbeddedAssets: nil, embeddedAssetRefs: nil)
+            }
+        } else {
+            markdownRef = nil
+        }
         let payload = BinaryBoardData(
             version: 7,
             strokes: saveData.strokes,
@@ -2735,6 +2829,12 @@ nonisolated final class BoardStore: @unchecked Sendable {
     func invalidateDiskThumbnails(for boardId: String) {
         try? fileManager.removeItem(at: thumbnailURL(for: boardId, isDark: false))
         try? fileManager.removeItem(at: thumbnailURL(for: boardId, isDark: true))
+    }
+
+    func invalidateDiskThumbnailsAsync(for boardId: String) {
+        ioQueue.async { [weak self] in
+            self?.invalidateDiskThumbnails(for: boardId)
+        }
     }
 
     // MARK: - Trash

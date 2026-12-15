@@ -77,8 +77,12 @@ nonisolated enum WBBinaryCodec {
     // MARK: - Encode
 
     static func encode(_ saveData: SaveData) throws -> Data {
-        // 1. Deduplicate raw image blobs losslessly by SHA-256 + exact byte match.
+        // 1. Deduplicate raw image/PDF blobs losslessly using length-bucketed lazy SHA-256 + exact byte match.
+        //    Blobs with a unique byte length (e.g. a multi-MB PDF) skip SHA-256 completely while preserving
+        //    100% byte-identical TBWB v2 blob table ordering and deduplication.
         var uniqueBlobs: [Data] = []
+        var indicesByLength: [Int: [Int]] = [:]
+        var blobHashes: [Data?] = []
         var hashToIndices: [Data: [Int]] = [:]
         var imageBlobIndices: [UInt32] = []
         imageBlobIndices.reserveCapacity(saveData.placedImages.count)
@@ -87,16 +91,40 @@ nonisolated enum WBBinaryCodec {
             if raw.isEmpty {
                 return emptyBlobIndex
             }
+            let len = raw.count
+            guard let bucket = indicesByLength[len] else {
+                let newIdx = uniqueBlobs.count
+                uniqueBlobs.append(raw)
+                blobHashes.append(nil)
+                indicesByLength[len] = [newIdx]
+                return UInt32(newIdx)
+            }
+            if bucket.count <= 2 {
+                for idx in bucket where uniqueBlobs[idx] == raw {
+                    return UInt32(idx)
+                }
+                let newIdx = uniqueBlobs.count
+                uniqueBlobs.append(raw)
+                blobHashes.append(nil)
+                indicesByLength[len, default: []].append(newIdx)
+                return UInt32(newIdx)
+            }
+            for idx in bucket where blobHashes[idx] == nil {
+                let d = Data(SHA256.hash(data: uniqueBlobs[idx]))
+                blobHashes[idx] = d
+                hashToIndices[d, default: []].append(idx)
+            }
             let digest = Data(SHA256.hash(data: raw))
             if let candidates = hashToIndices[digest],
                let matchedIdx = candidates.first(where: { uniqueBlobs[$0] == raw }) {
                 return UInt32(matchedIdx)
-            } else {
-                let newIdx = uniqueBlobs.count
-                uniqueBlobs.append(raw)
-                hashToIndices[digest, default: []].append(newIdx)
-                return UInt32(newIdx)
             }
+            let newIdx = uniqueBlobs.count
+            uniqueBlobs.append(raw)
+            blobHashes.append(digest)
+            indicesByLength[len, default: []].append(newIdx)
+            hashToIndices[digest, default: []].append(newIdx)
+            return UInt32(newIdx)
         }
 
         for img in saveData.placedImages {
@@ -105,8 +133,25 @@ nonisolated enum WBBinaryCodec {
 
         let pdfBlobIndex: UInt32? = saveData.pdfDocument.map { internBlob($0.pdfData) }
 
-        // 2. Pack vector & metadata section losslessly (Float64 little-endian).
-        var writer = BinaryWriter()
+        // 2. Pack vector & metadata section losslessly (Float64 little-endian), pre-sizing writer capacity.
+        var totalStrokePoints = 0
+        for s in saveData.strokes { totalStrokePoints += s.points.count }
+        var totalFillPoints = 0
+        for f in saveData.fills {
+            for c in f.contours { totalFillPoints += c.count }
+        }
+        let estimatedVectorCapacity = max(
+            4096,
+            64
+                + saveData.strokes.count * 96
+                + totalStrokePoints * 16
+                + saveData.placedImages.count * 88
+                + saveData.fills.count * 96
+                + totalFillPoints * 16
+                + saveData.shapes.count * 128
+                + saveData.textLabels.count * 128
+        )
+        var writer = BinaryWriter(capacity: estimatedVectorCapacity)
         writer.writeUInt32(UInt32(saveData.strokes.count))
         writer.writeUInt32(UInt32(saveData.placedImages.count))
         writer.writeUInt32(UInt32(saveData.fills.count))
@@ -127,10 +172,7 @@ nonisolated enum WBBinaryCodec {
             if stroke.isHighlighter { flags |= 1 << 3 }
             writer.writeUInt8(flags)
             writer.writeUInt32(UInt32(stroke.points.count))
-            for pt in stroke.points {
-                writer.writeFloat64(Double(pt.x))
-                writer.writeFloat64(Double(pt.y))
-            }
+            writer.writePoints(stroke.points)
         }
 
         // PlacedImages (metadata only; raw image bytes live in uncompressed trailing blob table)
@@ -153,10 +195,7 @@ nonisolated enum WBBinaryCodec {
             writer.writeUInt32(UInt32(fill.contours.count))
             for contour in fill.contours {
                 writer.writeUInt32(UInt32(contour.count))
-                for pt in contour {
-                    writer.writeFloat64(Double(pt.x))
-                    writer.writeFloat64(Double(pt.y))
-                }
+                writer.writePoints(contour)
             }
         }
 
@@ -417,13 +456,7 @@ nonisolated enum WBBinaryCodec {
             let isSharpie = (flags & (1 << 2)) != 0
             let isHighlighter = (flags & (1 << 3)) != 0
             let pointCount = Int(try reader.readUInt32())
-            var points: [CGPoint] = []
-            points.reserveCapacity(min(pointCount, 8192))
-            for _ in 0..<pointCount {
-                let x = try reader.readFloat64()
-                let y = try reader.readFloat64()
-                points.append(CGPoint(x: x, y: y))
-            }
+            let points = try reader.readPoints(count: pointCount)
             strokes.append(Stroke(
                 id: id,
                 points: points,
@@ -482,13 +515,7 @@ nonisolated enum WBBinaryCodec {
             contours.reserveCapacity(min(contourCount, 512))
             for _ in 0..<contourCount {
                 let ptCount = Int(try reader.readUInt32())
-                var loop: [CGPoint] = []
-                loop.reserveCapacity(min(ptCount, 4096))
-                for _ in 0..<ptCount {
-                    let x = try reader.readFloat64()
-                    let y = try reader.readFloat64()
-                    loop.append(CGPoint(x: x, y: y))
-                }
+                let loop = try reader.readPoints(count: ptCount)
                 contours.append(loop)
             }
             fills.append(FillShape(
@@ -855,6 +882,24 @@ nonisolated enum WBBinaryCodec {
             withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
         }
 
+        mutating func writePoints(_ points: [CGPoint]) {
+            guard !points.isEmpty else { return }
+            let byteCount = points.count * 16
+            let startOffset = data.count
+            data.count = startOffset + byteCount
+            data.withUnsafeMutableBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var dst = base.advanced(by: startOffset)
+                for pt in points {
+                    var xBits = Double(pt.x).bitPattern.littleEndian
+                    var yBits = Double(pt.y).bitPattern.littleEndian
+                    memcpy(dst, &xBits, 8)
+                    memcpy(dst.advanced(by: 8), &yBits, 8)
+                    dst = dst.advanced(by: 16)
+                }
+            }
+        }
+
         mutating func writeColor(_ color: CodableColor) {
             writeFloat64(color.r)
             writeFloat64(color.g)
@@ -863,9 +908,17 @@ nonisolated enum WBBinaryCodec {
         }
 
         mutating func writeString(_ str: String) {
-            let utf8 = Array(str.utf8)
+            let utf8 = str.utf8
             writeUInt32(UInt32(utf8.count))
-            data.append(contentsOf: utf8)
+            let wroteContiguous = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+                if let base = buf.baseAddress, buf.count > 0 {
+                    data.append(base, count: buf.count)
+                }
+                return true
+            } ?? false
+            if !wroteContiguous {
+                data.append(contentsOf: utf8)
+            }
         }
 
         mutating func writeBytes(_ bytes: [UInt8]) {
@@ -905,41 +958,78 @@ nonisolated enum WBBinaryCodec {
 
         mutating func readUInt16() throws -> UInt16 {
             try ensureAvailable(2)
-            let b0 = UInt16(data[offset])
-            let b1 = UInt16(data[offset + 1])
+            let rel = offset - data.startIndex
+            let raw = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: rel, as: UInt16.self) }
             offset += 2
-            return b0 | (b1 << 8)
+            return UInt16(littleEndian: raw)
         }
 
         mutating func readUInt32() throws -> UInt32 {
             try ensureAvailable(4)
-            let b0 = UInt32(data[offset])
-            let b1 = UInt32(data[offset + 1])
-            let b2 = UInt32(data[offset + 2])
-            let b3 = UInt32(data[offset + 3])
+            let rel = offset - data.startIndex
+            let raw = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: rel, as: UInt32.self) }
             offset += 4
-            return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+            return UInt32(littleEndian: raw)
         }
 
         mutating func readInt32() throws -> Int32 {
             Int32(bitPattern: try readUInt32())
         }
 
+        mutating func readFloat32() throws -> Float {
+            try ensureAvailable(4)
+            let rel = offset - data.startIndex
+            let raw = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: rel, as: UInt32.self) }
+            offset += 4
+            return Float(bitPattern: UInt32(littleEndian: raw))
+        }
+
         mutating func readFloat64() throws -> Double {
             try ensureAvailable(8)
-            var bits: UInt64 = 0
-            for i in 0..<8 {
-                bits |= UInt64(data[offset + i]) << (UInt64(i) * 8)
-            }
+            let rel = offset - data.startIndex
+            let raw = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: rel, as: UInt64.self) }
             offset += 8
-            return Double(bitPattern: bits)
+            return Double(bitPattern: UInt64(littleEndian: raw))
+        }
+
+        mutating func readPoints(count: Int) throws -> [CGPoint] {
+            guard count >= 0 else { throw CodecError.invalidLength }
+            if count == 0 { return [] }
+            let (byteCount, overflow) = count.multipliedReportingOverflow(by: 16)
+            guard !overflow else { throw CodecError.truncatedData }
+            try ensureAvailable(byteCount)
+            let rel = offset - data.startIndex
+            var points: [CGPoint] = []
+            points.reserveCapacity(count)
+            data.withUnsafeBytes { rawBuf in
+                var pos = rel
+                for _ in 0..<count {
+                    let xBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: pos, as: UInt64.self))
+                    let yBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: pos + 8, as: UInt64.self))
+                    points.append(CGPoint(x: Double(bitPattern: xBits), y: Double(bitPattern: yBits)))
+                    pos += 16
+                }
+            }
+            offset += byteCount
+            return points
         }
 
         mutating func readColor() throws -> CodableColor {
-            let r = try readFloat64()
-            let g = try readFloat64()
-            let b = try readFloat64()
-            let a = try readFloat64()
+            try ensureAvailable(32)
+            let rel = offset - data.startIndex
+            let (r, g, b, a): (Double, Double, Double, Double) = data.withUnsafeBytes { rawBuf in
+                let rBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: rel, as: UInt64.self))
+                let gBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: rel + 8, as: UInt64.self))
+                let bBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: rel + 16, as: UInt64.self))
+                let aBits = UInt64(littleEndian: rawBuf.loadUnaligned(fromByteOffset: rel + 24, as: UInt64.self))
+                return (
+                    Double(bitPattern: rBits),
+                    Double(bitPattern: gBits),
+                    Double(bitPattern: bBits),
+                    Double(bitPattern: aBits)
+                )
+            }
+            offset += 32
             return CodableColor(r: r, g: g, b: b, a: a)
         }
 

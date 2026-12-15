@@ -97,6 +97,52 @@ const WIDTH_MAX_PX: Record<MarkdownPageWidth, number> = {
   wide: 1040,
 };
 
+export interface MarkdownHeadingOffset {
+  id: string;
+  top: number;
+}
+
+export function computeScrollRatio(
+  scrollTop: number,
+  scrollHeight: number,
+  clientHeight: number
+): { maxScroll: number; ratio: number } {
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
+  return { maxScroll, ratio };
+}
+
+export function computeSyncedScrollTop(
+  sourceScrollTop: number,
+  sourceScrollHeight: number,
+  sourceClientHeight: number,
+  targetScrollHeight: number,
+  targetClientHeight: number
+): number | null {
+  const srcMax = sourceScrollHeight - sourceClientHeight;
+  const dstMax = targetScrollHeight - targetClientHeight;
+  if (srcMax <= 0 || dstMax <= 0) return null;
+  const ratio = Math.min(1, Math.max(0, sourceScrollTop / srcMax));
+  return ratio * dstMax;
+}
+
+export function findActiveHeadingId(
+  headings: readonly MarkdownHeadingOffset[],
+  scrollTop: number,
+  threshold = 110
+): string | null {
+  if (headings.length === 0) return null;
+  let currentId = headings[0].id;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i].top - scrollTop <= threshold) {
+      currentId = headings[i].id;
+    } else {
+      break;
+    }
+  }
+  return currentId;
+}
+
 function clearSearchMarks(container: HTMLElement): void {
   const marks = container.querySelectorAll('mark.md-search-hit');
   marks.forEach((mark) => {
@@ -207,6 +253,8 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
   // Preview text selection & dictionary lookup popovers
   const [previewSelection, setPreviewSelection] = useState<MarkdownPreviewSelection | null>(null);
+  const hasPreviewSelectionRef = useRef(false);
+  hasPreviewSelectionRef.current = previewSelection !== null;
   const [didCopySelection, setDidCopySelection] = useState(false);
   const [lookupCard, setLookupCard] = useState<{
     term: string;
@@ -241,6 +289,15 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     source: null,
     until: 0,
   });
+  const scrollSpyUpdateRef = useRef<((overrideScrollTop?: number) => void) | null>(null);
+  const scrollSpyInvalidateRef = useRef<(() => void) | null>(null);
+  const scrollFlushRafRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{ editor: boolean; preview: boolean }>({
+    editor: false,
+    preview: false,
+  });
+  const viewModeRef = useRef<MarkdownViewMode>(viewMode);
+  viewModeRef.current = viewMode;
   const latestLocationRef = useRef<MarkdownFileLastLocation | null>(null);
   const hasRestoredScrollRef = useRef(false);
   const boardIdRef = useRef(boardId);
@@ -619,34 +676,84 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     };
   }, [webHandle, linkedFilePath, showToast]);
 
-  // Scroll-spy active heading in preview
+  // Scroll-spy active heading in preview (cached heading nodes & offsets, rAF-throttled)
   useEffect(() => {
     const scrollEl = previewScrollRef.current;
     const articleEl = previewArticleRef.current;
-    if (!scrollEl || !articleEl || viewMode === 'edit') return;
+    if (!scrollEl || !articleEl || viewMode === 'edit') {
+      scrollSpyUpdateRef.current = null;
+      scrollSpyInvalidateRef.current = null;
+      return;
+    }
 
-    const updateActiveHeading = () => {
-      const headingEls = Array.from(articleEl.querySelectorAll<HTMLElement>('.md-heading[id]'));
+    const headingEls = Array.from(articleEl.querySelectorAll<HTMLElement>('.md-heading[id]'));
+    let cachedOffsets: MarkdownHeadingOffset[] = [];
+    let offsetsDirty = true;
+    let resizeRafId: number | null = null;
+
+    const refreshOffsetsIfNeeded = () => {
+      if (!offsetsDirty) return;
+      offsetsDirty = false;
       if (headingEls.length === 0) {
-        setActiveHeadingId(null);
+        cachedOffsets = [];
         return;
       }
       const containerTop = scrollEl.getBoundingClientRect().top;
-      let currentId = headingEls[0].id;
-      for (const el of headingEls) {
-        if (el.getBoundingClientRect().top - containerTop <= 110) {
-          currentId = el.id;
-        } else {
-          break;
-        }
-      }
-      setActiveHeadingId(currentId);
+      const baseScrollTop = scrollEl.scrollTop;
+      cachedOffsets = headingEls.map((el) => ({
+        id: el.id,
+        top: el.getBoundingClientRect().top - containerTop + baseScrollTop,
+      }));
     };
 
+    const updateActiveHeading = (overrideScrollTop?: number) => {
+      if (headingEls.length === 0) {
+        setActiveHeadingId((prev) => (prev === null ? prev : null));
+        return;
+      }
+      refreshOffsetsIfNeeded();
+      const effectiveScrollTop = overrideScrollTop ?? scrollEl.scrollTop;
+      const currentId = findActiveHeadingId(cachedOffsets, effectiveScrollTop, 110);
+      setActiveHeadingId((prev) => (prev === currentId ? prev : currentId));
+    };
+
+    const invalidateAndSchedule = () => {
+      offsetsDirty = true;
+      if (resizeRafId === null) {
+        resizeRafId = window.requestAnimationFrame(() => {
+          resizeRafId = null;
+          updateActiveHeading();
+        });
+      }
+    };
+
+    scrollSpyUpdateRef.current = updateActiveHeading;
+    scrollSpyInvalidateRef.current = invalidateAndSchedule;
+
     updateActiveHeading();
-    scrollEl.addEventListener('scroll', updateActiveHeading, { passive: true });
-    return () => scrollEl.removeEventListener('scroll', updateActiveHeading);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(invalidateAndSchedule);
+      ro.observe(articleEl);
+      ro.observe(scrollEl);
+    }
+
+    return () => {
+      scrollSpyUpdateRef.current = null;
+      scrollSpyInvalidateRef.current = null;
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
+      ro?.disconnect();
+    };
   }, [rendered.html, viewMode]);
+
+  // Invalidate cached heading offsets when typography/page width changes
+  useEffect(() => {
+    scrollSpyInvalidateRef.current?.();
+  }, [fontSize, fontFamily, pageWidth]);
 
   // Jump to heading with Back/Forward history tracking
   const jumpToHeading = useCallback(
@@ -1020,30 +1127,34 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       const now = performance.now();
       scrollSyncLockRef.current = { source: 'preview', until: now + 180 };
       const pv = previewScrollRef.current;
-      if (pv) {
-        const curMax = Math.max(0, pv.scrollHeight - pv.clientHeight);
-        if (curMax > 0) {
-          pv.scrollTop = computeRestoredMarkdownScrollTop(saved, curMax);
-        }
-      }
       const ed = editorRef.current;
-      if (ed) {
-        const edMax = Math.max(0, ed.scrollHeight - ed.clientHeight);
-        const edRatio = saved.editorScrollRatio ?? saved.scrollRatio;
-        if (edMax > 0) {
-          ed.scrollTop = Math.min(edMax, Math.max(0, edRatio * edMax));
-        }
-        if (
-          !hasRestoredScrollRef.current &&
-          typeof saved.editorSelectionStart === 'number' &&
-          document.activeElement !== ed
-        ) {
-          const clampedPos = Math.min(ed.value.length, Math.max(0, saved.editorSelectionStart));
-          try {
-            ed.setSelectionRange(clampedPos, clampedPos);
-          } catch {
-            // ignore
-          }
+
+      // Read phase: measure both panes before any scrollTop write
+      const pvMax = pv ? Math.max(0, pv.scrollHeight - pv.clientHeight) : 0;
+      const pvTarget = pv && pvMax > 0 ? computeRestoredMarkdownScrollTop(saved, pvMax) : null;
+      const edMax = ed ? Math.max(0, ed.scrollHeight - ed.clientHeight) : 0;
+      const edRatio = saved.editorScrollRatio ?? saved.scrollRatio;
+      const edTarget = ed && edMax > 0 ? Math.min(edMax, Math.max(0, edRatio * edMax)) : null;
+      const edClampedPos =
+        ed &&
+        !hasRestoredScrollRef.current &&
+        typeof saved.editorSelectionStart === 'number' &&
+        document.activeElement !== ed
+          ? Math.min(ed.value.length, Math.max(0, saved.editorSelectionStart))
+          : null;
+
+      // Write phase
+      if (pv && pvTarget !== null) {
+        pv.scrollTop = pvTarget;
+      }
+      if (ed && edTarget !== null) {
+        ed.scrollTop = edTarget;
+      }
+      if (ed && edClampedPos !== null) {
+        try {
+          ed.setSelectionRange(edClampedPos, edClampedPos);
+        } catch {
+          // ignore
         }
       }
       hasRestoredScrollRef.current = true;
@@ -1112,73 +1223,137 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     };
   }, []);
 
-  // Split view proportional scroll sync + last-location tracking
-  const handleEditorScroll = useCallback(() => {
+  // Split view proportional scroll sync + scroll-spy + last-location tracking (rAF-batched: reads before writes)
+  const flushPendingScroll = useCallback(() => {
+    scrollFlushRafRef.current = null;
+    const { editor: editorScrolled, preview: previewScrolled } = pendingScrollRef.current;
+    pendingScrollRef.current.editor = false;
+    pendingScrollRef.current.preview = false;
+    if (!editorScrolled && !previewScrolled) return;
+
+    const currentViewMode = viewModeRef.current;
     const ed = editorRef.current;
-    if (ed && hasRestoredScrollRef.current) {
-      const edMax = Math.max(0, ed.scrollHeight - ed.clientHeight);
-      const edRatio = edMax > 0 ? Math.min(1, Math.max(0, ed.scrollTop / edMax)) : 0;
-      const prev = latestLocationRef.current;
-      const next: MarkdownFileLastLocation = {
-        kind: 'markdown',
-        scrollRatio: viewMode === 'edit' ? edRatio : (prev?.scrollRatio ?? edRatio),
-        ...(prev?.scrollTop !== undefined && viewMode !== 'edit' ? { scrollTop: prev.scrollTop } : {}),
-        ...(prev?.maxScroll !== undefined && viewMode !== 'edit' ? { maxScroll: prev.maxScroll } : {}),
-        editorScrollRatio: edRatio,
-        editorSelectionStart: ed.selectionStart,
-        updatedAt: Date.now(),
-      };
-      latestLocationRef.current = next;
-      scheduleSaveFileLastLocation(boardIdRef.current, next);
+    const pv = previewScrollRef.current;
+    const now = performance.now();
+    const lock = scrollSyncLockRef.current;
+
+    const editorCanSync =
+      editorScrolled &&
+      currentViewMode === 'split' &&
+      Boolean(ed && pv) &&
+      !(lock.source === 'preview' && now < lock.until);
+    const previewCanSync =
+      previewScrolled &&
+      currentViewMode === 'split' &&
+      !editorCanSync &&
+      Boolean(ed && pv) &&
+      !(lock.source === 'editor' && now < lock.until);
+
+    // 1. READ PHASE — batch all DOM geometry reads before any scrollTop write
+    let edScrollTop = 0;
+    let edScrollHeight = 0;
+    let edClientHeight = 0;
+    let edSelectionStart = 0;
+    if (ed && (editorScrolled || previewCanSync)) {
+      edScrollTop = ed.scrollTop;
+      edScrollHeight = ed.scrollHeight;
+      edClientHeight = ed.clientHeight;
+      if (editorScrolled) {
+        edSelectionStart = ed.selectionStart;
+      }
     }
 
-    if (viewMode !== 'split') return;
-    const now = performance.now();
-    if (scrollSyncLockRef.current.source === 'preview' && now < scrollSyncLockRef.current.until) {
-      return;
+    let pvScrollTop = 0;
+    let pvScrollHeight = 0;
+    let pvClientHeight = 0;
+    if (pv && (previewScrolled || editorCanSync)) {
+      pvScrollTop = pv.scrollTop;
+      pvScrollHeight = pv.scrollHeight;
+      pvClientHeight = pv.clientHeight;
     }
-    const pv = previewScrollRef.current;
-    if (!ed || !pv) return;
-    const edMax = ed.scrollHeight - ed.clientHeight;
-    const pvMax = pv.scrollHeight - pv.clientHeight;
-    if (edMax <= 0 || pvMax <= 0) return;
-    scrollSyncLockRef.current = { source: 'editor', until: now + 120 };
-    pv.scrollTop = (ed.scrollTop / edMax) * pvMax;
-  }, [viewMode]);
+
+    const targetPreviewScrollTop = editorCanSync
+      ? computeSyncedScrollTop(edScrollTop, edScrollHeight, edClientHeight, pvScrollHeight, pvClientHeight)
+      : null;
+    const targetEditorScrollTop = previewCanSync
+      ? computeSyncedScrollTop(pvScrollTop, pvScrollHeight, pvClientHeight, edScrollHeight, edClientHeight)
+      : null;
+
+    // Run rAF scroll-spy during read phase (before any sibling scrollTop write)
+    if (previewScrolled || targetPreviewScrollTop !== null) {
+      scrollSpyUpdateRef.current?.(targetPreviewScrollTop ?? pvScrollTop);
+    }
+
+    if (hasRestoredScrollRef.current) {
+      if (editorScrolled && ed) {
+        const { ratio: edRatio } = computeScrollRatio(edScrollTop, edScrollHeight, edClientHeight);
+        const prev = latestLocationRef.current;
+        const next: MarkdownFileLastLocation = {
+          kind: 'markdown',
+          scrollRatio: currentViewMode === 'edit' ? edRatio : (prev?.scrollRatio ?? edRatio),
+          ...(prev?.scrollTop !== undefined && currentViewMode !== 'edit' ? { scrollTop: prev.scrollTop } : {}),
+          ...(prev?.maxScroll !== undefined && currentViewMode !== 'edit' ? { maxScroll: prev.maxScroll } : {}),
+          editorScrollRatio: edRatio,
+          editorSelectionStart: edSelectionStart,
+          updatedAt: Date.now(),
+        };
+        latestLocationRef.current = next;
+        scheduleSaveFileLastLocation(boardIdRef.current, next);
+      }
+      if (previewScrolled && pv) {
+        const { maxScroll: pvMax, ratio } = computeScrollRatio(pvScrollTop, pvScrollHeight, pvClientHeight);
+        const prev = latestLocationRef.current;
+        const next: MarkdownFileLastLocation = {
+          kind: 'markdown',
+          scrollRatio: ratio,
+          scrollTop: pvScrollTop,
+          maxScroll: pvMax,
+          ...(prev?.editorScrollRatio !== undefined ? { editorScrollRatio: prev.editorScrollRatio } : {}),
+          ...(prev?.editorSelectionStart !== undefined ? { editorSelectionStart: prev.editorSelectionStart } : {}),
+          updatedAt: Date.now(),
+        };
+        latestLocationRef.current = next;
+        scheduleSaveFileLastLocation(boardIdRef.current, next);
+      }
+    }
+
+    // 2. WRITE PHASE — perform sibling scrollTop write after all layout reads
+    if (targetPreviewScrollTop !== null && pv) {
+      scrollSyncLockRef.current = { source: 'editor', until: now + 120 };
+      pv.scrollTop = targetPreviewScrollTop;
+    } else if (targetEditorScrollTop !== null && ed) {
+      scrollSyncLockRef.current = { source: 'preview', until: now + 120 };
+      ed.scrollTop = targetEditorScrollTop;
+    }
+  }, []);
+
+  const scheduleScrollFlush = useCallback(() => {
+    if (scrollFlushRafRef.current === null) {
+      scrollFlushRafRef.current = window.requestAnimationFrame(flushPendingScroll);
+    }
+  }, [flushPendingScroll]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollFlushRafRef.current);
+        scrollFlushRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleEditorScroll = useCallback(() => {
+    pendingScrollRef.current.editor = true;
+    scheduleScrollFlush();
+  }, [scheduleScrollFlush]);
 
   const handlePreviewScroll = useCallback(() => {
-    setPreviewSelection((prev) => (prev ? null : prev));
-    const pv = previewScrollRef.current;
-    if (pv && hasRestoredScrollRef.current) {
-      const pvMax = Math.max(0, pv.scrollHeight - pv.clientHeight);
-      const ratio = pvMax > 0 ? Math.min(1, Math.max(0, pv.scrollTop / pvMax)) : 0;
-      const prev = latestLocationRef.current;
-      const next: MarkdownFileLastLocation = {
-        kind: 'markdown',
-        scrollRatio: ratio,
-        scrollTop: pv.scrollTop,
-        maxScroll: pvMax,
-        ...(prev?.editorScrollRatio !== undefined ? { editorScrollRatio: prev.editorScrollRatio } : {}),
-        ...(prev?.editorSelectionStart !== undefined ? { editorSelectionStart: prev.editorSelectionStart } : {}),
-        updatedAt: Date.now(),
-      };
-      latestLocationRef.current = next;
-      scheduleSaveFileLastLocation(boardIdRef.current, next);
+    if (hasPreviewSelectionRef.current) {
+      setPreviewSelection(null);
     }
-
-    if (viewMode !== 'split') return;
-    const now = performance.now();
-    if (scrollSyncLockRef.current.source === 'editor' && now < scrollSyncLockRef.current.until) {
-      return;
-    }
-    const ed = editorRef.current;
-    if (!ed || !pv) return;
-    const edMax = ed.scrollHeight - ed.clientHeight;
-    const pvMax = pv.scrollHeight - pv.clientHeight;
-    if (edMax <= 0 || pvMax <= 0) return;
-    scrollSyncLockRef.current = { source: 'preview', until: now + 120 };
-    ed.scrollTop = (pv.scrollTop / pvMax) * edMax;
-  }, [viewMode]);
+    pendingScrollRef.current.preview = true;
+    scheduleScrollFlush();
+  }, [scheduleScrollFlush]);
 
   // Split divider drag resize
   const handleStartSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {

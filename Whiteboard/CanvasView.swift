@@ -433,6 +433,89 @@ final class LiveHighlighterSnapshotCache {
     }
 }
 
+/// Vector `CGPattern` dot-grid renderer for iOS and macOS.
+/// Uses `.noDistortion` tiling with exact floating-point `xStep`/`yStep` so dot radius
+/// never distorts and fractional spacing never drifts across large viewports (eliminating
+/// 17k–45k per-frame ellipse path calls at low zoom).
+private nonisolated enum DotGridPatternRenderer {
+    private nonisolated final class Payload {
+        let radius: CGFloat
+        let color: CGColor
+        init(radius: CGFloat, color: CGColor) {
+            self.radius = radius
+            self.color = color
+        }
+    }
+
+    static func fill(
+        in ctx: CGContext,
+        rect: CGRect,
+        spacing: CGFloat,
+        offset: CGSize,
+        radius: CGFloat,
+        color: CGColor
+    ) -> Bool {
+        guard spacing >= 1.0, spacing.isFinite,
+              radius > 0, radius.isFinite,
+              !rect.isNull, !rect.isEmpty else {
+            return false
+        }
+        let ox = offset.width.truncatingRemainder(dividingBy: spacing)
+        let oy = offset.height.truncatingRemainder(dividingBy: spacing)
+        let sx = ox < 0 ? ox + spacing : ox
+        let sy = oy < 0 ? oy + spacing : oy
+
+        let payload = Payload(radius: radius, color: color)
+        let info = Unmanaged.passRetained(payload).toOpaque()
+        var callbacks = CGPatternCallbacks(
+            version: 0,
+            drawPattern: { rawInfo, patCtx in
+                guard let rawInfo else { return }
+                let p = Unmanaged<Payload>.fromOpaque(rawInfo).takeUnretainedValue()
+                patCtx.setFillColor(p.color)
+                patCtx.fillEllipse(in: CGRect(
+                    x: -p.radius,
+                    y: -p.radius,
+                    width: p.radius * 2,
+                    height: p.radius * 2
+                ))
+            },
+            releaseInfo: { rawInfo in
+                guard let rawInfo else { return }
+                Unmanaged<Payload>.fromOpaque(rawInfo).release()
+            }
+        )
+        let pad: CGFloat = 0.5
+        let bounds = CGRect(
+            x: -(radius + pad),
+            y: -(radius + pad),
+            width: (radius + pad) * 2,
+            height: (radius + pad) * 2
+        )
+        let matrix = CGAffineTransform(translationX: sx, y: sy).concatenating(ctx.ctm)
+        guard let pattern = CGPattern(
+            info: info,
+            bounds: bounds,
+            matrix: matrix,
+            xStep: spacing,
+            yStep: spacing,
+            tiling: .noDistortion,
+            isColored: true,
+            callbacks: &callbacks
+        ), let patternSpace = CGColorSpace(patternBaseSpace: nil) else {
+            Unmanaged<Payload>.fromOpaque(info).release()
+            return false
+        }
+        ctx.saveGState()
+        ctx.setFillColorSpace(patternSpace)
+        var alpha: CGFloat = 1.0
+        ctx.setFillPattern(pattern, colorComponents: &alpha)
+        ctx.fill(rect)
+        ctx.restoreGState()
+        return true
+    }
+}
+
 // MARK: - iOS Canvas
 
 #if os(iOS)
@@ -527,11 +610,26 @@ class CanvasGridView: UIView {
         ctx.setFillColor(bg.cgColor)
         ctx.fill(rect)
 
+        let spacing: CGFloat = 30
+        if model.appSettings.canvasBackground == .dots {
+            let viewSpacing = spacing * scale
+            let viewRadius = max(1.5, scale)
+            if DotGridPatternRenderer.fill(
+                in: ctx,
+                rect: rect,
+                spacing: viewSpacing,
+                offset: offset,
+                radius: viewRadius,
+                color: fg.cgColor
+            ) {
+                return
+            }
+        }
+
         ctx.saveGState()
         ctx.translateBy(x: offset.width, y: offset.height)
         ctx.scaleBy(x: scale, y: scale)
 
-        let spacing: CGFloat = 30
         let canvasRect = CGRect(
             x: (rect.minX - offset.width) / scale,
             y: (rect.minY - offset.height) / scale,
@@ -2769,8 +2867,7 @@ class DrawingCanvasView: UIView {
                     Self.lastSelectTap = now
                     model.beginMove(at: cp, scale: scale)
                 } else {
-                    if model.currentTool == .pointer && model.hasElement(at: cp, scale: scale) {
-                        _ = model.selectElement(at: cp, scale: scale)
+                    if model.currentTool == .pointer && model.selectElement(at: cp, scale: scale) {
                         Self.lastSelectTap = Date()
                         model.beginMove(at: cp, scale: scale)
                         syncDashAnimationState()
@@ -2800,8 +2897,7 @@ class DrawingCanvasView: UIView {
                     return
                 }
             } else {
-                if model.currentTool == .pointer && model.hasElement(at: cp, scale: scale) {
-                    _ = model.selectElement(at: cp, scale: scale)
+                if model.currentTool == .pointer && model.selectElement(at: cp, scale: scale) {
                     Self.lastSelectTap = Date()
                     model.beginMove(at: cp, scale: scale)
                     syncDashAnimationState()
@@ -2820,7 +2916,8 @@ class DrawingCanvasView: UIView {
                     return
                 }
                 let now = Date()
-                if !model.hasElement(at: cp, scale: scale), now.timeIntervalSince(Self.lastEmptyTap) < 0.4 {
+                let onElement = (model.currentTool == .pointer) ? false : model.hasElement(at: cp, scale: scale)
+                if !onElement, now.timeIntervalSince(Self.lastEmptyTap) < 0.4 {
                     Self.lastEmptyTap = .distantPast
                     model.showDeleteMenu = true
                     let tapLoc = touch.location(in: self)
@@ -2828,7 +2925,7 @@ class DrawingCanvasView: UIView {
                     liveOverlay.setNeedsDisplay()
                     return
                 }
-                Self.lastEmptyTap = model.hasElement(at: cp, scale: scale) ? .distantPast : now
+                Self.lastEmptyTap = onElement ? .distantPast : now
                 if model.currentTool == .pointer {
                     marqueeStartPoint = cp
                     model.beginMarqueeSelection(at: cp)
@@ -3578,8 +3675,30 @@ private struct BackgroundGridCanvas: View {
                 let gridPath = gridLines(spacing: spacing, size: size, offset: offset)
                 context.stroke(gridPath, with: .color(gridFg), style: StrokeStyle(lineWidth: 0.65, dash: [3, 6]))
             case .dots:
-                let dotsPath = dotGrid(spacing: spacing, size: size, offset: offset)
-                context.fill(dotsPath, with: .color(fg))
+                let dotCGColor: CGColor
+                if isDarkMode {
+                    dotCGColor = CGColor(srgbRed: 56/255, green: 56/255, blue: 58/255, alpha: 1)
+                } else if isWarmPaper {
+                    dotCGColor = CGColor(srgbRed: 196/255, green: 184/255, blue: 164/255, alpha: 0.45)
+                } else {
+                    dotCGColor = NSColor(fg).usingColorSpace(.sRGB)?.cgColor
+                        ?? CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 0.2)
+                }
+                var drewPattern = false
+                context.withCGContext { cgCtx in
+                    drewPattern = DotGridPatternRenderer.fill(
+                        in: cgCtx,
+                        rect: CGRect(origin: .zero, size: size),
+                        spacing: spacing,
+                        offset: offset,
+                        radius: 1.5,
+                        color: dotCGColor
+                    )
+                }
+                if !drewPattern {
+                    let dotsPath = dotGrid(spacing: spacing, size: size, offset: offset)
+                    context.fill(dotsPath, with: .color(fg))
+                }
             case .ruled:
                 let ruledPath = ruledLines(spacing: spacing, size: size, offset: offset)
                 context.stroke(ruledPath, with: .color(fg), lineWidth: 0.5)
@@ -6380,8 +6499,7 @@ final class CanvasPointerHandler {
                     CanvasView.lastSelectTap = now
                     model.beginMove(at: canvas, scale: scale)
                 } else {
-                    if model.currentTool == .pointer && model.hasElement(at: canvas, scale: scale) {
-                        _ = model.selectElement(at: canvas, scale: scale)
+                    if model.currentTool == .pointer && model.selectElement(at: canvas, scale: scale) {
                         CanvasView.lastSelectTap = Date()
                         model.beginMove(at: canvas, scale: scale)
                         return
@@ -6406,8 +6524,7 @@ final class CanvasPointerHandler {
                 return
             }
             if drawing && model.selectionLasso.isEmpty {
-                if model.currentTool == .pointer && model.hasElement(at: canvas, scale: scale) {
-                    _ = model.selectElement(at: canvas, scale: scale)
+                if model.currentTool == .pointer && model.selectElement(at: canvas, scale: scale) {
                     CanvasView.lastSelectTap = Date()
                     model.beginMove(at: canvas, scale: scale)
                     return
@@ -6422,7 +6539,7 @@ final class CanvasPointerHandler {
                     return
                 }
                 let now = Date()
-                let onElement = model.hasElement(at: canvas, scale: scale)
+                let onElement = (model.currentTool == .pointer) ? false : model.hasElement(at: canvas, scale: scale)
                 if !onElement, now.timeIntervalSince(CanvasView.lastEmptyTap) < 0.4 {
                     CanvasView.lastEmptyTap = .distantPast
                     model.showDeleteMenu = true

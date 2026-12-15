@@ -34,30 +34,65 @@ interface SnapEventLike extends Event {
   snapTargetInline?: Element | null;
 }
 
+let cachedSupportsScrollInitialTarget: boolean | null = null;
 function supportsScrollInitialTarget(): boolean {
+  if (cachedSupportsScrollInitialTarget !== null) return cachedSupportsScrollInitialTarget;
   try {
-    return (
+    cachedSupportsScrollInitialTarget =
       typeof CSS !== 'undefined' &&
       typeof CSS.supports === 'function' &&
-      CSS.supports('scroll-initial-target', 'nearest')
-    );
+      CSS.supports('scroll-initial-target', 'nearest');
   } catch {
-    return false;
+    cachedSupportsScrollInitialTarget = false;
   }
+  return cachedSupportsScrollInitialTarget;
 }
 
+let cachedSupportsScrollSnapChange: boolean | null = null;
 function supportsScrollSnapChange(): boolean {
-  return (
+  if (cachedSupportsScrollSnapChange !== null) return cachedSupportsScrollSnapChange;
+  cachedSupportsScrollSnapChange =
     typeof HTMLElement !== 'undefined' &&
-    'onscrollsnapchange' in HTMLElement.prototype
-  );
+    'onscrollsnapchange' in HTMLElement.prototype;
+  return cachedSupportsScrollSnapChange;
+}
+
+// Single shared ResizeObserver across all mounted TabbedSwipeRow instances,
+// reading borderBoxSize/contentRect from the entry without forced offsetWidth reflows.
+type LeadingWidthCallback = (width: number) => void;
+const leadingWidthCallbacks = new WeakMap<Element, LeadingWidthCallback>();
+let sharedLeadingResizeObserver: ResizeObserver | null = null;
+
+function observeLeadingPanelWidth(el: Element, cb: LeadingWidthCallback): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedLeadingResizeObserver) {
+    sharedLeadingResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const listener = leadingWidthCallbacks.get(entry.target);
+        if (!listener) continue;
+        const borderBox = entry.borderBoxSize as unknown as
+          | ResizeObserverSize
+          | readonly ResizeObserverSize[]
+          | undefined;
+        const boxSize = Array.isArray(borderBox) ? borderBox[0] : borderBox;
+        const width = Math.round(boxSize?.inlineSize ?? entry.contentRect.width);
+        listener(width);
+      }
+    });
+  }
+  leadingWidthCallbacks.set(el, cb);
+  sharedLeadingResizeObserver.observe(el);
+  return () => {
+    leadingWidthCallbacks.delete(el);
+    sharedLeadingResizeObserver?.unobserve(el);
+  };
 }
 
 /**
  * Pure CSS Scroll Snap swipe-to-reveal row wrapper (compositor-driven for two-finger
  * trackpad horizontal swipes and touch swipes; zero `wheel`/`touchmove` interception).
  */
-export const TabbedSwipeRow: React.FC<TabbedSwipeRowProps> = ({
+const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
   rowKey,
   itemName,
   leadingActions,
@@ -138,16 +173,24 @@ export const TabbedSwipeRow: React.FC<TabbedSwipeRowProps> = ({
     if (!hasAny) return;
     const el = scrollerRef.current;
     if (!el) return;
-    const leadingW = hasLeading ? (leadingRef.current?.offsetWidth ?? 0) : 0;
     const isInitialMount = !mountedRef.current;
     mountedRef.current = true;
-    prevLeadingWidthRef.current = leadingW;
 
     if (revealedSideRef.current !== null) {
       revealedSideRef.current = null;
       setRevealedSide(null);
       setPendingSide(null);
     }
+
+    // On initial mount in browsers supporting CSS `scroll-initial-target: nearest`,
+    // avoid synchronous forced layout reads (`offsetWidth`/`scrollLeft`); the shared
+    // ResizeObserver records the leading width and reconciles if needed.
+    if (isInitialMount && supportsScrollInitialTarget()) {
+      return;
+    }
+
+    const leadingW = hasLeading ? (leadingRef.current?.offsetWidth ?? 0) : 0;
+    prevLeadingWidthRef.current = leadingW;
 
     if (hasLeading && leadingW > 0) {
       if (!isInitialMount || !supportsScrollInitialTarget() || el.scrollLeft !== leadingW) {
@@ -160,24 +203,23 @@ export const TabbedSwipeRow: React.FC<TabbedSwipeRowProps> = ({
     }
   }, [hasAny, hasLeading, leadingKey, trailingKey]);
 
-  // Re-center when a collapsed <details> folder expands and leading panel width transitions 0 -> >0
+  // Re-center when leading panel width changes (e.g. font/layout change or initial settle)
   useEffect(() => {
     if (!hasLeading || typeof ResizeObserver === 'undefined') return;
     const leadingEl = leadingRef.current;
     const scroller = scrollerRef.current;
     if (!leadingEl || !scroller) return;
 
-    const ro = new ResizeObserver(() => {
-      const nextW = leadingEl.offsetWidth;
+    return observeLeadingPanelWidth(leadingEl, (nextW) => {
       const prevW = prevLeadingWidthRef.current;
       prevLeadingWidthRef.current = nextW;
       if (nextW > 0 && nextW !== prevW && revealedSideRef.current === null) {
-        suppressSnapSyncUntilRef.current = performance.now() + 80;
-        scroller.scrollTo({ left: nextW, behavior: 'instant' });
+        if (Math.abs(scroller.scrollLeft - nextW) > 0.5) {
+          suppressSnapSyncUntilRef.current = performance.now() + 80;
+          scroller.scrollTo({ left: nextW, behavior: 'instant' });
+        }
       }
     });
-    ro.observe(leadingEl);
-    return () => ro.disconnect();
   }, [hasLeading, leadingKey]);
 
   // Close smoothly when another row becomes the open swipe row or parent clears openRowKey
@@ -353,3 +395,6 @@ export const TabbedSwipeRow: React.FC<TabbedSwipeRowProps> = ({
     </div>
   );
 };
+
+export const TabbedSwipeRow = React.memo(TabbedSwipeRowInner);
+TabbedSwipeRow.displayName = 'TabbedSwipeRow';

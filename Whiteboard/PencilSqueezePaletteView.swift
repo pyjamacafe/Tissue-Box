@@ -148,6 +148,236 @@ struct PencilSqueezePaletteView: View {
         let color: Color?
     }
 
+    private struct SectorCacheKey: Hashable {
+        let count: Int
+        let pinLastToColorSlot: Bool
+    }
+
+    @MainActor
+    private static var sectorCache: [SectorCacheKey: [RadialSectorSpec]] = [:]
+
+    @MainActor
+    private static func cachedSectors(count: Int, pinLastToColorSlot: Bool) -> [RadialSectorSpec] {
+        let key = SectorCacheKey(count: max(count, 1), pinLastToColorSlot: pinLastToColorSlot)
+        if let cached = sectorCache[key] {
+            return cached
+        }
+        let computed = computeSectors(count: count, pinLastToColorSlot: pinLastToColorSlot)
+        sectorCache[key] = computed
+        return computed
+    }
+
+    @MainActor
+    private enum RadialPasteboardCache {
+        #if os(macOS)
+        private static var lastChangeCount: Int = Int.min
+        private static var lastResult: Bool = false
+        #endif
+
+        static func canPaste(model: DrawingModel) -> Bool {
+            if model.hasClipboardContent { return true }
+            #if os(macOS)
+            let count = NSPasteboard.general.changeCount
+            if count == lastChangeCount {
+                return lastResult
+            }
+            let result = model.canPasteFromRadialMenu
+            lastChangeCount = count
+            lastResult = result
+            return result
+            #else
+            return model.canPasteFromRadialMenu
+            #endif
+        }
+    }
+
+    private enum RecolorPaletteKind: Equatable {
+        case pen, sharpie, highlighter, fill, shape, text
+    }
+
+    private enum SlotIcon {
+        case colorTrigger(Color)
+        case systemImage(name: String, size: CGFloat, weight: Font.Weight, color: Color?)
+        case toolIcon(name: String, isSelected: Bool)
+        case colorSwatch(color: Color, isSelected: Bool)
+        case widthDot(size: CGFloat, color: Color)
+        case highlighterOpacity(color: Color, opacity: Double, percent: Int)
+        case fillOpacity(color: Color, opacity: Double, percent: Int, isSelected: Bool)
+        case textBadge(text: String, isSelected: Bool)
+    }
+
+    private struct SlotIconView: View {
+        let icon: SlotIcon
+
+        var body: some View {
+            switch icon {
+            case .colorTrigger(let color):
+                Circle()
+                    .fill(color)
+                    .frame(width: 24, height: 24)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                AngularGradient(
+                                    colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
+                                    center: .center
+                                ),
+                                lineWidth: 2.5
+                            )
+                            .frame(width: 32, height: 32)
+                    )
+
+            case .systemImage(let name, let size, let weight, let color):
+                if let color {
+                    Image(systemName: name)
+                        .font(.system(size: size, weight: weight))
+                        .foregroundColor(color)
+                } else {
+                    Image(systemName: name)
+                        .font(.system(size: size, weight: weight))
+                }
+
+            case .toolIcon(let name, let isSelected):
+                ZStack {
+                    Image(systemName: name)
+                        .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
+                        .foregroundColor(isSelected ? .white : .primary)
+                    if isSelected {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 13, height: 13)
+                            .background(Color.white.opacity(0.95))
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                            .offset(x: 12, y: 12)
+                    }
+                }
+
+            case .colorSwatch(let color, let isSelected):
+                Circle()
+                    .fill(color)
+                    .frame(width: 24, height: 24)
+                    .overlay(
+                        Circle()
+                            .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
+                            .padding(isSelected ? -3.5 : 0)
+                    )
+
+            case .widthDot(let size, let color):
+                Circle()
+                    .fill(color)
+                    .frame(width: size, height: size)
+
+            case .highlighterOpacity(let color, let opacity, let percent):
+                ZStack {
+                    Circle()
+                        .fill(color.opacity(opacity))
+                        .frame(width: 24, height: 24)
+                    Text("\(percent)")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(.primary)
+                }
+                .overlay(
+                    Circle()
+                        .stroke(Color.primary.opacity(0.22), lineWidth: 1)
+                        .frame(width: 26, height: 26)
+                )
+
+            case .fillOpacity(let color, let opacity, let percent, let isSelected):
+                ZStack {
+                    Circle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 28, height: 28)
+                    Circle()
+                        .fill(color.opacity(opacity))
+                        .frame(width: 24, height: 24)
+                    Text("\(percent)")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(opacity > 0.55 ? .white : .primary)
+                        .shadow(color: Color.black.opacity(opacity > 0.55 ? 0.35 : 0), radius: 1)
+                }
+                .overlay(
+                    Circle()
+                        .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
+                        .frame(width: 30, height: 30)
+                )
+
+            case .textBadge(let text, let isSelected):
+                Text(text)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(isSelected ? .white : .primary)
+            }
+        }
+    }
+
+    /// Isolated observer for `model.radialDragOffset` and `model.radialDragCommitNonce` so 1px
+    /// right-click flick deltas never invalidate `PencilSqueezePaletteView.body` unless the
+    /// hit-tested sector index actually changes.
+    private struct RadialDragObserver: View {
+        var model: DrawingModel
+        let sectors: [RadialSectorSpec]
+        let onSectorChanged: (Int?) -> Void
+        let onCommitOffset: (CGSize) -> Void
+
+        var body: some View {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .onChange(of: model.radialDragOffset) { _, newOffset in
+                    guard let off = newOffset else {
+                        onSectorChanged(nil)
+                        return
+                    }
+                    let idx = PencilSqueezePaletteView.hitTestSector(
+                        dx: off.width,
+                        dy: off.height,
+                        sectors: sectors
+                    )
+                    onSectorChanged(idx)
+                }
+                .onChange(of: model.radialDragCommitNonce) { _, _ in
+                    guard let off = model.radialDragOffset else { return }
+                    model.radialDragOffset = nil
+                    onCommitOffset(off)
+                }
+        }
+    }
+
+    private struct RadialDonutBackdropView: View, Equatable {
+        let isDark: Bool
+        let ringDiameter: CGFloat
+
+        var body: some View {
+            ZStack {
+                Circle()
+                    .fill(.clear)
+                    .frame(width: ringDiameter, height: ringDiameter)
+                    .liquidGlassSurface(cornerRadius: ringDiameter / 2)
+                    .mask(
+                        ZStack {
+                            Circle()
+                                .frame(width: ringDiameter, height: ringDiameter)
+                            Circle()
+                                .frame(width: 86, height: 86)
+                                .blendMode(.destinationOut)
+                        }
+                        .compositingGroup()
+                    )
+                    .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
+
+                // Crisp outer & inner hairlines for glass definition
+                Circle()
+                    .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
+                    .frame(width: ringDiameter, height: ringDiameter)
+                Circle()
+                    .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07), lineWidth: 0.75)
+                    .frame(width: 86, height: 86)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     private struct SlotSpec: Identifiable {
         let id: String
         let label: String
@@ -161,7 +391,7 @@ struct PencilSqueezePaletteView: View {
         let isDestructive: Bool
         let onActivate: () -> Void
         let onLongPress: (() -> Void)?
-        let content: AnyView
+        let icon: SlotIcon
     }
 
     @State private var ringMode: RingMode = .tools
@@ -173,6 +403,7 @@ struct PencilSqueezePaletteView: View {
     @State private var editingColorSwatchIndex: Int? = nil
     @State private var customColorDraft: Color = .accentColor
     @State private var showCustomColorPopover: Bool = false
+    @State private var cachedRecolorKind: RecolorPaletteKind? = nil
     #if os(macOS)
     @State private var macEventMonitor: Any? = nil
     #endif
@@ -318,30 +549,53 @@ struct PencilSqueezePaletteView: View {
         return false
     }
 
-    /// Returns the most relevant preset palette when recoloring the current selection.
-    private var recolorPalettePresets: [Color] {
+    /// Computes the selection's recolor palette category with zero-allocation early exit.
+    private func computeRecolorPaletteKind() -> RecolorPaletteKind {
         if !model.selectedStrokeIds.isEmpty
             && model.selectedFillIds.isEmpty
             && model.selectedShapeIds.isEmpty
             && model.selectedTextIds.isEmpty {
-            let selectedStrokes = model.strokes.filter { model.selectedStrokeIds.contains($0.id) }
-            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isHighlighter) {
-                return model.highlighterPresets
+            let targetCount = model.selectedStrokeIds.count
+            var matched = 0
+            var allHighlighter = true
+            var allSharpie = true
+            for stroke in model.strokes {
+                guard model.selectedStrokeIds.contains(stroke.id) else { continue }
+                matched += 1
+                if !stroke.isHighlighter { allHighlighter = false }
+                if !stroke.isSharpie { allSharpie = false }
+                if !allHighlighter && !allSharpie {
+                    return .pen
+                }
+                if matched == targetCount { break }
             }
-            if !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isSharpie) {
-                return model.sharpiePresets
+            if matched > 0 {
+                if allHighlighter { return .highlighter }
+                if allSharpie { return .sharpie }
             }
         }
         if !model.selectedFillIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedShapeIds.isEmpty && model.selectedTextIds.isEmpty {
-            return model.fillPresets
+            return .fill
         }
         if !model.selectedShapeIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedTextIds.isEmpty {
-            return model.shapePresets
+            return .shape
         }
         if !model.selectedTextIds.isEmpty && model.selectedStrokeIds.isEmpty && model.selectedFillIds.isEmpty && model.selectedShapeIds.isEmpty {
-            return model.textPresets
+            return .text
         }
-        return model.penPresets
+        return .pen
+    }
+
+    /// Returns the most relevant preset palette when recoloring the current selection.
+    private var recolorPalettePresets: [Color] {
+        switch cachedRecolorKind ?? computeRecolorPaletteKind() {
+        case .highlighter: return model.highlighterPresets
+        case .sharpie: return model.sharpiePresets
+        case .fill: return model.fillPresets
+        case .shape: return model.shapePresets
+        case .text: return model.textPresets
+        case .pen: return model.penPresets
+        }
     }
 
     private var activeToolColor: Color {
@@ -509,22 +763,7 @@ struct PencilSqueezePaletteView: View {
                 isDestructive: false,
                 onActivate: { navigate(to: .colors(returnTo: returnTo), direction: .forward) },
                 onLongPress: nil,
-                content: AnyView(
-                    Circle()
-                        .fill(activeToolColor)
-                        .frame(width: 24, height: 24)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    AngularGradient(
-                                        colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
-                                        center: .center
-                                    ),
-                                    lineWidth: 2.5
-                                )
-                                .frame(width: 32, height: 32)
-                        )
-                )
+                icon: .colorTrigger(activeToolColor)
             )
         }
 
@@ -552,7 +791,7 @@ struct PencilSqueezePaletteView: View {
             )
 
             var items: [SlotSpec] = []
-            if model.canPasteFromRadialMenu {
+            if RadialPasteboardCache.canPaste(model: model) {
                 items.append(
                     SlotSpec(
                         id: "paste",
@@ -571,10 +810,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "doc.on.clipboard")
-                                .font(.system(size: 16, weight: .semibold))
-                        )
+                        icon: .systemImage(name: "doc.on.clipboard", size: 16, weight: .semibold, color: nil)
                     )
                 )
             }
@@ -596,11 +832,7 @@ struct PencilSqueezePaletteView: View {
                             onOpenScenes?()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: item.systemImage)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundColor(.primary)
-                        )
+                        icon: .systemImage(name: item.systemImage, size: 16, weight: .medium, color: .primary)
                     )
                 }
 
@@ -631,23 +863,7 @@ struct PencilSqueezePaletteView: View {
                         }
                         navigate(to: .toolOptions(tool), direction: .forward)
                     },
-                    content: AnyView(
-                        ZStack {
-                            Image(systemName: item.systemImage)
-                                .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
-                                .foregroundColor(isSelected ? .white : .primary)
-                            if isSelected {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 7.5, weight: .bold))
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 13, height: 13)
-                                    .background(Color.white.opacity(0.95))
-                                    .clipShape(Circle())
-                                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
-                                    .offset(x: 12, y: 12)
-                            }
-                        }
-                    )
+                    icon: .toolIcon(name: item.systemImage, isSelected: isSelected)
                 )
             })
             items.append(
@@ -687,16 +903,7 @@ struct PencilSqueezePaletteView: View {
                     onLongPress: {
                         openCustomColorEditor(for: idx)
                     },
-                    content: AnyView(
-                        Circle()
-                            .fill(color)
-                            .frame(width: 24, height: 24)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
-                                    .padding(isSelected ? -3.5 : 0)
-                            )
-                    )
+                    icon: .colorSwatch(color: color, isSelected: isSelected)
                 )
             }
 
@@ -720,11 +927,7 @@ struct PencilSqueezePaletteView: View {
                         let idx = min(Self.customColorPresetIndex, max(0, activeToolPresets.count - 1))
                         openCustomColorEditor(for: idx)
                     },
-                    content: AnyView(
-                        Image(systemName: "eyedropper")
-                            .font(.system(size: 15.5, weight: .medium))
-                            .foregroundColor(.primary)
-                    )
+                    icon: .systemImage(name: "eyedropper", size: 15.5, weight: .medium, color: .primary)
                 )
             )
             return (items, true)
@@ -749,11 +952,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: style.systemImage)
-                                .font(.system(size: 15.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundColor(isSelected ? .white : .primary)
-                        )
+                        icon: .systemImage(name: style.systemImage, size: 15.5, weight: isSelected ? .semibold : .medium, color: isSelected ? .white : .primary)
                     )
                 }
 
@@ -774,11 +973,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: startCap.startSystemImage)
-                                .font(.system(size: 15.5, weight: startCap != .none ? .semibold : .medium))
-                                .foregroundColor(startCap != .none ? .white : .primary)
-                        )
+                        icon: .systemImage(name: startCap.startSystemImage, size: 15.5, weight: startCap != .none ? .semibold : .medium, color: startCap != .none ? .white : .primary)
                     )
                 )
 
@@ -800,11 +995,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 15.5, weight: .medium))
-                                .foregroundColor(.primary)
-                        )
+                        icon: .systemImage(name: "arrow.left.arrow.right", size: 15.5, weight: .medium, color: .primary)
                     )
                 )
 
@@ -825,11 +1016,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: endCap.systemImage)
-                                .font(.system(size: 15.5, weight: endCap != .none ? .semibold : .medium))
-                                .foregroundColor(endCap != .none ? .white : .primary)
-                        )
+                        icon: .systemImage(name: endCap.systemImage, size: 15.5, weight: endCap != .none ? .semibold : .medium, color: endCap != .none ? .white : .primary)
                     )
                 )
 
@@ -850,11 +1037,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: dash.systemImage)
-                                .font(.system(size: 15.5, weight: dash != .solid ? .semibold : .medium))
-                                .foregroundColor(dash != .solid ? .white : .primary)
-                        )
+                        icon: .systemImage(name: dash.systemImage, size: 15.5, weight: dash != .solid ? .semibold : .medium, color: dash != .solid ? .white : .primary)
                     )
                 )
 
@@ -881,11 +1064,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Circle()
-                                .fill(Color.primary.opacity(0.75))
-                                .frame(width: dotSize, height: dotSize)
-                        )
+                        icon: .widthDot(size: dotSize, color: Color.primary.opacity(0.75))
                     )
                 )
                 return (items, false)
@@ -908,11 +1087,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Circle()
-                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
-                                .frame(width: dotSize, height: dotSize)
-                        )
+                        icon: .widthDot(size: dotSize, color: isSelected ? Color.white : Color.primary.opacity(0.72))
                     )
                 }
 
@@ -933,11 +1108,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: filled ? "square.fill" : "square")
-                                .font(.system(size: 15.5, weight: filled ? .semibold : .medium))
-                                .foregroundColor(filled ? .white : .primary)
-                        )
+                        icon: .systemImage(name: filled ? "square.fill" : "square", size: 15.5, weight: filled ? .semibold : .medium, color: filled ? .white : .primary)
                     )
                 )
                 items.append(colorTriggerSlot(returnTo: .shapeStyle, tooltip: "Colors"))
@@ -971,11 +1142,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Circle()
-                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
-                                .frame(width: dotSize, height: dotSize)
-                        )
+                        icon: .widthDot(size: dotSize, color: isSelected ? Color.white : Color.primary.opacity(0.72))
                     )
                 }
                 items.append(colorTriggerSlot(returnTo: .toolOptions(tool), tooltip: "Colors"))
@@ -1000,11 +1167,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Circle()
-                                .fill(isSelected ? Color.white : Color.primary.opacity(0.72))
-                                .frame(width: dotSize, height: dotSize)
-                        )
+                        icon: .widthDot(size: dotSize, color: isSelected ? Color.white : Color.primary.opacity(0.72))
                     )
                 }
                 let pct = Int((model.highlighterSettings.opacity * 100).rounded())
@@ -1029,21 +1192,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            ZStack {
-                                Circle()
-                                    .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
-                                    .frame(width: 24, height: 24)
-                                Text("\(pct)")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundColor(.primary)
-                            }
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.primary.opacity(0.22), lineWidth: 1)
-                                    .frame(width: 26, height: 26)
-                            )
-                        )
+                        icon: .highlighterOpacity(color: model.highlighterColor, opacity: model.highlighterSettings.opacity, percent: pct)
                     )
                 )
                 items.append(colorTriggerSlot(returnTo: .toolOptions(.highlighter), tooltip: "Highlighter Colors"))
@@ -1068,25 +1217,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            ZStack {
-                                Circle()
-                                    .fill(Color.primary.opacity(0.08))
-                                    .frame(width: 28, height: 28)
-                                Circle()
-                                    .fill(model.fillColor.opacity(op))
-                                    .frame(width: 24, height: 24)
-                                Text("\(pct)")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundColor(op > 0.55 ? .white : .primary)
-                                    .shadow(color: Color.black.opacity(op > 0.55 ? 0.35 : 0), radius: 1)
-                            }
-                            .overlay(
-                                Circle()
-                                    .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
-                                    .frame(width: 30, height: 30)
-                            )
-                        )
+                        icon: .fillOpacity(color: model.fillColor, opacity: op, percent: pct, isSelected: isSelected)
                     )
                 }
 
@@ -1115,11 +1246,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: gapIcon)
-                                .font(.system(size: 15.5, weight: gapActive ? .semibold : .medium))
-                                .foregroundColor(gapActive ? .white : .primary)
-                        )
+                        icon: .systemImage(name: gapIcon, size: 15.5, weight: gapActive ? .semibold : .medium, color: gapActive ? .white : .primary)
                     )
                 )
 
@@ -1140,11 +1267,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: isBlend ? "square.on.square" : "square.filled.on.square")
-                                .font(.system(size: 15.5, weight: isBlend ? .semibold : .medium))
-                                .foregroundColor(isBlend ? .white : .primary)
-                        )
+                        icon: .systemImage(name: isBlend ? "square.on.square" : "square.filled.on.square", size: 15.5, weight: isBlend ? .semibold : .medium, color: isBlend ? .white : .primary)
                     )
                 )
 
@@ -1175,11 +1298,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: kind.systemImage)
-                                .font(.system(size: 15.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundColor(isSelected ? .white : .primary)
-                        )
+                        icon: .systemImage(name: kind.systemImage, size: 15.5, weight: isSelected ? .semibold : .medium, color: isSelected ? .white : .primary)
                     )
                 }
 
@@ -1196,11 +1315,7 @@ struct PencilSqueezePaletteView: View {
                         isDestructive: false,
                         onActivate: { navigate(to: .shapeStyle, direction: .forward) },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 15.5, weight: .medium))
-                                .foregroundColor(.primary)
-                        )
+                        icon: .systemImage(name: "slider.horizontal.3", size: 15.5, weight: .medium, color: .primary)
                     )
                 )
 
@@ -1228,11 +1343,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Text(lbl)
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(isSelected ? .white : .primary)
-                        )
+                        icon: .textBadge(text: lbl, isSelected: isSelected)
                     )
                 }
 
@@ -1253,11 +1364,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "bold")
-                                .font(.system(size: 15.5, weight: isBold ? .semibold : .medium))
-                                .foregroundColor(isBold ? .white : .primary)
-                        )
+                        icon: .systemImage(name: "bold", size: 15.5, weight: isBold ? .semibold : .medium, color: isBold ? .white : .primary)
                     )
                 )
 
@@ -1277,11 +1384,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "italic")
-                                .font(.system(size: 15.5, weight: .medium))
-                                .foregroundColor(.primary)
-                        )
+                        icon: .systemImage(name: "italic", size: 15.5, weight: .medium, color: .primary)
                     )
                 )
 
@@ -1301,11 +1404,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "underline")
-                                .font(.system(size: 15.5, weight: .medium))
-                                .foregroundColor(.primary)
-                        )
+                        icon: .systemImage(name: "underline", size: 15.5, weight: .medium, color: .primary)
                     )
                 )
 
@@ -1343,11 +1442,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "circle.dotted")
-                                .font(.system(size: 15.5, weight: isPartial ? .semibold : .medium))
-                                .foregroundColor(isPartial ? .white : .primary)
-                        )
+                        icon: .systemImage(name: "circle.dotted", size: 15.5, weight: isPartial ? .semibold : .medium, color: isPartial ? .white : .primary)
                     ),
                     SlotSpec(
                         id: "full",
@@ -1364,11 +1459,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: "circle.fill")
-                                .font(.system(size: 15.5, weight: isFull ? .semibold : .medium))
-                                .foregroundColor(isFull ? .white : .primary)
-                        )
+                        icon: .systemImage(name: "circle.fill", size: 15.5, weight: isFull ? .semibold : .medium, color: isFull ? .white : .primary)
                     ),
                     SlotSpec(
                         id: "target",
@@ -1390,11 +1481,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(
-                            Image(systemName: targetIcon)
-                                .font(.system(size: 15.5, weight: targetActive ? .semibold : .medium))
-                                .foregroundColor(targetActive ? .white : .primary)
-                        )
+                        icon: .systemImage(name: targetIcon, size: 15.5, weight: targetActive ? .semibold : .medium, color: targetActive ? .white : .primary)
                     ),
                 ]
 
@@ -1417,11 +1504,7 @@ struct PencilSqueezePaletteView: View {
                                 RadialHaptics.tick()
                             },
                             onLongPress: nil,
-                            content: AnyView(
-                                Circle()
-                                    .fill(isSelected ? Color.white : Color.primary.opacity(0.65))
-                                    .frame(width: dotSize, height: dotSize)
-                            )
+                            icon: .widthDot(size: dotSize, color: isSelected ? Color.white : Color.primary.opacity(0.65))
                         )
                     )
                 }
@@ -1430,6 +1513,7 @@ struct PencilSqueezePaletteView: View {
             case .pointer, .select:
                 let hasSelection = model.hasSelectedItems
                 let canRecolor = !model.selectedStrokeIds.isEmpty || !model.selectedFillIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty
+                let canPaste = RadialPasteboardCache.canPaste(model: model)
 
                 let items: [SlotSpec] = [
                     SlotSpec(
@@ -1448,7 +1532,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "scissors").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "scissors", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "copy",
@@ -1466,7 +1550,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "doc.on.doc").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "doc.on.doc", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "paste",
@@ -1476,7 +1560,7 @@ struct PencilSqueezePaletteView: View {
                         previewColor: nil,
                         previewDotSize: nil,
                         isActive: false,
-                        isAccent: model.canPasteFromRadialMenu,
+                        isAccent: canPaste,
                         isEnabled: true,
                         isDestructive: false,
                         onActivate: {
@@ -1485,7 +1569,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "doc.on.clipboard").font(.system(size: 15.5, weight: model.canPasteFromRadialMenu ? .semibold : .medium)))
+                        icon: .systemImage(name: "doc.on.clipboard", size: 15.5, weight: canPaste ? .semibold : .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "duplicate",
@@ -1503,7 +1587,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "plus.square.on.square").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "plus.square.on.square", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "bringToFront",
@@ -1524,7 +1608,7 @@ struct PencilSqueezePaletteView: View {
                             model.bringSelectedForward()
                             RadialHaptics.tick()
                         },
-                        content: AnyView(Image(systemName: "square.2.layers.3d.top.filled").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "square.2.layers.3d.top.filled", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "sendToBack",
@@ -1545,7 +1629,7 @@ struct PencilSqueezePaletteView: View {
                             model.sendSelectedBackward()
                             RadialHaptics.tick()
                         },
-                        content: AnyView(Image(systemName: "square.2.layers.3d.bottom.filled").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "square.2.layers.3d.bottom.filled", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "delete",
@@ -1563,7 +1647,7 @@ struct PencilSqueezePaletteView: View {
                             onDismiss()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "trash").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "trash", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "enlarge",
@@ -1583,7 +1667,7 @@ struct PencilSqueezePaletteView: View {
                             model.transformSelected(scale: 0.85, rotation: 0)
                             RadialHaptics.tick()
                         },
-                        content: AnyView(Image(systemName: "plus.magnifyingglass").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "plus.magnifyingglass", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "rotate",
@@ -1600,7 +1684,7 @@ struct PencilSqueezePaletteView: View {
                             RadialHaptics.tick()
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "rotate.right").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "rotate.right", size: 15.5, weight: .medium, color: nil)
                     ),
                     SlotSpec(
                         id: "recolor",
@@ -1616,7 +1700,7 @@ struct PencilSqueezePaletteView: View {
                             navigate(to: .colors(returnTo: .toolOptions(.select)), direction: .forward)
                         },
                         onLongPress: nil,
-                        content: AnyView(Image(systemName: "paintpalette").font(.system(size: 15.5, weight: .medium)))
+                        icon: .systemImage(name: "paintpalette", size: 15.5, weight: .medium, color: nil)
                     ),
                 ]
                 return (items, true)
@@ -1629,21 +1713,39 @@ struct PencilSqueezePaletteView: View {
     var body: some View {
         let spec = currentRingSpec
         let slots = spec.slots
-        let sectors = Self.computeSectors(count: slots.count, pinLastToColorSlot: spec.pinLastToColorSlot)
-        let activeHighlightIdx: Int? = {
-            if let drag = model.radialDragOffset {
-                return Self.hitTestSector(dx: drag.width, dy: drag.height, sectors: sectors)
-            }
-            return hoveredSlotIndex
-        }()
+        let sectors = Self.cachedSectors(count: slots.count, pinLastToColorSlot: spec.pinLastToColorSlot)
+        let activeHighlightIdx = hoveredSlotIndex
 
         ZStack {
+            // Isolated drag observer so 1px right-click flick deltas never re-evaluate this body
+            RadialDragObserver(
+                model: model,
+                sectors: sectors,
+                onSectorChanged: { idx in
+                    if idx != hoveredSlotIndex {
+                        hoveredSlotIndex = idx
+                        if idx != nil { RadialHaptics.tick() }
+                    }
+                },
+                onCommitOffset: { off in
+                    if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
+                       slots.indices.contains(idx),
+                       slots[idx].isEnabled {
+                        slots[idx].onActivate()
+                    }
+                }
+            )
+
             // Integrated Curved Satellite Undo & Redo Wings
             satelliteWings
 
             // Main Liquid Glass Donut Ring
             ZStack {
-                donutBackdrop
+                RadialDonutBackdropView(
+                    isDark: model.appSettings.isDarkMode,
+                    ringDiameter: Self.ringDiameter
+                )
+                .equatable()
 
                 // Pie-Wedge Hit Targets + Sector Highlights + Icons
                 ZStack {
@@ -1682,7 +1784,7 @@ struct PencilSqueezePaletteView: View {
                                     .help(slot.tooltip)
 
                                 // Slot Icon / Swatch / Width Dot centered in wedge
-                                slot.content
+                                SlotIconView(icon: slot.icon)
                                     .frame(width: 38, height: 38)
                                     .foregroundColor(
                                         !slot.isEnabled
@@ -1762,6 +1864,7 @@ struct PencilSqueezePaletteView: View {
         .onAppear {
             // Selection-aware opening: jump straight to Select actions when items are selected
             ringMode = model.hasSelectedItems ? .toolOptions(.select) : .tools
+            cachedRecolorKind = computeRecolorPaletteKind()
             navDir = .none
             hoveredSlotIndex = nil
             hoveredSatellite = nil
@@ -1771,22 +1874,17 @@ struct PencilSqueezePaletteView: View {
         .onDisappear {
             removeMacEventMonitor()
         }
-        .onChange(of: model.radialDragOffset) { _, newOffset in
-            guard let off = newOffset else { return }
-            let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors)
-            if idx != hoveredSlotIndex {
-                hoveredSlotIndex = idx
-                if idx != nil { RadialHaptics.tick() }
-            }
+        .onChange(of: model.selectedStrokeIds) { _, _ in
+            cachedRecolorKind = computeRecolorPaletteKind()
         }
-        .onChange(of: model.radialDragCommitNonce) { _, _ in
-            guard let off = model.radialDragOffset else { return }
-            model.radialDragOffset = nil
-            if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
-               slots.indices.contains(idx),
-               slots[idx].isEnabled {
-                slots[idx].onActivate()
-            }
+        .onChange(of: model.selectedFillIds) { _, _ in
+            cachedRecolorKind = computeRecolorPaletteKind()
+        }
+        .onChange(of: model.selectedShapeIds) { _, _ in
+            cachedRecolorKind = computeRecolorPaletteKind()
+        }
+        .onChange(of: model.selectedTextIds) { _, _ in
+            cachedRecolorKind = computeRecolorPaletteKind()
         }
     }
 
@@ -1984,12 +2082,11 @@ struct PencilSqueezePaletteView: View {
                 let dist = hypot(dx, dy)
                 if dist >= 115 && dist <= 146 {
                     let deg = atan2(dy, dx) * 180.0 / .pi
-                    if deg >= 112 && deg <= 158 {
-                        hoveredSatellite = "undo"
-                    } else if deg >= 22 && deg <= 68 {
-                        hoveredSatellite = "redo"
-                    } else if hoveredSatellite != nil {
-                        hoveredSatellite = nil
+                    let nextSat: String? = (deg >= 112 && deg <= 158)
+                        ? "undo"
+                        : ((deg >= 22 && deg <= 68) ? "redo" : nil)
+                    if nextSat != hoveredSatellite {
+                        hoveredSatellite = nextSat
                     }
                 } else if hoveredSatellite != nil {
                     hoveredSatellite = nil
@@ -2131,35 +2228,5 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
-    // MARK: - Glass Donut Backdrop
-
-    private var donutBackdrop: some View {
-        let isDark = model.appSettings.isDarkMode
-        return ZStack {
-            Circle()
-                .fill(.clear)
-                .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-                .liquidGlassSurface(cornerRadius: Self.ringDiameter / 2)
-                .mask(
-                    ZStack {
-                        Circle()
-                            .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-                        Circle()
-                            .frame(width: 86, height: 86)
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
-                )
-                .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
-
-            // Crisp outer & inner hairlines for glass definition
-            Circle()
-                .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
-                .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-            Circle()
-                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07), lineWidth: 0.75)
-                .frame(width: 86, height: 86)
-        }
-        .allowsHitTesting(false)
-    }
+    // (Glass donut backdrop extracted to Equatable `RadialDonutBackdropView` above)
 }

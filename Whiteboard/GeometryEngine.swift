@@ -3,13 +3,8 @@ import Foundation
 
 /// 2D uniform-grid spatial hash for O(1)-bucket queries over dense boards.
 nonisolated final class SpatialHashGrid {
-    struct CellKey: Hashable {
-        let x: Int
-        let y: Int
-    }
-
     let cellSize: CGFloat
-    private var buckets: [CellKey: [Int]] = [:]
+    private var buckets: [Int64: [Int]] = [:]
     private var boundsByIndex: [CGRect] = []
     private var visitStamp: [Int] = []
     private var visitGeneration: Int = 0
@@ -21,6 +16,17 @@ nonisolated final class SpatialHashGrid {
         self.cellSize = max(cellSize, 32)
     }
 
+    @inline(__always)
+    private static func packCell(x: Int, y: Int) -> Int64 {
+        (Int64(Int32(clamping: x)) << 32) | Int64(UInt32(bitPattern: Int32(clamping: y)))
+    }
+
+    /// Returns the cached bounding box for stroke `index`, if indexed.
+    func bounds(at index: Int) -> CGRect? {
+        guard index >= 0 && index < boundsByIndex.count else { return nil }
+        return boundsByIndex[index]
+    }
+
     /// Rebuilds or incrementally updates the index to match `strokes`.
     func sync(with strokes: [Stroke]) {
         if strokes.count == indexedCount,
@@ -30,25 +36,49 @@ nonisolated final class SpatialHashGrid {
         }
 
         // Fast path: one or more strokes were appended to the end.
-        if strokes.count > indexedCount,
-           indexedCount > 0,
-           strokes.first?.id == firstId,
-           strokes[indexedCount - 1].id == lastId {
-            boundsByIndex.reserveCapacity(strokes.count)
-            for idx in indexedCount..<strokes.count {
-                let b = GeometryEngine.strokeBounds(strokes[idx])
-                boundsByIndex.append(b)
-                insert(index: idx, bounds: b)
+        if strokes.count > indexedCount {
+            if indexedCount == 0 || (strokes.first?.id == firstId && strokes[indexedCount - 1].id == lastId) {
+                appendRange(of: strokes, from: indexedCount)
+                return
             }
-            if visitStamp.count < strokes.count {
-                visitStamp.append(contentsOf: repeatElement(0, count: strokes.count - visitStamp.count))
-            }
-            indexedCount = strokes.count
-            lastId = strokes.last?.id
-            return
         }
 
         rebuild(with: strokes)
+    }
+
+    /// Incrementally inserts newly appended strokes starting at `startIndex` without rebuilding the grid.
+    /// Falls back to a full rebuild if the grid is out of sync with the prefix `0..<startIndex`.
+    func appendRange(of strokes: [Stroke], from startIndex: Int) {
+        guard startIndex >= 0 && startIndex <= strokes.count else {
+            rebuild(with: strokes)
+            return
+        }
+        if startIndex == strokes.count {
+            if indexedCount == strokes.count,
+               strokes.first?.id == firstId,
+               strokes.last?.id == lastId {
+                return
+            }
+            rebuild(with: strokes)
+            return
+        }
+        guard startIndex == indexedCount,
+              indexedCount == 0 || (strokes.first?.id == firstId && strokes[indexedCount - 1].id == lastId) else {
+            rebuild(with: strokes)
+            return
+        }
+        boundsByIndex.reserveCapacity(strokes.count)
+        for idx in startIndex..<strokes.count {
+            let b = GeometryEngine.strokeBounds(strokes[idx])
+            boundsByIndex.append(b)
+            insert(index: idx, bounds: b)
+        }
+        if visitStamp.count < strokes.count {
+            visitStamp.append(contentsOf: repeatElement(0, count: strokes.count - visitStamp.count))
+        }
+        indexedCount = strokes.count
+        firstId = strokes.first?.id
+        lastId = strokes.last?.id
     }
 
     func rebuild(with strokes: [Stroke]) {
@@ -77,6 +107,7 @@ nonisolated final class SpatialHashGrid {
     }
 
     /// Returns sorted stroke indices whose bounding boxes intersect `rect`.
+    /// Uses a reusable generation-stamped array (`visitStamp`) for zero `Set<Int>` heap allocations per query.
     func queryIndices(in rect: CGRect) -> [Int] {
         guard !rect.isNull, !rect.isEmpty,
               rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
@@ -112,7 +143,7 @@ nonisolated final class SpatialHashGrid {
         var result: [Int] = []
         for cx in minCX...maxCX {
             for cy in minCY...maxCY {
-                guard let indices = buckets[CellKey(x: cx, y: cy)] else { continue }
+                guard let indices = buckets[Self.packCell(x: cx, y: cy)] else { continue }
                 for idx in indices {
                     guard idx < boundsByIndex.count, visitStamp[idx] != gen else { continue }
                     visitStamp[idx] = gen
@@ -140,7 +171,7 @@ nonisolated final class SpatialHashGrid {
         let clampedMaxCY = min(maxCY, minCY + 64)
         for cx in minCX...clampedMaxCX {
             for cy in minCY...clampedMaxCY {
-                buckets[CellKey(x: cx, y: cy), default: []].append(index)
+                buckets[Self.packCell(x: cx, y: cy), default: []].append(index)
             }
         }
     }

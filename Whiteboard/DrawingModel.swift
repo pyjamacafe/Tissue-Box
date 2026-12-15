@@ -4795,12 +4795,14 @@ final class DrawingModel {
             }
             clipBounds = pdf.pageRect(at: pageIdx)
         }
+        spatialGrid.sync(with: strokes)
         guard let contours = FloodFillEngine.computeContours(
             at: point,
             strokes: strokes,
             shapes: shapes,
             gapTolerance: fillSettings.gapTolerance,
-            clipBounds: clipBounds
+            clipBounds: clipBounds,
+            spatialGrid: spatialGrid
         ) else {
             return false
         }
@@ -6024,6 +6026,10 @@ final class DrawingModel {
     }
 
     private func hitTestStroke(at point: CGPoint, scale: CGFloat) -> Stroke? {
+        hitTestStrokeWithIndex(at: point, scale: scale)?.stroke
+    }
+
+    private func hitTestStrokeWithIndex(at point: CGPoint, scale: CGFloat) -> (stroke: Stroke, index: Int)? {
         let baseRadius = max(10, 12 / max(scale, 0.1))
         let queryRadius = baseRadius + 24
         let queryRect = CGRect(
@@ -6045,12 +6051,12 @@ final class DrawingModel {
             let hitRSq = hitR * hitR
             if stroke.points.count == 1 {
                 if GeometryEngine.distanceSquared(point, stroke.points[0]) <= hitRSq {
-                    return stroke
+                    return (stroke, idx)
                 }
             } else {
                 for i in 0..<(stroke.points.count - 1) {
                     if GeometryEngine.pointSegmentDistanceSquared(point, stroke.points[i], stroke.points[i + 1]) <= hitRSq {
-                        return stroke
+                        return (stroke, idx)
                     }
                 }
             }
@@ -6109,15 +6115,19 @@ final class DrawingModel {
         for (i, lbl) in textLabels.enumerated() where !lbl.text.isEmpty && lbl.containsPoint(point) {
             consider(effectiveZOrderRank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i), .text(lbl))
         }
-        if let stroke = hitTestStroke(at: point, scale: scale),
-           let idx = strokes.firstIndex(where: { $0.id == stroke.id }) {
-            consider(effectiveZOrderRank(explicit: stroke.zOrder, legacyBucket: 3, arrayIndex: idx), .stroke(stroke))
+        if let hit = hitTestStrokeWithIndex(at: point, scale: scale) {
+            consider(effectiveZOrderRank(explicit: hit.stroke.zOrder, legacyBucket: 3, arrayIndex: hit.index), .stroke(hit.stroke))
         }
-        for (i, sh) in shapes.enumerated() where sh.containsPoint(point, tolerance: max(10, 12 / max(scale, 0.1))) {
+        let shapeTol = max(10, 12 / max(scale, 0.1))
+        for (i, sh) in shapes.enumerated() where sh.containsPoint(point, tolerance: shapeTol) {
             consider(effectiveZOrderRank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i), .shape(sh))
         }
-        for (i, fill) in fills.enumerated() where fill.makeCGPath().contains(point, using: .evenOdd) {
-            consider(effectiveZOrderRank(explicit: fill.zOrder, legacyBucket: 1, arrayIndex: i), .fill(fill))
+        for (i, fill) in fills.enumerated() {
+            let box = fill.boundingBox()
+            guard !box.isNull, box.contains(point) else { continue }
+            if fill.makeCGPath().contains(point, using: .evenOdd) {
+                consider(effectiveZOrderRank(explicit: fill.zOrder, legacyBucket: 1, arrayIndex: i), .fill(fill))
+            }
         }
         for (i, img) in placedImages.enumerated() where img.containsPoint(point) {
             consider(effectiveZOrderRank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i), .image(img.id))
@@ -7715,6 +7725,7 @@ final class DrawingModel {
         var newShapeIds = Set<UUID>()
         var newTextIds = Set<UUID>()
         var nextZ = nextZOrder()
+        let prevStrokeCount = strokes.count
 
         for s in strokes where selectedStrokeIds.contains(s.id) {
             let copy = Stroke(
@@ -7808,7 +7819,7 @@ final class DrawingModel {
         if let pivot = selectionRotationPivot {
             selectionRotationPivot = CGPoint(x: pivot.x + dx, y: pivot.y + dy)
         }
-        spatialGrid.rebuild(with: strokes)
+        spatialGrid.appendRange(of: strokes, from: prevStrokeCount)
         updateUndoRedo()
         scheduleAutoSave()
     }
@@ -8307,6 +8318,7 @@ final class DrawingModel {
         var pastedShapeIds = Set<UUID>()
         var pastedTextIds = Set<UUID>()
         var nextZ = nextZOrder()
+        let prevStrokeCount = strokes.count
 
         for s in decodedStrokes {
             let newPoints = s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
@@ -8416,7 +8428,7 @@ final class DrawingModel {
         if !currentTool.isSelectionTool {
             currentTool = .select
         }
-        spatialGrid.rebuild(with: strokes)
+        spatialGrid.appendRange(of: strokes, from: prevStrokeCount)
         updateUndoRedo()
         scheduleAutoSave()
     }
@@ -9574,8 +9586,9 @@ final class DrawingModel {
         )
         guard !sigStrokes.isEmpty else { return }
         saveState()
+        let prevStrokeCount = strokes.count
         strokes.append(contentsOf: sigStrokes)
-        spatialGrid.rebuild(with: strokes)
+        spatialGrid.appendRange(of: strokes, from: prevStrokeCount)
         setPDFAnnotationMode(true)
         selectTool(.pointer)
         selectedStrokeIds = Set(sigStrokes.map(\.id))
@@ -11850,7 +11863,7 @@ final class DrawingModel {
         }
         thumbnailKeys = thumbnailKeys.filter { !$0.hasPrefix(prefix) }
         inFlightThumbnails = inFlightThumbnails.filter { !$0.hasPrefix(prefix) }
-        store.invalidateDiskThumbnails(for: boardId)
+        store.invalidateDiskThumbnailsAsync(for: boardId)
     }
 
     // MARK: - First-Time Walkthrough & Starter Tissue

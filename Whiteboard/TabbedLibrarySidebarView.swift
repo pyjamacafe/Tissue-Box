@@ -210,16 +210,16 @@ struct TabbedLibrarySidebarView: View {
 
     #if os(macOS)
     @Environment(UpdateManager.self) private var updater
-    @State private var isHoveringUpdate = false
     #endif
 
     @AppStorage("boardSort") private var sortRaw: String = WelcomeView.SortMode.modified.rawValue
     @AppStorage("boardSortAscending") private var sortAscending: Bool = false
     @AppStorage("tabbedCollapsedGroupsJSON") private var collapsedGroupsJSON: String = "[\"__trash__\"]"
 
+    @State private var cachedCollapsedKeys: Set<String> = TabbedSidebarSpec.decodeCollapsedKeys(
+        from: UserDefaults.standard.string(forKey: "tabbedCollapsedGroupsJSON") ?? "[\"__trash__\"]"
+    )
     @State private var searchText: String = ""
-    @State private var hoveredBoardRowKey: String? = nil
-    @State private var hoveredGroupKey: String? = nil
     @State private var dropTargetedGroupKey: String? = nil
     @State private var openSwipeRowKey: String? = nil
 
@@ -237,12 +237,6 @@ struct TabbedLibrarySidebarView: View {
     @State private var exportType: UTType = .png
     @State private var exportName: String = "Tissue.png"
 
-    @State private var isHoveringSettings = false
-    @State private var isHoveringHelp = false
-    @State private var isHoveringAbout = false
-    @State private var isHoveringTheme = false
-    @State private var isHoveringNewFolder = false
-
     @FocusState private var searchFieldFocused: Bool
 
     private enum SidebarExportKind { case png, jpeg, pdf, scenesPDF, html, markdown, wb }
@@ -255,27 +249,25 @@ struct TabbedLibrarySidebarView: View {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var collapsedKeys: Set<String> {
-        TabbedSidebarSpec.decodeCollapsedKeys(from: collapsedGroupsJSON)
-    }
-
     private func isGroupCollapsed(_ key: String) -> Bool {
         if isSearching { return false }
         if key == TabbedSidebarSpec.trashGroupKey, model.selectedTabbedTrashId != nil {
             return false
         }
-        return collapsedKeys.contains(key)
+        return cachedCollapsedKeys.contains(key)
     }
 
     private func toggleGroup(_ key: String) {
-        var next = collapsedKeys
+        var next = cachedCollapsedKeys
         if next.contains(key) {
             next.remove(key)
         } else {
             next.insert(key)
         }
+        let encoded = TabbedSidebarSpec.encodeCollapsedKeys(next)
         withAnimation(.easeInOut(duration: 0.16)) {
-            collapsedGroupsJSON = TabbedSidebarSpec.encodeCollapsedKeys(next)
+            cachedCollapsedKeys = next
+            collapsedGroupsJSON = encoded
         }
     }
 
@@ -321,6 +313,17 @@ struct TabbedLibrarySidebarView: View {
             sortMode: sortMode,
             ascending: sortAscending
         )
+        let recents: [BoardMeta] = isSearching ? [] : recentBoards
+        let trashEntries: [TrashEntry] = filteredTrash
+        let folderIdByBoardId: [String: String] = {
+            var map: [String: String] = [:]
+            for folder in model.folders {
+                for bid in folder.boardIds where map[bid] == nil {
+                    map[bid] = folder.id
+                }
+            }
+            return map
+        }()
 
         VStack(alignment: .leading, spacing: 0) {
             headerBar
@@ -332,16 +335,17 @@ struct TabbedLibrarySidebarView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     // 1. Recents (hidden during active search to prevent duplicate hits)
-                    if !isSearching && !recentBoards.isEmpty {
+                    if !isSearching && !recents.isEmpty {
                         collapsibleGroup(
                             key: TabbedSidebarSpec.recentsGroupKey,
                             icon: "clock",
                             iconColor: .accentColor,
                             title: "Recents",
-                            count: recentBoards.count,
+                            count: recents.count,
                             folderId: nil,
                             acceptsDrop: false,
-                            boards: recentBoards
+                            boards: recents,
+                            folderIdByBoardId: folderIdByBoardId
                         )
                     }
 
@@ -355,7 +359,8 @@ struct TabbedLibrarySidebarView: View {
                             count: folderSection.boards.count,
                             folderId: folderSection.folderId,
                             acceptsDrop: true,
-                            boards: folderSection.boards
+                            boards: folderSection.boards,
+                            folderIdByBoardId: folderIdByBoardId
                         )
                     }
 
@@ -369,7 +374,8 @@ struct TabbedLibrarySidebarView: View {
                             count: sections.unfiled.boards.count,
                             folderId: nil,
                             acceptsDrop: true,
-                            boards: sections.unfiled.boards
+                            boards: sections.unfiled.boards,
+                            folderIdByBoardId: folderIdByBoardId
                         )
                     }
 
@@ -377,7 +383,7 @@ struct TabbedLibrarySidebarView: View {
                     if isSearching
                         && sections.folders.allSatisfy({ $0.boards.isEmpty })
                         && sections.unfiled.boards.isEmpty
-                        && filteredTrash.isEmpty {
+                        && trashEntries.isEmpty {
                         VStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 20))
@@ -398,8 +404,8 @@ struct TabbedLibrarySidebarView: View {
                     }
 
                     // 4. Recently Deleted
-                    if !filteredTrash.isEmpty || (!isSearching && !model.trashedBoards.isEmpty) {
-                        trashCollapsibleGroup(entries: filteredTrash)
+                    if !trashEntries.isEmpty || (!isSearching && !model.trashedBoards.isEmpty) {
+                        trashCollapsibleGroup(entries: trashEntries)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -419,6 +425,18 @@ struct TabbedLibrarySidebarView: View {
                 .allowsHitTesting(false)
         }
         .foregroundColor(isDark ? .white : .primary)
+        .onAppear {
+            let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: collapsedGroupsJSON)
+            if decoded != cachedCollapsedKeys {
+                cachedCollapsedKeys = decoded
+            }
+        }
+        .onChange(of: collapsedGroupsJSON) { _, newJSON in
+            let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: newJSON)
+            if decoded != cachedCollapsedKeys {
+                cachedCollapsedKeys = decoded
+            }
+        }
         .onDrop(
             of: ExternalFileDrop.documentDropUTTypes,
             isTargeted: Binding(
@@ -691,80 +709,79 @@ struct TabbedLibrarySidebarView: View {
         count: Int,
         folderId: String?,
         acceptsDrop: Bool,
-        boards: [BoardMeta]
+        boards: [BoardMeta],
+        folderIdByBoardId: [String: String]
     ) -> some View {
         let collapsed = isGroupCollapsed(key)
         let isDropTarget = dropTargetedGroupKey == key
-        let isHovered = hoveredGroupKey == key
 
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Button {
-                    toggleGroup(key)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .rotationEffect(.degrees(collapsed ? 0 : 90))
-                            .frame(width: 12)
-                        Image(systemName: icon)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(iconColor)
-                            .frame(width: 15)
-                        Text(title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.primary.opacity(0.86))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Text("\(count)")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(Capsule())
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointingHand()
-
-                if let folderId, isHovered {
-                    Menu {
-                        Button { onCreateTissue(folderId) } label: {
-                            Label("New Tissue in Folder", systemImage: "scribble.variable")
-                        }
-                        Button { onCreateMarkdown(folderId) } label: {
-                            Label("New Markdown in Folder", systemImage: "doc.text")
-                        }
+            SidebarHoverTracker { isHovered in
+                HStack(spacing: 5) {
+                    Button {
+                        toggleGroup(key)
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 18, height: 18)
-                            .background(Color.primary.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .rotationEffect(.degrees(collapsed ? 0 : 90))
+                                .frame(width: 12)
+                            Image(systemName: icon)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(iconColor)
+                                .frame(width: 15)
+                            Text(title)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.primary.opacity(0.86))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text("\(count)")
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(Capsule())
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("New item in \"\(title)\"")
+                    .buttonStyle(.plain)
                     .pointingHand()
+
+                    if let folderId, isHovered {
+                        Menu {
+                            Button { onCreateTissue(folderId) } label: {
+                                Label("New Tissue in Folder", systemImage: "scribble.variable")
+                            }
+                            Button { onCreateMarkdown(folderId) } label: {
+                                Label("New Markdown in Folder", systemImage: "doc.text")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .frame(width: 18, height: 18)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("New item in \"\(title)\"")
+                        .pointingHand()
+                    }
                 }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isDropTarget ? Color.accentColor.opacity(0.18) : (isHovered ? groupTintColor : Color.clear))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                    )
-            )
-            .onHover { hovering in
-                hoveredGroupKey = hovering ? key : (hoveredGroupKey == key ? nil : hoveredGroupKey)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isDropTarget ? Color.accentColor.opacity(0.18) : (isHovered ? groupTintColor : Color.clear))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                        )
+                )
             }
             .contextMenu {
                 if let folderId, let folder = model.folders.first(where: { $0.id == folderId }) {
@@ -805,7 +822,11 @@ struct TabbedLibrarySidebarView: View {
                         .padding(.vertical, 4)
                 } else {
                     ForEach(boards) { board in
-                        boardEntryRow(board: board, groupKey: key)
+                        boardEntryRow(
+                            board: board,
+                            groupKey: key,
+                            currentFolderId: folderIdByBoardId[board.id]
+                        )
                     }
                 }
             }
@@ -841,13 +862,13 @@ struct TabbedLibrarySidebarView: View {
     private func boardSwipeActionButton(
         action: TabbedSwipeAction,
         board: BoardMeta,
+        currentFolderId: String?,
         close: @escaping () -> Void
     ) -> some View {
         let label = action.label(isPinned: board.isPinned)
         let icon = action.systemImage(isPinned: board.isPinned)
         if action == .moveToFolder {
             Menu {
-                let currentFolderId = model.folders.first(where: { $0.boardIds.contains(board.id) })?.id
                 ForEach(model.folders) { folder in
                     Button {
                         close()
@@ -920,12 +941,11 @@ struct TabbedLibrarySidebarView: View {
         }
     }
 
-    private func boardEntryRow(board: BoardMeta, groupKey: String) -> some View {
+    private func boardEntryRow(board: BoardMeta, groupKey: String, currentFolderId: String?) -> some View {
         let rowKey = "\(groupKey)::\(board.id)"
         let isSelected = model.selectedTabbedTrashId == nil
             && !model.showWelcome
             && model.currentBoardId == board.id
-        let isHovered = hoveredBoardRowKey == rowKey
         let leadingActions = TabbedSwipeSpec.resolveActions(
             side: .leading,
             primary: model.appSettings.tabbedSwipeRightAction,
@@ -956,97 +976,96 @@ struct TabbedLibrarySidebarView: View {
             leadingTray: { close in
                 HStack(spacing: 0) {
                     ForEach(leadingActions) { action in
-                        boardSwipeActionButton(action: action, board: board, close: close)
+                        boardSwipeActionButton(action: action, board: board, currentFolderId: currentFolderId, close: close)
                     }
                 }
             },
             trailingTray: { close in
                 HStack(spacing: 0) {
                     ForEach(trailingActions) { action in
-                        boardSwipeActionButton(action: action, board: board, close: close)
+                        boardSwipeActionButton(action: action, board: board, currentFolderId: currentFolderId, close: close)
                     }
                 }
             }
         ) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 5.5)
-                        .fill(isSelected ? Color.white.opacity(0.22) : kindTint.opacity(isDark ? 0.2 : 0.13))
-                        .frame(width: 24, height: 24)
-                    Image(systemName: kindIcon)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(isSelected ? .white : kindTint)
-                }
+            SidebarHoverTracker { isHovered in
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5.5)
+                            .fill(isSelected ? Color.white.opacity(0.22) : kindTint.opacity(isDark ? 0.2 : 0.13))
+                            .frame(width: 24, height: 24)
+                        Image(systemName: kindIcon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(isSelected ? .white : kindTint)
+                    }
 
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 4) {
-                        if board.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9))
-                                .foregroundColor(isSelected ? .white.opacity(0.9) : .orange)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 4) {
+                            if board.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(isSelected ? .white.opacity(0.9) : .orange)
+                            }
+                            Text(board.name)
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? .white : .primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Text(board.name)
-                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundColor(isSelected ? .white : .primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
 
-                    HStack(spacing: 4) {
-                        Text(Self.compactRelativeDate(board.modified))
-                        Text("·")
-                        Text(Self.subtitleKind(board))
+                        HStack(spacing: 4) {
+                            Text(Self.compactRelativeDate(board.modified))
+                            Text("·")
+                            Text(Self.subtitleKind(board))
+                        }
+                        .font(.system(size: 10.5))
+                        .foregroundColor(isSelected ? .white.opacity(0.8) : .secondary)
+                        .lineLimit(1)
                     }
-                    .font(.system(size: 10.5))
-                    .foregroundColor(isSelected ? .white.opacity(0.8) : .secondary)
-                    .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                if isHovered && openSwipeRowKey != rowKey {
-                    Button {
-                        onOpenInDedicatedWindow(board)
-                    } label: {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(isSelected ? .white.opacity(0.92) : .secondary)
-                            .frame(width: 22, height: 22)
-                            .background(isSelected ? Color.white.opacity(0.16) : Color.primary.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    if isHovered && openSwipeRowKey != rowKey {
+                        Button {
+                            onOpenInDedicatedWindow(board)
+                        } label: {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(isSelected ? .white.opacity(0.92) : .secondary)
+                                .frame(width: 22, height: 22)
+                                .background(isSelected ? Color.white.opacity(0.16) : Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open in Dedicated Window")
+                        .accessibilityLabel("Open \(board.name) in dedicated window")
+                        .pointingHand()
                     }
-                    .buttonStyle(.plain)
-                    .help("Open in Dedicated Window")
-                    .accessibilityLabel("Open \(board.name) in dedicated window")
-                    .pointingHand()
                 }
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 7)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor
-                            : (isHovered ? Color.primary.opacity(isDark ? 0.09 : 0.055) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                openSwipeRowKey = nil
-                onOpenInDedicatedWindow(board)
-            }
-            .simultaneousGesture(
-                TapGesture(count: 1).onEnded {
+                .padding(.leading, 18)
+                .padding(.trailing, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 7)
+                        .fill(
+                            isSelected
+                                ? Color.accentColor
+                                : (isHovered ? Color.primary.opacity(isDark ? 0.09 : 0.055) : Color.clear)
+                        )
+                )
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
                     openSwipeRowKey = nil
-                    onSelectBoard(board)
+                    onOpenInDedicatedWindow(board)
                 }
-            )
-            .onHover { hovering in
-                hoveredBoardRowKey = hovering ? rowKey : (hoveredBoardRowKey == rowKey ? nil : hoveredBoardRowKey)
+                .simultaneousGesture(
+                    TapGesture(count: 1).onEnded {
+                        openSwipeRowKey = nil
+                        onSelectBoard(board)
+                    }
+                )
+                .draggable(board.id)
+                .help("\(board.name) — Click to open · Double-click for dedicated window")
             }
-            .draggable(board.id)
-            .help("\(board.name) — Click to open · Double-click for dedicated window")
         }
         .contextMenu {
             Button {
@@ -1072,7 +1091,6 @@ struct TabbedLibrarySidebarView: View {
                 Label("Rename…", systemImage: "pencil")
             }
             Menu {
-                let currentFolderId = model.folders.first(where: { $0.boardIds.contains(board.id) })?.id
                 ForEach(model.folders) { folder in
                     Button {
                         model.moveBoard(boardId: board.id, toFolder: folder.id)
@@ -1135,46 +1153,44 @@ struct TabbedLibrarySidebarView: View {
     private func trashCollapsibleGroup(entries: [TrashEntry]) -> some View {
         let key = TabbedSidebarSpec.trashGroupKey
         let collapsed = isGroupCollapsed(key)
-        let isHovered = hoveredGroupKey == key
 
         return VStack(alignment: .leading, spacing: 2) {
-            Button {
-                toggleGroup(key)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .rotationEffect(.degrees(collapsed ? 0 : 90))
-                        .frame(width: 12)
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: 15)
-                    Text("Recently Deleted")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("\(entries.count)")
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.06))
-                        .clipShape(Capsule())
+            SidebarHoverTracker { isHovered in
+                Button {
+                    toggleGroup(key)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .rotationEffect(.degrees(collapsed ? 0 : 90))
+                            .frame(width: 12)
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 15)
+                        Text("Recently Deleted")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(entries.count)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.06))
+                            .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isHovered ? groupTintColor : Color.clear)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isHovered ? groupTintColor : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                hoveredGroupKey = hovering ? key : (hoveredGroupKey == key ? nil : hoveredGroupKey)
+                .buttonStyle(.plain)
             }
             .contextMenu {
                 Button(role: .destructive) {
@@ -1190,7 +1206,6 @@ struct TabbedLibrarySidebarView: View {
                 ForEach(entries) { entry in
                     let isSelected = model.selectedTabbedTrashId == entry.id
                     let rowKey = "trash::\(entry.id)"
-                    let rowHovered = hoveredBoardRowKey == rowKey
                     TabbedSwipeRow(
                         rowKey: rowKey,
                         leadingWidth: TabbedSwipeSpec.actionButtonWidth,
@@ -1234,43 +1249,42 @@ struct TabbedLibrarySidebarView: View {
                             .pointingHand()
                         }
                     ) {
-                        Button {
-                            openSwipeRowKey = nil
-                            onSelectTrashEntry(entry)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "doc")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(isSelected ? .white : .secondary)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(entry.name)
-                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        SidebarHoverTracker { rowHovered in
+                            Button {
+                                openSwipeRowKey = nil
+                                onSelectTrashEntry(entry)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc")
+                                        .font(.system(size: 11.5))
                                         .foregroundColor(isSelected ? .white : .secondary)
-                                        .lineLimit(1)
-                                    Text("Deleted \(Self.compactRelativeDate(entry.deletedAt))")
-                                        .font(.system(size: 10))
-                                        .foregroundColor(isSelected ? .white.opacity(0.8) : .secondary.opacity(0.75))
-                                        .lineLimit(1)
+                                        .frame(width: 20)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(entry.name)
+                                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                            .foregroundColor(isSelected ? .white : .secondary)
+                                            .lineLimit(1)
+                                        Text("Deleted \(Self.compactRelativeDate(entry.deletedAt))")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(isSelected ? .white.opacity(0.8) : .secondary.opacity(0.75))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 2)
                                 }
-                                Spacer(minLength: 2)
+                                .padding(.leading, 20)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 6.5)
+                                        .fill(
+                                            isSelected
+                                                ? Color.accentColor
+                                                : (rowHovered ? Color.primary.opacity(isDark ? 0.08 : 0.05) : Color.clear)
+                                        )
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .padding(.leading, 20)
-                            .padding(.trailing, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 6.5)
-                                    .fill(
-                                        isSelected
-                                            ? Color.accentColor
-                                            : (rowHovered ? Color.primary.opacity(isDark ? 0.08 : 0.05) : Color.clear)
-                                    )
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            hoveredBoardRowKey = hovering ? rowKey : (hoveredBoardRowKey == rowKey ? nil : hoveredBoardRowKey)
+                            .buttonStyle(.plain)
                         }
                     }
                     .contextMenu {
@@ -1303,63 +1317,53 @@ struct TabbedLibrarySidebarView: View {
         VStack(alignment: .leading, spacing: 6) {
             #if os(macOS)
             if let release = updater.availableUpdate {
-                Button {
-                    updater.presentAvailableUpdate()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(.accentColor)
-                        Text("Update v\(release.version)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                        Spacer()
+                SidebarHoverTracker { isHoveringUpdate in
+                    Button {
+                        updater.presentAvailableUpdate()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.accentColor)
+                            Text("Update v\(release.version)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.accentColor.opacity(isHoveringUpdate ? 0.18 : 0.12))
+                        )
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color.accentColor.opacity(isHoveringUpdate ? 0.18 : 0.12))
-                    )
+                    .buttonStyle(.plain)
+                    .pointingHand()
                 }
-                .buttonStyle(.plain)
-                .onHover { isHoveringUpdate = $0 }
-                .pointingHand()
                 .padding(.horizontal, 8)
                 .padding(.top, 6)
             }
             #endif
 
             HStack(spacing: 4) {
-                footerIconButton(icon: "folder.badge.plus", tooltip: "New Folder", isHovered: isHoveringNewFolder) {
-                    isHoveringNewFolder = $0
-                } action: {
+                footerIconButton(icon: "folder.badge.plus", tooltip: "New Folder") {
                     newFolderName = ""
                     showNewFolderAlert = true
                 }
                 footerIconButton(
                     icon: model.appSettings.themeMode.systemImage,
-                    tooltip: model.appSettings.themeMode.toggleTooltip,
-                    isHovered: isHoveringTheme
+                    tooltip: model.appSettings.themeMode.toggleTooltip
                 ) {
-                    isHoveringTheme = $0
-                } action: {
                     model.cycleThemeMode()
                 }
                 Spacer()
-                footerIconButton(icon: "questionmark.circle", tooltip: "Help", isHovered: isHoveringHelp) {
-                    isHoveringHelp = $0
-                } action: {
+                footerIconButton(icon: "questionmark.circle", tooltip: "Help") {
                     model.showHelp = true
                 }
-                footerIconButton(icon: "info.circle", tooltip: "About Tissue Box", isHovered: isHoveringAbout) {
-                    isHoveringAbout = $0
-                } action: {
+                footerIconButton(icon: "info.circle", tooltip: "About Tissue Box") {
                     model.showAbout = true
                 }
-                footerIconButton(icon: "gearshape", tooltip: "Settings (⌘,)", isHovered: isHoveringSettings) {
-                    isHoveringSettings = $0
-                } action: {
+                footerIconButton(icon: "gearshape", tooltip: "Settings (⌘,)") {
                     model.showSettingsSheet = true
                 }
             }
@@ -1371,26 +1375,25 @@ struct TabbedLibrarySidebarView: View {
     private func footerIconButton(
         icon: String,
         tooltip: String,
-        isHovered: Bool,
-        onHover: @escaping (Bool) -> Void,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundColor(isHovered ? .primary : .secondary)
-                .frame(width: 26, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 5.5)
-                        .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
-                )
-                .contentShape(Rectangle())
+        SidebarHoverTracker { isHovered in
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 13))
+                    .foregroundColor(isHovered ? .primary : .secondary)
+                    .frame(width: 26, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5.5)
+                            .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(tooltip)
+            .accessibilityLabel(tooltip)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .onHover(perform: onHover)
-        .help(tooltip)
-        .accessibilityLabel(tooltip)
-        .pointingHand()
     }
 
     // MARK: - Helpers
@@ -1519,6 +1522,141 @@ struct TabbedLibrarySidebarView: View {
     }
 }
 
+// MARK: - Isolated Per-Row / Per-Button Hover Tracker
+
+/// Keeps hover state local to an individual row, header, or button so hovering
+/// never invalidates `TabbedLibrarySidebarView.body` or re-sorts library sections.
+private struct SidebarHoverTracker<Content: View>: View {
+    @State private var isHovered: Bool = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(isHovered)
+            .onHover { hovering in
+                if isHovered != hovering {
+                    isHovered = hovering
+                }
+            }
+    }
+}
+
+// MARK: - Isolated Resizable Tabbed Split Container
+
+/// Isolates `@AppStorage("tabbedSidebarWidth")` and per-pixel resize drag width (`@State`)
+/// from `ContentView.body`, committing to `UserDefaults` once on drag end or double-click reset.
+struct TabbedSplitLayoutContainer<Sidebar: View, Detail: View>: View {
+    let isCompactOverlay: Bool
+    let isSidebarVisible: Bool
+    let isDark: Bool
+    let onSetSidebarVisible: (Bool) -> Void
+    let sidebar: Sidebar?
+    let detail: Detail
+
+    @AppStorage("tabbedSidebarWidth") private var persistedSidebarWidth: Double = TabbedSidebarSpec.defaultWidth
+    @State private var liveDragWidth: Double? = nil
+
+    private var effectiveWidth: CGFloat {
+        TabbedSidebarSpec.clampedWidth(liveDragWidth ?? persistedSidebarWidth)
+    }
+
+    var body: some View {
+        let sidebarW = effectiveWidth
+
+        Group {
+            if isCompactOverlay {
+                let overlayWidth = min(sidebarW, 300)
+                ZStack(alignment: .leading) {
+                    detail
+                    if isSidebarVisible, let sidebar {
+                        Color.black.opacity(0.28)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    onSetSidebarVisible(false)
+                                }
+                            }
+                            .transition(.opacity)
+                            .zIndex(50)
+
+                        sidebar
+                            .frame(width: overlayWidth)
+                            .frame(maxHeight: .infinity)
+                            .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
+                            .transition(.move(edge: .leading))
+                            .zIndex(51)
+
+                        TabbedSidebarDividerToggleButton(
+                            isDark: isDark,
+                            isExpanded: true
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                onSetSidebarVisible(false)
+                            }
+                        }
+                        .padding(.leading, overlayWidth - 9)
+                        .transition(.opacity)
+                        .zIndex(52)
+                    } else {
+                        TabbedCollapsedSidebarTogglePill(isDark: isDark) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                onSetSidebarVisible(true)
+                            }
+                        }
+                        .transition(.opacity)
+                        .zIndex(45)
+                    }
+                }
+            } else {
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        if isSidebarVisible, let sidebar {
+                            sidebar
+                                .frame(width: sidebarW)
+                                .frame(maxHeight: .infinity)
+                                .transition(.move(edge: .leading))
+                        }
+                        detail
+                    }
+
+                    if isSidebarVisible {
+                        TabbedSidebarResizeDivider(
+                            currentWidth: liveDragWidth ?? persistedSidebarWidth,
+                            isDark: isDark,
+                            onWidthChange: { liveWidth in
+                                liveDragWidth = liveWidth
+                            },
+                            onWidthCommit: { finalWidth in
+                                persistedSidebarWidth = finalWidth
+                                liveDragWidth = nil
+                            },
+                            onToggleSidebar: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    onSetSidebarVisible(false)
+                                }
+                            }
+                        )
+                        .padding(.leading, sidebarW - TabbedSidebarResizeDivider.halfSpan)
+                        .zIndex(45)
+                    } else {
+                        TabbedCollapsedSidebarTogglePill(isDark: isDark) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                onSetSidebarVisible(true)
+                            }
+                        }
+                        .zIndex(45)
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            if let live = liveDragWidth {
+                persistedSidebarWidth = live
+                liveDragWidth = nil
+            }
+        }
+    }
+}
+
 // MARK: - Resizable Split Divider & Centered Collapse Toggle
 
 struct TabbedSidebarDividerToggleButton: View {
@@ -1578,8 +1716,10 @@ struct TabbedSidebarResizeDivider: View {
     static let spanWidth: CGFloat = 20
     static let halfSpan: CGFloat = 10
 
-    @Binding var width: Double
+    let currentWidth: Double
     let isDark: Bool
+    let onWidthChange: (Double) -> Void
+    let onWidthCommit: (Double) -> Void
     let onToggleSidebar: () -> Void
 
     @State private var dragStartWidth: Double? = nil
@@ -1621,18 +1761,21 @@ struct TabbedSidebarResizeDivider: View {
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         if dragStartWidth == nil {
-                            dragStartWidth = Double(TabbedSidebarSpec.clampedWidth(width))
+                            dragStartWidth = Double(TabbedSidebarSpec.clampedWidth(currentWidth))
                         }
                         let proposed = (dragStartWidth ?? TabbedSidebarSpec.defaultWidth) + Double(value.translation.width)
-                        width = Double(TabbedSidebarSpec.clampedWidth(proposed))
+                        onWidthChange(Double(TabbedSidebarSpec.clampedWidth(proposed)))
                     }
-                    .onEnded { _ in
+                    .onEnded { value in
+                        let start = dragStartWidth ?? Double(TabbedSidebarSpec.clampedWidth(currentWidth))
+                        let finalWidth = Double(TabbedSidebarSpec.clampedWidth(start + Double(value.translation.width)))
                         dragStartWidth = nil
+                        onWidthCommit(finalWidth)
                     }
             )
             .onTapGesture(count: 2) {
                 withAnimation(.easeOut(duration: 0.16)) {
-                    width = TabbedSidebarSpec.defaultWidth
+                    onWidthCommit(TabbedSidebarSpec.defaultWidth)
                 }
             }
             .help("Drag to resize sidebar · Double-click to reset")

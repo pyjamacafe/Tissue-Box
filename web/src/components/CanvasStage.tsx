@@ -8,12 +8,15 @@ import {
 import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import {
   canvasBackgroundFill,
+  clearSmartInvertTileCache,
   drawBackgroundGrid,
   drawCanvasItemsInZOrder,
   drawCanvasShape,
   drawHighlighterBatch,
   drawPDFDeskBackdrop,
+  drawPDFPageBackdropSheet,
   drawStroke,
+  getSmartInvertedTileCanvas,
   loadHtmlImage,
   pruneFeatheredCanvasCache,
 } from '../engine/renderer';
@@ -1016,6 +1019,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         pdfRenderDebounceRef.current = null;
       }
       pdfCacheRef.current = null;
+      clearSmartInvertTileCache();
       setPdfTextIndex(null);
       setPdfFormWidgets([]);
       releaseSharedPDFTileCache(pdfDataKey);
@@ -1832,28 +1836,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           const pr = pdfPageRect(pdfDoc, pageIdx);
           if (pr.width <= 0 || pr.height <= 0) continue;
 
-          // 1. Optional drop shadow + paper sheet
-          ctx.save();
-          if (s.appSettings.showPDFPageShadow !== false) {
-            ctx.shadowColor = s.appSettings.isDarkMode
-              ? 'rgba(0, 0, 0, 0.55)'
-              : 'rgba(0, 0, 0, 0.16)';
-            ctx.shadowBlur = 18 / safeScale;
-            ctx.shadowOffsetY = 5 / safeScale;
-          }
-          ctx.fillStyle = pageBgCss;
-          ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
-          ctx.restore();
+          // 1. Optional drop shadow (pre-baked 9-slice sprite) + paper sheet
+          drawPDFPageBackdropSheet(
+            ctx,
+            pr,
+            safeScale,
+            pageBgCss,
+            s.appSettings.showPDFPageShadow !== false,
+            s.appSettings.isDarkMode
+          );
 
-          // 2. Cached PDF page bitmap (applying appearance filter)
+          // 2. Cached PDF page bitmap (applying cached smartInvert bitmap strictly to PDF layer)
           const tile = cache ? cache.getBestCachedTile(pageIdx, safeScale) : null;
           if (tile) {
-            ctx.save();
             if (pdfDoc.appearance === 'smartInvert') {
-              ctx.filter = 'invert(0.92) hue-rotate(180deg)';
+              const inverted = getSmartInvertedTileCanvas(tile.canvas);
+              if (inverted) {
+                ctx.drawImage(inverted, pr.x, pr.y, pr.width, pr.height);
+              } else {
+                ctx.save();
+                ctx.filter = 'invert(0.92) hue-rotate(180deg)';
+                ctx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
+                ctx.restore();
+              }
+            } else {
+              ctx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
             }
-            ctx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
-            ctx.restore();
             if (!tile.isExact) {
               pagesNeedingUpgrade.push(pageIdx);
             }

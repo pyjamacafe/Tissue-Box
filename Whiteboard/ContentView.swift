@@ -23,8 +23,6 @@ struct ContentView: View {
     @Environment(\.preferredPencilDoubleTapAction) private var preferredPencilDoubleTapAction
     @AppStorage("viewMode") private var viewModeRaw: String = WelcomeView.ViewMode.list.rawValue
     @AppStorage("tabbedLastBoardId") private var tabbedLastBoardId: String = ""
-    @AppStorage("tabbedSidebarWidth") private var tabbedSidebarWidth: Double = TabbedSidebarSpec.defaultWidth
-    @State private var hoveredTool: String?
     @State private var settingsTool: Tool?
     @State private var showSettings: Bool = false
     @State private var activeMoreTab: MoreSubBarTab = .tools
@@ -636,7 +634,6 @@ struct ContentView: View {
 
         let content = Group {
             if isTabbedMode {
-                let sidebarW = TabbedSidebarSpec.clampedWidth(tabbedSidebarWidth)
                 let detailPane = ZStack(alignment: .topLeading) {
                     if let trashId = model.selectedTabbedTrashId,
                        let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
@@ -683,83 +680,16 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
 
-                if isCompactTabbedOverlay {
-                    let overlayWidth = min(sidebarW, 300)
-                    ZStack(alignment: .leading) {
-                        detailPane
-                        if model.isTabbedSidebarVisible {
-                            Color.black.opacity(0.28)
-                                .ignoresSafeArea()
-                                .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        model.setTabbedSidebarVisible(false)
-                                    }
-                                }
-                                .transition(.opacity)
-                                .zIndex(50)
-
-                            tabbedSidebarView()
-                                .frame(width: overlayWidth)
-                                .frame(maxHeight: .infinity)
-                                .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
-                                .transition(.move(edge: .leading))
-                                .zIndex(51)
-
-                            TabbedSidebarDividerToggleButton(
-                                isDark: model.appSettings.isDarkMode,
-                                isExpanded: true
-                            ) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    model.setTabbedSidebarVisible(false)
-                                }
-                            }
-                            .padding(.leading, overlayWidth - 9)
-                            .transition(.opacity)
-                            .zIndex(52)
-                        } else {
-                            TabbedCollapsedSidebarTogglePill(isDark: model.appSettings.isDarkMode) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    model.setTabbedSidebarVisible(true)
-                                }
-                            }
-                            .transition(.opacity)
-                            .zIndex(45)
-                        }
-                    }
-                } else {
-                    ZStack(alignment: .leading) {
-                        HStack(spacing: 0) {
-                            if model.isTabbedSidebarVisible {
-                                tabbedSidebarView()
-                                    .frame(width: sidebarW)
-                                    .frame(maxHeight: .infinity)
-                                    .transition(.move(edge: .leading))
-                            }
-                            detailPane
-                        }
-
-                        if model.isTabbedSidebarVisible {
-                            TabbedSidebarResizeDivider(
-                                width: $tabbedSidebarWidth,
-                                isDark: model.appSettings.isDarkMode,
-                                onToggleSidebar: {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        model.setTabbedSidebarVisible(false)
-                                    }
-                                }
-                            )
-                            .padding(.leading, sidebarW - TabbedSidebarResizeDivider.halfSpan)
-                            .zIndex(45)
-                        } else {
-                            TabbedCollapsedSidebarTogglePill(isDark: model.appSettings.isDarkMode) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    model.setTabbedSidebarVisible(true)
-                                }
-                            }
-                            .zIndex(45)
-                        }
-                    }
-                }
+                TabbedSplitLayoutContainer(
+                    isCompactOverlay: isCompactTabbedOverlay,
+                    isSidebarVisible: model.isTabbedSidebarVisible,
+                    isDark: model.appSettings.isDarkMode,
+                    onSetSidebarVisible: { visible in
+                        model.setTabbedSidebarVisible(visible)
+                    },
+                    sidebar: model.isTabbedSidebarVisible ? tabbedSidebarView() : nil,
+                    detail: detailPane
+                )
             } else if model.showWelcome {
                 WelcomeView(model: model, onStart: { model.showWelcome = false })
             } else {
@@ -1472,42 +1402,41 @@ struct ContentView: View {
 
     private func toolButton(systemName: String, tool: Tool) -> some View {
         let isSelected = model.currentTool == tool && model.activePDFOverlayTool == .none
-        let isHovered = hoveredTool == systemName
-        let bg: Color = isSelected ? toolColor(tool) : isHovered ? Color.primary.opacity(0.14) : .clear
-        let fg: Color = isSelected ? contrastingColor(for: bg) : .primary
+        let selectedBg = toolColor(tool)
         let tip = toolTooltipInfo(for: tool)
-        return Button(action: {}) {
-            Image(systemName: systemName)
-                .font(toolbarIconFont)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                .background(bg)
-                .foregroundColor(fg)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .scaleEffect(isHovered ? 1.07 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
-                .pencilHoverEffect()
-        }
-        .onHover { hovering in
-            hoveredTool = hovering ? systemName : nil
-        }
-        .fastTooltip(tip.name, shortcut: tip.shortcut, edge: toolbarTooltipEdge)
-        .pointingHand()
-        .highPriorityGesture(
-            TapGesture().onEnded {
-                let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
-                showSettings = false
-                let hasSubOptions = (!tool.isSelectionTool && tool != .text)
-                if wasSelected {
-                    settingsTool = (settingsTool == tool || !hasSubOptions) ? nil : tool
-                } else {
-                    model.selectTool(tool)
-                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasSubOptions) ? tool : nil
-                }
+        return ToolbarHoverTracker { isHovered in
+            let bg: Color = isSelected ? selectedBg : (isHovered ? Color.primary.opacity(0.14) : .clear)
+            let fg: Color = isSelected ? contrastingColor(for: bg) : .primary
+            Button(action: {}) {
+                Image(systemName: systemName)
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(bg)
+                    .foregroundColor(fg)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(isHovered ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .pencilHoverEffect()
             }
-        )
+            .fastTooltip(tip.name, shortcut: tip.shortcut, edge: toolbarTooltipEdge)
+            .pointingHand()
+            .highPriorityGesture(
+                TapGesture().onEnded {
+                    let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
+                    showSettings = false
+                    let hasSubOptions = (!tool.isSelectionTool && tool != .text)
+                    if wasSelected {
+                        settingsTool = (settingsTool == tool || !hasSubOptions) ? nil : tool
+                    } else {
+                        model.selectTool(tool)
+                        settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasSubOptions) ? tool : nil
+                    }
+                }
+            )
+        }
     }
 
     private var hasActiveSelection: Bool {
@@ -2294,62 +2223,65 @@ struct ContentView: View {
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
         // 3. Pages, View Options, and Find/Search group (on the left)
-        Button(action: togglePDFPagesSubBar) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(
-                    activePDFSubBar == .pages
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "pdfPagesSubBar" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(activePDFSubBar == .pages ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: togglePDFPagesSubBar) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(
+                        activePDFSubBar == .pages
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(activePDFSubBar == .pages ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Pages", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Pages", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfPagesSubBar" : nil }
-        .pointingHand()
 
-        Button(action: togglePDFViewOptionsSubBar) {
-            Image(systemName: "eye")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(
-                    activePDFSubBar == .viewOptions
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "pdfViewOptionsSubBar" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(activePDFSubBar == .viewOptions ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: togglePDFViewOptionsSubBar) {
+                Image(systemName: "eye")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(
+                        activePDFSubBar == .viewOptions
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(activePDFSubBar == .viewOptions ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("View Options", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("View Options", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfViewOptionsSubBar" : nil }
-        .pointingHand()
 
-        Button(action: togglePDFFindSubBar) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(
-                    model.showPDFSearchBar
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "pdfSearch" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(model.showPDFSearchBar ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: togglePDFFindSubBar) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(
+                        model.showPDFSearchBar
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(model.showPDFSearchBar ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Find in PDF", shortcut: "⌘F", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Find in PDF", shortcut: "⌘F", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfSearch" : nil }
-        .pointingHand()
 
         // 4. Divider
         Divider()
@@ -2377,178 +2309,185 @@ struct ContentView: View {
             ? AnyLayout(VStackLayout(spacing: 1))
             : AnyLayout(HStackLayout(spacing: 1))
         zoomLayout {
-            Button(action: {
-                showSettings = false
-                model.zoomOutPDF()
-            }) {
-                Image(systemName: "minus.magnifyingglass")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                    .background((hoveredTool == "pdfZoomOut" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(.primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.zoomOutPDF()
+                }) {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(
+                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom Out",
+                    shortcut: isZoomLocked ? nil : "⌘-",
+                    edge: toolbarTooltipEdge
+                )
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(isZoomLocked)
-            .opacity(isZoomLocked ? 0.42 : 1.0)
-            .fastTooltip(
-                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom Out",
-                shortcut: isZoomLocked ? nil : "⌘-",
-                edge: toolbarTooltipEdge
-            )
-            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomOut" : nil }
-            .pointingHand()
 
             // Clicking cycles Fit Height (icon) → Fit Width (icon) → Free Zoom (%)
-            Button(action: {
-                showSettings = false
-                model.cyclePDFZoomMode()
-            }) {
-                Group {
-                    switch model.pdfZoomMode {
-                    case .fitHeight:
-                        Image(systemName: "arrow.up.and.down")
-                            .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                    case .fitWidth:
-                        Image(systemName: "arrow.left.and.right")
-                            .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                    case .free:
-                        Text("\(zoomPct)%")
-                            .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
-                            .lineLimit(1)
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.cyclePDFZoomMode()
+                }) {
+                    Group {
+                        switch model.pdfZoomMode {
+                        case .fitHeight:
+                            Image(systemName: "arrow.up.and.down")
+                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        case .fitWidth:
+                            Image(systemName: "arrow.left.and.right")
+                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        case .free:
+                            Text("\(zoomPct)%")
+                                .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                        }
                     }
-                }
-                .padding(.horizontal, isVertical ? 4 : 7)
-                .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
-                .background(
-                    model.pdfZoomMode != .free
-                        ? Color.accentColor.opacity(0.12)
-                        : ((hoveredTool == "pdfZoomReset" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .disabled(isZoomLocked)
-            .opacity(isZoomLocked ? 0.42 : 1.0)
-            .fastTooltip(zoomModeTooltip, edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomReset" : nil }
-            .pointingHand()
-
-            Button(action: {
-                showSettings = false
-                model.zoomInPDF()
-            }) {
-                Image(systemName: "plus.magnifyingglass")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                    .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                    .background((hoveredTool == "pdfZoomIn" && !isZoomLocked) ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(.primary)
+                    .padding(.horizontal, isVertical ? 4 : 7)
+                    .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
+                    .background(
+                        model.pdfZoomMode != .free
+                            ? Color.accentColor.opacity(0.12)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                     .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(zoomModeTooltip, edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(isZoomLocked)
-            .opacity(isZoomLocked ? 0.42 : 1.0)
-            .fastTooltip(
-                isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom In",
-                shortcut: isZoomLocked ? nil : "⌘+",
-                edge: toolbarTooltipEdge
-            )
-            .onHover { hovering in hoveredTool = (hovering && !isZoomLocked) ? "pdfZoomIn" : nil }
-            .pointingHand()
+
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.zoomInPDF()
+                }) {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(
+                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom In",
+                    shortcut: isZoomLocked ? nil : "⌘+",
+                    edge: toolbarTooltipEdge
+                )
+                .pointingHand()
+            }
         }
 
         // 9. Zoom Lock toggle (placed where Page Fitment used to sit)
-        Button(action: {
-            showSettings = false
-            model.togglePDFZoomLock()
-        }) {
-            Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
-                .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(
-                    isZoomLocked
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "pdfZoomLock" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(isZoomLocked ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                model.togglePDFZoomLock()
+            }) {
+                Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(
+                        isZoomLocked
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(isZoomLocked ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip(isZoomLocked ? "Unlock Zoom" : "Lock Zoom", shortcut: "⌘L", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip(isZoomLocked ? "Unlock Zoom" : "Lock Zoom", shortcut: "⌘L", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfZoomLock" : nil }
-        .pointingHand()
 
         // 10. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
         // 11. Annotate toggle
-        Button(action: togglePDFAnnotateSubBar) {
-            Image(systemName: "scribble")
-                .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 8, height: toolbarBtnMinH)
-                .background(model.isPDFAnnotationMode ? Color.accentColor : (hoveredTool == "pdfAnnotate" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.07)))
-                .foregroundColor(model.isPDFAnnotationMode ? .white : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: togglePDFAnnotateSubBar) {
+                Image(systemName: "scribble")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 16 : 14.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 8, height: toolbarBtnMinH)
+                    .background(model.isPDFAnnotationMode ? Color.accentColor : (isHovered ? Color.primary.opacity(0.14) : Color.primary.opacity(0.07)))
+                    .foregroundColor(model.isPDFAnnotationMode ? .white : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip(model.isPDFAnnotationMode ? "Hide Annotation Tools" : "Annotate PDF", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip(model.isPDFAnnotationMode ? "Hide Annotation Tools" : "Annotate PDF", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfAnnotate" : nil }
-        .pointingHand()
 
         // 12. Divider
         Divider()
             .frame(width: isVertical ? toolbarDividerH : nil, height: isVertical ? nil : toolbarDividerH)
 
         // 13. Print & Export directly on the main PDF toolbar
-        Button(action: {
-            showSettings = false
-            activePDFSubBar = .none
-            model.printCurrentPDF()
-        }) {
-            Image(systemName: "printer")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfPrint" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(.primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                activePDFSubBar = .none
+                model.printCurrentPDF()
+            }) {
+                Image(systemName: "printer")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Print PDF", shortcut: "⌘P", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Print PDF", shortcut: "⌘P", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfPrint" : nil }
-        .pointingHand()
 
-        Button(action: {
-            showSettings = false
-            activePDFSubBar = .none
-            model.showPDFExportOptions = true
-        }) {
-            Image(systemName: "square.and.arrow.up")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                .background(hoveredTool == "pdfExport" ? Color.primary.opacity(0.14) : .clear)
-                .foregroundColor(.primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                activePDFSubBar = .none
+                model.showPDFExportOptions = true
+            }) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Export PDF…", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Export PDF…", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfExport" : nil }
-        .pointingHand()
 
         // 14. Close (X) at the extreme right (no More / Settings menu in PDF view)
         actionToolbarButton(for: .home)
@@ -2758,29 +2697,29 @@ struct ContentView: View {
         isDisabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredTool == id && !isDisabled
-        return Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: toolbarNavBtnW > 30 ? 15.5 : 14, weight: .semibold))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 6)
-                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                .background(
-                    isActive
-                        ? Color.accentColor.opacity(0.20)
-                        : (isHovered ? Color.primary.opacity(0.14) : Color.clear)
-                )
-                .foregroundColor(isActive ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker(enabled: !isDisabled) { isHovered in
+            Button(action: action) {
+                Image(systemName: systemImage)
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15.5 : 14, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(
+                        isActive
+                            ? Color.accentColor.opacity(0.20)
+                            : (isHovered ? Color.primary.opacity(0.14) : Color.clear)
+                    )
+                    .foregroundColor(isActive ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .opacity(isDisabled ? 0.42 : 1.0)
+            .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.42 : 1.0)
-        .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = (hovering && !isDisabled) ? id : nil }
-        .pointingHand()
     }
 
     private var pdfAnnotationSubBar: some View {
@@ -2806,77 +2745,81 @@ struct ContentView: View {
                 .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
 
             // Phase 2 PDF Markup Tools: Sticky Note, Signature, Redaction, Loupe
-            Button(action: {
-                settingsTool = nil
-                model.activePDFOverlayTool = (model.activePDFOverlayTool == .stickyNote) ? .none : .stickyNote
-            }) {
-                Image(systemName: "note.text")
-                    .font(toolbarIconFont)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .stickyNote ? Color.accentColor : (hoveredTool == "pdfSticky" ? Color.primary.opacity(0.14) : Color.clear))
-                    .foregroundColor(model.activePDFOverlayTool == .stickyNote ? .white : .primary)
-                    .clipShape(Capsule())
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    settingsTool = nil
+                    model.activePDFOverlayTool = (model.activePDFOverlayTool == .stickyNote) ? .none : .stickyNote
+                }) {
+                    Image(systemName: "note.text")
+                        .font(toolbarIconFont)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                        .background(model.activePDFOverlayTool == .stickyNote ? Color.accentColor : (isHovered ? Color.primary.opacity(0.14) : Color.clear))
+                        .foregroundColor(model.activePDFOverlayTool == .stickyNote ? .white : .primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Add Sticky Note (Click Page)", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .fastTooltip("Add Sticky Note (Click Page)", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfSticky" : nil }
-            .pointingHand()
 
-            Button(action: {
-                settingsTool = nil
-                model.showPDFSignatureDrawer = true
-            }) {
-                Image(systemName: "signature")
-                    .font(toolbarIconFont)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfSign" ? Color.primary.opacity(0.14) : Color.clear)
-                    .foregroundColor(.primary)
-                    .clipShape(Capsule())
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    settingsTool = nil
+                    model.showPDFSignatureDrawer = true
+                }) {
+                    Image(systemName: "signature")
+                        .font(toolbarIconFont)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : Color.clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Insert Signature", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .fastTooltip("Insert Signature", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfSign" : nil }
-            .pointingHand()
 
-            Button(action: {
-                settingsTool = nil
-                model.activePDFOverlayTool = (model.activePDFOverlayTool == .redaction) ? .none : .redaction
-            }) {
-                Image(systemName: "rectangle.fill")
-                    .font(toolbarIconFont)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .redaction ? Color.red.opacity(0.85) : (hoveredTool == "pdfRedact" ? Color.primary.opacity(0.14) : Color.clear))
-                    .foregroundColor(model.activePDFOverlayTool == .redaction ? .white : .primary)
-                    .clipShape(Capsule())
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    settingsTool = nil
+                    model.activePDFOverlayTool = (model.activePDFOverlayTool == .redaction) ? .none : .redaction
+                }) {
+                    Image(systemName: "rectangle.fill")
+                        .font(toolbarIconFont)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                        .background(model.activePDFOverlayTool == .redaction ? Color.red.opacity(0.85) : (isHovered ? Color.primary.opacity(0.14) : Color.clear))
+                        .foregroundColor(model.activePDFOverlayTool == .redaction ? .white : .primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Redact Area (Drag Rectangle)", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .fastTooltip("Redact Area (Drag Rectangle)", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfRedact" : nil }
-            .pointingHand()
 
-            Button(action: {
-                settingsTool = nil
-                model.activePDFOverlayTool = (model.activePDFOverlayTool == .loupe) ? .none : .loupe
-            }) {
-                Image(systemName: "plus.magnifyingglass")
-                    .font(toolbarIconFont)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(model.activePDFOverlayTool == .loupe ? Color.accentColor : (hoveredTool == "pdfLoupe" ? Color.primary.opacity(0.14) : Color.clear))
-                    .foregroundColor(model.activePDFOverlayTool == .loupe ? .white : .primary)
-                    .clipShape(Capsule())
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    settingsTool = nil
+                    model.activePDFOverlayTool = (model.activePDFOverlayTool == .loupe) ? .none : .loupe
+                }) {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(toolbarIconFont)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                        .background(model.activePDFOverlayTool == .loupe ? Color.accentColor : (isHovered ? Color.primary.opacity(0.14) : Color.clear))
+                        .foregroundColor(model.activePDFOverlayTool == .loupe ? .white : .primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Add Magnifier Loupe (Click Page)", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .fastTooltip("Add Magnifier Loupe (Click Page)", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "pdfLoupe" : nil }
-            .pointingHand()
 
             Divider()
                 .frame(width: isVertical ? 20 : nil, height: isVertical ? nil : 22)
@@ -2893,31 +2836,32 @@ struct ContentView: View {
     }
 
     private var pdfSidebarToggleButton: some View {
-        Button(action: {
-            showSettings = false
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                model.showPDFSidebar.toggle()
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    model.showPDFSidebar.toggle()
+                }
+            }) {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
+                    .background(
+                        model.showPDFSidebar
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(isHovered ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .pencilHoverEffect()
             }
-        }) {
-            Image(systemName: "sidebar.left")
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .frame(width: toolbarNavBtnW + 4, height: toolbarBtnMinH)
-                .background(
-                    model.showPDFSidebar
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "pdfSidebar" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .scaleEffect(hoveredTool == "pdfSidebar" ? 1.07 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: hoveredTool == "pdfSidebar")
-                .pencilHoverEffect()
+            .buttonStyle(.plain)
+            .fastTooltip("Toggle Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Toggle Sidebar", shortcut: "⌘\\", edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = hovering ? "pdfSidebar" : nil }
-        .pointingHand()
     }
 
     private var pdfPageNavControls: some View {
@@ -2930,51 +2874,53 @@ struct ContentView: View {
         let canNext = isTwoPage ? (spreadLeft + 2 < pageCount) : (currentIdx + 1 < pageCount)
 
         return HStack(spacing: 2) {
-            Button(action: {
-                showSettings = false
-                cancelPDFPageNumberInput()
-                model.previousPDFPage()
-            }) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
-                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
-                    .background(hoveredTool == "prevPage" ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(canPrev ? .primary : .secondary.opacity(0.45))
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "prevPage" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "prevPage")
-                    .pencilHoverEffect()
+            ToolbarHoverTracker(enabled: canPrev) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    cancelPDFPageNumberInput()
+                    model.previousPDFPage()
+                }) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                        .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(canPrev ? .primary : .secondary.opacity(0.45))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .scaleEffect(isHovered ? 1.07 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(!canPrev)
+                .fastTooltip("Previous Page", shortcut: ",", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(!canPrev)
-            .fastTooltip("Previous Page", shortcut: ",", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "prevPage" : nil }
-            .pointingHand()
 
             pdfInlinePageNumberControl
 
-            Button(action: {
-                showSettings = false
-                cancelPDFPageNumberInput()
-                model.nextPDFPage()
-            }) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
-                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
-                    .background(hoveredTool == "nextPage" ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(canNext ? .primary : .secondary.opacity(0.45))
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "nextPage" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "nextPage")
-                    .pencilHoverEffect()
+            ToolbarHoverTracker(enabled: canNext) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    cancelPDFPageNumberInput()
+                    model.nextPDFPage()
+                }) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                        .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(canNext ? .primary : .secondary.opacity(0.45))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .scaleEffect(isHovered ? 1.07 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(!canNext)
+                .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(!canNext)
-            .fastTooltip("Next Page", shortcut: ".", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "nextPage" : nil }
-            .pointingHand()
         }
     }
 
@@ -3036,116 +2982,116 @@ struct ContentView: View {
             .padding(.horizontal, 6)
             .frame(minHeight: toolbarBtnMinH)
         } else {
-            Button(action: {
-                showSettings = false
-                beginEditingPDFPageNumber()
-            }) {
-                Text(pageBadgeText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: toolbarBtnMinH)
-                    .background(hoveredTool == "pdfPageBadge" ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(.primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    showSettings = false
+                    beginEditingPDFPageNumber()
+                }) {
+                    Text(pageBadgeText)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .fastTooltip("Jump to Page", shortcut: "⌘G", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .fastTooltip("Jump to Page", shortcut: "⌘G", edge: toolbarTooltipEdge)
-            .onHover { hovering in
-                hoveredTool = hovering ? "pdfPageBadge" : nil
-            }
-            .pointingHand()
         }
     }
 
     private var scenesToolbarGroup: some View {
-        HStack(spacing: 2) {
-            Button(action: {
-                showSettings = false
-                model.goToPreviousScene()
-            }) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
-                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
-                    .background(hoveredTool == "prevScene" ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(model.scenes.isEmpty ? .secondary.opacity(0.45) : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "prevScene" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "prevScene")
-                    .pencilHoverEffect()
+        let hasScenes = !model.scenes.isEmpty
+        return HStack(spacing: 2) {
+            ToolbarHoverTracker(enabled: hasScenes) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.goToPreviousScene()
+                }) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                        .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(hasScenes ? .primary : .secondary.opacity(0.45))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .scaleEffect(isHovered ? 1.07 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasScenes)
+                .fastTooltip("Previous Scene", shortcut: ",", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(model.scenes.isEmpty)
-            .fastTooltip("Previous Scene", shortcut: ",", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "prevScene" : nil }
-            .pointingHand()
 
             scenesMenu
 
-            Button(action: {
-                showSettings = false
-                model.goToNextScene()
-            }) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
-                    .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
-                    .background(hoveredTool == "nextScene" ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(model.scenes.isEmpty ? .secondary.opacity(0.45) : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "nextScene" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "nextScene")
-                    .pencilHoverEffect()
+            ToolbarHoverTracker(enabled: hasScenes) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.goToNextScene()
+                }) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13, weight: .semibold))
+                        .frame(width: toolbarNavBtnW, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(hasScenes ? .primary : .secondary.opacity(0.45))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .scaleEffect(isHovered ? 1.07 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasScenes)
+                .fastTooltip("Next Scene", shortcut: ".", edge: toolbarTooltipEdge)
+                .pointingHand()
             }
-            .buttonStyle(.plain)
-            .disabled(model.scenes.isEmpty)
-            .fastTooltip("Next Scene", shortcut: ".", edge: toolbarTooltipEdge)
-            .onHover { hovering in hoveredTool = hovering ? "nextScene" : nil }
-            .pointingHand()
         }
     }
 
     private func actionToolbarButton(for item: ToolbarItemID) -> some View {
-        let isHovered = hoveredTool == item.rawValue
         let isActive = isToolbarItemActive(item)
         let isDisabled = isToolbarItemDisabled(item)
         let isDestructive = item == .clear
 
-        return Button(action: {
-            showSettings = false
-            performToolbarAction(for: item)
-        }) {
-            Image(systemName: dynamicIcon(for: item))
-                .font(toolbarIconFont)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                .background(
-                    isActive ? Color.accentColor :
-                    isHovered ? Color.primary.opacity(0.14) : .clear
-                )
-                .foregroundColor(
-                    isDisabled ? .secondary.opacity(0.45) :
-                    isActive ? .white :
-                    isDestructive ? .red : .primary
-                )
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .scaleEffect(isHovered ? 1.07 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
-                .pencilHoverEffect()
+        return ToolbarHoverTracker(enabled: !isDisabled) { isHovered in
+            Button(action: {
+                showSettings = false
+                performToolbarAction(for: item)
+            }) {
+                Image(systemName: dynamicIcon(for: item))
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(
+                        isActive ? Color.accentColor :
+                        isHovered ? Color.primary.opacity(0.14) : .clear
+                    )
+                    .foregroundColor(
+                        isDisabled ? .secondary.opacity(0.45) :
+                        isActive ? .white :
+                        isDestructive ? .red : .primary
+                    )
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(isHovered ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .fastTooltip(dynamicTooltip(for: item), shortcut: shortcutLabel(for: item), edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .fastTooltip(dynamicTooltip(for: item), shortcut: shortcutLabel(for: item), edge: toolbarTooltipEdge)
-        .onHover { hovering in
-            hoveredTool = hovering ? item.rawValue : nil
-        }
-        .pointingHand()
     }
 
     private func customizingToolbarChip(for item: ToolbarItemID) -> some View {
@@ -3651,42 +3597,41 @@ struct ContentView: View {
         #endif
         let maxPopoverHeight = max(220, windowHeight - 130)
 
-        return Button(action: {
-            showSettings = false
-            showScenes.toggle()
-        }) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "rectangle.stack")
-                    .font(toolbarIconFont)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                    .background(hoveredTool == "scenes" || showScenes ? Color.primary.opacity(0.14) : .clear)
-                    .foregroundColor(showScenes ? .accentColor : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .scaleEffect(hoveredTool == "scenes" ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: hoveredTool == "scenes")
-                    .pencilHoverEffect()
-
-                if !model.scenes.isEmpty {
-                    Text("\(model.scenes.count)")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.accentColor)
+        return ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                showScenes.toggle()
+            }) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "rectangle.stack")
+                        .font(toolbarIconFont)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                        .background(isHovered || showScenes ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(showScenes ? .accentColor : .primary)
                         .clipShape(Capsule())
-                        .offset(x: 2, y: -1)
+                        .contentShape(Capsule())
+                        .scaleEffect(isHovered ? 1.07 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .pencilHoverEffect()
+
+                    if !model.scenes.isEmpty {
+                        Text("\(model.scenes.count)")
+                            .font(.system(size: 9, weight: .bold).monospacedDigit())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor)
+                            .clipShape(Capsule())
+                            .offset(x: 2, y: -1)
+                    }
                 }
             }
+            .buttonStyle(.plain)
+            .fastTooltip("Scenes", shortcut: "⇧X", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("Scenes", shortcut: "⇧X", edge: toolbarTooltipEdge)
-        .onHover { hovering in
-            hoveredTool = hovering ? "scenes" : nil
-        }
-        .pointingHand()
         .popover(isPresented: $showScenes, attachmentAnchor: .rect(.bounds), arrowEdge: popoverArrowEdge) {
             VStack(spacing: 0) {
                 // Header
@@ -3993,38 +3938,37 @@ struct ContentView: View {
     }
 
     private var settingsMenu: some View {
-        Button(action: {
-            withAnimation(.easeOut(duration: 0.15)) {
-                if !showSettings {
-                    settingsTool = nil
-                    showScenes = false
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    if !showSettings {
+                        settingsTool = nil
+                        showScenes = false
+                    }
+                    showSettings.toggle()
                 }
-                showSettings.toggle()
+            }) {
+                Image(systemName: "line.3.horizontal")
+                    .font(toolbarIconFont)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(
+                        showSettings
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(showSettings ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .scaleEffect(isHovered ? 1.07 : 1.0)
+                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .pencilHoverEffect()
             }
-        }) {
-            Image(systemName: "line.3.horizontal")
-                .font(toolbarIconFont)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                .background(
-                    showSettings
-                        ? Color.accentColor.opacity(0.18)
-                        : (hoveredTool == "settings" ? Color.primary.opacity(0.14) : .clear)
-                )
-                .foregroundColor(showSettings ? .accentColor : .primary)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .scaleEffect(hoveredTool == "settings" ? 1.07 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: hoveredTool == "settings")
-                .pencilHoverEffect()
+            .buttonStyle(.plain)
+            .fastTooltip("More Tools & Settings", edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .fastTooltip("More Tools & Settings", edge: toolbarTooltipEdge)
-        .onHover { hovering in
-            hoveredTool = hovering ? "settings" : nil
-        }
-        .pointingHand()
     }
 
     @ViewBuilder
@@ -4063,39 +4007,38 @@ struct ContentView: View {
         let tabStrip = tabStripLayout {
             ForEach(availableTabs, id: \.self) { tab in
                 let isSelected = effectiveTab == tab
-                let hoverId = "moreTab-\(tab.rawValue)"
-                let isHovered = hoveredTool == hoverId
-                Button(action: {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        activeMoreTab = tab
-                    }
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 12.5, weight: .semibold))
-                        if showTabLabels {
-                            Text(tab.title)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
+                ToolbarHoverTracker { isHovered in
+                    Button(action: {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            activeMoreTab = tab
                         }
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 12.5, weight: .semibold))
+                            if showTabLabels {
+                                Text(tab.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, showTabLabels ? 9 : 7)
+                        .padding(.vertical, 5)
+                        .frame(minWidth: showTabLabels ? nil : 30, minHeight: 28)
+                        .background(
+                            isSelected
+                                ? Color.accentColor
+                                : (isHovered ? Color.primary.opacity(0.10) : Color.clear)
+                        )
+                        .foregroundColor(isSelected ? .white : .primary.opacity(0.85))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
                     }
-                    .padding(.horizontal, showTabLabels ? 9 : 7)
-                    .padding(.vertical, 5)
-                    .frame(minWidth: showTabLabels ? nil : 30, minHeight: 28)
-                    .background(
-                        isSelected
-                            ? Color.accentColor
-                            : (isHovered ? Color.primary.opacity(0.10) : Color.clear)
-                    )
-                    .foregroundColor(isSelected ? .white : .primary.opacity(0.85))
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
+                    .buttonStyle(.plain)
+                    .fastTooltip(tab.title, edge: toolbarTooltipEdge)
+                    .pointingHand()
                 }
-                .buttonStyle(.plain)
-                .fastTooltip(tab.title, edge: toolbarTooltipEdge)
-                .onHover { hovering in hoveredTool = hovering ? hoverId : nil }
-                .pointingHand()
             }
         }
         .padding(2)
@@ -4391,46 +4334,46 @@ struct ContentView: View {
         isDisabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredTool == id && !isDisabled
-        return Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .frame(width: 17, alignment: .center)
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 2)
-                if let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 10, weight: .medium).monospaced())
-                        .foregroundColor(isActive ? .white.opacity(0.82) : .secondary.opacity(0.75))
+        ToolbarHoverTracker(enabled: !isDisabled) { isHovered in
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .frame(width: 17, alignment: .center)
+                    Text(label)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 2)
+                    if let shortcut {
+                        Text(shortcut)
+                            .font(.system(size: 10, weight: .medium).monospaced())
+                            .foregroundColor(isActive ? .white.opacity(0.82) : .secondary.opacity(0.75))
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    isActive
+                        ? Color.accentColor
+                        : (isHovered
+                            ? (isDestructive ? Color.red.opacity(0.14) : Color.primary.opacity(0.12))
+                            : Color.primary.opacity(0.06))
+                )
+                .foregroundColor(
+                    isDisabled ? .secondary.opacity(0.45) :
+                    isActive ? .white :
+                    isDestructive ? .red : .primary
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(RoundedRectangle(cornerRadius: 9))
+                .pencilHoverEffect()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isActive
-                    ? Color.accentColor
-                    : (isHovered
-                        ? (isDestructive ? Color.red.opacity(0.14) : Color.primary.opacity(0.12))
-                        : Color.primary.opacity(0.06))
-            )
-            .foregroundColor(
-                isDisabled ? .secondary.opacity(0.45) :
-                isActive ? .white :
-                isDestructive ? .red : .primary
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-            .pencilHoverEffect()
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .onHover { hovering in hoveredTool = (hovering && !isDisabled) ? id : nil }
-        .pointingHand()
     }
 
     private func moreConfigBgChip(
@@ -4440,30 +4383,30 @@ struct ContentView: View {
         isActive: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredTool == id
-        return Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
+        ToolbarHoverTracker { isHovered in
+            Button(action: action) {
+                VStack(spacing: 4) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+                .background(
+                    isActive
+                        ? Color.accentColor
+                        : (isHovered ? Color.primary.opacity(0.12) : Color.primary.opacity(0.06))
+                )
+                .foregroundColor(isActive ? .white : .primary)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(RoundedRectangle(cornerRadius: 9))
+                .pencilHoverEffect()
             }
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity)
-            .background(
-                isActive
-                    ? Color.accentColor
-                    : (isHovered ? Color.primary.opacity(0.12) : Color.primary.opacity(0.06))
-            )
-            .foregroundColor(isActive ? .white : .primary)
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-            .pencilHoverEffect()
+            .buttonStyle(.plain)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in hoveredTool = hovering ? id : nil }
-        .pointingHand()
     }
 
     private func moreSubBarIconButton(
@@ -4476,33 +4419,33 @@ struct ContentView: View {
         isDisabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredTool == id && !isDisabled
-        return Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 6)
-                .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
-                .background(
-                    isActive
-                        ? Color.accentColor.opacity(0.20)
-                        : (isHovered ? (isDestructive ? Color.red.opacity(0.14) : Color.primary.opacity(0.14)) : Color.clear)
-                )
-                .foregroundColor(
-                    isDisabled ? .secondary.opacity(0.45) :
-                    isActive ? .accentColor :
-                    isDestructive ? .red : .primary
-                )
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .pencilHoverEffect()
+        ToolbarHoverTracker(enabled: !isDisabled) { isHovered in
+            Button(action: action) {
+                Image(systemName: systemImage)
+                    .font(.system(size: toolbarNavBtnW > 30 ? 15 : 13.5, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: toolbarBtnMinW, minHeight: toolbarBtnMinH)
+                    .background(
+                        isActive
+                            ? Color.accentColor.opacity(0.20)
+                            : (isHovered ? (isDestructive ? Color.red.opacity(0.14) : Color.primary.opacity(0.14)) : Color.clear)
+                    )
+                    .foregroundColor(
+                        isDisabled ? .secondary.opacity(0.45) :
+                        isActive ? .accentColor :
+                        isDestructive ? .red : .primary
+                    )
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .opacity(isDisabled ? 0.45 : 1.0)
+            .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
+            .pointingHand()
         }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.45 : 1.0)
-        .fastTooltip(tooltip, shortcut: shortcut, edge: toolbarTooltipEdge)
-        .onHover { hovering in hoveredTool = (hovering && !isDisabled) ? id : nil }
-        .pointingHand()
     }
 
     private func handleImageDrop(providers: [NSItemProvider]) -> Bool {
@@ -5293,6 +5236,34 @@ extension View {
 
     func fastTooltip(_ label: String, shortcut: String? = nil, edge: Edge = .top) -> some View {
         modifier(FastTooltipModifier(label: label, shortcut: shortcut, edge: edge))
+    }
+}
+
+/// Isolates per-button pointer hover state into its own leaf view so hovering toolbar
+/// buttons never mutates `@State` on `ContentView` or invalidates `ContentView.body`.
+private struct ToolbarHoverTracker<Content: View>: View {
+    let enabled: Bool
+    @State private var isHovered: Bool = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    init(enabled: Bool = true, @ViewBuilder content: @escaping (Bool) -> Content) {
+        self.enabled = enabled
+        self.content = content
+    }
+
+    var body: some View {
+        content(isHovered && enabled)
+            .onHover { hovering in
+                let next = hovering && enabled
+                if isHovered != next {
+                    isHovered = next
+                }
+            }
+            .onChange(of: enabled) { _, newEnabled in
+                if !newEnabled && isHovered {
+                    isHovered = false
+                }
+            }
     }
 }
 

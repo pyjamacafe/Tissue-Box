@@ -677,10 +677,33 @@ function codeToShapeKind(code: number): ShapeKind {
   }
 }
 
+type Uint8ArrayConstructorWithBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (str: string) => Uint8Array;
+};
+
+type Uint8ArrayWithBase64 = Uint8Array & {
+  toBase64?: () => string;
+};
+
 export function base64ToBytes(b64: string): Uint8Array {
-  const clean = stripDataUrlPrefix(b64).replace(/\s+/g, '');
-  if (!clean) return new Uint8Array(0);
-  const binary = atob(clean);
+  const stripped = stripDataUrlPrefix(b64);
+  if (!stripped) return new Uint8Array(0);
+  const nativeFromBase64 = (Uint8Array as Uint8ArrayConstructorWithBase64).fromBase64;
+  if (typeof nativeFromBase64 === 'function') {
+    try {
+      return nativeFromBase64(stripped);
+    } catch {
+      // Fall through to whitespace-tolerant atob path
+    }
+  }
+  let binary: string;
+  try {
+    binary = atob(stripped);
+  } catch {
+    const clean = stripped.replace(/\s+/g, '');
+    if (!clean) return new Uint8Array(0);
+    binary = atob(clean);
+  }
   const len = binary.length;
   const out = new Uint8Array(len);
   for (let i = 0; i < len; i++) {
@@ -691,32 +714,74 @@ export function base64ToBytes(b64: string): Uint8Array {
 
 export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
+  const withNative = bytes as Uint8ArrayWithBase64;
+  if (typeof withNative.toBase64 === 'function') {
+    return withNative.toBase64();
+  }
   const chunkSize = 0x8000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    parts.push(String.fromCharCode(...sub));
+    parts.push(String.fromCharCode.apply(null, sub as unknown as number[]));
   }
   return btoa(parts.join(''));
 }
 
 function fnv1aKey(bytes: Uint8Array): string {
   // Fast deterministic hash + length bucket; exact byte comparison resolves any collision.
+  const len = bytes.length;
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    h1 ^= b;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= b;
-    h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+  if (len <= 65536) {
+    for (let i = 0; i < len; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= b;
+      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+    }
+  } else {
+    // Sample head + tail + strided interior so multi-MB PDFs bucket in <0.1ms (exact bytesEqual resolves collisions)
+    const edge = 4096;
+    for (let i = 0; i < edge; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= b;
+      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+    }
+    const step = Math.max(1, Math.floor((len - edge * 2) / 4096));
+    for (let i = edge; i < len - edge; i += step) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= b;
+      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+    }
+    for (let i = len - edge; i < len; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= b;
+      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
+    }
   }
-  return `${bytes.length}:${h1 >>> 0}:${h2 >>> 0}`;
+  return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
+  const len = a.length;
+  if (len !== b.length) return false;
+  let i = 0;
+  if (len >= 16) {
+    const viewA = new DataView(a.buffer, a.byteOffset, len);
+    const viewB = new DataView(b.buffer, b.byteOffset, len);
+    const wordEnd = len & ~3;
+    for (; i < wordEnd; i += 4) {
+      if (viewA.getUint32(i, true) !== viewB.getUint32(i, true)) return false;
+    }
+  }
+  for (; i < len; i++) {
     if (a[i] !== b[i]) return false;
   }
   return true;
@@ -727,9 +792,11 @@ async function deflateRaw(input: Uint8Array): Promise<Uint8Array | null> {
   try {
     const cs = new CompressionStream('deflate-raw');
     const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(input.byteLength);
-    copy.set(input);
-    const writePromise = writer.write(copy).then(() => writer.close());
+    const chunk =
+      input.buffer instanceof ArrayBuffer
+        ? (input as Uint8Array<ArrayBuffer>)
+        : input.slice();
+    const writePromise = writer.write(chunk).then(() => writer.close());
     const resp = new Response(cs.readable);
     const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
     return new Uint8Array(buf);
@@ -744,21 +811,24 @@ async function inflateRaw(input: Uint8Array): Promise<Uint8Array> {
   }
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(input.byteLength);
-  copy.set(input);
-  const writePromise = writer.write(copy).then(() => writer.close());
+  const chunk =
+    input.buffer instanceof ArrayBuffer
+      ? (input as Uint8Array<ArrayBuffer>)
+      : input.slice();
+  const writePromise = writer.write(chunk).then(() => writer.close());
   const resp = new Response(ds.readable);
   const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
   return new Uint8Array(buf);
 }
 
-class BinaryWriter {
+export class BinaryWriter {
   private buf: Uint8Array;
   private view: DataView;
   private offset = 0;
 
   constructor(initialCapacity = 4096) {
-    this.buf = new Uint8Array(initialCapacity);
+    const cap = Math.max(1, Math.trunc(initialCapacity));
+    this.buf = new Uint8Array(cap);
     this.view = new DataView(this.buf.buffer);
   }
 
@@ -805,13 +875,49 @@ class BinaryWriter {
   }
 
   writeColor(c: CodableColor): void {
-    this.writeFloat64(c.r);
-    this.writeFloat64(c.g);
-    this.writeFloat64(c.b);
-    this.writeFloat64(c.a);
+    this.ensure(32);
+    const v = this.view;
+    const o = this.offset;
+    v.setFloat64(o, c.r, true);
+    v.setFloat64(o + 8, c.g, true);
+    v.setFloat64(o + 16, c.b, true);
+    v.setFloat64(o + 24, c.a, true);
+    this.offset = o + 32;
+  }
+
+  writePointArray(points: Point[]): void {
+    const count = points.length;
+    this.ensure(4 + count * 16);
+    const v = this.view;
+    let o = this.offset;
+    v.setUint32(o, count >>> 0, true);
+    o += 4;
+    for (let i = 0; i < count; i++) {
+      const pt = points[i];
+      v.setFloat64(o, pt.x, true);
+      v.setFloat64(o + 8, pt.y, true);
+      o += 16;
+    }
+    this.offset = o;
   }
 
   writeString(str: string): void {
+    const strLen = str.length;
+    if (strLen === 0) {
+      this.writeUInt32(0);
+      return;
+    }
+    if (strLen <= 4096) {
+      const maxBytes = strLen * 3;
+      this.ensure(4 + maxBytes);
+      const lenOffset = this.offset;
+      const start = lenOffset + 4;
+      const { written } = textEncoder.encodeInto(str, this.buf.subarray(start, start + maxBytes));
+      const byteLen = written ?? 0;
+      this.view.setUint32(lenOffset, byteLen >>> 0, true);
+      this.offset = start + byteLen;
+      return;
+    }
     const utf8 = textEncoder.encode(str);
     this.writeUInt32(utf8.length);
     this.writeBytes(utf8);
@@ -831,11 +937,13 @@ class BinaryWriter {
   }
 
   finish(): Uint8Array {
-    return this.buf.slice(0, this.offset);
+    // Only zero-copy when the backing buffer is filled to exact capacity so oversized
+    // backing ArrayBuffers never leak trailing bytes across Worker transfers or IPC.
+    return this.offset === this.buf.length ? this.buf : this.buf.slice(0, this.offset);
   }
 }
 
-class BinaryReader {
+export class BinaryReader {
   private readonly bytes: Uint8Array;
   private readonly view: DataView;
   private offset = 0;
@@ -890,12 +998,36 @@ class BinaryReader {
   }
 
   readColor(): CodableColor {
-    return {
-      r: this.readFloat64(),
-      g: this.readFloat64(),
-      b: this.readFloat64(),
-      a: this.readFloat64(),
+    this.ensure(32);
+    const v = this.view;
+    const o = this.offset;
+    const color: CodableColor = {
+      r: v.getFloat64(o, true),
+      g: v.getFloat64(o + 8, true),
+      b: v.getFloat64(o + 16, true),
+      a: v.getFloat64(o + 24, true),
     };
+    this.offset = o + 32;
+    return color;
+  }
+
+  readPointArray(count: number): Point[] {
+    if (count > 0x0fffffff) {
+      throw new Error('The .wb file is truncated or corrupted.');
+    }
+    this.ensure(count * 16);
+    const points: Point[] = new Array(count);
+    const v = this.view;
+    let o = this.offset;
+    for (let i = 0; i < count; i++) {
+      points[i] = {
+        x: v.getFloat64(o, true),
+        y: v.getFloat64(o + 8, true),
+      };
+      o += 16;
+    }
+    this.offset = o;
+    return points;
   }
 
   readSlice(len: number): Uint8Array {
@@ -957,8 +1089,25 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
   const pdfDoc = data.pdfDocument ?? null;
   const pdfBlobIndex = pdfDoc ? addBlob(pdfDoc.pdfDataBase64) : TBWB_EMPTY_BLOB_INDEX;
 
-  // 2. Pack vector & metadata section losslessly.
-  const writer = new BinaryWriter();
+  // 2. Pack vector & metadata section losslessly (pre-estimate capacity to avoid repeated doublings).
+  let estimatedPointCount = 0;
+  for (let i = 0; i < strokes.length; i++) estimatedPointCount += strokes[i].points.length;
+  for (let i = 0; i < fills.length; i++) {
+    const contours = fills[i].contours;
+    for (let c = 0; c < contours.length; c++) estimatedPointCount += contours[c].length;
+  }
+  const estimatedVectorCapacity = Math.max(
+    4096,
+    64 +
+      estimatedPointCount * 16 +
+      strokes.length * 96 +
+      placedImages.length * 96 +
+      fills.length * 96 +
+      scenes.length * 80 +
+      shapes.length * 144 +
+      textLabels.length * 144
+  );
+  const writer = new BinaryWriter(estimatedVectorCapacity);
   writer.writeUInt32(strokes.length);
   writer.writeUInt32(placedImages.length);
   writer.writeUInt32(fills.length);
@@ -977,11 +1126,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     if (s.isSharpie) flags |= 1 << 2;
     if (s.isHighlighter) flags |= 1 << 3;
     writer.writeUInt8(flags);
-    writer.writeUInt32(s.points.length);
-    for (const pt of s.points) {
-      writer.writeFloat64(pt.x);
-      writer.writeFloat64(pt.y);
-    }
+    writer.writePointArray(s.points);
   }
 
   for (let i = 0; i < placedImages.length; i++) {
@@ -1002,11 +1147,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
     writer.writeInt32(f.presetIndex);
     writer.writeUInt32(f.contours.length);
     for (const loop of f.contours) {
-      writer.writeUInt32(loop.length);
-      for (const pt of loop) {
-        writer.writeFloat64(pt.x);
-        writer.writeFloat64(pt.y);
-      }
+      writer.writePointArray(loop);
     }
   }
 
@@ -1272,10 +1413,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     const presetIndex = reader.readInt32();
     const flags = reader.readUInt8();
     const pointCount = reader.readUInt32();
-    const points: Point[] = new Array(pointCount);
-    for (let j = 0; j < pointCount; j++) {
-      points[j] = { x: reader.readFloat64(), y: reader.readFloat64() };
-    }
+    const points = reader.readPointArray(pointCount);
     const isHighlighter = (flags & (1 << 3)) !== 0;
     strokes[i] = {
       id,
@@ -1325,11 +1463,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
     const contours: Point[][] = new Array(contourCount);
     for (let c = 0; c < contourCount; c++) {
       const ptCount = reader.readUInt32();
-      const loop: Point[] = new Array(ptCount);
-      for (let p = 0; p < ptCount; p++) {
-        loop[p] = { x: reader.readFloat64(), y: reader.readFloat64() };
-      }
-      contours[c] = loop;
+      contours[c] = reader.readPointArray(ptCount);
     }
     fills[i] = { id, contours, color, opacity, presetIndex };
   }
