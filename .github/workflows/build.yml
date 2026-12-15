@@ -1,4 +1,4 @@
-name: Build macOS & iOS App
+name: Build macOS App
 
 on:
   push:
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: build-apple-${{ github.ref }}
+  group: build-macos-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,8 +42,8 @@ jobs:
             echo "skip_duplicate=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
-    name: Build macOS 27 & iOS 27
+  build-macos:
+    name: Build macOS 27
     needs: check-tag
     if: needs.check-tag.outputs.skip_duplicate != 'true'
     runs-on: xcode-27
@@ -72,30 +72,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Build Tissue Box (Release, iOS 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath "${{ runner.temp }}/DerivedData-iOS" \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package macOS DMG & iOS IPA
+      - name: Package macOS DMG
         run: |
           MAC_APP="${{ runner.temp }}/DerivedData-macOS/Build/Products/Release/Tissue Box.app"
-          IOS_APP="${{ runner.temp }}/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
           OUT="${{ runner.temp }}/dist"
-          IPA_STAGE="${{ runner.temp }}/ipa-stage"
 
-          mkdir -p "$OUT" "$IPA_STAGE/Payload"
+          mkdir -p "$OUT"
 
           hdiutil create \
             -volname "Tissue Box" \
@@ -103,11 +85,8 @@ jobs:
             -ov -format UDZO \
             "$OUT/TissueBox-macOS-arm64.dmg"
 
-          cp -R "$IOS_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iOS-arm64.ipa" Payload)
-
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-macOS-iOS-27
+          name: TissueBox-macOS-27
           path: ${{ runner.temp }}/dist/*

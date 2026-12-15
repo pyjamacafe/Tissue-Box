@@ -7,6 +7,31 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "Build macOS (.dmg / .zip)"
+        type: boolean
+        default: true
+      build_ios:
+        description: "Build iOS Universal (.ipa)"
+        type: boolean
+        default: false
+      build_ipad:
+        description: "Build iPad (.ipa)"
+        type: boolean
+        default: false
+      build_iphone:
+        description: "Build iPhone (.ipa)"
+        type: boolean
+        default: false
+      build_windows:
+        description: "Build Windows desktop (.exe)"
+        type: boolean
+        default: false
+      build_linux:
+        description: "Build Linux desktop (.deb / .AppImage)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -16,8 +41,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-apple:
-    name: Build macOS & iOS
+  classify-release:
+    name: Classify Release Targets
+    runs-on: ubuntu-latest
+    outputs:
+      release_kind: ${{ steps.classify.outputs.release_kind }}
+      build_macos: ${{ steps.classify.outputs.build_macos }}
+      build_ios: ${{ steps.classify.outputs.build_ios }}
+      build_ipad: ${{ steps.classify.outputs.build_ipad }}
+      build_iphone: ${{ steps.classify.outputs.build_iphone }}
+      build_windows: ${{ steps.classify.outputs.build_windows }}
+      build_linux: ${{ steps.classify.outputs.build_linux }}
+    steps:
+      - name: Determine release platform matrix
+        id: classify
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "release_kind=manual" >> "$GITHUB_OUTPUT"
+            echo "build_macos=${{ inputs.build_macos }}" >> "$GITHUB_OUTPUT"
+            echo "build_ios=${{ inputs.build_ios }}" >> "$GITHUB_OUTPUT"
+            echo "build_ipad=${{ inputs.build_ipad }}" >> "$GITHUB_OUTPUT"
+            echo "build_iphone=${{ inputs.build_iphone }}" >> "$GITHUB_OUTPUT"
+            echo "build_windows=${{ inputs.build_windows }}" >> "$GITHUB_OUTPUT"
+            echo "build_linux=${{ inputs.build_linux }}" >> "$GITHUB_OUTPUT"
+          else
+            TAG="${{ github.event.release.tag_name || github.ref_name }}"
+            if [[ "$TAG" =~ ^v[0-9]+\.0\.0$ ]]; then
+              echo "release_kind=major" >> "$GITHUB_OUTPUT"
+              echo "build_macos=true" >> "$GITHUB_OUTPUT"
+              echo "build_ios=true" >> "$GITHUB_OUTPUT"
+              echo "build_ipad=true" >> "$GITHUB_OUTPUT"
+              echo "build_iphone=true" >> "$GITHUB_OUTPUT"
+              echo "build_windows=true" >> "$GITHUB_OUTPUT"
+              echo "build_linux=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "release_kind=minor_or_hotfix" >> "$GITHUB_OUTPUT"
+              echo "build_macos=true" >> "$GITHUB_OUTPUT"
+              echo "build_ios=false" >> "$GITHUB_OUTPUT"
+              echo "build_ipad=false" >> "$GITHUB_OUTPUT"
+              echo "build_iphone=false" >> "$GITHUB_OUTPUT"
+              echo "build_windows=false" >> "$GITHUB_OUTPUT"
+              echo "build_linux=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  build-macos:
+    name: Build macOS 27
+    needs: classify-release
+    if: needs.classify-release.outputs.build_macos == 'true'
     runs-on: xcode-27
     steps:
       - name: Checkout repository
@@ -45,26 +116,9 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Build Tissue Box (Release, iOS 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedData-iOS \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package macOS DMG/ZIP and iOS IPA
+      - name: Package macOS DMG and ZIP
         run: |
           MAC_APP_PATH="build/DerivedData-macOS/Build/Products/Release/Tissue Box.app"
-          IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
 
           if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
             RAW_TAG="${{ github.event.release.tag_name }}"
@@ -78,18 +132,15 @@ jobs:
 
           DIST_DIR="build/dist"
           DMG_STAGE="build/dmg-stage"
-          IPA_STAGE="build/ipa-stage"
 
-          mkdir -p "$DIST_DIR" "$DMG_STAGE" "$IPA_STAGE/Payload"
+          mkdir -p "$DIST_DIR" "$DMG_STAGE"
 
-          # macOS DMG & ZIP
           cp -R "$MAC_APP_PATH" "$DMG_STAGE/"
           ln -s /Applications "$DMG_STAGE/Applications"
           cp LICENSE "$DMG_STAGE/"
 
           DMG_NAME="TissueBox-${VERSION}-macOS-arm64.dmg"
           ZIP_NAME="TissueBox-${VERSION}-macOS-arm64.zip"
-          IPA_NAME="TissueBox-${VERSION}-iOS-arm64.ipa"
 
           hdiutil create \
             -volname "Tissue Box ${VERSION}" \
@@ -99,22 +150,201 @@ jobs:
 
           ditto -c -k --sequesterRsrc --keepParent "$MAC_APP_PATH" "$DIST_DIR/$ZIP_NAME"
 
-          # iOS / iPadOS unsigned IPA
-          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
-          cp -R "$IOS_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/$IPA_NAME" Payload)
-
-      - name: Upload Apple artifacts
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-apple
+          name: release-macos
           path: |
             build/dist/*.dmg
             build/dist/*.zip
-            build/dist/*.ipa
+
+  build-ios:
+    name: Build iOS Universal 27
+    needs: classify-release
+    if: needs.classify-release.outputs.build_ios == 'true'
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iOS 27 Universal arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData-iOS \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY="1,2" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iOS Universal IPA
+        run: |
+          IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            RAW_TAG="${{ github.event.release.tag_name }}"
+            VERSION="${RAW_TAG#v}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IOS_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
+            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
+          fi
+
+          DIST_DIR="build/dist"
+          IPA_STAGE="build/ipa-stage"
+
+          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
+          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
+          cp -R "$IOS_APP_PATH" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iOS-arm64.ipa" Payload)
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: build/dist/*.ipa
+
+  build-ipad:
+    name: Build iPad (iPadOS 27)
+    needs: classify-release
+    if: needs.classify-release.outputs.build_ipad == 'true'
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iPadOS 27 arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData-iPad \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY=2 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iPad IPA
+        run: |
+          IPAD_APP_PATH="build/DerivedData-iPad/Build/Products/Release-iphoneos/Tissue Box.app"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            RAW_TAG="${{ github.event.release.tag_name }}"
+            VERSION="${RAW_TAG#v}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IPAD_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
+            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
+          fi
+
+          DIST_DIR="build/dist"
+          IPA_STAGE="build/ipa-stage"
+
+          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
+          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
+          cp -R "$IPAD_APP_PATH" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iPad-arm64.ipa" Payload)
+
+      - name: Upload iPad artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ipad
+          path: build/dist/*.ipa
+
+  build-iphone:
+    name: Build iPhone (iOS 27)
+    needs: classify-release
+    if: needs.classify-release.outputs.build_iphone == 'true'
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iPhone 27 arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData-iPhone \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY=1 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iPhone IPA
+        run: |
+          IPHONE_APP_PATH="build/DerivedData-iPhone/Build/Products/Release-iphoneos/Tissue Box.app"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            RAW_TAG="${{ github.event.release.tag_name }}"
+            VERSION="${RAW_TAG#v}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IPHONE_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
+            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
+          fi
+
+          DIST_DIR="build/dist"
+          IPA_STAGE="build/ipa-stage"
+
+          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
+          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
+          cp -R "$IPHONE_APP_PATH" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iPhone-arm64.ipa" Payload)
+
+      - name: Upload iPhone artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-iphone
+          path: build/dist/*.ipa
 
   build-desktop-windows:
     name: Build Windows Desktop (x64 & ARM64)
+    needs: classify-release
+    if: needs.classify-release.outputs.build_windows == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -178,6 +408,8 @@ jobs:
 
   build-desktop-linux:
     name: Build Linux Desktop (x64 & ARM64 .deb / .AppImage)
+    needs: classify-release
+    if: needs.classify-release.outputs.build_linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -242,7 +474,32 @@ jobs:
   publish-release:
     name: Publish Multi-Platform Release
     runs-on: ubuntu-latest
-    needs: [build-apple, build-desktop-windows, build-desktop-linux]
+    needs:
+      - classify-release
+      - build-macos
+      - build-ios
+      - build-ipad
+      - build-iphone
+      - build-desktop-windows
+      - build-desktop-linux
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.classify-release.result == 'success' &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-macos.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-ios.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-ipad.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-iphone.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-desktop-windows.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-desktop-linux.result) &&
+      (
+        needs.build-macos.result == 'success' ||
+        needs.build-ios.result == 'success' ||
+        needs.build-ipad.result == 'success' ||
+        needs.build-iphone.result == 'success' ||
+        needs.build-desktop-windows.result == 'success' ||
+        needs.build-desktop-linux.result == 'success'
+      )
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -261,14 +518,19 @@ jobs:
           ls -la
           shopt -s nullglob
           FILES=(*.dmg *.zip *.ipa *.exe *.deb *.AppImage)
-          sha256sum "${FILES[@]}" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if (( ${#FILES[@]} > 0 )); then
+            sha256sum "${FILES[@]}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          else
+            rm -f SHA256SUMS.txt
+          fi
 
       - name: Generate Release Notes
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         env:
           CURRENT_TAG: ${{ github.event.release.tag_name || github.ref_name }}
           REPO: ${{ github.repository }}
+          RELEASE_KIND: ${{ needs.classify-release.outputs.release_kind }}
         run: |
           python3 - <<'PY'
           import os, re, subprocess, textwrap
@@ -356,39 +618,74 @@ jobs:
           sections.append(
               textwrap.dedent("""\
                   ## Web App
-                  Try Tissue Box directly in your browser (100% local, works offline as a PWA): https://pyjamacafe.github.io/Tissue-Box/
-
-                  ## Installation
-
-                  ### Windows (x64 & ARM64 — Auto-Updating)
-                  1. Download `TissueBox-*-Windows-x64.exe` (Intel/AMD) or `TissueBox-*-Windows-arm64.exe` (ARM64) below and run the installer.
-                  2. After first install, future updates download automatically in the background from GitHub Releases (toggleable in **Settings → Desktop App & Updates**).
-                  3. If Windows SmartScreen warns on an unsigned build, click **More info → Run anyway**.
-
-                  ### Linux (x64 & ARM64 — `.deb` & `.AppImage`, Auto-Updating)
-                  - **Debian / Ubuntu (`.deb`):**
-                    - Download `TissueBox-*-Linux-amd64.deb` (x86_64) or `TissueBox-*-Linux-arm64.deb` (ARM64).
-                    - Install via:
-                      ```bash
-                      sudo apt install ./TissueBox-*-Linux-*.deb
-                      ```
-                    - Subsequent updates check GitHub Releases automatically and prompt for authorization to install.
-                  - **Universal Linux (`.AppImage`):**
-                    - Download `TissueBox-*-Linux-x86_64.AppImage` or `TissueBox-*-Linux-arm64.AppImage`, make it executable (`chmod +x`), and run it. Future updates apply automatically in-place without root privileges.
-
-                  ### macOS 27+ (Apple Silicon)
-                  1. Download the `.dmg` (or `.zip`) below and copy **Tissue Box.app** to `/Applications`.
-                  2. Because this build is ad-hoc signed (not notarized with an Apple Developer ID), macOS Gatekeeper may block it on first launch. To allow it, either:
-                     - Run:
-                       ```bash
-                       xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
-                       ```
-                     - Or open **System Settings → Privacy & Security** and click **Open Anyway**.
-
-                  ### iOS / iPadOS 27+
-                  1. Download the unsigned `.ipa` below.
-                  2. Install it onto your iPad or iPhone using Xcode (**Window → Devices and Simulators**), AltStore, SideStore, or Sideloadly (which re-signs the `.ipa` with your Apple ID).""")
+                  Try Tissue Box directly in your browser (100% local, works offline as a PWA): https://pyjamacafe.github.io/Tissue-Box/""")
           )
+
+          dist_files = sorted(os.listdir("build/dist")) if os.path.isdir("build/dist") else []
+          has_win = any(f.endswith(".exe") for f in dist_files)
+          has_linux = any(f.endswith((".deb", ".AppImage")) for f in dist_files)
+          has_macos = any(f.endswith((".dmg", ".zip")) for f in dist_files)
+          ipa_files = [f for f in dist_files if f.endswith(".ipa")]
+
+          install_sections = []
+          if has_win:
+              install_sections.append(
+                  textwrap.dedent("""\
+                      ### Windows (x64 & ARM64 — Auto-Updating)
+                      1. Download `TissueBox-*-Windows-x64.exe` (Intel/AMD) or `TissueBox-*-Windows-arm64.exe` (ARM64) below and run the installer.
+                      2. After first install, future updates download automatically in the background from GitHub Releases (toggleable in **Settings → Desktop App & Updates**).
+                      3. If Windows SmartScreen warns on an unsigned build, click **More info → Run anyway**.""")
+              )
+
+          if has_linux:
+              install_sections.append(
+                  textwrap.dedent("""\
+                      ### Linux (x64 & ARM64 — `.deb` & `.AppImage`, Auto-Updating)
+                      - **Debian / Ubuntu (`.deb`):**
+                        - Download `TissueBox-*-Linux-amd64.deb` (x86_64) or `TissueBox-*-Linux-arm64.deb` (ARM64).
+                        - Install via:
+                          ```bash
+                          sudo apt install ./TissueBox-*-Linux-*.deb
+                          ```
+                        - Subsequent updates check GitHub Releases automatically and prompt for authorization to install.
+                      - **Universal Linux (`.AppImage`):**
+                        - Download `TissueBox-*-Linux-x86_64.AppImage` or `TissueBox-*-Linux-arm64.AppImage`, make it executable (`chmod +x`), and run it. Future updates apply automatically in-place without root privileges.""")
+              )
+
+          if has_macos:
+              install_sections.append(
+                  textwrap.dedent("""\
+                      ### macOS 27+ (Apple Silicon)
+                      1. Download the `.dmg` (or `.zip`) below and copy **Tissue Box.app** to `/Applications`.
+                      2. Because this build is ad-hoc signed (not notarized with an Apple Developer ID), macOS Gatekeeper may block it on first launch. To allow it, either:
+                         - Run:
+                           ```bash
+                           xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
+                           ```
+                         - Or open **System Settings → Privacy & Security** and click **Open Anyway**.""")
+              )
+
+          if ipa_files:
+              ipa_list = "\n".join(f"- `{name}`" for name in ipa_files)
+              install_sections.append(
+                  textwrap.dedent("""\
+                      ### iOS, iPad & iPhone 27+
+                      Available unsigned `.ipa` packages in this release:
+                      {ipa_list}
+
+                      1. Download the matching `.ipa` below (`iOS` Universal, `iPad` only, or `iPhone` only).
+                      2. Install it onto your iPad or iPhone using Xcode (**Window → Devices and Simulators**), AltStore, SideStore, or Sideloadly (which re-signs the `.ipa` with your Apple ID).""").format(
+                      ipa_list=ipa_list
+                  )
+              )
+
+          if install_sections:
+              sections.append("## Installation\n\n" + "\n\n".join(install_sections))
+
+          if os.environ.get("RELEASE_KIND") == "minor_or_hotfix":
+              sections.append(
+                  "> **Note:** Minor and hotfix releases publish **macOS** and **Web** builds. Windows, Linux, and iOS/iPad/iPhone packages are built on major releases (`vX.0.0`)."
+              )
 
           os.makedirs("build", exist_ok=True)
           out_path = "build/release-notes.md"
@@ -403,6 +700,7 @@ jobs:
         with:
           tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           body_path: build/release-notes.md
+          fail_on_unmatched_files: false
           files: |
             build/dist/*.dmg
             build/dist/*.zip

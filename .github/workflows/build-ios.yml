@@ -1,0 +1,160 @@
+name: Build iOS, iPad & iPhone Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Apple mobile target(s) to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - ios
+          - ipad
+          - iphone
+
+concurrency:
+  group: build-ios-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    name: Build iOS Universal (iPhone + iPad)
+    if: inputs.platform == 'all' || inputs.platform == 'ios' || inputs.platform == ''
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iOS 27 Universal arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData-iOS" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY="1,2" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iOS Universal IPA
+        run: |
+          IOS_APP="${{ runner.temp }}/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
+          OUT="${{ runner.temp }}/dist"
+          IPA_STAGE="${{ runner.temp }}/ipa-stage"
+
+          mkdir -p "$OUT" "$IPA_STAGE/Payload"
+          cp -R "$IOS_APP" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iOS-arm64.ipa" Payload)
+
+      - name: Upload iOS Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissueBox-iOS-27
+          path: ${{ runner.temp }}/dist/*
+
+  build-ipad:
+    name: Build iPad (iPadOS)
+    if: inputs.platform == 'all' || inputs.platform == 'ipad' || inputs.platform == ''
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iPadOS 27 arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData-iPad" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY=2 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iPad IPA
+        run: |
+          IPAD_APP="${{ runner.temp }}/DerivedData-iPad/Build/Products/Release-iphoneos/Tissue Box.app"
+          OUT="${{ runner.temp }}/dist"
+          IPA_STAGE="${{ runner.temp }}/ipa-stage"
+
+          mkdir -p "$OUT" "$IPA_STAGE/Payload"
+          cp -R "$IPAD_APP" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iPad-arm64.ipa" Payload)
+
+      - name: Upload iPad Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissueBox-iPad-27
+          path: ${{ runner.temp }}/dist/*
+
+  build-iphone:
+    name: Build iPhone
+    if: inputs.platform == 'all' || inputs.platform == 'iphone' || inputs.platform == ''
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build Tissue Box (Release, iPhone 27 arm64)
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData-iPhone" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            TARGETED_DEVICE_FAMILY=1 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iPhone IPA
+        run: |
+          IPHONE_APP="${{ runner.temp }}/DerivedData-iPhone/Build/Products/Release-iphoneos/Tissue Box.app"
+          OUT="${{ runner.temp }}/dist"
+          IPA_STAGE="${{ runner.temp }}/ipa-stage"
+
+          mkdir -p "$OUT" "$IPA_STAGE/Payload"
+          cp -R "$IPHONE_APP" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iPhone-arm64.ipa" Payload)
+
+      - name: Upload iPhone Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissueBox-iPhone-27
+          path: ${{ runner.temp }}/dist/*

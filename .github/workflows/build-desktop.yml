@@ -1,19 +1,16 @@
 name: Build Desktop App (Windows & Linux)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "desktop/**"
-      - "web/**"
-      - ".github/workflows/build-desktop.yml"
   pull_request:
     branches: [main]
     paths:
       - "desktop/**"
-      - "web/**"
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
+
+concurrency:
+  group: build-desktop-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
