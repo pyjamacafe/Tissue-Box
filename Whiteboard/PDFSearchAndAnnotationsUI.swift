@@ -1022,6 +1022,10 @@ struct PDFSearchResultsListView: View {
     private func searchMatchRow(_ match: PDFSearchMatch) -> some View {
         let isActive = match.id == activeMatchId
         let isHovered = hoveredId == match.id
+        let fillColor: Color = isActive
+            ? Color.orange.opacity(0.16)
+            : (isHovered ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03))
+        let borderColor: Color = isActive ? Color.orange.opacity(0.75) : Color.clear
 
         return Button(action: { onSelectMatch(match) }) {
             Text(highlightedSnippet(match.snippet, query: trimmedQuery))
@@ -1034,11 +1038,11 @@ struct PDFSearchResultsListView: View {
                 .padding(.vertical, 7)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isActive ? Color.orange.opacity(0.16) : (isHovered ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03)))
+                        .fill(fillColor)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isActive ? Color.orange.opacity(0.75) : Color.clear, lineWidth: 1.2)
+                        .strokeBorder(borderColor, lineWidth: 1.2)
                 )
                 .contentShape(Rectangle())
         }

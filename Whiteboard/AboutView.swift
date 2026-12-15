@@ -49,74 +49,85 @@ struct AboutView: View {
         return "Version \(short) (\(build))"
     }
 
+    @ViewBuilder
+    private var aboutHeaderSection: some View {
+        Image("logo")
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: 72, height: 72)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+
+        VStack(spacing: 4) {
+            Text("Tissue Box")
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+            Text(appVersion)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Text("Like a café napkin for quick sketching — capture and convey ideas effortlessly on iPad and Mac.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 2)
+        }
+    }
+
+    @ViewBuilder
+    private var aboutActionButtonsSection: some View {
+        HStack(spacing: 10) {
+            Link(destination: Self.repoURL) {
+                Label("Check Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .liquidGlassInteractiveCapsule()
+            }
+            .pointingHand()
+
+            #if os(macOS)
+            aboutUpdateButton
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    private var aboutUpdateButton: some View {
+        let hasUpdate = updater.availableUpdate != nil
+        let labelTitle = hasUpdate ? "Install Update" : "Check Update"
+        let labelIcon = hasUpdate ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath"
+        let fgColor: Color = hasUpdate ? .accentColor : .primary
+        return Button {
+            let pending = updater.availableUpdate
+            dismiss()
+            DispatchQueue.main.async {
+                if let info = pending {
+                    updater.showUpdateSheet = true
+                    updater.downloadAndInstall(info) {
+                        model.flushAutoSave(drainBackgroundQueue: true)
+                    }
+                } else {
+                    updater.checkForUpdates(userInitiated: true)
+                }
+            }
+        } label: {
+            Label(labelTitle, systemImage: labelIcon)
+                .font(.callout.weight(.medium))
+                .foregroundColor(fgColor)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .liquidGlassInteractiveCapsule()
+        }
+        .buttonStyle(.plain)
+        .pointingHand()
+    }
+    #endif
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    Image("logo")
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 72, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-
-                    VStack(spacing: 4) {
-                        Text("Tissue Box")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                        Text(appVersion)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text("Like a café napkin for quick sketching — capture and convey ideas effortlessly on iPad and Mac.")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 2)
-                    }
-
-                    HStack(spacing: 10) {
-                        Link(destination: Self.repoURL) {
-                            Label("Check Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                                .font(.callout.weight(.medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .liquidGlassInteractiveCapsule()
-                        }
-                        .pointingHand()
-
-                        #if os(macOS)
-                        Button {
-                            let pending = updater.availableUpdate
-                            dismiss()
-                            DispatchQueue.main.async {
-                                if let info = pending {
-                                    updater.showUpdateSheet = true
-                                    updater.downloadAndInstall(info) {
-                                        model.flushAutoSave(drainBackgroundQueue: true)
-                                    }
-                                } else {
-                                    updater.checkForUpdates(userInitiated: true)
-                                }
-                            }
-                        } label: {
-                            if updater.availableUpdate != nil {
-                                Label("Install Update", systemImage: "arrow.down.circle.fill")
-                                    .font(.callout.weight(.medium))
-                                    .foregroundColor(.accentColor)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .liquidGlassInteractiveCapsule()
-                            } else {
-                                Label("Check Update", systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.callout.weight(.medium))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .liquidGlassInteractiveCapsule()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
-                        #endif
-                    }
+                    aboutHeaderSection
+                    aboutActionButtonsSection
 
                     Divider()
 

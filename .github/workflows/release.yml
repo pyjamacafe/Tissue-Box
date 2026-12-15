@@ -43,7 +43,7 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET=27.0 \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
-            clean build
+            build
 
       - name: Build Tissue Box (Release, iOS 27 arm64)
         run: |
@@ -59,7 +59,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            clean build
+            build
 
       - name: Package macOS DMG/ZIP and iOS IPA
         run: |

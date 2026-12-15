@@ -717,70 +717,16 @@ struct TabbedLibrarySidebarView: View {
 
         VStack(alignment: .leading, spacing: 2) {
             SidebarHoverTracker { isHovered in
-                HStack(spacing: 5) {
-                    Button {
-                        toggleGroup(key)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .rotationEffect(.degrees(collapsed ? 0 : 90))
-                                .frame(width: 12)
-                            Image(systemName: icon)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(iconColor)
-                                .frame(width: 15)
-                            Text(title)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.primary.opacity(0.86))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 4)
-                            Text("\(count)")
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.primary.opacity(0.06))
-                                .clipShape(Capsule())
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHand()
-
-                    if let folderId, isHovered {
-                        Menu {
-                            Button { onCreateTissue(folderId) } label: {
-                                Label("New Tissue in Folder", systemImage: "scribble.variable")
-                            }
-                            Button { onCreateMarkdown(folderId) } label: {
-                                Label("New Markdown in Folder", systemImage: "doc.text")
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .frame(width: 18, height: 18)
-                                .background(Color.primary.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .help("New item in \"\(title)\"")
-                        .pointingHand()
-                    }
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isDropTarget ? Color.accentColor.opacity(0.18) : (isHovered ? groupTintColor : Color.clear))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                        )
+                collapsibleGroupHeader(
+                    key: key,
+                    icon: icon,
+                    iconColor: iconColor,
+                    title: title,
+                    count: count,
+                    folderId: folderId,
+                    collapsed: collapsed,
+                    isHovered: isHovered,
+                    isDropTarget: isDropTarget
                 )
             }
             .contextMenu {
@@ -856,6 +802,90 @@ struct TabbedLibrarySidebarView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func collapsibleGroupHeader(
+        key: String,
+        icon: String,
+        iconColor: Color,
+        title: String,
+        count: Int,
+        folderId: String?,
+        collapsed: Bool,
+        isHovered: Bool,
+        isDropTarget: Bool
+    ) -> some View {
+        let bgFill: Color = isDropTarget
+            ? Color.accentColor.opacity(0.18)
+            : (isHovered ? groupTintColor : Color.clear)
+        let borderStroke: Color = isDropTarget ? Color.accentColor : Color.clear
+
+        HStack(spacing: 5) {
+            Button {
+                toggleGroup(key)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .frame(width: 12)
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(iconColor)
+                        .frame(width: 15)
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.primary.opacity(0.86))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text("\(count)")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06))
+                        .clipShape(Capsule())
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHand()
+
+            if let folderId, isHovered {
+                Menu {
+                    Button { onCreateTissue(folderId) } label: {
+                        Label("New Tissue in Folder", systemImage: "scribble.variable")
+                    }
+                    Button { onCreateMarkdown(folderId) } label: {
+                        Label("New Markdown in Folder", systemImage: "doc.text")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Color.primary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("New item in \"\(title)\"")
+                .pointingHand()
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(bgFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(borderStroke, lineWidth: 1.5)
+                )
+        )
     }
 
     @ViewBuilder

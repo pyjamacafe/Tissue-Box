@@ -1375,6 +1375,12 @@ struct WelcomeView: View {
             }
             return Color.accentColor.opacity(isDark ? 0.28 : 0.18)
         }()
+        let chevronColor: Color = group.isUnfiled ? .secondary : .accentColor.opacity(0.85)
+        let folderIconColor: Color = group.isUnfiled ? .secondary.opacity(0.78) : .accentColor
+        let badgeTextColor: Color = group.isUnfiled ? .secondary : .accentColor
+        let badgeFillColor: Color = group.isUnfiled
+            ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
+            : Color.accentColor.opacity(isDark ? 0.22 : 0.14)
         return Button {
             withAnimation(.easeInOut(duration: 0.14)) {
                 toggleListFolderCollapsed(group.id)
@@ -1383,12 +1389,12 @@ struct WelcomeView: View {
             HStack(spacing: 6) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(group.isUnfiled ? .secondary : .accentColor.opacity(0.85))
+                    .foregroundColor(chevronColor)
                     .frame(width: 12, alignment: .center)
 
                 Image(systemName: group.isUnfiled ? "square.grid.2x2" : "folder.fill")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(group.isUnfiled ? .secondary.opacity(0.78) : .accentColor)
+                    .foregroundColor(folderIconColor)
 
                 Text(group.name)
                     .font(.system(size: 12, weight: .semibold))
@@ -1398,16 +1404,12 @@ struct WelcomeView: View {
 
                 Text("\(group.boards.count)")
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundColor(group.isUnfiled ? .secondary : .accentColor)
+                    .foregroundColor(badgeTextColor)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(
                         Capsule()
-                            .fill(
-                                group.isUnfiled
-                                    ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
-                                    : Color.accentColor.opacity(isDark ? 0.22 : 0.14)
-                            )
+                            .fill(badgeFillColor)
                     )
 
                 Spacer(minLength: 0)

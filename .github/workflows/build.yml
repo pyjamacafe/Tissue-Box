@@ -3,13 +3,49 @@ name: Build macOS & iOS App
 on:
   push:
     branches: [ main ]
+    paths:
+      - "Whiteboard/**"
+      - "Whiteboard.xcodeproj/**"
+      - "Config/**"
+      - ".github/workflows/build.yml"
   pull_request:
     branches: [ main ]
+    paths:
+      - "Whiteboard/**"
+      - "Whiteboard.xcodeproj/**"
+      - "Config/**"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
+concurrency:
+  group: build-apple-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  check-tag:
+    name: Check release tag
+    runs-on: ubuntu-latest
+    outputs:
+      skip_duplicate: ${{ steps.tag.outputs.skip_duplicate }}
+    steps:
+      - name: Checkout tags on push
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect v* release tag on HEAD
+        id: tag
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]] && [[ -n "$(git tag --points-at HEAD 'v*')" ]]; then
+            echo "skip_duplicate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_duplicate=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build macOS 27 & iOS 27
+    needs: check-tag
+    if: needs.check-tag.outputs.skip_duplicate != 'true'
     runs-on: xcode-27
 
     steps:
@@ -34,7 +70,7 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET=27.0 \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
-            clean build
+            build
 
       - name: Build Tissue Box (Release, iOS 27 arm64)
         run: |
@@ -50,7 +86,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            clean build
+            build
 
       - name: Package macOS DMG & iOS IPA
         run: |
