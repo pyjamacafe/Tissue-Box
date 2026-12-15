@@ -1,11 +1,4 @@
-import {
-  PDFCheckBox,
-  PDFDocument,
-  PDFDropdown,
-  PDFOptionList,
-  PDFRadioGroup,
-  PDFTextField,
-} from 'pdf-lib';
+import type { PDFDocument as PDFDocumentType } from 'pdf-lib';
 import type {
   PDFDocumentMetadata,
   PDFFormFieldKind,
@@ -14,7 +7,12 @@ import type {
   PDFStoredFormField,
 } from '../types/model';
 import { base64ToBytes, bytesToBase64 } from './wbCodec';
-import { getPdfJsAssetOptions, loadPdfJs } from './pdfRenderer';
+import {
+  acquireSharedPDFDocument,
+  getPdfJsAssetOptions,
+  loadPdfJs,
+  type SharedPDFDocumentHandle,
+} from './pdfRenderer';
 
 // MARK: - Exported Types
 
@@ -173,206 +171,280 @@ interface RawPdfJsWidgetAnnotation {
   options?: Array<RawPdfJsOption | string>;
 }
 
+const FORM_SCAN_BATCH_SIZE = 6;
+
+async function extractPageWidgetsFromSharedDoc(
+  sharedDoc: SharedPDFDocumentHandle,
+  docProxy: PDFDocumentProxy,
+  widgetAnnotationType: number,
+  pageIndex: number,
+  radioOptionsByField: Map<string, string[]>
+): Promise<PDFFormWidget[]> {
+  if (pageIndex < 0 || pageIndex >= docProxy.numPages) return [];
+  const annotations = (await sharedDoc.getPageAnnotations(pageIndex)) as RawPdfJsWidgetAnnotation[];
+  if (!Array.isArray(annotations) || annotations.length === 0) return [];
+
+  // Fast skip if this page has no Widget annotations at all (avoids getPage/getViewport overhead).
+  let hasWidget = false;
+  for (let i = 0; i < annotations.length; i++) {
+    const a = annotations[i];
+    if (a && !a.hidden && (a.subtype === 'Widget' || a.annotationType === widgetAnnotationType)) {
+      hasWidget = true;
+      break;
+    }
+  }
+  if (!hasWidget) return [];
+
+  const page = await docProxy.getPage(pageIndex + 1);
+  const viewport = page.getViewport({ scale: 1 });
+  const vw = Math.max(viewport.width, 1);
+  const vh = Math.max(viewport.height, 1);
+
+  const pageWidgets: PDFFormWidget[] = [];
+  for (let annotIndex = 0; annotIndex < annotations.length; annotIndex++) {
+    const annot = annotations[annotIndex];
+    if (!annot || annot.hidden) continue;
+
+    const isWidget =
+      annot.subtype === 'Widget' || annot.annotationType === widgetAnnotationType;
+    if (!isWidget) continue;
+
+    if (!Array.isArray(annot.rect) || annot.rect.length < 4) continue;
+    const [rx1, ry1, rx2, ry2] = annot.rect;
+
+    let vx1: number;
+    let vy1: number;
+    let vx2: number;
+    let vy2: number;
+
+    const vpAny = viewport as unknown as {
+      convertToViewportRectangle?: (rect: number[]) => number[];
+    };
+    if (typeof vpAny.convertToViewportRectangle === 'function') {
+      const vpRect = vpAny.convertToViewportRectangle([rx1, ry1, rx2, ry2]);
+      vx1 = Number(vpRect[0]) || 0;
+      vy1 = Number(vpRect[1]) || 0;
+      vx2 = Number(vpRect[2]) || 0;
+      vy2 = Number(vpRect[3]) || 0;
+    } else {
+      const p1 = viewport.convertToViewportPoint(rx1, ry1);
+      const p2 = viewport.convertToViewportPoint(rx2, ry2);
+      vx1 = Number(p1[0]) || 0;
+      vy1 = Number(p1[1]) || 0;
+      vx2 = Number(p2[0]) || 0;
+      vy2 = Number(p2[1]) || 0;
+    }
+
+    const minX = Math.min(vx1, vx2);
+    const maxX = Math.max(vx1, vx2);
+    const minY = Math.min(vy1, vy2);
+    const maxY = Math.max(vy1, vy2);
+
+    const nx = clamp01(minX / vw);
+    const ny = clamp01(minY / vh);
+    const nw = clamp01((maxX - minX) / vw);
+    const nh = clamp01((maxY - minY) / vh);
+    if (nw <= 0.0005 || nh <= 0.0005) continue;
+
+    const rect: PDFNormalizedRect = {
+      x: nx,
+      y: ny,
+      width: Math.min(nw, 1 - nx),
+      height: Math.min(nh, 1 - ny),
+    };
+
+    const rawFieldName = typeof annot.fieldName === 'string' ? annot.fieldName.trim() : '';
+    const fieldName = rawFieldName || `field_p${pageIndex}_${annotIndex}`;
+    const widgetId = annot.id ? `p${pageIndex}-${annot.id}` : `p${pageIndex}-${fieldName}-${annotIndex}`;
+    const isReadOnly = Boolean(annot.readOnly);
+
+    if (annot.fieldType === 'Tx') {
+      const rawVal =
+        typeof annot.fieldValue === 'string'
+          ? annot.fieldValue
+          : typeof annot.defaultFieldValue === 'string'
+            ? annot.defaultFieldValue
+            : '';
+      pageWidgets.push({
+        id: widgetId,
+        fieldName,
+        pageIndex,
+        kind: 'text',
+        rect,
+        options: [],
+        isMultiline: Boolean(annot.multiLine),
+        isReadOnly,
+        defaultTextValue: rawVal,
+        defaultBoolValue: false,
+      });
+    } else if (annot.fieldType === 'Btn') {
+      if (annot.pushButton) continue;
+
+      if (annot.radioButton) {
+        const onValue =
+          (typeof annot.buttonValue === 'string' && annot.buttonValue.trim()) ||
+          (typeof annot.exportValue === 'string' && annot.exportValue.trim()) ||
+          `Option_${annotIndex}`;
+        const fieldVal = typeof annot.fieldValue === 'string' ? annot.fieldValue : '';
+        const isSelected = Boolean(fieldVal && fieldVal === onValue);
+
+        const group = radioOptionsByField.get(fieldName) ?? [];
+        if (!group.includes(onValue)) {
+          group.push(onValue);
+          radioOptionsByField.set(fieldName, group);
+        }
+
+        pageWidgets.push({
+          id: widgetId,
+          fieldName,
+          pageIndex,
+          kind: 'radio',
+          rect,
+          options: [],
+          onValue,
+          isMultiline: false,
+          isReadOnly,
+          defaultTextValue: isSelected ? onValue : fieldVal,
+          defaultBoolValue: isSelected,
+        });
+      } else {
+        const onValue =
+          (typeof annot.exportValue === 'string' && annot.exportValue.trim()) || 'Yes';
+        const fv = annot.fieldValue;
+        const isChecked =
+          fv === true ||
+          (typeof fv === 'string' && fv.trim() !== '' && fv.trim().toLowerCase() !== 'off');
+
+        pageWidgets.push({
+          id: widgetId,
+          fieldName,
+          pageIndex,
+          kind: 'checkbox',
+          rect,
+          options: [],
+          onValue,
+          isMultiline: false,
+          isReadOnly,
+          defaultTextValue: '',
+          defaultBoolValue: isChecked,
+        });
+      }
+    } else if (annot.fieldType === 'Ch') {
+      const options: string[] = [];
+      if (Array.isArray(annot.options)) {
+        for (const entry of annot.options) {
+          if (typeof entry === 'string') {
+            const s = entry.trim();
+            if (s && !options.includes(s)) options.push(s);
+          } else if (entry && typeof entry === 'object') {
+            const val = (entry.displayValue ?? entry.exportValue ?? '').trim();
+            if (val && !options.includes(val)) options.push(val);
+          }
+        }
+      }
+
+      let defaultTextValue = '';
+      if (Array.isArray(annot.fieldValue) && annot.fieldValue.length > 0) {
+        defaultTextValue = String(annot.fieldValue[0] ?? '');
+      } else if (typeof annot.fieldValue === 'string') {
+        defaultTextValue = annot.fieldValue;
+      } else if (typeof annot.defaultFieldValue === 'string') {
+        defaultTextValue = annot.defaultFieldValue;
+      }
+
+      pageWidgets.push({
+        id: widgetId,
+        fieldName,
+        pageIndex,
+        kind: 'choice',
+        rect,
+        options,
+        isMultiline: false,
+        isReadOnly,
+        defaultTextValue,
+        defaultBoolValue: false,
+      });
+    }
+  }
+
+  return pageWidgets;
+}
+
 /**
  * Extracts interactive AcroForm widgets (`Tx`, `Btn` checkbox/radio, `Ch` select/choice)
- * from a base64-encoded PDF via `pdfjs-dist`, mapped to normalized `[0..1]` top-left coordinates.
+ * from a base64-encoded PDF via the shared `PDFDocumentProxy`.
+ *
+ * Uses `docProxy.getFieldObjects()` as an O(1) AcroForm pre-check so PDFs without interactive
+ * forms skip scanning all pages completely, and form PDFs only inspect the exact pages containing
+ * fields (or explicitly requested `options.pageIndices`).
  */
 export async function extractPDFFormWidgets(
   pdfDataBase64: string,
-  password?: string
+  password?: string,
+  options?: { pageIndices?: number[] }
 ): Promise<PDFFormWidget[]> {
   if (!pdfDataBase64) return [];
-  const bytes = base64ToBytes(pdfDataBase64);
-  if (bytes.byteLength === 0) return [];
 
-  let loadingTask: PDFDocumentLoadingTask | null = null;
-  let docProxy: PDFDocumentProxy | null = null;
-
+  const sharedDoc = acquireSharedPDFDocument(pdfDataBase64, password);
   try {
-    const pdfjs = await loadPdfJs();
-    loadingTask = pdfjs.getDocument({
-      data: cloneBytes(bytes),
-      ...getPdfJsAssetOptions(),
-      ...(password ? { password } : {}),
-    });
-    docProxy = await loadingTask.promise;
+    const [pdfjs, docProxy] = await Promise.all([loadPdfJs(), sharedDoc.getDocument()]);
+    if (!docProxy) return [];
+
+    let targetPages: number[];
+    if (options?.pageIndices) {
+      targetPages = Array.from(
+        new Set(options.pageIndices.filter((p) => Number.isInteger(p) && p >= 0 && p < docProxy.numPages))
+      ).sort((a, b) => a - b);
+      if (targetPages.length === 0) return [];
+    } else if (typeof docProxy.getFieldObjects === 'function') {
+      // O(1) AcroForm catalog check: skips all-page annotation scan on non-form PDFs.
+      const fieldObjects = await docProxy.getFieldObjects().catch(() => null);
+      if (!fieldObjects) return [];
+      const entries =
+        fieldObjects instanceof Map
+          ? Array.from(fieldObjects.values())
+          : Object.values(fieldObjects as Record<string, Array<{ page?: number }>>);
+      if (entries.length === 0) return [];
+
+      const pageSet = new Set<number>();
+      let hasUnknownPage = false;
+      for (const fieldList of entries) {
+        if (!Array.isArray(fieldList)) continue;
+        for (const item of fieldList as Array<{ page?: number }>) {
+          if (typeof item?.page === 'number' && item.page >= 0 && item.page < docProxy.numPages) {
+            pageSet.add(item.page);
+          } else {
+            hasUnknownPage = true;
+          }
+        }
+      }
+      if (hasUnknownPage || pageSet.size === 0) {
+        targetPages = Array.from({ length: docProxy.numPages }, (_, i) => i);
+      } else {
+        targetPages = Array.from(pageSet).sort((a, b) => a - b);
+      }
+    } else {
+      targetPages = Array.from({ length: docProxy.numPages }, (_, i) => i);
+    }
 
     const widgets: PDFFormWidget[] = [];
     const radioOptionsByField = new Map<string, string[]>();
 
-    for (let pageIndex = 0; pageIndex < docProxy.numPages; pageIndex++) {
-      const page = await docProxy.getPage(pageIndex + 1);
-      const viewport = page.getViewport({ scale: 1 });
-      const vw = Math.max(viewport.width, 1);
-      const vh = Math.max(viewport.height, 1);
-
-      const annotations = (await page.getAnnotations({ intent: 'display' })) as RawPdfJsWidgetAnnotation[];
-      if (!Array.isArray(annotations) || annotations.length === 0) continue;
-
-      for (let annotIndex = 0; annotIndex < annotations.length; annotIndex++) {
-        const annot = annotations[annotIndex];
-        if (!annot || annot.hidden) continue;
-
-        const isWidget =
-          annot.subtype === 'Widget' || annot.annotationType === pdfjs.AnnotationType.WIDGET;
-        if (!isWidget) continue;
-
-        if (!Array.isArray(annot.rect) || annot.rect.length < 4) continue;
-        const [rx1, ry1, rx2, ry2] = annot.rect;
-
-        let vx1: number;
-        let vy1: number;
-        let vx2: number;
-        let vy2: number;
-
-        const vpAny = viewport as unknown as {
-          convertToViewportRectangle?: (rect: number[]) => number[];
-        };
-        if (typeof vpAny.convertToViewportRectangle === 'function') {
-          const vpRect = vpAny.convertToViewportRectangle([rx1, ry1, rx2, ry2]);
-          vx1 = Number(vpRect[0]) || 0;
-          vy1 = Number(vpRect[1]) || 0;
-          vx2 = Number(vpRect[2]) || 0;
-          vy2 = Number(vpRect[3]) || 0;
-        } else {
-          const p1 = viewport.convertToViewportPoint(rx1, ry1);
-          const p2 = viewport.convertToViewportPoint(rx2, ry2);
-          vx1 = Number(p1[0]) || 0;
-          vy1 = Number(p1[1]) || 0;
-          vx2 = Number(p2[0]) || 0;
-          vy2 = Number(p2[1]) || 0;
-        }
-
-        const minX = Math.min(vx1, vx2);
-        const maxX = Math.max(vx1, vx2);
-        const minY = Math.min(vy1, vy2);
-        const maxY = Math.max(vy1, vy2);
-
-        const nx = clamp01(minX / vw);
-        const ny = clamp01(minY / vh);
-        const nw = clamp01((maxX - minX) / vw);
-        const nh = clamp01((maxY - minY) / vh);
-        if (nw <= 0.0005 || nh <= 0.0005) continue;
-
-        const rect: PDFNormalizedRect = {
-          x: nx,
-          y: ny,
-          width: Math.min(nw, 1 - nx),
-          height: Math.min(nh, 1 - ny),
-        };
-
-        const rawFieldName = typeof annot.fieldName === 'string' ? annot.fieldName.trim() : '';
-        const fieldName = rawFieldName || `field_p${pageIndex}_${annotIndex}`;
-        const widgetId = annot.id ? `p${pageIndex}-${annot.id}` : `p${pageIndex}-${fieldName}-${annotIndex}`;
-        const isReadOnly = Boolean(annot.readOnly);
-
-        if (annot.fieldType === 'Tx') {
-          const rawVal =
-            typeof annot.fieldValue === 'string'
-              ? annot.fieldValue
-              : typeof annot.defaultFieldValue === 'string'
-                ? annot.defaultFieldValue
-                : '';
-          widgets.push({
-            id: widgetId,
-            fieldName,
+    for (let start = 0; start < targetPages.length; start += FORM_SCAN_BATCH_SIZE) {
+      const batch = targetPages.slice(start, start + FORM_SCAN_BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map((pageIndex) =>
+          extractPageWidgetsFromSharedDoc(
+            sharedDoc,
+            docProxy,
+            pdfjs.AnnotationType.WIDGET,
             pageIndex,
-            kind: 'text',
-            rect,
-            options: [],
-            isMultiline: Boolean(annot.multiLine),
-            isReadOnly,
-            defaultTextValue: rawVal,
-            defaultBoolValue: false,
-          });
-        } else if (annot.fieldType === 'Btn') {
-          if (annot.pushButton) continue;
-
-          if (annot.radioButton) {
-            const onValue =
-              (typeof annot.buttonValue === 'string' && annot.buttonValue.trim()) ||
-              (typeof annot.exportValue === 'string' && annot.exportValue.trim()) ||
-              `Option_${annotIndex}`;
-            const fieldVal = typeof annot.fieldValue === 'string' ? annot.fieldValue : '';
-            const isSelected = Boolean(fieldVal && fieldVal === onValue);
-
-            const group = radioOptionsByField.get(fieldName) ?? [];
-            if (!group.includes(onValue)) {
-              group.push(onValue);
-              radioOptionsByField.set(fieldName, group);
-            }
-
-            widgets.push({
-              id: widgetId,
-              fieldName,
-              pageIndex,
-              kind: 'radio',
-              rect,
-              options: [],
-              onValue,
-              isMultiline: false,
-              isReadOnly,
-              defaultTextValue: isSelected ? onValue : fieldVal,
-              defaultBoolValue: isSelected,
-            });
-          } else {
-            const onValue =
-              (typeof annot.exportValue === 'string' && annot.exportValue.trim()) || 'Yes';
-            const fv = annot.fieldValue;
-            const isChecked =
-              fv === true ||
-              (typeof fv === 'string' && fv.trim() !== '' && fv.trim().toLowerCase() !== 'off');
-
-            widgets.push({
-              id: widgetId,
-              fieldName,
-              pageIndex,
-              kind: 'checkbox',
-              rect,
-              options: [],
-              onValue,
-              isMultiline: false,
-              isReadOnly,
-              defaultTextValue: '',
-              defaultBoolValue: isChecked,
-            });
-          }
-        } else if (annot.fieldType === 'Ch') {
-          const options: string[] = [];
-          if (Array.isArray(annot.options)) {
-            for (const entry of annot.options) {
-              if (typeof entry === 'string') {
-                const s = entry.trim();
-                if (s && !options.includes(s)) options.push(s);
-              } else if (entry && typeof entry === 'object') {
-                const val = (entry.displayValue ?? entry.exportValue ?? '').trim();
-                if (val && !options.includes(val)) options.push(val);
-              }
-            }
-          }
-
-          let defaultTextValue = '';
-          if (Array.isArray(annot.fieldValue) && annot.fieldValue.length > 0) {
-            defaultTextValue = String(annot.fieldValue[0] ?? '');
-          } else if (typeof annot.fieldValue === 'string') {
-            defaultTextValue = annot.fieldValue;
-          } else if (typeof annot.defaultFieldValue === 'string') {
-            defaultTextValue = annot.defaultFieldValue;
-          }
-
-          widgets.push({
-            id: widgetId,
-            fieldName,
-            pageIndex,
-            kind: 'choice',
-            rect,
-            options,
-            isMultiline: false,
-            isReadOnly,
-            defaultTextValue,
-            defaultBoolValue: false,
-          });
-        }
+            radioOptionsByField
+          )
+        )
+      );
+      for (const list of batchResults) {
+        for (const w of list) widgets.push(w);
       }
     }
 
@@ -390,13 +462,19 @@ export async function extractPDFFormWidgets(
   } catch {
     return [];
   } finally {
-    if (docProxy) {
-      await docProxy.cleanup().catch(() => {});
-    }
-    if (loadingTask) {
-      await loadingTask.destroy().catch(() => {});
-    }
+    sharedDoc.release();
   }
+}
+
+/**
+ * Lazily extracts interactive AcroForm widgets for a single visible page via the shared PDF proxy.
+ */
+export async function extractPDFFormWidgetsForPage(
+  pdfDataBase64: string,
+  pageIndex: number,
+  password?: string
+): Promise<PDFFormWidget[]> {
+  return extractPDFFormWidgets(pdfDataBase64, password, { pageIndices: [pageIndex] });
 }
 
 // MARK: - Document Inspection
@@ -433,6 +511,7 @@ export async function inspectPDFDocument(
   const pdfVersion = parsePDFHeaderVersion(bytes);
 
   try {
+    const { PDFDocument } = await import('pdf-lib');
     const doc = await PDFDocument.load(bytes, {
       ignoreEncryption: true,
       updateMetadata: false,
@@ -494,6 +573,102 @@ export async function inspectPDFDocument(
 // MARK: - Writing Form Values & Document Metadata to PDF
 
 /**
+ * Mutates an already-open `pdf-lib` `PDFDocument` in-place to apply user-entered AcroForm
+ * field values and editable Document Inspector metadata, avoiding a second serialize/parse pass.
+ */
+export async function applyFormFieldsAndMetadataToPDFDoc(
+  doc: PDFDocumentType,
+  formFields: PDFStoredFormField[],
+  metadata?: PDFDocumentMetadata | null
+): Promise<void> {
+  if (formFields.length === 0 && !metadata) return;
+
+  if (formFields.length > 0) {
+    const {
+      PDFCheckBox,
+      PDFDropdown,
+      PDFOptionList,
+      PDFRadioGroup,
+      PDFTextField,
+    } = await import('pdf-lib');
+    try {
+      const form = doc.getForm();
+      for (const stored of formFields) {
+        try {
+          const field = form.getFieldMaybe(stored.fieldName);
+          if (!field) continue;
+
+          if (stored.kind === 'text') {
+            const tf = field instanceof PDFTextField ? field : form.getTextField(stored.fieldName);
+            tf.setText(stored.textValue ?? '');
+          } else if (stored.kind === 'checkbox') {
+            const cb = field instanceof PDFCheckBox ? field : form.getCheckBox(stored.fieldName);
+            if (stored.boolValue) {
+              cb.check();
+            } else {
+              cb.uncheck();
+            }
+          } else if (stored.kind === 'radio') {
+            const rg =
+              field instanceof PDFRadioGroup ? field : form.getRadioGroup(stored.fieldName);
+            if (stored.textValue) {
+              rg.select(stored.textValue);
+            } else {
+              rg.clear();
+            }
+          } else if (stored.kind === 'choice') {
+            if (field instanceof PDFDropdown) {
+              if (stored.textValue) {
+                field.select(stored.textValue);
+              } else {
+                field.clear();
+              }
+            } else if (field instanceof PDFOptionList) {
+              if (stored.textValue) {
+                field.select(stored.textValue);
+              } else {
+                field.clear();
+              }
+            } else {
+              // Fallback try dropdown, then option list
+              try {
+                const dd = form.getDropdown(stored.fieldName);
+                if (stored.textValue) dd.select(stored.textValue);
+                else dd.clear();
+              } catch {
+                const ol = form.getOptionList(stored.fieldName);
+                if (stored.textValue) ol.select(stored.textValue);
+                else ol.clear();
+              }
+            }
+          }
+        } catch {
+          // Skip incompatible or read-only field without aborting export.
+        }
+      }
+      try {
+        form.updateFieldAppearances();
+      } catch {
+        // Some PDFs use custom font encodings that cannot regenerate appearances cleanly.
+      }
+    } catch {
+      // Document has no AcroForm dictionary.
+    }
+  }
+
+  if (metadata) {
+    doc.setTitle(metadata.title);
+    doc.setAuthor(metadata.author);
+    doc.setSubject(metadata.subject);
+    const keywords = metadata.keywords
+      .split(',')
+      .map((k) => k.trim())
+      .filter((k) => k.length > 0);
+    doc.setKeywords(keywords);
+  }
+}
+
+/**
  * Applies user-entered AcroForm field values and editable Document Inspector metadata
  * to a PDF byte array using `pdf-lib`. Missing or incompatible fields are skipped safely
  * so PDF export never fails on non-standard form trees.
@@ -507,85 +682,9 @@ export async function applyFormFieldsAndMetadataToPDF(
   if (formFields.length === 0 && !metadata) return pdfBytes;
 
   try {
+    const { PDFDocument } = await import('pdf-lib');
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-
-    if (formFields.length > 0) {
-      try {
-        const form = doc.getForm();
-        for (const stored of formFields) {
-          try {
-            const field = form.getFieldMaybe(stored.fieldName);
-            if (!field) continue;
-
-            if (stored.kind === 'text') {
-              const tf = field instanceof PDFTextField ? field : form.getTextField(stored.fieldName);
-              tf.setText(stored.textValue ?? '');
-            } else if (stored.kind === 'checkbox') {
-              const cb = field instanceof PDFCheckBox ? field : form.getCheckBox(stored.fieldName);
-              if (stored.boolValue) {
-                cb.check();
-              } else {
-                cb.uncheck();
-              }
-            } else if (stored.kind === 'radio') {
-              const rg =
-                field instanceof PDFRadioGroup ? field : form.getRadioGroup(stored.fieldName);
-              if (stored.textValue) {
-                rg.select(stored.textValue);
-              } else {
-                rg.clear();
-              }
-            } else if (stored.kind === 'choice') {
-              if (field instanceof PDFDropdown) {
-                if (stored.textValue) {
-                  field.select(stored.textValue);
-                } else {
-                  field.clear();
-                }
-              } else if (field instanceof PDFOptionList) {
-                if (stored.textValue) {
-                  field.select(stored.textValue);
-                } else {
-                  field.clear();
-                }
-              } else {
-                // Fallback try dropdown, then option list
-                try {
-                  const dd = form.getDropdown(stored.fieldName);
-                  if (stored.textValue) dd.select(stored.textValue);
-                  else dd.clear();
-                } catch {
-                  const ol = form.getOptionList(stored.fieldName);
-                  if (stored.textValue) ol.select(stored.textValue);
-                  else ol.clear();
-                }
-              }
-            }
-          } catch {
-            // Skip incompatible or read-only field without aborting export.
-          }
-        }
-        try {
-          form.updateFieldAppearances();
-        } catch {
-          // Some PDFs use custom font encodings that cannot regenerate appearances cleanly.
-        }
-      } catch {
-        // Document has no AcroForm dictionary.
-      }
-    }
-
-    if (metadata) {
-      doc.setTitle(metadata.title);
-      doc.setAuthor(metadata.author);
-      doc.setSubject(metadata.subject);
-      const keywords = metadata.keywords
-        .split(',')
-        .map((k) => k.trim())
-        .filter((k) => k.length > 0);
-      doc.setKeywords(keywords);
-    }
-
+    await applyFormFieldsAndMetadataToPDFDoc(doc, formFields, metadata);
     return await doc.save();
   } catch {
     return pdfBytes;

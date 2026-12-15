@@ -1,14 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  drawingStore,
+  shallowEqual,
+  useDrawingSelector,
+  type LiveSelectionTransform,
+} from '../store/drawingStore';
 import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import {
   canvasBackgroundFill,
   drawBackgroundGrid,
   drawCanvasItemsInZOrder,
   drawCanvasShape,
+  drawHighlighterBatch,
   drawPDFDeskBackdrop,
   drawStroke,
   loadHtmlImage,
+  pruneFeatheredCanvasCache,
 } from '../engine/renderer';
 import { imageBase64ToDataUrl } from '../engine/wbCodec';
 import {
@@ -17,7 +24,10 @@ import {
   distanceSquared,
   imageRotatedCorners,
   isLineLikeShape,
+  normalizeAngle,
+  rotatePoint,
   shapeAnchorPoint,
+  shapeCenter,
   shapeContainsInteriorPoint,
   shapeContainsPoint,
   shapeRotatedCorners,
@@ -47,7 +57,7 @@ import {
   releaseSharedPDFTextIndex,
   type PDFTextIndex,
 } from '../engine/pdfTextEngine';
-import { extractPDFFormWidgets, type PDFFormWidget } from '../engine/pdfFormsAndSecurity';
+import type { PDFFormWidget } from '../engine/pdfFormsAndSecurity';
 import { PDFTextLayer } from './PDFTextLayer';
 import {
   drawPDFLoupes,
@@ -58,10 +68,14 @@ import { PDFFormLayer } from './PDFFormLayer';
 import {
   colorToCss,
   isSelectionTool,
+  strokeHighlighterOpacity,
   type ActiveRichTextState,
+  type CanvasShape,
   type CodableColor,
   type Point,
+  type Rect,
   type RichTextFormatCommand,
+  type Stroke,
 } from '../types/model';
 import {
   editableDomToMarkdown,
@@ -362,7 +376,63 @@ function drawSmoothPolygon(
   if (close) ctx.closePath();
 }
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({
+function resolveLiveBoundConnectors(
+  shapes: CanvasShape[],
+  selectedShapeIds: string[],
+  transform: LiveSelectionTransform
+): CanvasShape[] {
+  if (transform.boundConnectorIds.size === 0 || selectedShapeIds.length === 0) return [];
+  const selSet = new Set(selectedShapeIds);
+  const transformedTargets = new Map<string, CanvasShape>();
+  const cosA = transform.kind === 'rotate' ? Math.cos(transform.deltaAngle) : 1;
+  const sinA = transform.kind === 'rotate' ? Math.sin(transform.deltaAngle) : 0;
+
+  for (const sh of shapes) {
+    if (!selSet.has(sh.id) || isLineLikeShape(sh.kind)) continue;
+    if (transform.kind === 'move') {
+      transformedTargets.set(sh.id, {
+        ...sh,
+        start: { x: sh.start.x + transform.dx, y: sh.start.y + transform.dy },
+        end: { x: sh.end.x + transform.dx, y: sh.end.y + transform.dy },
+      });
+    } else {
+      const oc = shapeCenter(sh);
+      const dxp = oc.x - transform.pivot.x;
+      const dyp = oc.y - transform.pivot.y;
+      const nc = {
+        x: transform.pivot.x + dxp * cosA - dyp * sinA,
+        y: transform.pivot.y + dxp * sinA + dyp * cosA,
+      };
+      const dx = nc.x - oc.x;
+      const dy = nc.y - oc.y;
+      transformedTargets.set(sh.id, {
+        ...sh,
+        start: { x: sh.start.x + dx, y: sh.start.y + dy },
+        end: { x: sh.end.x + dx, y: sh.end.y + dy },
+        rotation: normalizeAngle(sh.rotation + transform.deltaAngle),
+      });
+    }
+  }
+
+  const out: CanvasShape[] = [];
+  for (const sh of shapes) {
+    if (!transform.boundConnectorIds.has(sh.id)) continue;
+    let start = sh.start;
+    let end = sh.end;
+    if (sh.startBinding) {
+      const t = transformedTargets.get(sh.startBinding.shapeId);
+      if (t) start = shapeAnchorPoint(t, sh.startBinding.anchor);
+    }
+    if (sh.endBinding) {
+      const t = transformedTargets.get(sh.endBinding.shapeId);
+      if (t) end = shapeAnchorPoint(t, sh.endBinding.anchor);
+    }
+    out.push({ ...sh, start, end });
+  }
+  return out;
+}
+
+export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   boardId = null,
   showPDFSidebar = false,
   onAutoCollapsePDFSidebar,
@@ -371,7 +441,77 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onOpenRadialPalette,
   onDropFiles,
 }) => {
-  const state = useDrawingState();
+  const stageSlice = useDrawingSelector(
+    (s) => ({
+      activeDrawingPDFPageIndex: s.activeDrawingPDFPageIndex,
+      activePDFOverlayTool: s.activePDFOverlayTool,
+      activePDFStickyNoteId: s.activePDFStickyNoteId,
+      appSettings: s.appSettings,
+      committedRevision: s.committedRevision,
+      currentPDFPageIndex: s.currentPDFPageIndex,
+      currentTool: s.currentTool,
+      editingTextDraft: s.editingTextDraft,
+      editingTextFontSize: s.editingTextFontSize,
+      editingTextId: s.editingTextId,
+      editingTextIsBold: s.editingTextIsBold,
+      editingTextPosition: s.editingTextPosition,
+      editingTextRotation: s.editingTextRotation,
+      eraserSize: s.eraserSettings.size,
+      fillAutoClose: s.fillSettings.autoCloseDrawnShape,
+      fillDrawOutline: s.fillSettings.drawOutline,
+      fillOpacity: s.fillSettings.opacity,
+      fillPresetIndex: s.fillPresetIndex,
+      hasLiveHighlighter: Boolean(s.currentStroke?.isHighlighter),
+      hasLiveGesture: Boolean(
+        s.currentStroke ||
+          s.currentShape ||
+          s.fillDrawPoints.length > 0 ||
+          s.selectionLasso.length > 0 ||
+          s.selectionMarqueeRect ||
+          s.activePDFRedactionDrag ||
+          s.activeSnapTarget
+      ),
+      isEditingText: s.isEditingText,
+      isMovingSelection: s.isMovingSelection,
+      isPDFAnnotationMode: s.isPDFAnnotationMode,
+      isPDFZoomLocked: s.isPDFZoomLocked,
+      isQuickConnecting: s.isQuickConnecting,
+      isRotating: s.isRotating,
+      isToolbarVisible: s.isToolbarVisible,
+      needsFitToContent: s.needsFitToContent,
+      needsRecenter: s.needsRecenter,
+      needsResetZoom: s.needsResetZoom,
+      pdfActiveSearchMatchIndex: s.pdfActiveSearchMatchIndex,
+      pdfDocument: s.pdfDocument,
+      pdfSearchMatches: s.pdfSearchMatches,
+      pdfZoomMode: s.pdfZoomMode,
+      penPresetIndex: s.penPresetIndex,
+      penThickness: s.penSettings.thickness,
+      pendingPDFPageJump: s.pendingPDFPageJump,
+      pendingPDFZoomModeApply: s.pendingPDFZoomModeApply,
+      pendingPDFZoomStep: s.pendingPDFZoomStep,
+      pendingRichTextCommand: s.pendingRichTextCommand,
+      pendingSceneNavigation: s.pendingSceneNavigation,
+      pendingViewportPan: s.pendingViewportPan,
+      placedImages: s.placedImages,
+      selectedFillIds: s.selectedFillIds,
+      selectedImageIds: s.selectedImageIds,
+      selectedPDFLoupeId: s.selectedPDFLoupeId,
+      selectedPDFRedactionId: s.selectedPDFRedactionId,
+      selectedShapeIds: s.selectedShapeIds,
+      selectedStrokeIds: s.selectedStrokeIds,
+      selectedTextIds: s.selectedTextIds,
+      selectionBoundary: s.selectionBoundary,
+      selectionRotationAngle: s.isRotating ? 0 : s.selectionRotationAngle,
+      sessionStylusMode: s.sessionStylusMode,
+      shapes: s.shapes,
+      strokes: s.strokes,
+      fills: s.fills,
+      textLabels: s.textLabels,
+    }),
+    shallowEqual
+  );
+  const state = drawingStore.getSnapshot();
   const boardIdRef = useRef<string | null>(boardId);
   boardIdRef.current = boardId;
   const canRecordLocationRef = useRef(false);
@@ -380,14 +520,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const pdfOverlayContainerRef = useRef<HTMLDivElement>(null);
   const inlineTextRef = useRef<HTMLDivElement>(null);
   const lastRichCmdIdRef = useRef<number>(0);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const inFlightImagesRef = useRef<Set<string>>(new Set());
+  const highlighterSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const highlighterBackingMetaRef = useRef<{
+    opacityKey: number;
+    pageIdx: number | null;
+    pageRect: Rect | null;
+    trailingStrokes: Stroke[];
+    width: number;
+    height: number;
+    offsetX: number;
+    offsetY: number;
+    scale: number;
+  } | null>(null);
 
   const [viewport, setViewport] = useState({ offsetX: 0, offsetY: 0, scale: 1 });
+  const settledViewportRef = useRef(viewport);
+  const prevSettledViewportRef = useRef(viewport);
   const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
-  drawingStore.updateCurrentViewport(viewport);
+  settledViewportRef.current = viewport;
+  if (prevSettledViewportRef.current !== viewport) {
+    prevSettledViewportRef.current = viewport;
+    viewportRef.current = viewport;
+    drawingStore.updateCurrentViewport(viewport);
+  }
+  const settledVisiblePagesKeyRef = useRef<string>('');
+  const viewportRafRef = useRef<number | null>(null);
+  const viewportSettleTimerRef = useRef<number | null>(null);
+  const pendingWheelZoomRef = useRef<{ factor: number; mx: number; my: number } | null>(null);
+  const paintBgRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
+  const paintCommittedRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
+  const paintLiveRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
+  const paintLiveHighlighterFrameRef = useRef<() => void>(() => {});
+  const liveChannelRafRef = useRef<number | null>(null);
+  const liveHighlighterRafRef = useRef<number | null>(null);
 
   const [canvasSize, setCanvasSize] = useState({ width: 1024, height: 768 });
   const [hasMeasuredSize, setHasMeasuredSize] = useState(false);
@@ -477,33 +647,196 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     syncCurrentPDFPageFromViewport();
   };
 
+  // Clear imperative CSS transform on PDF DOM overlay right as React commits settled viewport (zero 1-frame jump)
+  useLayoutEffect(() => {
+    const el = pdfOverlayContainerRef.current;
+    if (el && el.style.transform) {
+      el.style.transform = '';
+    }
+  }, [viewport]);
+
+  // Prune removed images from imageCacheRef + featheredCanvasCache; release backing caches on unmount
+  useEffect(() => {
+    const keepIds = new Set<string>();
+    for (const img of state.placedImages) keepIds.add(img.id);
+    for (const key of imageCacheRef.current.keys()) {
+      if (!keepIds.has(key)) {
+        imageCacheRef.current.delete(key);
+      }
+    }
+    pruneFeatheredCanvasCache(keepIds);
+  }, [state.placedImages]);
+
+  useEffect(() => {
+    return () => {
+      imageCacheRef.current.clear();
+      inFlightImagesRef.current.clear();
+      if (highlighterSnapshotCanvasRef.current) {
+        highlighterSnapshotCanvasRef.current.width = 0;
+        highlighterSnapshotCanvasRef.current.height = 0;
+        highlighterSnapshotCanvasRef.current = null;
+      }
+      if (viewportRafRef.current !== null) {
+        cancelAnimationFrame(viewportRafRef.current);
+        viewportRafRef.current = null;
+      }
+      if (viewportSettleTimerRef.current !== null) {
+        window.clearTimeout(viewportSettleTimerRef.current);
+        viewportSettleTimerRef.current = null;
+      }
+      if (liveChannelRafRef.current !== null) {
+        cancelAnimationFrame(liveChannelRafRef.current);
+        liveChannelRafRef.current = null;
+      }
+      if (liveHighlighterRafRef.current !== null) {
+        cancelAnimationFrame(liveHighlighterRafRef.current);
+        liveHighlighterRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const commitSettledViewport = useCallback((vpOverride?: { offsetX: number; offsetY: number; scale: number }) => {
+    if (viewportSettleTimerRef.current !== null) {
+      window.clearTimeout(viewportSettleTimerRef.current);
+      viewportSettleTimerRef.current = null;
+    }
+    const next = vpOverride ?? viewportRef.current;
+    viewportRef.current = next;
+    drawingStore.updateCurrentViewport(next);
+    setViewport((prev) => {
+      if (
+        prev.offsetX === next.offsetX &&
+        prev.offsetY === next.offsetY &&
+        prev.scale === next.scale
+      ) {
+        const el = pdfOverlayContainerRef.current;
+        if (el && el.style.transform) el.style.transform = '';
+        return prev;
+      }
+      return { offsetX: next.offsetX, offsetY: next.offsetY, scale: next.scale };
+    });
+  }, []);
+
+  const applyImperativeViewport = useCallback(
+    (nextVp: { offsetX: number; offsetY: number; scale: number }, settleDelayMs = 110) => {
+      viewportRef.current = nextVp;
+      drawingStore.updateCurrentViewport(nextVp);
+
+      // Keep inline text editor DOM locked in sync if actively editing text
+      if (drawingStore.getSnapshot().isEditingText) {
+        commitSettledViewport(nextVp);
+        return;
+      }
+
+      // Immediately repaint Layers 1, 2, 3 at 60-120Hz with zero React re-renders
+      paintBgRef.current(nextVp);
+      paintCommittedRef.current(nextVp);
+      paintLiveRef.current(nextVp);
+
+      // Apply GPU-composited CSS translate3d / scale to PDF overlay container relative to settled viewport
+      const overlayEl = pdfOverlayContainerRef.current;
+      if (overlayEl) {
+        const sv = settledViewportRef.current;
+        const safeSvScale = Math.max(sv.scale, 0.01);
+        if (Math.abs(nextVp.scale - sv.scale) < 1e-6) {
+          const dx = nextVp.offsetX - sv.offsetX;
+          const dy = nextVp.offsetY - sv.offsetY;
+          overlayEl.style.transformOrigin = '0 0';
+          overlayEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        } else {
+          const ratio = nextVp.scale / safeSvScale;
+          const tx = nextVp.offsetX - sv.offsetX * ratio;
+          const ty = nextVp.offsetY - sv.offsetY * ratio;
+          overlayEl.style.transformOrigin = '0 0';
+          overlayEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${ratio})`;
+        }
+      }
+
+      const sz = canvasSizeRef.current;
+      if (sz.width > 0 && sz.height > 0) {
+        const safeScale = Math.max(nextVp.scale, 0.01);
+        drawingStore.reportViewport(
+          {
+            x: (sz.width / 2 - nextVp.offsetX) / safeScale,
+            y: (sz.height / 2 - nextVp.offsetY) / safeScale,
+          },
+          safeScale
+        );
+      }
+      syncCurrentPDFPageFromViewport(nextVp);
+
+      // If visible PDF pages changed during a long scroll, sync React immediately so newly visible page text/forms mount
+      const doc = pdfDocRef.current;
+      if (doc && sz.width > 0 && sz.height > 0 && !isAnimatingJumpRef.current) {
+        const safeScale = Math.max(nextVp.scale, 0.01);
+        const visRect = {
+          x: -nextVp.offsetX / safeScale,
+          y: -nextVp.offsetY / safeScale,
+          width: sz.width / safeScale,
+          height: sz.height / safeScale,
+        };
+        const visKey = pdfVisiblePageIndices(doc, visRect, currentPDFPageRef.current).join(',');
+        if (visKey !== settledVisiblePagesKeyRef.current) {
+          commitSettledViewport(nextVp);
+          return;
+        }
+      }
+
+      if (settleDelayMs > 0) {
+        if (viewportSettleTimerRef.current !== null) {
+          window.clearTimeout(viewportSettleTimerRef.current);
+        }
+        viewportSettleTimerRef.current = window.setTimeout(() => {
+          viewportSettleTimerRef.current = null;
+          commitSettledViewport();
+        }, settleDelayMs);
+      }
+    },
+    [commitSettledViewport]
+  );
+
+  const scheduleInteractiveViewport = useCallback(
+    (nextVp: { offsetX: number; offsetY: number; scale: number }, settleDelayMs = 110) => {
+      viewportRef.current = nextVp;
+      drawingStore.updateCurrentViewport(nextVp);
+      if (viewportRafRef.current === null) {
+        viewportRafRef.current = requestAnimationFrame(() => {
+          viewportRafRef.current = null;
+          applyImperativeViewport(viewportRef.current, settleDelayMs);
+        });
+      }
+    },
+    [applyImperativeViewport]
+  );
+
   const applyInteractivePDFPan = (dx: number, dy: number) => {
     const doc = pdfDocRef.current;
+    const v = viewportRef.current;
     if (!doc || doc.scrollMode === 'singlePage') {
-      setClampedViewport((v) => ({ ...v, offsetX: v.offsetX + dx, offsetY: v.offsetY + dy }));
+      const next = clampViewportForMode({ offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale });
+      scheduleInteractiveViewport(next);
       return;
     }
-    setViewport((v) => {
-      const proposed = { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale };
-      const clamped = clampPDFViewport(doc, proposed, canvasSizeRef.current, currentPDFPageRef.current);
-      if (doc.scrollMode === 'continuousHorizontal') {
-        let nextX = clamped.offsetX;
-        if (Math.abs(proposed.offsetX - clamped.offsetX) > 0.5) {
-          const maxOverscroll = 120;
-          const candidateX = v.offsetX + dx * 0.32;
-          nextX = Math.min(Math.max(candidateX, clamped.offsetX - maxOverscroll), clamped.offsetX + maxOverscroll);
-        }
-        return { offsetX: nextX, offsetY: clamped.offsetY, scale: clamped.scale };
-      }
-      let nextY = clamped.offsetY;
-      // Gentle elastic rubber-band overscroll on Y while keeping X strictly clamped
-      if (Math.abs(proposed.offsetY - clamped.offsetY) > 0.5) {
+    const proposed = { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale };
+    const clamped = clampPDFViewport(doc, proposed, canvasSizeRef.current, currentPDFPageRef.current);
+    if (doc.scrollMode === 'continuousHorizontal') {
+      let nextX = clamped.offsetX;
+      if (Math.abs(proposed.offsetX - clamped.offsetX) > 0.5) {
         const maxOverscroll = 120;
-        const candidateY = v.offsetY + dy * 0.32;
-        nextY = Math.min(Math.max(candidateY, clamped.offsetY - maxOverscroll), clamped.offsetY + maxOverscroll);
+        const candidateX = v.offsetX + dx * 0.32;
+        nextX = Math.min(Math.max(candidateX, clamped.offsetX - maxOverscroll), clamped.offsetX + maxOverscroll);
       }
-      return { offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale };
-    });
+      scheduleInteractiveViewport({ offsetX: nextX, offsetY: clamped.offsetY, scale: clamped.scale });
+      return;
+    }
+    let nextY = clamped.offsetY;
+    // Gentle elastic rubber-band overscroll on Y while keeping X strictly clamped
+    if (Math.abs(proposed.offsetY - clamped.offsetY) > 0.5) {
+      const maxOverscroll = 120;
+      const candidateY = v.offsetY + dy * 0.32;
+      nextY = Math.min(Math.max(candidateY, clamped.offsetY - maxOverscroll), clamped.offsetY + maxOverscroll);
+    }
+    scheduleInteractiveViewport({ offsetX: clamped.offsetX, offsetY: nextY, scale: clamped.scale });
   };
 
   const startScrollInertia = () => {
@@ -586,9 +919,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         isPDFScrollingFastRef.current = nextSpeed > 900;
 
         const nextVp = { offsetX: nextX, offsetY: nextY, scale: clamped.scale };
-        viewportRef.current = nextVp;
-        setViewport(nextVp);
-        syncCurrentPDFPageFromViewport(nextVp);
+        applyImperativeViewport(nextVp, 0);
 
         if (
           nextSpeed < 22 &&
@@ -598,8 +929,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           inertiaRafRef.current = null;
           isPDFScrollingFastRef.current = false;
           const settled = clampPDFViewport(activeDoc, nextVp, canvasSizeRef.current, currentPDFPageRef.current);
-          viewportRef.current = settled;
-          setViewport(settled);
+          commitSettledViewport(settled);
           syncCurrentPDFPageFromViewport(settled);
           setPdfTileRevision((r) => r + 1);
           return;
@@ -611,9 +941,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         const decay = Math.pow(0.998, dt * 1000);
         vx *= decay;
         vy *= decay;
-        setViewport((v) => ({ ...v, offsetX: v.offsetX + vx * dt, offsetY: v.offsetY + vy * dt }));
+        const nextVp = {
+          offsetX: cur.offsetX + vx * dt,
+          offsetY: cur.offsetY + vy * dt,
+          scale: cur.scale,
+        };
+        applyImperativeViewport(nextVp, 0);
         if (Math.hypot(vx, vy) < 22) {
           inertiaRafRef.current = null;
+          commitSettledViewport(nextVp);
           return;
         }
       }
@@ -646,10 +982,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           scale: number;
         })
   ) => {
-    setViewport((prev) => {
-      const candidate = typeof updater === 'function' ? updater(prev) : updater;
-      return clampViewportForMode(candidate);
-    });
+    const prev = viewportRef.current;
+    const candidate = typeof updater === 'function' ? updater(prev) : updater;
+    const clamped = clampViewportForMode(candidate);
+    commitSettledViewport(clamped);
   };
 
   // Manage shared lazy PDFPageTileCache, PDFTextIndex & Form Widgets lifecycle
@@ -668,9 +1004,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     pdfCacheRef.current = cache;
     setPdfTextIndex(textIdx);
     setPdfTileRevision((r) => r + 1);
-    void extractPDFFormWidgets(pdfDataKey).then((widgets) => {
-      if (!cancelled) setPdfFormWidgets(widgets);
-    });
+    void import('../engine/pdfFormsAndSecurity')
+      .then(({ extractPDFFormWidgets }) => extractPDFFormWidgets(pdfDataKey))
+      .then((widgets) => {
+        if (!cancelled) setPdfFormWidgets(widgets);
+      });
     return () => {
       cancelled = true;
       if (pdfRenderDebounceRef.current !== null) {
@@ -960,16 +1298,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const step = (now: number) => {
       const p = Math.min(1, (now - t0) / duration);
       const ease = 1 - Math.pow(1 - p, 3);
-      setViewport({
+      const nextVp = {
         offsetX: start.offsetX + (clampedTarget.offsetX - start.offsetX) * ease,
         offsetY: start.offsetY + (clampedTarget.offsetY - start.offsetY) * ease,
         scale: start.scale + (clampedTarget.scale - start.scale) * ease,
-      });
+      };
       if (p < 1) {
+        applyImperativeViewport(nextVp, 0);
         animRafRef.current = requestAnimationFrame(step);
       } else {
         animRafRef.current = null;
         isAnimatingJumpRef.current = false;
+        commitSettledViewport(clampedTarget);
       }
     };
     animRafRef.current = requestAnimationFrame(step);
@@ -1289,36 +1629,47 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   }, [state.needsResetZoom]);
 
   // Layer 1: Background Grid (or Desk Backdrop in PDF mode)
+  const paintBackgroundCanvas = useCallback(
+    (vp: { offsetX: number; offsetY: number; scale: number }) => {
+      const canvas = bgCanvasRef.current;
+      if (!canvas) return;
+      const sz = canvasSizeRef.current;
+      const s = drawingStore.getSnapshot();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(sz.width * dpr));
+      const h = Math.max(1, Math.round(sz.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, sz.width, sz.height);
+      if (s.pdfDocument) {
+        drawPDFDeskBackdrop(ctx, sz.width, sz.height, s.appSettings.isDarkMode);
+      } else {
+        drawBackgroundGrid(
+          ctx,
+          sz.width,
+          sz.height,
+          s.appSettings.canvasBackground,
+          s.appSettings.isDarkMode,
+          s.appSettings.isWarmPaper,
+          vp.offsetX,
+          vp.offsetY,
+          vp.scale
+        );
+      }
+    },
+    []
+  );
+  paintBgRef.current = paintBackgroundCanvas;
+
   useEffect(() => {
-    const canvas = bgCanvasRef.current;
-    if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(canvasSize.width * dpr));
-    const h = Math.max(1, Math.round(canvasSize.height * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, canvasSize.width, canvasSize.height);
-    if (state.pdfDocument) {
-      drawPDFDeskBackdrop(ctx, canvasSize.width, canvasSize.height, state.appSettings.isDarkMode);
-    } else {
-      drawBackgroundGrid(
-        ctx,
-        canvasSize.width,
-        canvasSize.height,
-        state.appSettings.canvasBackground,
-        state.appSettings.isDarkMode,
-        state.appSettings.isWarmPaper,
-        viewport.offsetX,
-        viewport.offsetY,
-        viewport.scale
-      );
-    }
+    paintBackgroundCanvas(viewportRef.current);
   }, [
+    paintBackgroundCanvas,
     canvasSize,
     viewport,
     state.pdfDocument,
@@ -1327,267 +1678,94 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     state.appSettings.isWarmPaper,
   ]);
 
-  // Layer 2: Committed Strokes, Fills & Placed Images (plus Bounded PDF Pages when active)
-  useEffect(() => {
+  const lookupCachedImage = useCallback((img: (typeof state.placedImages)[number]) => {
+    const cached = imageCacheRef.current.get(img.id);
+    if (cached) return cached;
+    if (inFlightImagesRef.current.has(img.id)) return null;
+    inFlightImagesRef.current.add(img.id);
+    loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
+      .then((el) => {
+        inFlightImagesRef.current.delete(img.id);
+        imageCacheRef.current.set(img.id, el);
+        paintCommittedRef.current(viewportRef.current);
+      })
+      .catch(() => {
+        inFlightImagesRef.current.delete(img.id);
+      });
+    return null;
+  }, []);
+
+  // Layer 2 Fast-Path: Blit frozen backing snapshot + composite trailing same-opacity highlighter batch + live stroke
+  const paintLiveHighlighterFrame = useCallback(() => {
+    const s = drawingStore.getSnapshot();
+    const liveH = s.currentStroke?.isHighlighter ? s.currentStroke : null;
+    if (!liveH) return;
     const canvas = committedCanvasRef.current;
-    if (!canvas) return;
+    const snapCanvas = highlighterSnapshotCanvasRef.current;
+    const meta = highlighterBackingMetaRef.current;
+    if (!canvas || !snapCanvas || !meta) {
+      paintCommittedRef.current(viewportRef.current);
+      return;
+    }
+    const vp = viewportRef.current;
+    const safeScale = Math.max(vp.scale, 0.01);
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(canvasSize.width * dpr));
-    const h = Math.max(1, Math.round(canvasSize.height * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    const sz = canvasSizeRef.current;
+    const w = Math.max(1, Math.round(sz.width * dpr));
+    const h = Math.max(1, Math.round(sz.height * dpr));
+    if (
+      meta.width !== w ||
+      meta.height !== h ||
+      meta.offsetX !== vp.offsetX ||
+      meta.offsetY !== vp.offsetY ||
+      meta.scale !== safeScale
+    ) {
+      paintCommittedRef.current(vp);
+      return;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, canvasSize.width, canvasSize.height);
-
-    const safeScale = Math.max(viewport.scale, 0.01);
-    const pad = 60 / safeScale;
-    const visibleRect = {
-      x: -viewport.offsetX / safeScale - pad,
-      y: -viewport.offsetY / safeScale - pad,
-      width: canvasSize.width / safeScale + pad * 2,
-      height: canvasSize.height / safeScale + pad * 2,
-    };
-
     ctx.save();
-    ctx.translate(viewport.offsetX, viewport.offsetY);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(snapCanvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(vp.offsetX, vp.offsetY);
     ctx.scale(safeScale, safeScale);
 
-    const penPresets = drawingStore.penPresets;
-    const sharpiePresets = drawingStore.sharpiePresets;
-    const highlighterPresets = drawingStore.highlighterPresets;
-    const fillPresets = drawingStore.fillPresets;
-    const shapePresets = drawingStore.shapePresets;
-    const textPresets = drawingStore.textPresets;
-
-    const lookupCachedImage = (img: (typeof state.placedImages)[number]) => {
-      const cached = imageCacheRef.current.get(img.id);
-      if (cached) return cached;
-      loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64))
-        .then((el) => {
-          imageCacheRef.current.set(img.id, el);
-          setViewport((v) => ({ ...v }));
-        })
-        .catch(() => {});
-      return null;
-    };
-
-    const pdfDoc = state.pdfDocument;
-    if (pdfDoc && pdfDoc.pageSizes.length > 0) {
-      const visiblePages = pdfVisiblePageIndices(pdfDoc, visibleRect, state.currentPDFPageIndex);
-      const cache = pdfCacheRef.current;
-      const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
-      const pagesNeedingUpgrade: number[] = [];
-
-      drawingStore.spatialGrid.sync(state.strokes);
-
-      for (const pageIdx of visiblePages) {
-        const pr = pdfPageRect(pdfDoc, pageIdx);
-        if (pr.width <= 0 || pr.height <= 0) continue;
-
-        // 1. Optional drop shadow + paper sheet
-        ctx.save();
-        if (state.appSettings.showPDFPageShadow !== false) {
-          ctx.shadowColor = state.appSettings.isDarkMode
-            ? 'rgba(0, 0, 0, 0.55)'
-            : 'rgba(0, 0, 0, 0.16)';
-          ctx.shadowBlur = 18 / safeScale;
-          ctx.shadowOffsetY = 5 / safeScale;
-        }
-        ctx.fillStyle = pageBgCss;
-        ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
-        ctx.restore();
-
-        // 2. Cached PDF page bitmap (applying appearance filter)
-        const tile = cache ? cache.getBestCachedTile(pageIdx, safeScale) : null;
-        if (tile) {
-          ctx.save();
-          if (pdfDoc.appearance === 'smartInvert') {
-            ctx.filter = 'invert(0.92) hue-rotate(180deg)';
-          }
-          ctx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
-          ctx.restore();
-          if (!tile.isExact) {
-            pagesNeedingUpgrade.push(pageIdx);
-          }
-        } else if (cache) {
-          // Kick off immediate first-paint render when no tile exists yet
-          cache.requestRender(pageIdx, safeScale, () => {
-            setPdfTileRevision((r) => r + 1);
-          });
-        }
-
-        if (pdfDoc.appearance === 'dim') {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
-          ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
-        }
-
-        // Crisp hairline border
-        ctx.save();
-        ctx.strokeStyle = state.appSettings.isDarkMode
-          ? 'rgba(255, 255, 255, 0.12)'
-          : 'rgba(0, 0, 0, 0.08)';
-        ctx.lineWidth = 1 / safeScale;
-        ctx.strokeRect(pr.x, pr.y, pr.width, pr.height);
-        ctx.restore();
-
-        // 3. Strictly clip annotations to this page rect
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(pr.x, pr.y, pr.width, pr.height);
-        ctx.clip();
-
-        if (pdfDoc.textMarkups && pdfDoc.textMarkups.length > 0) {
-          drawPDFTextMarkups(ctx, pdfDoc.textMarkups, pageIdx, pr, pdfDoc.appearance);
-        }
-        if (state.pdfSearchMatches.length > 0) {
-          const activeMatchId =
-            state.pdfSearchMatches[state.pdfActiveSearchMatchIndex]?.id ?? null;
-          drawPDFSearchHighlights(ctx, state.pdfSearchMatches, activeMatchId, pageIdx, pr);
-        }
-
-        const pageStrokeIndices = drawingStore.spatialGrid.queryIndices(pr);
-        const pageStrokes = pageStrokeIndices
-          .map((idx) => state.strokes[idx])
-          .filter((s) => !s.isEraser);
-        const livePageHighlighter =
-          state.currentStroke?.isHighlighter && state.activeDrawingPDFPageIndex === pageIdx
-            ? state.currentStroke
-            : null;
-        drawCanvasItemsInZOrder(ctx, {
-          strokes: pageStrokes,
-          placedImages: state.placedImages,
-          fills: state.fills,
-          shapes: state.shapes,
-          textLabels: state.textLabels,
-          penPresets,
-          sharpiePresets,
-          highlighterPresets,
-          fillPresets,
-          shapePresets,
-          textPresets,
-          isDarkMode: pdfDoc.appearance === 'smartInvert',
-          canvasBgCss: pageBgCss,
-          pdfAppearance: pdfDoc.appearance,
-          visibleRect: pr,
-          imageLookup: lookupCachedImage,
-          skipTextId: state.isEditingText ? state.editingTextId : null,
-          skipEraserStrokes: true,
-          extraLiveHighlighterStroke: livePageHighlighter,
-        });
-
-        if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
-          drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
-        }
-        if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
-          drawPDFRedactions(ctx, pdfDoc.redactions, pageIdx, pr, true);
-        }
-
-        ctx.restore();
-      }
-
-      // Debounced (~120ms) lazy high-DPI tile upgrade after zoom/scroll settles
-      if (pdfRenderDebounceRef.current !== null) {
-        window.clearTimeout(pdfRenderDebounceRef.current);
-        pdfRenderDebounceRef.current = null;
-      }
-      if (cache && pagesNeedingUpgrade.length > 0 && !isPDFScrollingFastRef.current) {
-        const upgradeScale = safeScale;
-        const targetPages = [...pagesNeedingUpgrade];
-        pdfRenderDebounceRef.current = window.setTimeout(() => {
-          pdfRenderDebounceRef.current = null;
-          for (const pIdx of targetPages) {
-            cache.requestRender(pIdx, upgradeScale, () => {
-              setPdfTileRevision((r) => r + 1);
-            });
-          }
-        }, 50);
-      }
-
-      if (cache && visiblePages.length > 0 && !isPDFScrollingFastRef.current) {
-        cache.prefetchAdjacentPages(visiblePages, safeScale, pdfDoc.pageSizes.length);
-      }
-
-      ctx.restore();
-      return;
+    if (meta.pageRect) {
+      ctx.beginPath();
+      ctx.rect(meta.pageRect.x, meta.pageRect.y, meta.pageRect.width, meta.pageRect.height);
+      ctx.clip();
     }
 
-    const canvasBgCss = canvasBackgroundFill(
-      state.appSettings.isDarkMode,
-      state.appSettings.isWarmPaper
+    const pdfDoc = s.pdfDocument;
+    drawHighlighterBatch(
+      ctx,
+      [...meta.trailingStrokes, liveH],
+      drawingStore.penPresets,
+      drawingStore.sharpiePresets,
+      drawingStore.highlighterPresets,
+      pdfDoc ? pdfDoc.appearance === 'smartInvert' : s.appSettings.isDarkMode,
+      {
+        pdfAppearance: pdfDoc ? pdfDoc.appearance : undefined,
+      }
     );
-    drawingStore.spatialGrid.sync(state.strokes);
-    const visibleIndices = drawingStore.spatialGrid.queryIndices(visibleRect);
-    const visibleStrokes = visibleIndices.map((idx) => state.strokes[idx]);
-    const liveHighlighterStroke = state.currentStroke?.isHighlighter ? state.currentStroke : null;
-
-    drawCanvasItemsInZOrder(ctx, {
-      strokes: visibleStrokes,
-      placedImages: state.placedImages,
-      fills: state.fills,
-      shapes: state.shapes,
-      textLabels: state.textLabels,
-      penPresets,
-      sharpiePresets,
-      highlighterPresets,
-      fillPresets,
-      shapePresets,
-      textPresets,
-      isDarkMode: state.appSettings.isDarkMode,
-      canvasBgCss,
-      visibleRect,
-      imageLookup: lookupCachedImage,
-      skipTextId: state.isEditingText ? state.editingTextId : null,
-      skipEraserStrokes: true,
-      extraLiveHighlighterStroke: liveHighlighterStroke,
-    });
     ctx.restore();
-  }, [
-    canvasSize,
-    viewport,
-    pdfTileRevision,
-    state.pdfDocument,
-    state.currentPDFPageIndex,
-    state.activeDrawingPDFPageIndex,
-    state.pdfSearchMatches,
-    state.pdfActiveSearchMatchIndex,
-    state.appSettings.showPDFPageShadow,
-    state.committedRevision,
-    state.strokes,
-    state.fills,
-    state.placedImages,
-    state.shapes,
-    state.textLabels,
-    state.isEditingText,
-    state.editingTextId,
-    state.appSettings.isDarkMode,
-    state.appSettings.isWarmPaper,
-    state.currentStroke?.isHighlighter ? state.currentStroke : null,
-  ]);
+  }, []);
+  paintLiveHighlighterFrameRef.current = paintLiveHighlighterFrame;
 
-  // Layer 3: Live Stroke + Active Shape + Selection Lasso / Boundary / Handles / Rotation Handle & Badge
-  const hasSelectionOverlay =
-    state.selectionLasso.length > 0 ||
-    state.selectionBoundary.length > 0 ||
-    state.selectedImageIds.length > 0 ||
-    state.selectedStrokeIds.length > 0 ||
-    state.selectedFillIds.length > 0 ||
-    state.selectedShapeIds.length > 0 ||
-    state.selectedTextIds.length > 0;
-
-  useEffect(() => {
-    let rafId: number | null = null;
-
-    const renderLive = () => {
-      const canvas = liveCanvasRef.current;
+  // Layer 2: Committed Strokes, Fills & Placed Images (plus Bounded PDF Pages when active)
+  const paintCommittedCanvas = useCallback(
+    (vp: { offsetX: number; offsetY: number; scale: number }) => {
+      const canvas = committedCanvasRef.current;
       if (!canvas) return;
+      const sz = canvasSizeRef.current;
+      const s = drawingStore.getSnapshot();
       const dpr = window.devicePixelRatio || 1;
-      const w = Math.max(1, Math.round(canvasSize.width * dpr));
-      const h = Math.max(1, Math.round(canvasSize.height * dpr));
+      const w = Math.max(1, Math.round(sz.width * dpr));
+      const h = Math.max(1, Math.round(sz.height * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -1596,18 +1774,451 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (!ctx) return;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, canvasSize.width, canvasSize.height);
+      ctx.clearRect(0, 0, sz.width, sz.height);
 
-      const safeScale = Math.max(viewport.scale, 0.01);
+      const safeScale = Math.max(vp.scale, 0.01);
+      const pad = 60 / safeScale;
+      const visibleRect = {
+        x: -vp.offsetX / safeScale - pad,
+        y: -vp.offsetY / safeScale - pad,
+        width: sz.width / safeScale + pad * 2,
+        height: sz.height / safeScale + pad * 2,
+      };
+
+      ctx.save();
+      ctx.translate(vp.offsetX, vp.offsetY);
+      ctx.scale(safeScale, safeScale);
+
+      const penPresets = drawingStore.penPresets;
+      const sharpiePresets = drawingStore.sharpiePresets;
+      const highlighterPresets = drawingStore.highlighterPresets;
+      const fillPresets = drawingStore.fillPresets;
+      const shapePresets = drawingStore.shapePresets;
+      const textPresets = drawingStore.textPresets;
+
+      // During live move/rotate, exclude selected items + bound connectors so Layer 2 renders once
+      const liveTransform = drawingStore.liveSelectionTransform;
+      const excludeIds = liveTransform
+        ? {
+            strokes: s.selectedStrokeIds.length > 0 ? new Set(s.selectedStrokeIds) : undefined,
+            images: s.selectedImageIds.length > 0 ? new Set(s.selectedImageIds) : undefined,
+            fills: s.selectedFillIds.length > 0 ? new Set(s.selectedFillIds) : undefined,
+            shapes:
+              s.selectedShapeIds.length > 0 || liveTransform.boundConnectorIds.size > 0
+                ? new Set([...s.selectedShapeIds, ...liveTransform.boundConnectorIds])
+                : undefined,
+            textLabels: s.selectedTextIds.length > 0 ? new Set(s.selectedTextIds) : undefined,
+          }
+        : undefined;
+
+      const liveHighlighterStroke = s.currentStroke?.isHighlighter ? s.currentStroke : null;
+      const liveHighlighterOpacityKey = liveHighlighterStroke
+        ? Math.round(strokeHighlighterOpacity(liveHighlighterStroke) * 100)
+        : null;
+      const collectedTrailingHighlighters: Stroke[] = [];
+      let collectedPageRect: Rect | null = null;
+      let collectedPageIdx: number | null = null;
+
+      const pdfDoc = s.pdfDocument;
+      if (pdfDoc && pdfDoc.pageSizes.length > 0) {
+        const visiblePages = pdfVisiblePageIndices(pdfDoc, visibleRect, s.currentPDFPageIndex);
+        const cache = pdfCacheRef.current;
+        const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
+        const pagesNeedingUpgrade: number[] = [];
+
+        drawingStore.spatialGrid.sync(s.strokes);
+
+        for (const pageIdx of visiblePages) {
+          const pr = pdfPageRect(pdfDoc, pageIdx);
+          if (pr.width <= 0 || pr.height <= 0) continue;
+
+          // 1. Optional drop shadow + paper sheet
+          ctx.save();
+          if (s.appSettings.showPDFPageShadow !== false) {
+            ctx.shadowColor = s.appSettings.isDarkMode
+              ? 'rgba(0, 0, 0, 0.55)'
+              : 'rgba(0, 0, 0, 0.16)';
+            ctx.shadowBlur = 18 / safeScale;
+            ctx.shadowOffsetY = 5 / safeScale;
+          }
+          ctx.fillStyle = pageBgCss;
+          ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+          ctx.restore();
+
+          // 2. Cached PDF page bitmap (applying appearance filter)
+          const tile = cache ? cache.getBestCachedTile(pageIdx, safeScale) : null;
+          if (tile) {
+            ctx.save();
+            if (pdfDoc.appearance === 'smartInvert') {
+              ctx.filter = 'invert(0.92) hue-rotate(180deg)';
+            }
+            ctx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
+            ctx.restore();
+            if (!tile.isExact) {
+              pagesNeedingUpgrade.push(pageIdx);
+            }
+          } else if (cache) {
+            cache.requestRender(pageIdx, safeScale, () => {
+              setPdfTileRevision((r) => r + 1);
+            });
+          }
+
+          if (pdfDoc.appearance === 'dim') {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+            ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
+          }
+
+          // Crisp hairline border
+          ctx.save();
+          ctx.strokeStyle = s.appSettings.isDarkMode
+            ? 'rgba(255, 255, 255, 0.12)'
+            : 'rgba(0, 0, 0, 0.08)';
+          ctx.lineWidth = 1 / safeScale;
+          ctx.strokeRect(pr.x, pr.y, pr.width, pr.height);
+          ctx.restore();
+
+          // 3. Strictly clip annotations to this page rect
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(pr.x, pr.y, pr.width, pr.height);
+          ctx.clip();
+
+          if (pdfDoc.textMarkups && pdfDoc.textMarkups.length > 0) {
+            drawPDFTextMarkups(ctx, pdfDoc.textMarkups, pageIdx, pr, pdfDoc.appearance);
+          }
+          if (s.pdfSearchMatches.length > 0) {
+            const activeMatchId =
+              s.pdfSearchMatches[s.pdfActiveSearchMatchIndex]?.id ?? null;
+            drawPDFSearchHighlights(ctx, s.pdfSearchMatches, activeMatchId, pageIdx, pr);
+          }
+
+          const pageStrokeIndices = drawingStore.spatialGrid.queryIndices(pr);
+          const pageStrokes = pageStrokeIndices
+            .map((idx) => s.strokes[idx])
+            .filter((st) => !st.isEraser);
+          const isLiveHighlighterPage =
+            liveHighlighterOpacityKey !== null && s.activeDrawingPDFPageIndex === pageIdx;
+          if (isLiveHighlighterPage) {
+            collectedPageRect = pr;
+            collectedPageIdx = pageIdx;
+          }
+          drawCanvasItemsInZOrder(ctx, {
+            strokes: pageStrokes,
+            placedImages: s.placedImages,
+            fills: s.fills,
+            shapes: s.shapes,
+            textLabels: s.textLabels,
+            penPresets,
+            sharpiePresets,
+            highlighterPresets,
+            fillPresets,
+            shapePresets,
+            textPresets,
+            isDarkMode: pdfDoc.appearance === 'smartInvert',
+            canvasBgCss: pageBgCss,
+            pdfAppearance: pdfDoc.appearance,
+            visibleRect: pr,
+            imageLookup: lookupCachedImage,
+            skipTextId: s.isEditingText ? s.editingTextId : null,
+            skipEraserStrokes: true,
+            excludeIds,
+            collectTrailingHighlighterBatch: isLiveHighlighterPage
+              ? {
+                  opacityKey: liveHighlighterOpacityKey!,
+                  outStrokes: collectedTrailingHighlighters,
+                }
+              : undefined,
+          });
+
+          if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
+            drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
+          }
+          if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
+            drawPDFRedactions(ctx, pdfDoc.redactions, pageIdx, pr, true);
+          }
+
+          ctx.restore();
+        }
+
+        // Debounced lazy high-DPI tile upgrade after zoom/scroll settles
+        if (pdfRenderDebounceRef.current !== null) {
+          window.clearTimeout(pdfRenderDebounceRef.current);
+          pdfRenderDebounceRef.current = null;
+        }
+        if (cache && pagesNeedingUpgrade.length > 0 && !isPDFScrollingFastRef.current) {
+          const upgradeScale = safeScale;
+          const targetPages = [...pagesNeedingUpgrade];
+          pdfRenderDebounceRef.current = window.setTimeout(() => {
+            pdfRenderDebounceRef.current = null;
+            for (const pIdx of targetPages) {
+              cache.requestRender(pIdx, upgradeScale, () => {
+                setPdfTileRevision((r) => r + 1);
+              });
+            }
+          }, 50);
+        }
+
+        if (cache && visiblePages.length > 0 && !isPDFScrollingFastRef.current) {
+          cache.prefetchAdjacentPages(visiblePages, safeScale, pdfDoc.pageSizes.length);
+        }
+
+        ctx.restore();
+
+        if (liveHighlighterStroke && collectedPageRect !== null) {
+          if (!highlighterSnapshotCanvasRef.current) {
+            highlighterSnapshotCanvasRef.current = document.createElement('canvas');
+          }
+          const snapCanvas = highlighterSnapshotCanvasRef.current;
+          if (snapCanvas.width !== w || snapCanvas.height !== h) {
+            snapCanvas.width = w;
+            snapCanvas.height = h;
+          }
+          const sctx = snapCanvas.getContext('2d');
+          if (sctx) {
+            sctx.setTransform(1, 0, 0, 1, 0, 0);
+            sctx.clearRect(0, 0, w, h);
+            sctx.drawImage(canvas, 0, 0);
+          }
+          highlighterBackingMetaRef.current = {
+            opacityKey: liveHighlighterOpacityKey!,
+            pageIdx: collectedPageIdx,
+            pageRect: collectedPageRect,
+            trailingStrokes: collectedTrailingHighlighters,
+            width: w,
+            height: h,
+            offsetX: vp.offsetX,
+            offsetY: vp.offsetY,
+            scale: safeScale,
+          };
+          paintLiveHighlighterFrame();
+        } else {
+          highlighterBackingMetaRef.current = null;
+        }
+        return;
+      }
+
+      const canvasBgCss = canvasBackgroundFill(
+        s.appSettings.isDarkMode,
+        s.appSettings.isWarmPaper
+      );
+      drawingStore.spatialGrid.sync(s.strokes);
+      const visibleIndices = drawingStore.spatialGrid.queryIndices(visibleRect);
+      const visibleStrokes = visibleIndices.map((idx) => s.strokes[idx]);
+
+      drawCanvasItemsInZOrder(ctx, {
+        strokes: visibleStrokes,
+        placedImages: s.placedImages,
+        fills: s.fills,
+        shapes: s.shapes,
+        textLabels: s.textLabels,
+        penPresets,
+        sharpiePresets,
+        highlighterPresets,
+        fillPresets,
+        shapePresets,
+        textPresets,
+        isDarkMode: s.appSettings.isDarkMode,
+        canvasBgCss,
+        visibleRect,
+        imageLookup: lookupCachedImage,
+        skipTextId: s.isEditingText ? s.editingTextId : null,
+        skipEraserStrokes: true,
+        excludeIds,
+        collectTrailingHighlighterBatch:
+          liveHighlighterOpacityKey !== null
+            ? {
+                opacityKey: liveHighlighterOpacityKey,
+                outStrokes: collectedTrailingHighlighters,
+              }
+            : undefined,
+      });
+      ctx.restore();
+
+      if (liveHighlighterStroke) {
+        if (!highlighterSnapshotCanvasRef.current) {
+          highlighterSnapshotCanvasRef.current = document.createElement('canvas');
+        }
+        const snapCanvas = highlighterSnapshotCanvasRef.current;
+        if (snapCanvas.width !== w || snapCanvas.height !== h) {
+          snapCanvas.width = w;
+          snapCanvas.height = h;
+        }
+        const sctx = snapCanvas.getContext('2d');
+        if (sctx) {
+          sctx.setTransform(1, 0, 0, 1, 0, 0);
+          sctx.clearRect(0, 0, w, h);
+          sctx.drawImage(canvas, 0, 0);
+        }
+        highlighterBackingMetaRef.current = {
+          opacityKey: liveHighlighterOpacityKey!,
+          pageIdx: null,
+          pageRect: null,
+          trailingStrokes: collectedTrailingHighlighters,
+          width: w,
+          height: h,
+          offsetX: vp.offsetX,
+          offsetY: vp.offsetY,
+          scale: safeScale,
+        };
+        paintLiveHighlighterFrame();
+      } else {
+        highlighterBackingMetaRef.current = null;
+      }
+    },
+    [lookupCachedImage, paintLiveHighlighterFrame]
+  );
+  paintCommittedRef.current = paintCommittedCanvas;
+
+  useEffect(() => {
+    paintCommittedCanvas(viewportRef.current);
+  }, [
+    paintCommittedCanvas,
+    canvasSize,
+    viewport,
+    pdfTileRevision,
+    stageSlice.pdfDocument,
+    stageSlice.currentPDFPageIndex,
+    stageSlice.activeDrawingPDFPageIndex,
+    stageSlice.pdfSearchMatches,
+    stageSlice.pdfActiveSearchMatchIndex,
+    stageSlice.appSettings.showPDFPageShadow,
+    stageSlice.committedRevision,
+    stageSlice.strokes,
+    stageSlice.fills,
+    stageSlice.placedImages,
+    stageSlice.shapes,
+    stageSlice.textLabels,
+    stageSlice.isEditingText,
+    stageSlice.editingTextId,
+    stageSlice.appSettings.isDarkMode,
+    stageSlice.appSettings.isWarmPaper,
+    stageSlice.hasLiveHighlighter,
+    stageSlice.isMovingSelection,
+    stageSlice.isRotating,
+    stageSlice.selectedStrokeIds,
+    stageSlice.selectedFillIds,
+    stageSlice.selectedImageIds,
+    stageSlice.selectedShapeIds,
+    stageSlice.selectedTextIds,
+  ]);
+
+  // Layer 3: Live Stroke + Active Shape + Live Move/Rotate Preview + Selection Lasso / Boundary / Handles / Rotation Handle & Badge
+  const hasSelectionOverlay =
+    stageSlice.selectionBoundary.length > 0 ||
+    stageSlice.selectedImageIds.length > 0 ||
+    stageSlice.selectedStrokeIds.length > 0 ||
+    stageSlice.selectedFillIds.length > 0 ||
+    stageSlice.selectedShapeIds.length > 0 ||
+    stageSlice.selectedTextIds.length > 0 ||
+    stageSlice.selectedPDFRedactionId !== null ||
+    stageSlice.selectedPDFLoupeId !== null;
+
+  const paintLiveCanvas = useCallback(
+    (vp: { offsetX: number; offsetY: number; scale: number }) => {
+      const canvas = liveCanvasRef.current;
+      if (!canvas) return;
+      const sz = canvasSizeRef.current;
+      const s = drawingStore.getSnapshot();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(sz.width * dpr));
+      const h = Math.max(1, Math.round(sz.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, sz.width, sz.height);
+
+      const safeScale = Math.max(vp.scale, 0.01);
       const toScreen = (p: Point): Point => ({
-        x: p.x * safeScale + viewport.offsetX,
-        y: p.y * safeScale + viewport.offsetY,
+        x: p.x * safeScale + vp.offsetX,
+        y: p.y * safeScale + vp.offsetY,
       });
 
-      const pdfDoc = state.pdfDocument;
+      const liveTransform = drawingStore.liveSelectionTransform;
+      const transformSelectionPoint = (p: Point): Point => {
+        if (!liveTransform) return p;
+        if (liveTransform.kind === 'move') {
+          return { x: p.x + liveTransform.dx, y: p.y + liveTransform.dy };
+        }
+        return rotatePoint(p, liveTransform.pivot, liveTransform.deltaAngle);
+      };
+
+      const pdfDoc = s.pdfDocument;
+
+      // Live Move / Rotate preview of selected items + live rubber-banding of bound connectors
+      if (liveTransform) {
+        const selS = s.selectedStrokeIds.length > 0 ? new Set(s.selectedStrokeIds) : null;
+        const selI = s.selectedImageIds.length > 0 ? new Set(s.selectedImageIds) : null;
+        const selF = s.selectedFillIds.length > 0 ? new Set(s.selectedFillIds) : null;
+        const selSh = s.selectedShapeIds.length > 0 ? new Set(s.selectedShapeIds) : null;
+        const selT = s.selectedTextIds.length > 0 ? new Set(s.selectedTextIds) : null;
+
+        const movingStrokes = selS ? s.strokes.filter((st) => selS.has(st.id)) : [];
+        const movingImages = selI ? s.placedImages.filter((im) => selI.has(im.id)) : [];
+        const movingFills = selF ? s.fills.filter((f) => selF.has(f.id)) : [];
+        const movingShapes = selSh ? s.shapes.filter((sh) => selSh.has(sh.id)) : [];
+        const movingTexts = selT ? s.textLabels.filter((lbl) => selT.has(lbl.id)) : [];
+
+        const liveBgCss = pdfDoc
+          ? pdfDoc.appearance === 'smartInvert'
+            ? '#141416'
+            : '#ffffff'
+          : canvasBackgroundFill(s.appSettings.isDarkMode, s.appSettings.isWarmPaper);
+
+        ctx.save();
+        ctx.translate(vp.offsetX, vp.offsetY);
+        ctx.scale(safeScale, safeScale);
+        if (liveTransform.kind === 'move') {
+          ctx.translate(liveTransform.dx, liveTransform.dy);
+        } else {
+          ctx.translate(liveTransform.pivot.x, liveTransform.pivot.y);
+          ctx.rotate(liveTransform.deltaAngle);
+          ctx.translate(-liveTransform.pivot.x, -liveTransform.pivot.y);
+        }
+        drawCanvasItemsInZOrder(ctx, {
+          strokes: movingStrokes,
+          placedImages: movingImages,
+          fills: movingFills,
+          shapes: movingShapes,
+          textLabels: movingTexts,
+          penPresets: drawingStore.penPresets,
+          sharpiePresets: drawingStore.sharpiePresets,
+          highlighterPresets: drawingStore.highlighterPresets,
+          fillPresets: drawingStore.fillPresets,
+          shapePresets: drawingStore.shapePresets,
+          textPresets: drawingStore.textPresets,
+          isDarkMode: pdfDoc ? pdfDoc.appearance === 'smartInvert' : s.appSettings.isDarkMode,
+          canvasBgCss: liveBgCss,
+          pdfAppearance: pdfDoc ? pdfDoc.appearance : undefined,
+          imageLookup: lookupCachedImage,
+          skipTextId: s.isEditingText ? s.editingTextId : null,
+          skipEraserStrokes: true,
+        });
+        ctx.restore();
+
+        const liveBoundConnectors = resolveLiveBoundConnectors(
+          s.shapes,
+          s.selectedShapeIds,
+          liveTransform
+        );
+        if (liveBoundConnectors.length > 0) {
+          ctx.save();
+          ctx.translate(vp.offsetX, vp.offsetY);
+          ctx.scale(safeScale, safeScale);
+          for (const conn of liveBoundConnectors) {
+            drawCanvasShape(ctx, conn, drawingStore.shapePresets, liveBgCss);
+          }
+          ctx.restore();
+        }
+      }
+
       const activePdfPageRect =
-        pdfDoc && state.activeDrawingPDFPageIndex !== null
-          ? pdfPageRect(pdfDoc, state.activeDrawingPDFPageIndex)
+        pdfDoc && s.activeDrawingPDFPageIndex !== null
+          ? pdfPageRect(pdfDoc, s.activeDrawingPDFPageIndex)
           : null;
       const livePdfSharpieMode = pdfDoc
         ? pdfDoc.appearance === 'smartInvert'
@@ -1617,11 +2228,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
       // Active drawing / erasing stroke
       // (Live highlighter strokes render inside Layer 2's unified no-overlap transparency layer.)
-      if (state.currentStroke && !state.currentStroke.isHighlighter) {
+      if (s.currentStroke && !s.currentStroke.isHighlighter) {
         ctx.save();
-        ctx.translate(viewport.offsetX, viewport.offsetY);
+        ctx.translate(vp.offsetX, vp.offsetY);
         ctx.scale(safeScale, safeScale);
-        if (activePdfPageRect && !state.currentStroke.isEraser) {
+        if (activePdfPageRect && !s.currentStroke.isEraser) {
           ctx.beginPath();
           ctx.rect(
             activePdfPageRect.x,
@@ -1633,25 +2244,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
         drawStroke(
           ctx,
-          state.currentStroke,
+          s.currentStroke,
           drawingStore.penPresets,
           drawingStore.sharpiePresets,
-          state.appSettings.isDarkMode,
-          state.eraserSettings.size / safeScale,
+          s.appSettings.isDarkMode,
+          s.eraserSettings.size / safeScale,
           livePdfSharpieMode
         );
         ctx.restore();
       }
 
       // Active shape preview
-      if (state.currentShape) {
+      if (s.currentShape) {
         const liveBgCss = pdfDoc
           ? pdfDoc.appearance === 'smartInvert'
             ? '#141416'
             : '#ffffff'
-          : canvasBackgroundFill(state.appSettings.isDarkMode, state.appSettings.isWarmPaper);
+          : canvasBackgroundFill(s.appSettings.isDarkMode, s.appSettings.isWarmPaper);
         ctx.save();
-        ctx.translate(viewport.offsetX, viewport.offsetY);
+        ctx.translate(vp.offsetX, vp.offsetY);
         ctx.scale(safeScale, safeScale);
         if (activePdfPageRect) {
           ctx.beginPath();
@@ -1663,17 +2274,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           );
           ctx.clip();
         }
-        drawCanvasShape(ctx, state.currentShape, drawingStore.shapePresets, liveBgCss);
+        drawCanvasShape(ctx, s.currentShape, drawingStore.shapePresets, liveBgCss);
         ctx.restore();
       }
 
       // Magnetic connector snap target highlight + anchor dots
-      if (state.activeSnapTarget) {
-        const snap = state.activeSnapTarget;
-        const target = state.shapes.find((sh) => sh.id === snap.shapeId);
+      if (s.activeSnapTarget) {
+        const snap = s.activeSnapTarget;
+        const target = s.shapes.find((sh) => sh.id === snap.shapeId);
         if (target) {
           ctx.save();
-          ctx.translate(viewport.offsetX, viewport.offsetY);
+          ctx.translate(vp.offsetX, vp.offsetY);
           ctx.scale(safeScale, safeScale);
           const highlightShape = {
             ...target,
@@ -1711,20 +2322,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const phase = dashPhaseRef.current;
 
       // Active freehand Fill draw preview
-      if (state.fillDrawPoints.length >= 2) {
-        const pts = state.fillDrawPoints;
+      if (s.fillDrawPoints.length >= 2) {
+        const pts = s.fillDrawPoints;
         const first = pts[0];
         const last = pts[pts.length - 1];
         const endDist = Math.hypot(last.x - first.x, last.y - first.y);
-        const autoClose = state.fillSettings.autoCloseDrawnShape !== false;
-        const drawOutline = state.fillSettings.drawOutline !== false;
+        const autoClose = s.fillSettings.autoCloseDrawnShape !== false;
+        const drawOutline = s.fillSettings.drawOutline !== false;
         const isReadyToFill = autoClose || endDist <= drawingStore.fillLoopCloseThreshold(safeScale);
         const screenPts = pts.map(toScreen);
 
         ctx.save();
         if (screenPts.length >= 3 && isReadyToFill) {
           drawSmoothPolygon(ctx, screenPts, true);
-          ctx.fillStyle = colorToCss(drawingStore.activeFillColor, state.fillSettings.opacity);
+          ctx.fillStyle = colorToCss(drawingStore.activeFillColor, s.fillSettings.opacity);
           ctx.fill();
         }
 
@@ -1733,7 +2344,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         if (drawOutline) {
           drawSmoothPolygon(ctx, screenPts, false);
           ctx.strokeStyle = colorToCss(drawingStore.activePenColor, 1);
-          ctx.lineWidth = state.penSettings.thickness * safeScale;
+          ctx.lineWidth = s.penSettings.thickness * safeScale;
           ctx.stroke();
 
           if (autoClose && endDist > 4 / safeScale) {
@@ -1741,7 +2352,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             ctx.moveTo(screenPts[screenPts.length - 1].x, screenPts[screenPts.length - 1].y);
             ctx.lineTo(screenPts[0].x, screenPts[0].y);
             ctx.strokeStyle = colorToCss(drawingStore.activePenColor, 0.45);
-            ctx.lineWidth = Math.max(1.2, state.penSettings.thickness * safeScale * 0.7);
+            ctx.lineWidth = Math.max(1.2, s.penSettings.thickness * safeScale * 0.7);
             ctx.setLineDash([5, 4]);
             ctx.stroke();
           }
@@ -1756,7 +2367,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
 
       // Active lasso drawing
-      if (state.selectionLasso.length > 1) {
+      if (s.selectionLasso.length > 1) {
         ctx.save();
         ctx.strokeStyle = 'rgba(0, 122, 255, 0.65)';
         ctx.lineWidth = 2;
@@ -1764,13 +2375,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         ctx.lineJoin = 'round';
         ctx.setLineDash([8, 5]);
         ctx.lineDashOffset = -phase;
-        drawSmoothPolygon(ctx, state.selectionLasso.map(toScreen), false);
+        drawSmoothPolygon(ctx, s.selectionLasso.map(toScreen), false);
         ctx.stroke();
         ctx.restore();
       }
 
       // Committed selection boundary
-      if (state.selectionBoundary.length >= 3) {
+      if (s.selectionBoundary.length >= 3) {
         ctx.save();
         ctx.strokeStyle = '#007aff';
         ctx.lineWidth = 2;
@@ -1778,17 +2389,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         ctx.lineJoin = 'round';
         ctx.setLineDash([8, 5]);
         ctx.lineDashOffset = -phase;
-        drawSmoothPolygon(ctx, state.selectionBoundary.map(toScreen), true);
+        drawSmoothPolygon(
+          ctx,
+          s.selectionBoundary.map((pt) => toScreen(transformSelectionPoint(pt))),
+          true
+        );
         ctx.stroke();
         ctx.restore();
       }
 
       // Selected PlacedImage rotated bounding borders & corner handles
-      if (state.selectedImageIds.length > 0) {
-        const selI = new Set(state.selectedImageIds);
-        for (const img of state.placedImages) {
+      if (s.selectedImageIds.length > 0) {
+        const selI = new Set(s.selectedImageIds);
+        for (const img of s.placedImages) {
           if (!selI.has(img.id)) continue;
-          const corners = imageRotatedCorners(img).map(toScreen);
+          const corners = imageRotatedCorners(img).map((pt) => toScreen(transformSelectionPoint(pt)));
           ctx.save();
           ctx.strokeStyle = '#007aff';
           ctx.lineWidth = 2;
@@ -1817,11 +2432,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
 
       // Selected CanvasShape borders & corner/endpoint handles
-      if (state.selectedShapeIds.length > 0) {
-        const selSh = new Set(state.selectedShapeIds);
-        for (const sh of state.shapes) {
+      if (s.selectedShapeIds.length > 0) {
+        const selSh = new Set(s.selectedShapeIds);
+        for (const sh of s.shapes) {
           if (!selSh.has(sh.id)) continue;
-          const handles = shapeRotatedCorners(sh).map(toScreen);
+          const handles = shapeRotatedCorners(sh).map((pt) => toScreen(transformSelectionPoint(pt)));
           ctx.save();
           if (!isLineLikeShape(sh.kind) && handles.length === 4) {
             ctx.strokeStyle = '#007aff';
@@ -1879,12 +2494,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
 
       // Selected TextLabel dashed borders
-      if (state.selectedTextIds.length > 0) {
-        const selT = new Set(state.selectedTextIds);
-        for (const lbl of state.textLabels) {
+      if (s.selectedTextIds.length > 0) {
+        const selT = new Set(s.selectedTextIds);
+        for (const lbl of s.textLabels) {
           if (!selT.has(lbl.id)) continue;
-          if (state.isEditingText && state.editingTextId === lbl.id) continue;
-          const corners = textLabelRotatedCorners(lbl).map(toScreen);
+          if (s.isEditingText && s.editingTextId === lbl.id) continue;
+          const corners = textLabelRotatedCorners(lbl).map((pt) => toScreen(transformSelectionPoint(pt)));
           ctx.save();
           ctx.strokeStyle = '#007aff';
           ctx.lineWidth = 2;
@@ -1903,70 +2518,70 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
       // Live rectangular marquee selection (Pointer tool), drag-to-redact preview, and selected PDF overlay rings
       if (
-        state.selectionMarqueeRect &&
-        (state.selectionMarqueeRect.width > 0.5 || state.selectionMarqueeRect.height > 0.5)
+        s.selectionMarqueeRect &&
+        (s.selectionMarqueeRect.width > 0.5 || s.selectionMarqueeRect.height > 0.5)
       ) {
-        const mr = state.selectionMarqueeRect;
+        const mr = s.selectionMarqueeRect;
         const tl = toScreen({ x: mr.x, y: mr.y });
-        const w = mr.width * safeScale;
-        const h = mr.height * safeScale;
+        const mw = mr.width * safeScale;
+        const mh = mr.height * safeScale;
         ctx.save();
         ctx.fillStyle = 'rgba(0, 122, 255, 0.12)';
-        ctx.fillRect(tl.x, tl.y, w, h);
+        ctx.fillRect(tl.x, tl.y, mw, mh);
         ctx.strokeStyle = 'rgba(0, 122, 255, 0.85)';
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(tl.x, tl.y, w, h);
+        ctx.strokeRect(tl.x, tl.y, mw, mh);
         ctx.restore();
       }
 
-      if (state.activePDFRedactionDrag && state.pdfDocument) {
-        const drag = state.activePDFRedactionDrag;
-        const pr = pdfPageRect(state.pdfDocument, drag.pageIndex);
+      if (s.activePDFRedactionDrag && s.pdfDocument) {
+        const drag = s.activePDFRedactionDrag;
+        const pr = pdfPageRect(s.pdfDocument, drag.pageIndex);
         const nx = Math.min(drag.startNorm.x, drag.currentNorm.x);
         const ny = Math.min(drag.startNorm.y, drag.currentNorm.y);
         const nw = Math.abs(drag.currentNorm.x - drag.startNorm.x);
         const nh = Math.abs(drag.currentNorm.y - drag.startNorm.y);
         const tl = toScreen({ x: pr.x + nx * pr.width, y: pr.y + ny * pr.height });
-        const w = nw * pr.width * safeScale;
-        const h = nh * pr.height * safeScale;
+        const rw = nw * pr.width * safeScale;
+        const rh = nh * pr.height * safeScale;
         ctx.save();
         ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-        ctx.fillRect(tl.x, tl.y, w, h);
+        ctx.fillRect(tl.x, tl.y, rw, rh);
         ctx.strokeStyle = '#ff3b30';
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
-        ctx.strokeRect(tl.x, tl.y, w, h);
+        ctx.strokeRect(tl.x, tl.y, rw, rh);
         ctx.restore();
       }
 
-      if (state.pdfDocument) {
-        if (state.selectedPDFRedactionId) {
-          const red = (state.pdfDocument.redactions ?? []).find(
-            (r) => r.id === state.selectedPDFRedactionId
+      if (s.pdfDocument) {
+        if (s.selectedPDFRedactionId) {
+          const red = (s.pdfDocument.redactions ?? []).find(
+            (r) => r.id === s.selectedPDFRedactionId
           );
           if (red) {
-            const pr = pdfPageRect(state.pdfDocument, red.pageIndex);
+            const pr = pdfPageRect(s.pdfDocument, red.pageIndex);
             const tl = toScreen({
               x: pr.x + red.rect.x * pr.width,
               y: pr.y + red.rect.y * pr.height,
             });
-            const w = red.rect.width * pr.width * safeScale;
-            const h = red.rect.height * pr.height * safeScale;
+            const rw = red.rect.width * pr.width * safeScale;
+            const rh = red.rect.height * pr.height * safeScale;
             ctx.save();
             ctx.strokeStyle = '#007aff';
             ctx.lineWidth = 2.2;
             ctx.setLineDash([6, 4]);
             ctx.lineDashOffset = -phase;
-            ctx.strokeRect(tl.x - 2, tl.y - 2, w + 4, h + 4);
+            ctx.strokeRect(tl.x - 2, tl.y - 2, rw + 4, rh + 4);
             ctx.restore();
           }
         }
-        if (state.selectedPDFLoupeId) {
-          const loupe = (state.pdfDocument.loupes ?? []).find(
-            (l) => l.id === state.selectedPDFLoupeId
+        if (s.selectedPDFLoupeId) {
+          const loupe = (s.pdfDocument.loupes ?? []).find(
+            (l) => l.id === s.selectedPDFLoupeId
           );
           if (loupe) {
-            const pr = pdfPageRect(state.pdfDocument, loupe.pageIndex);
+            const pr = pdfPageRect(s.pdfDocument, loupe.pageIndex);
             const center = toScreen({
               x: pr.x + loupe.centerX * pr.width,
               y: pr.y + loupe.centerY * pr.height,
@@ -1986,12 +2601,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
 
       // Rotation handle + live angle readout pill
-      if (isSelectionTool(state.currentTool)) {
+      if (isSelectionTool(s.currentTool)) {
         const geom = drawingStore.rotationHandleGeometry(safeScale);
         if (geom) {
           const stemStart = toScreen(geom.stemStart);
           const handleCenter = toScreen(geom.handleCenter);
-          const accent = state.isRotating && state.isRotationSnapped ? '#ff9500' : '#007aff';
+          const accent = s.isRotating && s.isRotationSnapped ? '#ff9500' : '#007aff';
 
           ctx.save();
           // Stem
@@ -2004,12 +2619,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           ctx.stroke();
 
           // Knob
-          const radius = state.isRotating ? 10 : 9;
+          const radius = s.isRotating ? 10 : 9;
           ctx.beginPath();
           ctx.arc(handleCenter.x, handleCenter.y, radius, 0, Math.PI * 2);
-          ctx.fillStyle = state.isRotating
+          ctx.fillStyle = s.isRotating
             ? accent
-            : state.appSettings.isDarkMode
+            : s.appSettings.isDarkMode
             ? '#242426'
             : '#ffffff';
           ctx.fill();
@@ -2018,7 +2633,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           ctx.stroke();
 
           // Rotation arc glyph inside knob
-          const glyphColor = state.isRotating ? '#ffffff' : accent;
+          const glyphColor = s.isRotating ? '#ffffff' : accent;
           ctx.strokeStyle = glyphColor;
           ctx.lineWidth = 1.45;
           const arcR = radius * 0.48;
@@ -2035,7 +2650,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           ctx.stroke();
 
           // Live angle badge while rotating
-          if (state.isRotating) {
+          if (s.isRotating) {
             const dx = handleCenter.x - stemStart.x;
             const dy = handleCenter.y - stemStart.y;
             const len = Math.max(Math.hypot(dx, dy), 0.001);
@@ -2046,7 +2661,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             const metrics = ctx.measureText(label);
             const pillW = metrics.width + 14;
             const pillH = 20;
-            ctx.fillStyle = state.isRotationSnapped ? '#ff9500' : 'rgba(0, 0, 0, 0.78)';
+            ctx.fillStyle = s.isRotationSnapped ? '#ff9500' : 'rgba(0, 0, 0, 0.78)';
             ctx.beginPath();
             ctx.roundRect(bx - pillW / 2, by - pillH / 2, pillW, pillH, pillH / 2);
             ctx.fill();
@@ -2058,56 +2673,138 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           ctx.restore();
         }
       }
+    },
+    [lookupCachedImage]
+  );
+  paintLiveRef.current = paintLiveCanvas;
 
-      if (hasSelectionOverlay) {
-        dashPhaseRef.current = (dashPhaseRef.current + 0.45) % 26;
-        rafId = requestAnimationFrame(renderLive);
+  // Imperative live channel: repaints Layer 3 (or Layer 2 live highlighter fast-path) via RAF with 0 React re-renders
+  useEffect(() => {
+    return drawingStore.subscribeLive(() => {
+      const snap = drawingStore.getSnapshot();
+      if (snap.currentStroke?.isHighlighter) {
+        if (liveHighlighterRafRef.current === null) {
+          liveHighlighterRafRef.current = requestAnimationFrame(() => {
+            liveHighlighterRafRef.current = null;
+            paintLiveHighlighterFrameRef.current();
+          });
+        }
+        return;
+      }
+      if (liveChannelRafRef.current === null) {
+        liveChannelRafRef.current = requestAnimationFrame(() => {
+          liveChannelRafRef.current = null;
+          paintLiveRef.current(viewportRef.current);
+        });
+      }
+    });
+  }, []);
+
+  // Layer 3 effect + capped idle marching-ants loop (~28fps when idle, paused when document.hidden, full rate when active)
+  useEffect(() => {
+    let rafId: number | null = null;
+    let lastTick = performance.now();
+    let lastIdlePaint = 0;
+
+    paintLiveCanvas(viewportRef.current);
+
+    if (!hasSelectionOverlay && !stageSlice.hasLiveGesture) {
+      return;
+    }
+
+    const tick = (now: number) => {
+      rafId = null;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const s = drawingStore.getSnapshot();
+      const needsMarchingAnts =
+        s.selectionLasso.length > 1 ||
+        s.selectionBoundary.length >= 3 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0 ||
+        s.selectedPDFRedactionId !== null ||
+        s.selectedPDFLoupeId !== null;
+      if (!needsMarchingAnts) return;
+
+      const isActivelyInteracting = Boolean(
+        s.currentStroke ||
+          s.currentShape ||
+          s.selectionLasso.length > 0 ||
+          s.fillDrawPoints.length > 0 ||
+          s.selectionMarqueeRect ||
+          s.activePDFRedactionDrag ||
+          s.isRotating ||
+          s.isMovingSelection
+      );
+
+      // Throttle idle marching ants to ~28fps (~36ms interval); active gestures paint at full vsync
+      if (!isActivelyInteracting && now - lastIdlePaint < 36) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      const dtMs = Math.min(Math.max(now - lastTick, 0), 100);
+      lastTick = now;
+      lastIdlePaint = now;
+      dashPhaseRef.current = (dashPhaseRef.current + dtMs * 0.027) % 26;
+      paintLiveCanvas(viewportRef.current);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const scheduleIfVisible = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        return;
+      }
+      if (rafId === null && hasSelectionOverlay) {
+        lastTick = performance.now();
+        rafId = requestAnimationFrame(tick);
       }
     };
 
-    renderLive();
+    scheduleIfVisible();
+    document.addEventListener('visibilitychange', scheduleIfVisible);
     return () => {
+      document.removeEventListener('visibilitychange', scheduleIfVisible);
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, [
+    paintLiveCanvas,
     canvasSize,
     viewport,
-    state.currentStroke,
-    state.currentShape,
-    state.pdfDocument,
-    state.activeDrawingPDFPageIndex,
-    state.activeSnapTarget,
-    state.isQuickConnecting,
-    state.fillDrawPoints,
-    state.fillSettings.autoCloseDrawnShape,
-    state.fillSettings.drawOutline,
-    state.fillSettings.opacity,
-    state.fillPresetIndex,
-    state.penPresetIndex,
-    state.penSettings.thickness,
-    state.selectionLasso,
-    state.selectionBoundary,
-    state.selectionMarqueeRect,
-    state.activePDFRedactionDrag,
-    state.selectedPDFRedactionId,
-    state.selectedPDFLoupeId,
-    state.selectedStrokeIds,
-    state.selectedFillIds,
-    state.selectedImageIds,
-    state.selectedShapeIds,
-    state.selectedTextIds,
-    state.placedImages,
-    state.shapes,
-    state.textLabels,
-    state.isEditingText,
-    state.editingTextId,
-    state.currentTool,
-    state.isRotating,
-    state.selectionRotationAngle,
-    state.isRotationSnapped,
-    state.appSettings.isDarkMode,
-    state.appSettings.isWarmPaper,
-    state.eraserSettings.size,
+    stageSlice.hasLiveGesture,
+    stageSlice.pdfDocument,
+    stageSlice.activeDrawingPDFPageIndex,
+    stageSlice.isQuickConnecting,
+    stageSlice.fillAutoClose,
+    stageSlice.fillDrawOutline,
+    stageSlice.fillOpacity,
+    stageSlice.fillPresetIndex,
+    stageSlice.penPresetIndex,
+    stageSlice.penThickness,
+    stageSlice.selectionBoundary,
+    stageSlice.selectedPDFRedactionId,
+    stageSlice.selectedPDFLoupeId,
+    stageSlice.selectedStrokeIds,
+    stageSlice.selectedFillIds,
+    stageSlice.selectedImageIds,
+    stageSlice.selectedShapeIds,
+    stageSlice.selectedTextIds,
+    stageSlice.placedImages,
+    stageSlice.shapes,
+    stageSlice.textLabels,
+    stageSlice.isEditingText,
+    stageSlice.editingTextId,
+    stageSlice.currentTool,
+    stageSlice.isMovingSelection,
+    stageSlice.isRotating,
+    stageSlice.selectionRotationAngle,
+    stageSlice.appSettings.isDarkMode,
+    stageSlice.appSettings.isWarmPaper,
+    stageSlice.eraserSize,
     hasSelectionOverlay,
   ]);
 
@@ -2131,16 +2828,63 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           drawingStore.markPDFZoomFree();
         }
         const factor = Math.exp(-e.deltaY * 0.008);
-        setClampedViewport((v) => {
-          const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
-          const nextScale = Math.min(Math.max(v.scale * factor, 0.15), maxScale);
-          const ratio = nextScale / v.scale;
-          return {
-            offsetX: mx - (mx - v.offsetX) * ratio,
-            offsetY: my - (my - v.offsetY) * ratio,
-            scale: nextScale,
-          };
-        });
+        if (pendingWheelZoomRef.current) {
+          pendingWheelZoomRef.current.factor *= factor;
+          pendingWheelZoomRef.current.mx = mx;
+          pendingWheelZoomRef.current.my = my;
+        } else {
+          pendingWheelZoomRef.current = { factor, mx, my };
+        }
+        const flushWheelFrame = () => {
+          wheelRafRef.current = null;
+          let cur = viewportRef.current;
+          let changed = false;
+
+          const z = pendingWheelZoomRef.current;
+          pendingWheelZoomRef.current = null;
+          if (z) {
+            const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
+            const nextScale = Math.min(Math.max(cur.scale * z.factor, 0.15), maxScale);
+            const ratio = nextScale / cur.scale;
+            cur = clampViewportForMode({
+              offsetX: z.mx - (z.mx - cur.offsetX) * ratio,
+              offsetY: z.my - (z.my - cur.offsetY) * ratio,
+              scale: nextScale,
+            });
+            changed = true;
+          }
+
+          let { dx, dy } = pendingWheelDeltaRef.current;
+          pendingWheelDeltaRef.current.dx = 0;
+          pendingWheelDeltaRef.current.dy = 0;
+          if (dx !== 0 || dy !== 0) {
+            const activeDoc = pdfDocRef.current;
+            if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
+              const sz = canvasSizeRef.current;
+              const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
+              if (activePage.height * cur.scale <= sz.height + 1) {
+                if (Math.abs(dy) > Math.abs(dx)) {
+                  dx = dy;
+                }
+                dy = 0;
+              }
+            }
+            cur = clampViewportForMode({
+              offsetX: cur.offsetX - dx,
+              offsetY: cur.offsetY - dy,
+              scale: cur.scale,
+            });
+            changed = true;
+          }
+
+          if (changed) {
+            applyImperativeViewport(cur, 120);
+          }
+        };
+
+        if (wheelRafRef.current === null) {
+          wheelRafRef.current = requestAnimationFrame(flushWheelFrame);
+        }
       } else {
         stopScrollInertia();
         // Vsync-batched wheel scrolling: coalesce high-frequency trackpad events into 1 update per frame
@@ -2158,33 +2902,56 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               isPDFScrollingFastRef.current = false;
               setPdfTileRevision((r) => r + 1);
             }
+            commitSettledViewport();
             syncCurrentPDFPageFromViewport();
-          }, 70);
+          }, 90);
         }
         if (wheelRafRef.current === null) {
           wheelRafRef.current = requestAnimationFrame(() => {
             wheelRafRef.current = null;
+            let cur = viewportRef.current;
+            let changed = false;
+
+            const z = pendingWheelZoomRef.current;
+            pendingWheelZoomRef.current = null;
+            if (z) {
+              const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
+              const nextScale = Math.min(Math.max(cur.scale * z.factor, 0.15), maxScale);
+              const ratio = nextScale / cur.scale;
+              cur = clampViewportForMode({
+                offsetX: z.mx - (z.mx - cur.offsetX) * ratio,
+                offsetY: z.my - (z.my - cur.offsetY) * ratio,
+                scale: nextScale,
+              });
+              changed = true;
+            }
+
             let { dx, dy } = pendingWheelDeltaRef.current;
             pendingWheelDeltaRef.current.dx = 0;
             pendingWheelDeltaRef.current.dy = 0;
-            if (dx === 0 && dy === 0) return;
-            const activeDoc = pdfDocRef.current;
-            if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
-              const cur = viewportRef.current;
-              const sz = canvasSizeRef.current;
-              const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
-              if (activePage.height * cur.scale <= sz.height + 1) {
-                if (Math.abs(dy) > Math.abs(dx)) {
-                  dx = dy;
+            if (dx !== 0 || dy !== 0) {
+              const activeDoc = pdfDocRef.current;
+              if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
+                const sz = canvasSizeRef.current;
+                const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
+                if (activePage.height * cur.scale <= sz.height + 1) {
+                  if (Math.abs(dy) > Math.abs(dx)) {
+                    dx = dy;
+                  }
+                  dy = 0;
                 }
-                dy = 0;
               }
+              cur = clampViewportForMode({
+                offsetX: cur.offsetX - dx,
+                offsetY: cur.offsetY - dy,
+                scale: cur.scale,
+              });
+              changed = true;
             }
-            setClampedViewport((v) => ({
-              ...v,
-              offsetX: v.offsetX - dx,
-              offsetY: v.offsetY - dy,
-            }));
+
+            if (changed) {
+              applyImperativeViewport(cur, 120);
+            }
           });
         }
       }
@@ -2969,23 +3736,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           if (pdfDocRef.current && !pdfZoomLockedRef.current && Math.abs(factor - 1) > 0.005) {
             drawingStore.markPDFZoomFree();
           }
-          setClampedViewport((v) => {
-            if (pdfZoomLockedRef.current) {
-              return {
-                offsetX: v.offsetX + dx,
-                offsetY: v.offsetY + dy,
-                scale: v.scale,
-              };
-            }
-            const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
-            const nextScale = Math.min(Math.max(v.scale * factor, 0.15), maxScale);
-            const ratio = nextScale / v.scale;
-            return {
-              offsetX: mx - (mx - v.offsetX) * ratio + dx,
-              offsetY: my - (my - v.offsetY) * ratio + dy,
-              scale: nextScale,
-            };
-          });
+          const v = viewportRef.current;
+          const next = clampViewportForMode(
+            pdfZoomLockedRef.current
+              ? { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale }
+              : (() => {
+                  const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
+                  const nextScale = Math.min(Math.max(v.scale * factor, 0.15), maxScale);
+                  const ratio = nextScale / v.scale;
+                  return {
+                    offsetX: mx - (mx - v.offsetX) * ratio + dx,
+                    offsetY: my - (my - v.offsetY) * ratio + dy,
+                    scale: nextScale,
+                  };
+                })()
+          );
+          scheduleInteractiveViewport(next, 120);
         }
         lastPinchDist.current = dist;
         lastPinchCenter.current = center;
@@ -2993,9 +3759,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     }
 
-    updateDynamicCursor(e.clientX, e.clientY);
-
-    if (activePointerId.current !== e.pointerId) return;
+    if (activePointerId.current !== e.pointerId) {
+      updateDynamicCursor(e.clientX, e.clientY);
+      return;
+    }
 
     // Recover cleanly if a mouse button was released outside the Electron/browser window
     // and Chromium on Windows/Linux (X11/Wayland) did not deliver `pointerup`.
@@ -3033,11 +3800,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
+    const snap = drawingStore.getSnapshot();
     const cp = toCanvas(e.clientX, e.clientY);
     const scale = Math.max(viewportRef.current.scale, 0.01);
 
-    if (state.activePDFRedactionDrag && state.pdfDocument) {
-      const pr = pdfPageRect(state.pdfDocument, state.activePDFRedactionDrag.pageIndex);
+    if (snap.activePDFRedactionDrag && snap.pdfDocument) {
+      const pr = pdfPageRect(snap.pdfDocument, snap.activePDFRedactionDrag.pageIndex);
       drawingStore.updatePDFRedactionDrag({
         x: (cp.x - pr.x) / Math.max(pr.width, 1),
         y: (cp.y - pr.y) / Math.max(pr.height, 1),
@@ -3045,13 +3813,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (draggingPDFOverlayRef.current && state.pdfDocument) {
+    if (draggingPDFOverlayRef.current && snap.pdfDocument) {
       const drag = draggingPDFOverlayRef.current;
-      const pr = pdfPageRect(state.pdfDocument, drag.pageIndex);
+      const pr = pdfPageRect(snap.pdfDocument, drag.pageIndex);
       const nx = (cp.x - pr.x) / Math.max(pr.width, 1) - drag.offsetNorm.x;
       const ny = (cp.y - pr.y) / Math.max(pr.height, 1) - drag.offsetNorm.y;
       if (drag.kind === 'loupe') {
-        const existing = (state.pdfDocument.loupes ?? []).find((l) => l.id === drag.id);
+        const existing = (snap.pdfDocument.loupes ?? []).find((l) => l.id === drag.id);
         if (existing) {
           drawingStore.updatePDFLoupe(
             {
@@ -3063,7 +3831,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           );
         }
       } else {
-        const existing = (state.pdfDocument.redactions ?? []).find((r) => r.id === drag.id);
+        const existing = (snap.pdfDocument.redactions ?? []).find((r) => r.id === drag.id);
         if (existing) {
           drawingStore.updatePDFRedaction(
             {
@@ -3081,12 +3849,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (isSelectionTool(state.currentTool)) {
+    if (isSelectionTool(snap.currentTool)) {
       if (marqueeStartRef.current) {
         drawingStore.updateMarqueeSelection(marqueeStartRef.current, cp);
         return;
       }
-      if (state.isQuickConnecting) {
+      if (snap.isQuickConnecting) {
         drawingStore.updateShape(cp, e.shiftKey, scale);
         return;
       }
@@ -3100,7 +3868,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
         return;
       }
-      if (state.isRotating) {
+      if (snap.isRotating) {
         drawingStore.updateRotate(cp, e.shiftKey);
         return;
       }
@@ -3113,14 +3881,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         drawingStore.lastMovePoint = cp;
         return;
       }
-      if (state.selectionLasso.length > 0) {
+      if (snap.selectionLasso.length > 0) {
         drawingStore.addLassoPoint(cp);
       }
       return;
     }
 
-    if (state.currentTool === 'text') {
-      if (state.isRotating) {
+    if (snap.currentTool === 'text') {
+      if (snap.isRotating) {
         drawingStore.updateRotate(cp, e.shiftKey);
         return;
       }
@@ -3135,12 +3903,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.currentTool === 'fill') {
+    if (snap.currentTool === 'fill') {
       drawingStore.addFillDrawPoint(cp);
       return;
     }
 
-    if (state.currentTool === 'shape') {
+    if (snap.currentTool === 'shape') {
       drawingStore.updateShape(cp, e.shiftKey, scale);
       return;
     }
@@ -3167,15 +3935,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     }
 
-    for (const ev of eventsToProcess) {
+    const batchPts: Point[] = [];
+    for (let i = 0; i < eventsToProcess.length; i++) {
+      const ev = eventsToProcess[i];
       const pt = toCanvas(ev.clientX, ev.clientY);
-      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-      if (state.currentTool === 'pen' || state.currentTool === 'sharpie' || state.currentTool === 'highlighter') {
-        if (Math.hypot(pt.x - shapeHoldAnchor.current.x, pt.y - shapeHoldAnchor.current.y) > 6 / Math.max(scale, 0.1)) {
-          scheduleShapeHold(pt);
+      if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+        batchPts.push(pt);
+      }
+    }
+    if (batchPts.length > 0) {
+      if (snap.currentTool === 'pen' || snap.currentTool === 'sharpie' || snap.currentTool === 'highlighter') {
+        const lastPt = batchPts[batchPts.length - 1];
+        if (Math.hypot(lastPt.x - shapeHoldAnchor.current.x, lastPt.y - shapeHoldAnchor.current.y) > 6 / Math.max(scale, 0.1)) {
+          scheduleShapeHold(lastPt);
         }
       }
-      drawingStore.addStrokePoint(pt);
+      drawingStore.addStrokePoints(batchPts);
     }
   };
 
@@ -3213,7 +3988,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.activePDFRedactionDrag) {
+    const upSnap = drawingStore.getSnapshot();
+    if (upSnap.activePDFRedactionDrag) {
       drawingStore.commitPDFRedactionDrag();
       updateDynamicCursor(e.clientX, e.clientY);
       return;
@@ -3225,22 +4001,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     const scale = Math.max(viewportRef.current.scale, 0.01);
-    if (isSelectionTool(state.currentTool)) {
+    if (isSelectionTool(upSnap.currentTool)) {
       if (marqueeStartRef.current) {
         marqueeStartRef.current = null;
         drawingStore.endMarqueeSelection(scale);
-      } else if (state.isQuickConnecting) {
+      } else if (upSnap.isQuickConnecting) {
         drawingStore.endShape();
       } else if (drawingStore.pendingDeselectPoint) {
         const tap = drawingStore.pendingDeselectPoint;
         drawingStore.pendingDeselectPoint = null;
         drawingStore.selectElement(tap, scale);
-      } else if (state.isRotating) {
+      } else if (upSnap.isRotating) {
         drawingStore.commitRotate();
       } else if (drawingStore.isMoving || drawingStore.isResizing) {
         drawingStore.commitMove();
-      } else if (state.selectionLasso.length > 0) {
-        const wasTap = state.selectionLasso.length < 3;
+      } else if (upSnap.selectionLasso.length > 0) {
+        const wasTap = upSnap.selectionLasso.length < 3;
         drawingStore.endLasso(scale);
         if (wasTap) {
           const single = drawingStore.selectedSingleShape;
@@ -3255,13 +4031,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.currentTool === 'shape') {
+    if (upSnap.currentTool === 'shape') {
       drawingStore.endShape();
       return;
     }
 
-    if (state.currentTool === 'text') {
-      if (state.isRotating) {
+    if (upSnap.currentTool === 'text') {
+      if (upSnap.isRotating) {
         drawingStore.commitRotate();
       } else if (drawingStore.isMoving) {
         drawingStore.commitMove();
@@ -3270,7 +4046,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (state.currentTool === 'fill') {
+    if (upSnap.currentTool === 'fill') {
       drawingStore.endFillDraw(scale);
     } else {
       drawingStore.endStroke(scale);
@@ -3369,8 +4145,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           visRect,
           state.currentPDFPageIndex
         );
+        settledVisiblePagesKeyRef.current = visiblePages.join(',');
         return (
-          <>
+          <div
+            ref={pdfOverlayContainerRef}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              willChange: 'transform',
+            }}
+          >
             <PDFTextLayer
               pdfDocument={state.pdfDocument}
               textIndex={pdfTextIndex}
@@ -3411,7 +4196,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               onDeleteLoupe={(id) => drawingStore.deletePDFLoupe(id)}
               interactive
             />
-          </>
+          </div>
         );
       })()}
       {state.isToolbarVisible &&
@@ -3579,4 +4364,4 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       })()}
     </div>
   );
-};
+});

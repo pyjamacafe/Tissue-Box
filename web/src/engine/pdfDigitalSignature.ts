@@ -1,8 +1,32 @@
-import forge from 'node-forge';
-import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRef } from 'pdf-lib';
+import type * as ForgeNamespace from 'node-forge';
+import type { PDFDict as PDFDictType } from 'pdf-lib';
 import type { PDFNormalizedRect, SavedSignature } from '../types/model';
 import { base64ToBytes, bytesToBase64 } from './wbCodec';
 import { getDesktopBridge } from '../utils/desktopBridge';
+
+type ForgeModule = typeof ForgeNamespace;
+
+let forgePromise: Promise<ForgeModule> | null = null;
+let nodeForgeLoaded = false;
+
+/**
+ * Dynamically imports `node-forge` on demand (ONLY for PFX/P12 certificate inspection or signing),
+ * ensuring `node-forge` is never loaded on app startup or when opening/verifying unsigned PDFs.
+ */
+async function loadNodeForge(): Promise<ForgeModule> {
+  if (!forgePromise) {
+    forgePromise = import('node-forge').then((mod) => {
+      nodeForgeLoaded = true;
+      return ((mod as { default?: ForgeModule }).default ?? (mod as unknown as ForgeModule));
+    });
+  }
+  return forgePromise;
+}
+
+/** Diagnostic/test helper reporting whether `node-forge` has been dynamically loaded. */
+export function isNodeForgeLoaded(): boolean {
+  return nodeForgeLoaded;
+}
 
 // MARK: - Public Data Models
 
@@ -1626,11 +1650,26 @@ export async function verifyPDFDigitalSignatures(
     };
   }
 
+  // Fast byte pre-scan: skip pdf-lib parsing and crypto verification entirely on unsigned PDFs.
+  if (!hasPDFSignatureMarkers(pdfBytes)) {
+    return {
+      signatures: [],
+      unsignedFields: [],
+      overallStatus: null,
+      bannerSummary: '',
+      verifiedAt: new Date().toISOString(),
+    };
+  }
+
   const useBuiltInCCA = options?.useBuiltInCCARoots ?? isBuiltInCCATrustEnabled();
   const extraRoots = options?.extraTrustedRoots ?? [];
 
   const rawSigs = scanRawPDFSignatures(pdfBytes);
-  const widgetInfo = await extractSignatureWidgetsWithPdfLib(pdfBytes);
+  const hasSigMarker = indexOfBytes(pdfBytes, SIG_MARKER_BYTES, 0, pdfBytes.length) >= 0;
+  const widgetInfo =
+    rawSigs.length > 0 || hasSigMarker
+      ? await extractSignatureWidgetsWithPdfLib(pdfBytes)
+      : { signedWidgets: [], unsignedFields: [] };
 
   const signatures: PDFDigitalSignatureInfo[] = [];
 
@@ -1835,7 +1874,8 @@ export async function inspectPFXIdentitiesWeb(
   if (!pfxBytes || pfxBytes.length === 0) {
     throw new Error('PFX / P12 file is empty.');
   }
-  let p12: forge.pkcs12.Pkcs12Pfx;
+  const forge = await loadNodeForge();
+  let p12: ForgeNamespace.pkcs12.Pkcs12Pfx;
   try {
     const derStr = bytesToLatin1(pfxBytes);
     const asn1 = forge.asn1.fromDer(derStr);
@@ -1908,12 +1948,13 @@ export async function inspectPFXIdentitiesWeb(
   return identities;
 }
 
-function signMessageWithPFXSync(
+async function signMessageWithPFX(
   pfxBytes: Uint8Array,
   password: string,
   targetFingerprint: string,
   message: Uint8Array
-): { signatureBytes: Uint8Array; sigAlgOID: string; includeNullParam: boolean } {
+): Promise<{ signatureBytes: Uint8Array; sigAlgOID: string; includeNullParam: boolean }> {
+  const forge = await loadNodeForge();
   const asn1 = forge.asn1.fromDer(bytesToLatin1(pfxBytes));
   const p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, password);
 
@@ -1953,7 +1994,7 @@ function signMessageWithPFXSync(
 
   const md = forge.md.sha256.create();
   md.update(bytesToLatin1(message));
-  const rawSigStr = (matchedKeyBag.key as forge.pki.rsa.PrivateKey).sign(md);
+  const rawSigStr = (matchedKeyBag.key as ForgeNamespace.pki.rsa.PrivateKey).sign(md);
   return {
     signatureBytes: latin1ToBytes(rawSigStr),
     sigAlgOID: OID.sha256WithRSAEncryption,
@@ -2060,7 +2101,7 @@ export async function signPDFDigitally(
         certChainDER[0],
         signingDate
       );
-      const { signatureBytes, sigAlgOID, includeNullParam } = signMessageWithPFXSync(
+      const { signatureBytes, sigAlgOID, includeNullParam } = await signMessageWithPFX(
         request.pfxBytes,
         request.pin ?? '',
         request.identity.certificate.sha256Fingerprint,
@@ -2463,8 +2504,28 @@ interface RawPDFSigMatch {
   fieldName: string | null;
 }
 
+const BYTE_RANGE_MARKER_BYTES = new Uint8Array([
+  0x2f, 0x42, 0x79, 0x74, 0x65, 0x52, 0x61, 0x6e, 0x67, 0x65, // /ByteRange
+]);
+const SIG_MARKER_BYTES = new Uint8Array([
+  0x2f, 0x53, 0x69, 0x67, // /Sig
+]);
+
+/**
+ * Fast O(N) byte pre-scan for `/ByteRange` or `/Sig` markers in raw PDF bytes.
+ * Returns `false` immediately for ordinary unsigned PDFs so neither `pdf-lib` nor `node-forge`
+ * is invoked or dynamically imported.
+ */
+export function hasPDFSignatureMarkers(pdfBytes: Uint8Array): boolean {
+  if (!pdfBytes || pdfBytes.byteLength === 0) return false;
+  if (indexOfBytes(pdfBytes, BYTE_RANGE_MARKER_BYTES, 0, pdfBytes.byteLength) >= 0) {
+    return true;
+  }
+  return indexOfBytes(pdfBytes, SIG_MARKER_BYTES, 0, pdfBytes.byteLength) >= 0;
+}
+
 function scanRawPDFSignatures(pdfBytes: Uint8Array): RawPDFSigMatch[] {
-  const marker = latin1ToBytes('/ByteRange');
+  const marker = BYTE_RANGE_MARKER_BYTES;
   const results: RawPDFSigMatch[] = [];
   let pos = 0;
 
@@ -2523,6 +2584,7 @@ async function extractSignatureWidgetsWithPdfLib(pdfBytes: Uint8Array): Promise<
   unsignedFields: PDFUnsignedSignatureField[];
 }> {
   try {
+    const { PDFDocument, PDFName, PDFDict, PDFArray, PDFRef } = await import('pdf-lib');
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
     const signedWidgets: Array<{ fieldName: string; pageIndex: number; rect: PDFNormalizedRect | null }> = [];
     const unsignedFields: PDFUnsignedSignatureField[] = [];
@@ -2546,7 +2608,7 @@ async function extractSignatureWidgetsWithPdfLib(pdfBytes: Uint8Array): Promise<
         if (subtype?.toString() !== '/Widget') continue;
 
         let ft = annot.get(PDFName.of('FT'))?.toString();
-        let parentDict: PDFDict | undefined;
+        let parentDict: PDFDictType | undefined;
         if (!ft) {
           parentDict = annot.lookupMaybe(PDFName.of('Parent'), PDFDict);
           ft = parentDict?.get(PDFName.of('FT'))?.toString();
@@ -2605,6 +2667,7 @@ async function normRectToPDFRectWeb(
   pdfBytes: Uint8Array
 ): Promise<{ x1: number; y1: number; x2: number; y2: number }> {
   try {
+    const { PDFDocument } = await import('pdf-lib');
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
     const page = doc.getPage(Math.max(0, Math.min(pageIndex, doc.getPageCount() - 1)));
     const crop = page.getCropBox();

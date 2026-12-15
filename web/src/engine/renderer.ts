@@ -27,6 +27,7 @@ import {
   effectiveEndArrowhead,
   effectiveStartArrowhead,
   fillBoundingBox,
+  getCachedParsedMarkdown,
   imageRotatedBoundingBox,
   isLineLikeShape,
   rectsIntersect,
@@ -41,7 +42,7 @@ import {
 } from './geometry';
 import { clampPDFPageIndex, pdfPageRect } from './pdfLayout';
 import { renderPDFPageSnapshot } from './pdfRenderer';
-import { traceStrokeToContext } from './floodFill';
+import { getCachedStrokePath2D, traceStrokeToContext } from './floodFill';
 import {
   codeBlockHeaderHeight,
   MARKDOWN_CODE_BLOCK_GAP_Y,
@@ -56,9 +57,9 @@ import {
   measureCodeGutterWidth,
   measureMarkdownPrefixWidth,
   monospaceCanvasFont,
-  parseMarkdown,
   syntaxColorRgb,
   tokenizeCodeBlock,
+  type SyntaxToken,
 } from './markdown';
 import { imageBase64ToDataUrl } from './wbCodec';
 
@@ -392,6 +393,26 @@ function traceRoundedRect(
   ctx.closePath();
 }
 
+const MAX_CODE_TOKEN_CACHE = 256;
+const codeTokenCache = new Map<string, SyntaxToken[][]>();
+
+function getCachedTokenizedCodeBlock(lines: string[], lang: string | null): SyntaxToken[][] {
+  const key = `${lang ?? ''}\0${lines.join('\n')}`;
+  const cached = codeTokenCache.get(key);
+  if (cached) {
+    codeTokenCache.delete(key);
+    codeTokenCache.set(key, cached);
+    return cached;
+  }
+  const tokens = tokenizeCodeBlock(lines, lang);
+  if (codeTokenCache.size >= MAX_CODE_TOKEN_CACHE) {
+    const oldest = codeTokenCache.keys().next().value;
+    if (oldest !== undefined) codeTokenCache.delete(oldest);
+  }
+  codeTokenCache.set(key, tokens);
+  return tokens;
+}
+
 export function drawTextLabel(
   ctx: CanvasRenderingContext2D,
   label: TextLabel,
@@ -400,7 +421,7 @@ export function drawTextLabel(
 ): void {
   if (!label.text) return;
   const resolved = resolveTextColor(label, textPresets);
-  const parsed = parseMarkdown(label.text);
+  const parsed = getCachedParsedMarkdown(label.text);
   const fullColor = colorToCss(resolved);
   const mutedColor = colorToCss(resolved, 0.75);
   const langColor = colorToCss(resolved, 0.55);
@@ -497,7 +518,7 @@ export function drawTextLabel(
       ctx.stroke();
       ctx.restore();
 
-      const tokenizedLines = tokenizeCodeBlock(blockLines, lang);
+      const tokenizedLines = getCachedTokenizedCodeBlock(blockLines, lang);
       const codeStartX = dividerX + 1 + MARKDOWN_GUTTER_GAP_AFTER_DIVIDER;
 
       for (let lineIdx = 0; lineIdx < tokenizedLines.length; lineIdx++) {
@@ -804,17 +825,50 @@ export function drawFillShape(
 }
 
 let highlighterScratchCanvas: HTMLCanvasElement | null = null;
+const MAX_PERSISTENT_SCRATCH_DIM = 2048;
+const MAX_PERSISTENT_SCRATCH_PIXELS = 4 * 1024 * 1024;
 
-function getHighlighterScratchCanvas(width: number, height: number): HTMLCanvasElement | null {
+function acquireHighlighterScratchCanvas(
+  width: number,
+  height: number
+): { canvas: HTMLCanvasElement; disposable: boolean } | null {
   if (typeof document === 'undefined' || width <= 0 || height <= 0) return null;
+  // Oversized exports (e.g. 8192x8192) use a disposable scratch canvas so we never retain 256MB VRAM
+  if (
+    width > MAX_PERSISTENT_SCRATCH_DIM ||
+    height > MAX_PERSISTENT_SCRATCH_DIM ||
+    width * height > MAX_PERSISTENT_SCRATCH_PIXELS
+  ) {
+    const temp = document.createElement('canvas');
+    temp.width = width;
+    temp.height = height;
+    return { canvas: temp, disposable: true };
+  }
   if (!highlighterScratchCanvas) {
     highlighterScratchCanvas = document.createElement('canvas');
   }
-  if (highlighterScratchCanvas.width !== width || highlighterScratchCanvas.height !== height) {
-    highlighterScratchCanvas.width = width;
-    highlighterScratchCanvas.height = height;
+  const curW = highlighterScratchCanvas.width;
+  const curH = highlighterScratchCanvas.height;
+  // Shrink if previously over cap, or grow monotonically up to cap to avoid per-frame reallocs
+  const oversized =
+    curW > MAX_PERSISTENT_SCRATCH_DIM ||
+    curH > MAX_PERSISTENT_SCRATCH_DIM ||
+    curW * curH > MAX_PERSISTENT_SCRATCH_PIXELS;
+  if (oversized || curW < width || curH < height) {
+    const nextW = oversized ? width : Math.min(MAX_PERSISTENT_SCRATCH_DIM, Math.max(curW, width));
+    const nextH = oversized ? height : Math.min(MAX_PERSISTENT_SCRATCH_DIM, Math.max(curH, height));
+    highlighterScratchCanvas.width = nextW;
+    highlighterScratchCanvas.height = nextH;
   }
-  return highlighterScratchCanvas;
+  return { canvas: highlighterScratchCanvas, disposable: false };
+}
+
+export function releaseHighlighterScratchCanvas(): void {
+  if (highlighterScratchCanvas) {
+    highlighterScratchCanvas.width = 0;
+    highlighterScratchCanvas.height = 0;
+    highlighterScratchCanvas = null;
+  }
 }
 
 /**
@@ -860,18 +914,21 @@ export function drawHighlighterBatch(
       targetCtx.arc(s.points[0].x, s.points[0].y, Math.max(0.5, s.lineWidth / 2), 0, Math.PI * 2);
       targetCtx.fill();
     } else {
-      targetCtx.beginPath();
-      traceStrokeToContext(targetCtx, s);
-      targetCtx.stroke();
+      const cachedPath = getCachedStrokePath2D(s);
+      if (cachedPath) {
+        targetCtx.stroke(cachedPath);
+      } else {
+        targetCtx.beginPath();
+        traceStrokeToContext(targetCtx, s);
+        targetCtx.stroke();
+      }
     }
   };
 
   const cw = ctx.canvas?.width ?? 0;
   const ch = ctx.canvas?.height ?? 0;
-  const scratch = getHighlighterScratchCanvas(cw, ch);
-  const hctx = scratch?.getContext('2d') ?? null;
 
-  if (!scratch || !hctx || typeof ctx.getTransform !== 'function') {
+  if (cw <= 0 || ch <= 0 || typeof document === 'undefined' || typeof ctx.getTransform !== 'function') {
     ctx.save();
     ctx.globalAlpha = layerAlpha;
     ctx.globalCompositeOperation = compositeOp;
@@ -880,7 +937,7 @@ export function drawHighlighterBatch(
     return;
   }
 
-  // Compute tight device-pixel bounding box so clearing & blitting stays fast at 120Hz
+  // Compute tight integer device-pixel dirty rect so scratch buffer stays small & bit-exact
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -923,10 +980,22 @@ export function drawHighlighterBatch(
   const rh = ry2 - ry;
   if (rw <= 0 || rh <= 0) return;
 
+  const acquired = acquireHighlighterScratchCanvas(rw, rh);
+  const hctx = acquired?.canvas.getContext('2d') ?? null;
+  if (!acquired || !hctx) {
+    ctx.save();
+    ctx.globalAlpha = layerAlpha;
+    ctx.globalCompositeOperation = compositeOp;
+    for (const s of valid) drawOpaqueStroke(ctx, s);
+    ctx.restore();
+    return;
+  }
+
   hctx.save();
   hctx.setTransform(1, 0, 0, 1, 0, 0);
-  hctx.clearRect(rx, ry, rw, rh);
-  hctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+  hctx.clearRect(0, 0, rw, rh);
+  // Exact integer device-pixel shift (-rx, -ry) preserves bit-identical subpixel alignment
+  hctx.setTransform(m.a, m.b, m.c, m.d, m.e - rx, m.f - ry);
   hctx.globalAlpha = 1;
   hctx.globalCompositeOperation = 'source-over';
   for (const s of valid) {
@@ -938,8 +1007,13 @@ export function drawHighlighterBatch(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = layerAlpha;
   ctx.globalCompositeOperation = compositeOp;
-  ctx.drawImage(scratch, rx, ry, rw, rh, rx, ry, rw, rh);
+  ctx.drawImage(acquired.canvas, 0, 0, rw, rh, rx, ry, rw, rh);
   ctx.restore();
+
+  if (acquired.disposable) {
+    acquired.canvas.width = 0;
+    acquired.canvas.height = 0;
+  }
 }
 
 export function drawStroke(
@@ -970,34 +1044,44 @@ export function drawStroke(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  ctx.beginPath();
-  traceStrokeToContext(ctx, stroke);
+  const cachedPath = getCachedStrokePath2D(stroke);
+  const strokeCurrent = () => {
+    if (cachedPath) {
+      ctx.stroke(cachedPath);
+    } else {
+      ctx.stroke();
+    }
+  };
+  if (!cachedPath) {
+    ctx.beginPath();
+    traceStrokeToContext(ctx, stroke);
+  }
 
   if (stroke.isEraser) {
     ctx.strokeStyle = 'rgba(255, 59, 48, 0.25)';
     ctx.lineWidth = eraserWidthOverride ?? stroke.lineWidth;
-    ctx.stroke();
+    strokeCurrent();
   } else if (stroke.isSharpie) {
     const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
     if (pdfSharpieMode) {
       ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
       ctx.strokeStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
       ctx.lineWidth = stroke.lineWidth * 3 + 6;
-      ctx.stroke();
+      strokeCurrent();
     } else {
       ctx.strokeStyle = colorToCss(glow);
       ctx.lineWidth = stroke.lineWidth + 3;
-      ctx.stroke();
+      strokeCurrent();
 
       ctx.strokeStyle = isDarkMode ? '#000000' : '#ffffff';
       ctx.lineWidth = stroke.lineWidth;
-      ctx.stroke();
+      strokeCurrent();
     }
   } else {
     const c = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
     ctx.strokeStyle = colorToCss(c);
     ctx.lineWidth = stroke.lineWidth;
-    ctx.stroke();
+    strokeCurrent();
   }
   ctx.restore();
 }
@@ -1038,12 +1122,24 @@ export function drawCanvasItemsInZOrder(
     skipEraserStrokes?: boolean;
     eraserWidthOverride?: number;
     extraLiveHighlighterStroke?: Stroke | null;
+    excludeIds?: {
+      strokes?: ReadonlySet<string>;
+      images?: ReadonlySet<string>;
+      fills?: ReadonlySet<string>;
+      shapes?: ReadonlySet<string>;
+      textLabels?: ReadonlySet<string>;
+    };
+    collectTrailingHighlighterBatch?: {
+      opacityKey: number;
+      outStrokes: Stroke[];
+    };
   }
 ): void {
   const highlighterPresets = params.highlighterPresets ?? DEFAULT_HIGHLIGHTER_LIGHT_PRESETS;
   const shapePresets = params.shapePresets ?? params.penPresets;
   const textPresets = params.textPresets ?? params.penPresets;
   const vis = params.visibleRect;
+  const ex = params.excludeIds;
   const pdfSharpieMode: 'multiply' | 'translucent' | undefined = params.pdfAppearance
     ? params.pdfAppearance === 'smartInvert'
       ? 'translucent'
@@ -1054,6 +1150,7 @@ export function drawCanvasItemsInZOrder(
 
   for (let i = 0; i < params.placedImages.length; i++) {
     const img = params.placedImages[i];
+    if (ex?.images?.has(img.id)) continue;
     if (vis) {
       const captionPad = img.caption?.trim() ? 28 : 0;
       const b = imageRotatedBoundingBox(img);
@@ -1070,6 +1167,7 @@ export function drawCanvasItemsInZOrder(
 
   for (let i = 0; i < params.fills.length; i++) {
     const f = params.fills[i];
+    if (ex?.fills?.has(f.id)) continue;
     if (vis) {
       const fb = fillBoundingBox(f);
       if (fb && !rectsIntersect(fb, vis)) continue;
@@ -1079,6 +1177,7 @@ export function drawCanvasItemsInZOrder(
 
   for (let i = 0; i < params.shapes.length; i++) {
     const sh = params.shapes[i];
+    if (ex?.shapes?.has(sh.id)) continue;
     if (vis && !rectsIntersect(shapeRotatedBoundingBox(sh), vis)) continue;
     entries.push({ kind: 'shape', item: sh, rank: effectiveZOrderRank(sh.zOrder, 2, i) });
   }
@@ -1086,6 +1185,7 @@ export function drawCanvasItemsInZOrder(
   for (let i = 0; i < params.strokes.length; i++) {
     const s = params.strokes[i];
     if (params.skipEraserStrokes && s.isEraser) continue;
+    if (ex?.strokes?.has(s.id)) continue;
     if (vis) {
       const sb = strokeBounds(s);
       if (sb && !rectsIntersect(sb, vis)) continue;
@@ -1108,14 +1208,39 @@ export function drawCanvasItemsInZOrder(
   for (let i = 0; i < params.textLabels.length; i++) {
     const lbl = params.textLabels[i];
     if (!lbl.text || lbl.id === params.skipTextId) continue;
+    if (ex?.textLabels?.has(lbl.id)) continue;
     if (vis && !rectsIntersect(textLabelRotatedBoundingBox(lbl), vis)) continue;
     entries.push({ kind: 'text', item: lbl, rank: effectiveZOrderRank(lbl.zOrder, 4, i) });
   }
 
   entries.sort((a, b) => compareZOrderRank(a.rank, b.rank));
 
+  let renderLimit = entries.length;
+  if (params.collectTrailingHighlighterBatch) {
+    const targetKey = params.collectTrailingHighlighterBatch.opacityKey;
+    const collected: Stroke[] = [];
+    let end = entries.length;
+    while (end > 0) {
+      const e = entries[end - 1];
+      if (
+        e.kind === 'stroke' &&
+        e.item.isHighlighter &&
+        !e.item.isEraser &&
+        Math.round(strokeHighlighterOpacity(e.item) * 100) === targetKey
+      ) {
+        collected.push(e.item);
+        end -= 1;
+      } else {
+        break;
+      }
+    }
+    collected.reverse();
+    params.collectTrailingHighlighterBatch.outStrokes.push(...collected);
+    renderLimit = end;
+  }
+
   let idx = 0;
-  while (idx < entries.length) {
+  while (idx < renderLimit) {
     const entry = entries[idx];
     if (entry.kind === 'image') {
       const el = params.imageLookup(entry.item);
@@ -1136,7 +1261,7 @@ export function drawCanvasItemsInZOrder(
         const opacityKey = Math.round(strokeHighlighterOpacity(s) * 100);
         const batch: Stroke[] = [s];
         let next = idx + 1;
-        while (next < entries.length) {
+        while (next < renderLimit) {
           const ne = entries[next];
           if (
             ne.kind === 'stroke' &&
@@ -1173,7 +1298,38 @@ export function drawCanvasItemsInZOrder(
   }
 }
 
-const featheredCanvasCache = new Map<string, HTMLCanvasElement>();
+interface FeatheredCacheEntry {
+  canvas: HTMLCanvasElement;
+  bytes: number;
+}
+
+const MAX_FEATHERED_CACHE_ENTRIES = 48;
+const MAX_FEATHERED_CACHE_BYTES = 48 * 1024 * 1024;
+const featheredCanvasCache = new Map<string, FeatheredCacheEntry>();
+let featheredCacheBytes = 0;
+
+function releaseFeatheredEntry(entry: FeatheredCacheEntry): void {
+  featheredCacheBytes = Math.max(0, featheredCacheBytes - entry.bytes);
+  entry.canvas.width = 0;
+  entry.canvas.height = 0;
+}
+
+export function pruneFeatheredCanvasCache(keepKeys?: ReadonlySet<string>): void {
+  if (!keepKeys) {
+    for (const entry of featheredCanvasCache.values()) {
+      releaseFeatheredEntry(entry);
+    }
+    featheredCanvasCache.clear();
+    featheredCacheBytes = 0;
+    return;
+  }
+  for (const [key, entry] of featheredCanvasCache.entries()) {
+    if (!keepKeys.has(key)) {
+      featheredCanvasCache.delete(key);
+      releaseFeatheredEntry(entry);
+    }
+  }
+}
 
 /**
  * Generates (and caches) a soft 4-sided alpha-feathered canvas for an image
@@ -1184,7 +1340,12 @@ export function getFeatheredImageCanvas(
   htmlImg: HTMLImageElement | ImageBitmap
 ): HTMLCanvasElement | null {
   const cached = featheredCanvasCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // LRU touch
+    featheredCanvasCache.delete(cacheKey);
+    featheredCanvasCache.set(cacheKey, cached);
+    return cached.canvas;
+  }
   if (typeof document === 'undefined') return null;
 
   const srcW = 'naturalWidth' in htmlImg ? htmlImg.naturalWidth || htmlImg.width : htmlImg.width;
@@ -1227,10 +1388,20 @@ export function getFeatheredImageCanvas(
   octx.fillStyle = makeGrad(w, 0, w - feather, 0);
   octx.fillRect(w - feather, 0, feather, h);
 
-  if (featheredCanvasCache.size > 48) {
-    featheredCanvasCache.clear();
+  const bytes = w * h * 4;
+  while (
+    featheredCanvasCache.size > 0 &&
+    (featheredCanvasCache.size >= MAX_FEATHERED_CACHE_ENTRIES ||
+      featheredCacheBytes + bytes > MAX_FEATHERED_CACHE_BYTES)
+  ) {
+    const oldestKey = featheredCanvasCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = featheredCanvasCache.get(oldestKey);
+    featheredCanvasCache.delete(oldestKey);
+    if (evicted) releaseFeatheredEntry(evicted);
   }
-  featheredCanvasCache.set(cacheKey, off);
+  featheredCanvasCache.set(cacheKey, { canvas: off, bytes });
+  featheredCacheBytes += bytes;
   return off;
 }
 

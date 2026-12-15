@@ -11,6 +11,8 @@ nonisolated final class SpatialHashGrid {
     let cellSize: CGFloat
     private var buckets: [CellKey: [Int]] = [:]
     private var boundsByIndex: [CGRect] = []
+    private var visitStamp: [Int] = []
+    private var visitGeneration: Int = 0
     private var indexedCount: Int = 0
     private var firstId: UUID?
     private var lastId: UUID?
@@ -27,15 +29,20 @@ nonisolated final class SpatialHashGrid {
             return
         }
 
-        // Fast path: a single stroke was appended to the end.
-        if strokes.count == indexedCount + 1,
+        // Fast path: one or more strokes were appended to the end.
+        if strokes.count > indexedCount,
            indexedCount > 0,
            strokes.first?.id == firstId,
            strokes[indexedCount - 1].id == lastId {
-            let idx = indexedCount
-            let b = GeometryEngine.strokeBounds(strokes[idx])
-            boundsByIndex.append(b)
-            insert(index: idx, bounds: b)
+            boundsByIndex.reserveCapacity(strokes.count)
+            for idx in indexedCount..<strokes.count {
+                let b = GeometryEngine.strokeBounds(strokes[idx])
+                boundsByIndex.append(b)
+                insert(index: idx, bounds: b)
+            }
+            if visitStamp.count < strokes.count {
+                visitStamp.append(contentsOf: repeatElement(0, count: strokes.count - visitStamp.count))
+            }
             indexedCount = strokes.count
             lastId = strokes.last?.id
             return
@@ -52,6 +59,9 @@ nonisolated final class SpatialHashGrid {
             let b = GeometryEngine.strokeBounds(stroke)
             boundsByIndex.append(b)
             insert(index: idx, bounds: b)
+        }
+        if visitStamp.count < strokes.count {
+            visitStamp.append(contentsOf: repeatElement(0, count: strokes.count - visitStamp.count))
         }
         indexedCount = strokes.count
         firstId = strokes.first?.id
@@ -88,13 +98,25 @@ nonisolated final class SpatialHashGrid {
             return result
         }
 
-        var seen = Set<Int>()
+        if visitStamp.count < boundsByIndex.count {
+            visitStamp.append(contentsOf: repeatElement(0, count: boundsByIndex.count - visitStamp.count))
+        }
+        if visitGeneration == Int.max {
+            for i in 0..<visitStamp.count { visitStamp[i] = 0 }
+            visitGeneration = 1
+        } else {
+            visitGeneration += 1
+        }
+        let gen = visitGeneration
+
         var result: [Int] = []
         for cx in minCX...maxCX {
             for cy in minCY...maxCY {
                 guard let indices = buckets[CellKey(x: cx, y: cy)] else { continue }
-                for idx in indices where seen.insert(idx).inserted {
-                    if idx < boundsByIndex.count && boundsByIndex[idx].intersects(rect) {
+                for idx in indices {
+                    guard idx < boundsByIndex.count, visitStamp[idx] != gen else { continue }
+                    visitStamp[idx] = gen
+                    if boundsByIndex[idx].intersects(rect) {
                         result.append(idx)
                     }
                 }
@@ -124,46 +146,173 @@ nonisolated final class SpatialHashGrid {
     }
 }
 
-/// Incrementally builds a smooth quadratic `CGMutablePath` for the active
-/// in-progress stroke so drag events do O(1) work instead of re-smoothing all
-/// prior points on every frame.
+/// Incrementally builds a bit-identical Gaussian + Catmull-Rom (or quadratic)
+/// `CGPath` for the active in-progress stroke so 120–240Hz drag samples perform
+/// O(1) curve math instead of re-smoothing all prior points on every frame.
 final class IncrementalStrokePath {
+    private static let gaussWeights: [CGFloat] = [0.061, 0.242, 0.394, 0.242, 0.061]
+
     private(set) var strokeId: UUID?
     private(set) var pointCount: Int = 0
-    private var path = CGMutablePath()
+    private var isCatmullRom: Bool = false
+    private var firstPoint: CGPoint = .zero
     private var lastPoint: CGPoint = .zero
+    private var smoothedPrefix: [CGPoint] = []
+    private var finalizedSegmentCount: Int = 0
+    private var finalizedPath = CGMutablePath()
+    private var quadBuiltCount: Int = 0
+    private var quadLastPoint: CGPoint = .zero
+    private var cachedPath: CGPath?
 
     func reset() {
         strokeId = nil
         pointCount = 0
-        path = CGMutablePath()
+        isCatmullRom = false
+        firstPoint = .zero
         lastPoint = .zero
+        smoothedPrefix.removeAll(keepingCapacity: true)
+        finalizedSegmentCount = 0
+        finalizedPath = CGMutablePath()
+        quadBuiltCount = 0
+        quadLastPoint = .zero
+        cachedPath = nil
+    }
+
+    @inline(__always)
+    private static func gaussianPoint(at i: Int, in points: [CGPoint]) -> CGPoint {
+        var sx: CGFloat = 0, sy: CGFloat = 0, sw: CGFloat = 0
+        let count = points.count
+        for w in -2...2 {
+            let idx = i + w
+            guard idx >= 0, idx < count else { continue }
+            let weight = gaussWeights[w + 2]
+            sx += points[idx].x * weight
+            sy += points[idx].y * weight
+            sw += weight
+        }
+        return sw > 0 ? CGPoint(x: sx / sw, y: sy / sw) : points[i]
     }
 
     func path(for stroke: Stroke) -> CGPath? {
-        guard stroke.points.count >= 2 else { return nil }
-        if stroke.id != strokeId || stroke.points.count < pointCount {
+        let pts = stroke.points
+        let n = pts.count
+        guard n >= 2 else { return nil }
+
+        let p0 = pts[0]
+        let pLast = pts[n - 1]
+        if stroke.id == strokeId,
+           stroke.isCatmullRom == isCatmullRom,
+           n == pointCount,
+           p0 == firstPoint,
+           pLast == lastPoint,
+           let cached = cachedPath {
+            return cached
+        }
+
+        if stroke.id != strokeId ||
+           stroke.isCatmullRom != isCatmullRom ||
+           n < pointCount ||
+           p0 != firstPoint {
+            reset()
             strokeId = stroke.id
-            pointCount = 0
-            path = CGMutablePath()
+            isCatmullRom = stroke.isCatmullRom
+            firstPoint = p0
         }
 
-        if pointCount == 0 {
-            let p0 = stroke.points[0]
-            path.move(to: p0)
-            lastPoint = p0
-            pointCount = 1
+        // Exact 2-point fallback when Catmull-Rom is enabled (matches GeometryEngine.makeCGPath)
+        // without mutating finalizedPath so point #3 starts Catmull-Rom cleanly.
+        if stroke.isCatmullRom && n < 3 {
+            let p = CGMutablePath()
+            p.move(to: p0)
+            let mid = CGPoint(x: (p0.x + pLast.x) / 2, y: (p0.y + pLast.y) / 2)
+            p.addQuadCurve(to: mid, control: p0)
+            p.addLine(to: pLast)
+            pointCount = n
+            lastPoint = pLast
+            cachedPath = p
+            return p
         }
 
-        while pointCount < stroke.points.count {
-            let pt = stroke.points[pointCount]
-            let mid = CGPoint(x: (lastPoint.x + pt.x) * 0.5, y: (lastPoint.y + pt.y) * 0.5)
-            path.addQuadCurve(to: mid, control: lastPoint)
-            lastPoint = pt
-            pointCount += 1
+        // Non-Catmull-Rom (eraser strokes & snapped geometric shapes): incremental quad prefix.
+        if !stroke.isCatmullRom {
+            if quadBuiltCount == 0 {
+                finalizedPath.move(to: p0)
+                quadLastPoint = p0
+                quadBuiltCount = 1
+            }
+            while quadBuiltCount < n {
+                let pt = pts[quadBuiltCount]
+                let mid = CGPoint(x: (quadLastPoint.x + pt.x) / 2, y: (quadLastPoint.y + pt.y) / 2)
+                finalizedPath.addQuadCurve(to: mid, control: quadLastPoint)
+                quadLastPoint = pt
+                quadBuiltCount += 1
+            }
+            let outPath = finalizedPath.mutableCopy() ?? CGMutablePath()
+            outPath.addLine(to: pLast)
+            pointCount = n
+            lastPoint = pLast
+            cachedPath = outPath
+            return outPath
         }
 
-        return path
+        // Exact incremental 5-tap Gaussian + Catmull-Rom cubic Bézier builder:
+        // - Smoothed points 0..<(n - 2) never change when new points are appended.
+        // - Cubic segments 0..<max(0, n - 4) depend only on smoothed[0..<(n - 2)] and are invariant.
+        let targetSmoothed = n - 2
+        if smoothedPrefix.capacity < targetSmoothed {
+            smoothedPrefix.reserveCapacity(max(targetSmoothed, smoothedPrefix.count * 2))
+        }
+        while smoothedPrefix.count < targetSmoothed {
+            smoothedPrefix.append(Self.gaussianPoint(at: smoothedPrefix.count, in: pts))
+        }
+
+        let targetFinalizedSegs = max(0, n - 4)
+        if targetFinalizedSegs > 0 && finalizedSegmentCount == 0 {
+            finalizedPath.move(to: smoothedPrefix[0])
+        }
+        while finalizedSegmentCount < targetFinalizedSegs {
+            let i = finalizedSegmentCount
+            let s0 = i > 0 ? smoothedPrefix[i - 1] : smoothedPrefix[i]
+            let s1 = smoothedPrefix[i]
+            let s2 = smoothedPrefix[i + 1]
+            let s3 = smoothedPrefix[i + 2]
+            let cp1 = CGPoint(x: s1.x + (s2.x - s0.x) / 6, y: s1.y + (s2.y - s0.y) / 6)
+            let cp2 = CGPoint(x: s2.x - (s3.x - s1.x) / 6, y: s2.y - (s3.y - s1.y) / 6)
+            finalizedPath.addCurve(to: s2, control1: cp1, control2: cp2)
+            finalizedSegmentCount += 1
+        }
+
+        // Compute only the last 2 volatile Gaussian points and append the remaining 1..4 tail segments.
+        let tailS1 = Self.gaussianPoint(at: n - 2, in: pts)
+        let tailS2 = Self.gaussianPoint(at: n - 1, in: pts)
+        @inline(__always)
+        func smoothedAt(_ idx: Int) -> CGPoint {
+            if idx < smoothedPrefix.count { return smoothedPrefix[idx] }
+            return idx == n - 2 ? tailS1 : tailS2
+        }
+
+        let outPath: CGMutablePath
+        if finalizedSegmentCount > 0 {
+            outPath = finalizedPath.mutableCopy() ?? CGMutablePath()
+        } else {
+            outPath = CGMutablePath()
+            outPath.move(to: smoothedAt(0))
+        }
+
+        for i in finalizedSegmentCount..<(n - 1) {
+            let s0 = i > 0 ? smoothedAt(i - 1) : smoothedAt(i)
+            let s1 = smoothedAt(i)
+            let s2 = smoothedAt(i + 1)
+            let s3 = i + 2 < n ? smoothedAt(i + 2) : smoothedAt(i + 1)
+            let cp1 = CGPoint(x: s1.x + (s2.x - s0.x) / 6, y: s1.y + (s2.y - s0.y) / 6)
+            let cp2 = CGPoint(x: s2.x - (s3.x - s1.x) / 6, y: s2.y - (s3.y - s1.y) / 6)
+            outPath.addCurve(to: s2, control1: cp1, control2: cp2)
+        }
+
+        pointCount = n
+        lastPoint = pLast
+        cachedPath = outPath
+        return outPath
     }
 }
 
@@ -480,16 +629,76 @@ nonisolated enum GeometryEngine {
             }
         }
 
-        let eraserSegments: [(CGPoint, CGPoint)]
-        if eraser.points.count >= 2 {
-            eraserSegments = (0..<(eraser.points.count - 1)).map { (eraser.points[$0], eraser.points[$0 + 1]) }
-        } else {
-            eraserSegments = [(eraser.points[0], eraser.points[0])]
+        let simplifiedEraserPts: [CGPoint] = eraser.points.count > 16
+            ? simplifyRDP(eraser.points, tolerance: min(0.25, radius * 0.05))
+            : eraser.points
+
+        struct EraserSegment {
+            let a: CGPoint
+            let b: CGPoint
+            let minX: CGFloat
+            let maxX: CGFloat
+            let minY: CGFloat
+            let maxY: CGFloat
         }
 
+        let eraserSegments: [EraserSegment]
+        if simplifiedEraserPts.count >= 2 {
+            var segs: [EraserSegment] = []
+            segs.reserveCapacity(simplifiedEraserPts.count - 1)
+            for i in 0..<(simplifiedEraserPts.count - 1) {
+                let a = simplifiedEraserPts[i]
+                let b = simplifiedEraserPts[i + 1]
+                segs.append(EraserSegment(
+                    a: a,
+                    b: b,
+                    minX: min(a.x, b.x) - radius,
+                    maxX: max(a.x, b.x) + radius,
+                    minY: min(a.y, b.y) - radius,
+                    maxY: max(a.y, b.y) + radius
+                ))
+            }
+            eraserSegments = segs
+        } else {
+            let p = simplifiedEraserPts[0]
+            eraserSegments = [EraserSegment(
+                a: p,
+                b: p,
+                minX: p.x - radius,
+                maxX: p.x + radius,
+                minY: p.y - radius,
+                maxY: p.y + radius
+            )]
+        }
+
+        let eMinX = eraserBounds.minX
+        let eMaxX = eraserBounds.maxX
+        let eMinY = eraserBounds.minY
+        let eMaxY = eraserBounds.maxY
+
+        @inline(__always)
         func pointHit(_ p: CGPoint) -> Bool {
-            for (ea, eb) in eraserSegments {
-                if pointSegmentDistanceSquared(p, ea, eb) < radiusSq {
+            guard p.x >= eMinX && p.x <= eMaxX && p.y >= eMinY && p.y <= eMaxY else { return false }
+            for seg in eraserSegments {
+                if p.x < seg.minX || p.x > seg.maxX || p.y < seg.minY || p.y > seg.maxY { continue }
+                if pointSegmentDistanceSquared(p, seg.a, seg.b) < radiusSq {
+                    return true
+                }
+            }
+            return false
+        }
+
+        @inline(__always)
+        func edgeHit(_ pa: CGPoint, _ pb: CGPoint) -> Bool {
+            let segMinX = min(pa.x, pb.x)
+            let segMaxX = max(pa.x, pb.x)
+            if segMaxX < eMinX || segMinX > eMaxX { return false }
+            let segMinY = min(pa.y, pb.y)
+            let segMaxY = max(pa.y, pb.y)
+            if segMaxY < eMinY || segMinY > eMaxY { return false }
+            for seg in eraserSegments {
+                if segMaxX < seg.minX || segMinX > seg.maxX || segMaxY < seg.minY || segMinY > seg.maxY { continue }
+                if segmentSegmentDistanceSquared(pa, pb, seg.a, seg.b) < radiusSq {
                     return true
                 }
             }
@@ -502,11 +711,8 @@ nonisolated enum GeometryEngine {
                 return pointHit(pen.points[0])
             }
             for i in 0..<(pen.points.count - 1) {
-                let pa = pen.points[i], pb = pen.points[i + 1]
-                for (ea, eb) in eraserSegments {
-                    if segmentSegmentDistanceSquared(pa, pb, ea, eb) < radiusSq {
-                        return true
-                    }
+                if edgeHit(pen.points[i], pen.points[i + 1]) {
+                    return true
                 }
             }
             return false
@@ -540,22 +746,22 @@ nonisolated enum GeometryEngine {
             }
 
             var segment: [CGPoint] = []
+            var producedPieces: [Stroke] = []
+            var anyErased = false
             for i in 0..<pen.points.count {
                 let pp = pen.points[i]
                 let erasedPoint = pointHit(pp)
                 let erasedEdge: Bool
                 if i > 0 && !erasedPoint && !segment.isEmpty {
-                    let prev = pen.points[i - 1]
-                    erasedEdge = eraserSegments.contains { ea, eb in
-                        segmentSegmentDistanceSquared(prev, pp, ea, eb) < radiusSq
-                    }
+                    erasedEdge = edgeHit(pen.points[i - 1], pp)
                 } else {
                     erasedEdge = false
                 }
 
                 if erasedPoint || erasedEdge {
+                    anyErased = true
                     if segment.count >= 2 {
-                        result.append(Stroke(
+                        producedPieces.append(Stroke(
                             points: segment,
                             codableColor: pen.color,
                             lineWidth: pen.lineWidth,
@@ -572,6 +778,12 @@ nonisolated enum GeometryEngine {
                     segment.append(pp)
                 }
             }
+            if !anyErased {
+                // Keep untouched strokes intact (preserves original UUID & StrokePathCache hit)
+                result.append(pen)
+                continue
+            }
+            result.append(contentsOf: producedPieces)
             if segment.count >= 2 {
                 result.append(Stroke(
                     points: segment,

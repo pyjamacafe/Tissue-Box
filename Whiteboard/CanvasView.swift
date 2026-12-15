@@ -5,15 +5,16 @@ import UIKit
 import AppKit
 #endif
 
-/// Caches smoothed `CGPath`, SwiftUI `Path`, and bounding box per stroke so
-/// redraws avoid recomputing Catmull-Rom splines or copying path geometry.
+/// Caches smoothed `CGPath` and bounding box per stroke so redraws avoid
+/// recomputing Catmull-Rom splines or copying path geometry.
 final class StrokePathCache {
     struct Entry {
         let pointCount: Int
+        let isCatmullRom: Bool
         let firstPoint: CGPoint
+        let midPoint: CGPoint
         let lastPoint: CGPoint
         let cgPath: CGPath
-        let swiftUIPath: Path
         let bounds: CGRect
     }
 
@@ -23,22 +24,49 @@ final class StrokePathCache {
     var cachedEntryCount: Int { entries.count }
 
     func entry(for stroke: Stroke) -> Entry? {
-        guard let first = stroke.points.first, let last = stroke.points.last, stroke.points.count >= 2 else {
-            return nil
-        }
+        let count = stroke.points.count
+        guard count >= 2 else { return nil }
+        let first = stroke.points[0]
+        let mid = stroke.points[count / 2]
+        let last = stroke.points[count - 1]
+
         if let cached = entries[stroke.id],
-           cached.pointCount == stroke.points.count,
-           cached.firstPoint == first,
-           cached.lastPoint == last {
-            return cached
+           cached.pointCount == count,
+           cached.isCatmullRom == stroke.isCatmullRom {
+            if cached.firstPoint == first && cached.lastPoint == last && cached.midPoint == mid {
+                return cached
+            }
+            // Pure rigid translation fast-path: shift cached CGPath & bounds without re-smoothing Catmull-Rom.
+            let dx = first.x - cached.firstPoint.x
+            let dy = first.y - cached.firstPoint.y
+            if abs((last.x - cached.lastPoint.x) - dx) < 1e-4,
+               abs((last.y - cached.lastPoint.y) - dy) < 1e-4,
+               abs((mid.x - cached.midPoint.x) - dx) < 1e-4,
+               abs((mid.y - cached.midPoint.y) - dy) < 1e-4 {
+                var tf = CGAffineTransform(translationX: dx, y: dy)
+                if let shiftedPath = cached.cgPath.copy(using: &tf) {
+                    let shiftedEntry = Entry(
+                        pointCount: count,
+                        isCatmullRom: stroke.isCatmullRom,
+                        firstPoint: first,
+                        midPoint: mid,
+                        lastPoint: last,
+                        cgPath: shiftedPath,
+                        bounds: cached.bounds.offsetBy(dx: dx, dy: dy)
+                    )
+                    entries[stroke.id] = shiftedEntry
+                    return shiftedEntry
+                }
+            }
         }
         guard let cgPath = GeometryEngine.makeCGPath(for: stroke) else { return nil }
         let entry = Entry(
-            pointCount: stroke.points.count,
+            pointCount: count,
+            isCatmullRom: stroke.isCatmullRom,
             firstPoint: first,
+            midPoint: mid,
             lastPoint: last,
             cgPath: cgPath,
-            swiftUIPath: Path(cgPath),
             bounds: GeometryEngine.strokeBounds(stroke)
         )
         entries[stroke.id] = entry
@@ -66,6 +94,342 @@ final class StrokePathCache {
         activeIds.reserveCapacity(count)
         for s in strokes { activeIds.insert(s.id) }
         entries = entries.filter { activeIds.contains($0.key) }
+    }
+}
+
+/// Caches compiled `CGPath` and bounding box per `FillShape` so committed renders
+/// and hit-tests avoid re-building contour paths and re-scanning vertices every frame.
+final class FillPathCache {
+    struct Entry {
+        let contourCount: Int
+        let firstPoint: CGPoint?
+        let cgPath: CGPath
+        let bounds: CGRect
+    }
+
+    private var entries: [UUID: Entry] = [:]
+    private var lastObservedCount: Int = 0
+
+    func entry(for fill: FillShape) -> Entry? {
+        let firstPt = fill.contours.first?.first
+        if let cached = entries[fill.id],
+           cached.contourCount == fill.contours.count,
+           cached.firstPoint == firstPt {
+            return cached
+        }
+        let path = fill.makeCGPath()
+        guard !path.isEmpty else { return nil }
+        let entry = Entry(
+            contourCount: fill.contours.count,
+            firstPoint: firstPt,
+            cgPath: path,
+            bounds: fill.boundingBox()
+        )
+        entries[fill.id] = entry
+        return entry
+    }
+
+    func pruneIfNeeded(fills: [FillShape]) {
+        let count = fills.count
+        let dropped = count < lastObservedCount
+        lastObservedCount = count
+        if count == 0 {
+            if !entries.isEmpty { entries.removeAll(keepingCapacity: true) }
+            return
+        }
+        guard (dropped && entries.count > count) || entries.count > count + 32 else { return }
+        var activeIds = Set<UUID>()
+        activeIds.reserveCapacity(count)
+        for f in fills { activeIds.insert(f.id) }
+        entries = entries.filter { activeIds.contains($0.key) }
+    }
+}
+
+/// Caches a viewport-sized offscreen backdrop snapshot during an active highlighter drag
+/// so 120–240Hz drag samples blit the static scene in one draw call and composite ONLY the
+/// contiguous trailing same-opacity highlighter batch + active incremental highlighter stroke.
+final class LiveHighlighterSnapshotCache {
+    struct Signature: Equatable {
+        let committedRevision: Int
+        let pdfRenderRevision: Int
+        let currentPDFPageIndex: Int
+        let isDarkMode: Bool
+        let isWarmPaper: Bool
+        let isEditingText: Bool
+        let editingTextId: UUID?
+        let offsetWidth: CGFloat
+        let offsetHeight: CGFloat
+        let scale: CGFloat
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let opacityKey: Int
+        let isPDFMode: Bool
+        let pdfAppearance: PDFPageAppearance?
+        let activePDFPageIndex: Int?
+    }
+
+    private var snapshotImage: CGImage?
+    private var trailingHighlighters: [Stroke] = []
+    private var signature: Signature?
+
+    func invalidate() {
+        if snapshotImage != nil {
+            snapshotImage = nil
+            trailingHighlighters.removeAll(keepingCapacity: false)
+            signature = nil
+        }
+    }
+
+    /// Attempts to draw the committed scene + live highlighter using the cached offscreen backdrop.
+    /// Returns `true` if rendered via snapshot fast-path, or `false` if caller should run full draw.
+    func drawWithSnapshot(
+        in ctx: CGContext,
+        viewSize: CGSize,
+        displayScale: CGFloat,
+        offset: CGSize,
+        scale: CGFloat,
+        model: DrawingModel,
+        liveHighlighter: Stroke,
+        pathCache: StrokePathCache,
+        fillPathCache: FillPathCache,
+        incrementalPath: IncrementalStrokePath
+    ) -> Bool {
+        let safeDisplay = min(max(displayScale, 1.0), 3.0)
+        let pixelW = Int((viewSize.width * safeDisplay).rounded())
+        let pixelH = Int((viewSize.height * safeDisplay).rounded())
+        guard pixelW > 0, pixelH > 0, pixelW <= 8192, pixelH <= 8192 else {
+            invalidate()
+            return false
+        }
+
+        let opacityKey = Int((liveHighlighter.highlighterOpacity * 100).rounded())
+        let sig = Signature(
+            committedRevision: model.committedRevision,
+            pdfRenderRevision: model.pdfRenderRevision,
+            currentPDFPageIndex: model.currentPDFPageIndex,
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper,
+            isEditingText: model.isEditingText,
+            editingTextId: model.editingTextId,
+            offsetWidth: offset.width,
+            offsetHeight: offset.height,
+            scale: scale,
+            pixelWidth: pixelW,
+            pixelHeight: pixelH,
+            opacityKey: opacityKey,
+            isPDFMode: model.isPDFMode,
+            pdfAppearance: model.pdfDocument?.appearance,
+            activePDFPageIndex: model.activeDrawingPDFPageIndex
+        )
+
+        let visibleCanvasRect = CGRect(
+            x: -offset.width / scale,
+            y: -offset.height / scale,
+            width: viewSize.width / scale,
+            height: viewSize.height / scale
+        )
+
+        if signature != sig || snapshotImage == nil {
+            if let pdf = model.pdfDocument {
+                // In PDF mode, only snapshot on stroke start (points.count <= 1 so liveHighlighter is not
+                // yet rasterized into the backdrop) and only when the active page has no trailing same-opacity
+                // highlighters or overlays (loupes/notes/redactions) that must sit above the highlighter.
+                guard liveHighlighter.points.count <= 1,
+                      let activePage = model.activeDrawingPDFPageIndex else {
+                    invalidate()
+                    return false
+                }
+                let hasPageOverlayAbove = pdf.loupes.contains(where: { $0.pageIndex == activePage })
+                    || pdf.stickyNotes.contains(where: { $0.pageIndex == activePage })
+                    || pdf.redactions.contains(where: { $0.pageIndex == activePage })
+                guard !hasPageOverlayAbove else {
+                    invalidate()
+                    return false
+                }
+                let pageRect = pdf.pageRect(at: activePage)
+                model.spatialGrid.sync(with: model.strokes)
+                let pageStrokes = model.spatialGrid.queryIndices(in: pageRect).compactMap { idx -> Stroke? in
+                    let s = model.strokes[idx]
+                    return s.isEraser ? nil : s
+                }
+                let pageTrailing = StrokeRenderer.trailingTopHighlighterRun(
+                    strokes: pageStrokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    visibleRect: pageRect,
+                    boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                    fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                    skipTextId: model.isEditingText ? model.editingTextId : nil,
+                    skipEraserStrokes: true,
+                    matchingOpacity: liveHighlighter.highlighterOpacity
+                )
+                guard pageTrailing.isEmpty else {
+                    invalidate()
+                    return false
+                }
+                guard let offCtx = makeOffscreenContext(pixelW: pixelW, pixelH: pixelH, displayScale: safeDisplay) else {
+                    invalidate()
+                    return false
+                }
+                offCtx.saveGState()
+                offCtx.translateBy(x: offset.width, y: offset.height)
+                offCtx.scaleBy(x: scale, y: scale)
+                PDFCanvasRenderer.drawCommittedPDFScene(
+                    in: offCtx,
+                    model: model,
+                    pdf: pdf,
+                    visibleCanvasRect: visibleCanvasRect,
+                    scale: scale,
+                    displayScale: safeDisplay,
+                    pathCache: pathCache
+                )
+                offCtx.restoreGState()
+                guard let captured = offCtx.makeImage() else {
+                    invalidate()
+                    return false
+                }
+                snapshotImage = captured
+                trailingHighlighters = []
+                signature = sig
+            } else {
+                // Non-PDF whiteboard mode: split out contiguous trailing same-opacity top highlighters
+                // so mid-drag overlaps with self AND trailing highlighters stay in one transparency layer.
+                model.spatialGrid.sync(with: model.strokes)
+                let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
+                let visibleStrokes = visibleIndices.map { model.strokes[$0] }
+                let trailing = StrokeRenderer.trailingTopHighlighterRun(
+                    strokes: visibleStrokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    visibleRect: visibleCanvasRect,
+                    boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                    fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                    skipTextId: model.isEditingText ? model.editingTextId : nil,
+                    matchingOpacity: liveHighlighter.highlighterOpacity
+                )
+                let trailingIds = Set(trailing.map(\.id))
+                guard let offCtx = makeOffscreenContext(pixelW: pixelW, pixelH: pixelH, displayScale: safeDisplay) else {
+                    invalidate()
+                    return false
+                }
+                let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper
+                )
+                let eraserWidth = model.eraserSettings.size / scale
+                offCtx.saveGState()
+                offCtx.translateBy(x: offset.width, y: offset.height)
+                offCtx.scaleBy(x: scale, y: scale)
+                StrokeRenderer.drawCanvasItemsInZOrder(
+                    in: offCtx,
+                    strokes: visibleStrokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    penPresets: model.penPresets,
+                    sharpiePresets: model.sharpiePresets,
+                    highlighterPresets: model.highlighterPresets,
+                    fillPresets: model.fillPresets,
+                    shapePresets: model.shapePresets,
+                    textPresets: model.textPresets,
+                    isDarkMode: model.appSettings.isDarkMode,
+                    canvasBackgroundColor: shapeBg,
+                    visibleRect: visibleCanvasRect,
+                    imageLookup: { img in
+                        if let hit = model.imageCache[img.id] { return hit }
+                        if let decoded = PlatformImage(data: img.imageData) {
+                            model.imageCache[img.id] = decoded
+                            return decoded
+                        }
+                        return nil
+                    },
+                    fillPathLookup: { fillPathCache.entry(for: $0)?.cgPath },
+                    fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                    pathLookup: { pathCache.entry(for: $0)?.cgPath },
+                    boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                    skipTextId: model.isEditingText ? model.editingTextId : nil,
+                    skipStrokeIds: trailingIds.isEmpty ? nil : trailingIds,
+                    eraserWidthOverride: eraserWidth
+                )
+                offCtx.restoreGState()
+                guard let captured = offCtx.makeImage() else {
+                    invalidate()
+                    return false
+                }
+                snapshotImage = captured
+                trailingHighlighters = trailing
+                signature = sig
+            }
+        }
+
+        guard let backdrop = snapshotImage else { return false }
+
+        // 1. Blit cached backdrop snapshot in view coordinates (flip Y for CGImage in y-down context).
+        ctx.saveGState()
+        ctx.setBlendMode(.normal)
+        ctx.translateBy(x: 0, y: viewSize.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(backdrop, in: CGRect(origin: .zero, size: viewSize))
+        ctx.restoreGState()
+
+        // 2. Composite ONLY the trailing same-opacity batch + active live highlighter using incremental path.
+        var activeBatch = trailingHighlighters
+        if liveHighlighter.points.count >= 2 {
+            activeBatch.append(liveHighlighter)
+        }
+        guard !activeBatch.isEmpty else { return true }
+
+        ctx.saveGState()
+        ctx.translateBy(x: offset.width, y: offset.height)
+        ctx.scaleBy(x: scale, y: scale)
+        if let pageRect = model.activePDFPageRect() {
+            ctx.clip(to: pageRect)
+        }
+        let pdfApp = model.pdfDocument?.appearance
+        let isDarkForBlend = (pdfApp != nil) ? (pdfApp == .smartInvert) : model.appSettings.isDarkMode
+        StrokeRenderer.drawHighlighterBatch(
+            activeBatch,
+            in: ctx,
+            penPresets: model.penPresets,
+            sharpiePresets: model.sharpiePresets,
+            highlighterPresets: model.highlighterPresets,
+            isDarkMode: isDarkForBlend,
+            pdfPageAppearance: pdfApp,
+            pathLookup: { stroke in
+                if stroke.id == liveHighlighter.id {
+                    return incrementalPath.path(for: liveHighlighter)
+                }
+                return pathCache.entry(for: stroke)?.cgPath
+            },
+            boundsLookup: { stroke in
+                if stroke.id == liveHighlighter.id {
+                    return GeometryEngine.strokeBounds(liveHighlighter)
+                }
+                return pathCache.entry(for: stroke)?.bounds
+            }
+        )
+        ctx.restoreGState()
+        return true
+    }
+
+    private func makeOffscreenContext(pixelW: Int, pixelH: Int, displayScale: CGFloat) -> CGContext? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(pixelH))
+        ctx.scaleBy(x: displayScale, y: -displayScale)
+        return ctx
     }
 }
 
@@ -120,6 +484,8 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.pendingPDFZoomStep?.id
         let _ = model.pdfZoomModeRevision
         let _ = model.needsPDFFit
+        let _ = model.liveTransformActive
+        let _ = model.liveSelectionTransform
         uiView.refresh()
     }
 }
@@ -243,7 +609,10 @@ class CommittedLayerView: UIView {
     weak var model: DrawingModel?
     var offset: CGSize = .zero
     var scale: CGFloat = 1.0
-    private let pathCache = StrokePathCache()
+    let pathCache = StrokePathCache()
+    let fillPathCache = FillPathCache()
+    let highlighterSnapshot = LiveHighlighterSnapshotCache()
+    var incrementalPath = IncrementalStrokePath()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -259,6 +628,26 @@ class CommittedLayerView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let model = model, scale > 0 else { return }
+
+        let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
+        if let liveH = liveHighlighter {
+            if highlighterSnapshot.drawWithSnapshot(
+                in: ctx,
+                viewSize: bounds.size,
+                displayScale: contentScaleFactor,
+                offset: offset,
+                scale: scale,
+                model: model,
+                liveHighlighter: liveH,
+                pathCache: pathCache,
+                fillPathCache: fillPathCache,
+                incrementalPath: incrementalPath
+            ) {
+                return
+            }
+        } else {
+            highlighterSnapshot.invalidate()
+        }
 
         let visibleCanvasRect = CGRect(
             x: (rect.minX - offset.width) / scale,
@@ -292,9 +681,14 @@ class CommittedLayerView: UIView {
         model.spatialGrid.sync(with: model.strokes)
         let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
         let visibleStrokes = visibleIndices.map { model.strokes[$0] }
-        let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
         let isDark = model.appSettings.isDarkMode
         let eraserWidth = model.eraserSettings.size / scale
+        let liveTF = model.liveTransformActive
+        let skipShapes: Set<UUID>? = liveTF
+            ? (model.liveTransformBoundConnectorIds.isEmpty
+                ? model.selectedShapeIds
+                : model.selectedShapeIds.union(model.liveTransformBoundConnectorIds))
+            : nil
 
         StrokeRenderer.drawCanvasItemsInZOrder(
             in: ctx,
@@ -320,15 +714,35 @@ class CommittedLayerView: UIView {
                 }
                 return nil
             },
+            fillPathLookup: { fill in
+                self.fillPathCache.entry(for: fill)?.cgPath
+            },
+            fillBoundsLookup: { fill in
+                self.fillPathCache.entry(for: fill)?.bounds
+            },
             pathLookup: { stroke in
-                if stroke.id == liveHighlighter?.id { return nil }
+                if stroke.id == liveHighlighter?.id {
+                    return self.incrementalPath.path(for: stroke)
+                }
                 return self.pathCache.entry(for: stroke)?.cgPath
             },
+            boundsLookup: { stroke in
+                if stroke.id == liveHighlighter?.id {
+                    return GeometryEngine.strokeBounds(stroke)
+                }
+                return self.pathCache.entry(for: stroke)?.bounds
+            },
             skipTextId: model.isEditingText ? model.editingTextId : nil,
+            skipStrokeIds: liveTF && !model.selectedStrokeIds.isEmpty ? model.selectedStrokeIds : nil,
+            skipImageIds: liveTF && !model.selectedImageIds.isEmpty ? model.selectedImageIds : nil,
+            skipFillIds: liveTF && !model.selectedFillIds.isEmpty ? model.selectedFillIds : nil,
+            skipShapeIds: (skipShapes?.isEmpty == false) ? skipShapes : nil,
+            skipTextIds: liveTF && !model.selectedTextIds.isEmpty ? model.selectedTextIds : nil,
             eraserWidthOverride: eraserWidth,
             extraLiveHighlighterStroke: liveHighlighter
         )
         pathCache.pruneIfNeeded(strokes: model.strokes)
+        fillPathCache.pruneIfNeeded(fills: model.fills)
 
         ctx.restoreGState()
     }
@@ -341,7 +755,9 @@ class LiveOverlayView: UIView {
     var offset: CGSize = .zero
     var scale: CGFloat = 1.0
     var dashPhase: CGFloat = 0
-    private let incrementalPath = IncrementalStrokePath()
+    let incrementalPath = IncrementalStrokePath()
+    weak var strokePathCache: StrokePathCache?
+    weak var fillPathCache: FillPathCache?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -362,7 +778,60 @@ class LiveOverlayView: UIView {
         ctx.translateBy(x: offset.width, y: offset.height)
         ctx.scaleBy(x: scale, y: scale)
 
-        if let current = model.currentStroke, !current.isHighlighter, let path = GeometryEngine.makeCGPath(for: current) {
+        // Live GPU transform preview for active selection move / rotate (zero full-board array cloning)
+        if model.liveTransformActive {
+            let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+                isDarkMode: model.appSettings.isDarkMode,
+                isWarmPaper: model.appSettings.isWarmPaper
+            )
+            let boundConnectors = model.liveTransformedBoundConnectors()
+            for conn in boundConnectors {
+                StrokeRenderer.drawShape(conn, in: ctx, shapePresets: model.shapePresets, canvasBackgroundColor: shapeBg)
+            }
+            let selStrokes = model.selectedStrokeIds.isEmpty ? [] : model.strokes.filter { model.selectedStrokeIds.contains($0.id) }
+            let selImages = model.selectedImageIds.isEmpty ? [] : model.placedImages.filter { model.selectedImageIds.contains($0.id) }
+            let selFills = model.selectedFillIds.isEmpty ? [] : model.fills.filter { model.selectedFillIds.contains($0.id) }
+            let selShapes = model.selectedShapeIds.isEmpty ? [] : model.shapes.filter { model.selectedShapeIds.contains($0.id) }
+            let selTexts = model.selectedTextIds.isEmpty ? [] : model.textLabels.filter { model.selectedTextIds.contains($0.id) }
+
+            ctx.saveGState()
+            ctx.concatenate(model.liveSelectionTransform.cgAffineTransform)
+            StrokeRenderer.drawCanvasItemsInZOrder(
+                in: ctx,
+                strokes: selStrokes,
+                placedImages: selImages,
+                fills: selFills,
+                shapes: selShapes,
+                textLabels: selTexts,
+                penPresets: model.penPresets,
+                sharpiePresets: model.sharpiePresets,
+                highlighterPresets: model.highlighterPresets,
+                fillPresets: model.fillPresets,
+                shapePresets: model.shapePresets,
+                textPresets: model.textPresets,
+                isDarkMode: model.appSettings.isDarkMode,
+                canvasBackgroundColor: shapeBg,
+                imageLookup: { img in
+                    if let hit = model.imageCache[img.id] { return hit }
+                    if let decoded = UIImage(data: img.imageData) {
+                        model.imageCache[img.id] = decoded
+                        return decoded
+                    }
+                    return nil
+                },
+                fillPathLookup: { self.fillPathCache?.entry(for: $0)?.cgPath },
+                fillBoundsLookup: { self.fillPathCache?.entry(for: $0)?.bounds },
+                pathLookup: { self.strokePathCache?.entry(for: $0)?.cgPath },
+                boundsLookup: { self.strokePathCache?.entry(for: $0)?.bounds },
+                skipTextId: model.isEditingText ? model.editingTextId : nil
+            )
+            ctx.restoreGState()
+        }
+
+        if model.currentStroke == nil {
+            incrementalPath.reset()
+        }
+        if let current = model.currentStroke, !current.isHighlighter, let path = incrementalPath.path(for: current) {
             ctx.saveGState()
             if let pageRect = model.activePDFPageRect() {
                 ctx.clip(to: pageRect)
@@ -493,12 +962,17 @@ class LiveOverlayView: UIView {
             drawDashedPolygon(model.selectionLasso, close: false, color: UIColor.systemBlue.withAlphaComponent(0.6), in: ctx)
         }
 
+        let mapSelectionPt: (CGPoint) -> CGPoint = model.liveTransformActive
+            ? { model.liveSelectionTransform.apply(to: $0) }
+            : { $0 }
+
         if !model.selectionBoundary.isEmpty {
-            drawDashedPolygon(model.selectionBoundary, close: true, color: UIColor.systemBlue, in: ctx)
+            let bPts = model.liveTransformActive ? model.selectionBoundary.map(mapSelectionPt) : model.selectionBoundary
+            drawDashedPolygon(bPts, close: true, color: UIColor.systemBlue, in: ctx)
         }
 
         for img in model.placedImages where model.selectedImageIds.contains(img.id) {
-            let corners = img.rotatedCorners()
+            let corners = img.rotatedCorners().map(mapSelectionPt)
             guard corners.count == 4 else { continue }
             ctx.saveGState()
             ctx.setStrokeColor(UIColor.systemBlue.cgColor)
@@ -526,7 +1000,7 @@ class LiveOverlayView: UIView {
         }
 
         for sh in model.shapes where model.selectedShapeIds.contains(sh.id) {
-            let handles = sh.rotatedCorners()
+            let handles = sh.rotatedCorners().map(mapSelectionPt)
             ctx.saveGState()
             if !sh.kind.isLineLike, handles.count == 4 {
                 ctx.setStrokeColor(UIColor.systemBlue.cgColor)
@@ -562,17 +1036,18 @@ class LiveOverlayView: UIView {
             let r: CGFloat = 7.5 / scale
             let plusArm: CGFloat = 3.2 / scale
             for qh in qcHandles {
-                let circle = CGRect(x: qh.handlePoint.x - r, y: qh.handlePoint.y - r, width: r * 2, height: r * 2)
+                let hp = mapSelectionPt(qh.handlePoint)
+                let circle = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2, height: r * 2)
                 ctx.setFillColor(UIColor.systemBlue.withAlphaComponent(0.18).cgColor)
                 ctx.fillEllipse(in: circle)
                 ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.85).cgColor)
                 ctx.setLineWidth(1.4 / scale)
                 ctx.strokeEllipse(in: circle)
                 ctx.beginPath()
-                ctx.move(to: CGPoint(x: qh.handlePoint.x - plusArm, y: qh.handlePoint.y))
-                ctx.addLine(to: CGPoint(x: qh.handlePoint.x + plusArm, y: qh.handlePoint.y))
-                ctx.move(to: CGPoint(x: qh.handlePoint.x, y: qh.handlePoint.y - plusArm))
-                ctx.addLine(to: CGPoint(x: qh.handlePoint.x, y: qh.handlePoint.y + plusArm))
+                ctx.move(to: CGPoint(x: hp.x - plusArm, y: hp.y))
+                ctx.addLine(to: CGPoint(x: hp.x + plusArm, y: hp.y))
+                ctx.move(to: CGPoint(x: hp.x, y: hp.y - plusArm))
+                ctx.addLine(to: CGPoint(x: hp.x, y: hp.y + plusArm))
                 ctx.strokePath()
             }
             ctx.restoreGState()
@@ -580,7 +1055,7 @@ class LiveOverlayView: UIView {
 
         for lbl in model.textLabels where model.selectedTextIds.contains(lbl.id) {
             if model.isEditingText && model.editingTextId == lbl.id { continue }
-            let corners = lbl.rotatedCorners()
+            let corners = lbl.rotatedCorners().map(mapSelectionPt)
             guard corners.count == 4 else { continue }
             ctx.saveGState()
             ctx.setStrokeColor(UIColor.systemBlue.cgColor)
@@ -831,6 +1306,84 @@ class DrawingCanvasView: UIView {
     private var sceneAnimFromScale: CGFloat = 1.0
     private var sceneAnimToScale: CGFloat = 1.0
     private var pendingDefaultSceneCaptureScheduled = false
+
+    // Granular layer dirty fingerprints so `refresh()` only invalidates layers whose own inputs changed.
+    private struct GridDirtyFingerprint: Equatable {
+        let isDarkMode: Bool
+        let isWarmPaper: Bool
+        let canvasBackground: CanvasBackground
+        let isPDFMode: Bool
+        let offsetWidth: CGFloat
+        let offsetHeight: CGFloat
+        let scale: CGFloat
+        let boundsWidth: CGFloat
+        let boundsHeight: CGFloat
+    }
+    private struct CommittedDirtyFingerprint: Equatable {
+        let committedRevision: Int
+        let pdfRenderRevision: Int
+        let currentPDFPageIndex: Int
+        let isDarkMode: Bool
+        let isWarmPaper: Bool
+        let isEditingText: Bool
+        let editingTextId: UUID?
+        let isPDFMode: Bool
+        let pdfScrollMode: PDFScrollMode?
+        let pdfAppearance: PDFPageAppearance?
+        let liveTransformActive: Bool
+        let offsetWidth: CGFloat
+        let offsetHeight: CGFloat
+        let scale: CGFloat
+        let boundsWidth: CGFloat
+        let boundsHeight: CGFloat
+    }
+    private struct OverlayDirtyFingerprint: Equatable {
+        let selectionBoundaryCount: Int
+        let selectionLassoCount: Int
+        let selectedStrokeCount: Int
+        let selectedImageCount: Int
+        let selectedFillCount: Int
+        let selectedShapeCount: Int
+        let selectedTextCount: Int
+        let currentShape: CanvasShape?
+        let activeSnapTarget: ConnectorSnapTarget?
+        let isQuickConnecting: Bool
+        let isRotating: Bool
+        let isRotationSnapped: Bool
+        let selectionRotationAngleBits: UInt64
+        let liveTransformActive: Bool
+        let liveSelectionTransform: DrawingModel.LiveSelectionTransform
+        let hasCurrentStroke: Bool
+        let isEditingText: Bool
+        let editingTextId: UUID?
+        let selectedPDFRedactionId: String?
+        let selectedPDFLoupeId: String?
+        let activePDFRedactionDrag: PDFRedactionDraft?
+        let offsetWidth: CGFloat
+        let offsetHeight: CGFloat
+        let scale: CGFloat
+        let boundsWidth: CGFloat
+        let boundsHeight: CGFloat
+    }
+    private var lastGridFingerprint: GridDirtyFingerprint?
+    private var lastCommittedFingerprint: CommittedDirtyFingerprint?
+    private var lastOverlayFingerprint: OverlayDirtyFingerprint?
+
+    private var hasVisibleLiveOverlayContent: Bool {
+        guard let model else { return false }
+        return model.currentStroke != nil
+            || model.currentShape != nil
+            || model.activeSnapTarget != nil
+            || model.liveTransformActive
+            || !model.fillDrawPoints.isEmpty
+            || !model.selectionLasso.isEmpty
+            || !model.selectionBoundary.isEmpty
+            || model.hasSelectedItems
+            || model.selectionMarqueeRect != nil
+            || model.activePDFRedactionDrag != nil
+            || model.selectedPDFRedactionId != nil
+            || model.selectedPDFLoupeId != nil
+    }
 
     private func reportViewport() {
         guard let model, bounds.width > 0, bounds.height > 0 else { return }
@@ -1145,10 +1698,24 @@ class DrawingCanvasView: UIView {
         }
     }
 
+    private func hasVisibleDashedOutline(_ model: DrawingModel) -> Bool {
+        if !model.selectionBoundary.isEmpty
+            || !model.selectionLasso.isEmpty
+            || !model.selectedImageIds.isEmpty
+            || !model.selectedTextIds.isEmpty
+            || model.selectedPDFRedactionId != nil
+            || model.selectedPDFLoupeId != nil {
+            return true
+        }
+        if !model.selectedShapeIds.isEmpty {
+            return model.shapes.contains { model.selectedShapeIds.contains($0.id) && !$0.kind.isLineLike }
+        }
+        return false
+    }
+
     private func syncDashAnimationState() {
         guard let model = model else { stopDashAnimation(); return }
-        let needsAnimation = !model.selectionBoundary.isEmpty || !model.selectionLasso.isEmpty || !model.selectedImageIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty
-        if needsAnimation {
+        if hasVisibleDashedOutline(model) {
             startDashAnimation()
         } else {
             stopDashAnimation()
@@ -1158,6 +1725,9 @@ class DrawingCanvasView: UIView {
     private func startDashAnimation() {
         guard displayLink == nil, window != nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(stepDash(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 24)
+        }
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -1168,12 +1738,20 @@ class DrawingCanvasView: UIView {
     }
 
     @objc private func stepDash(_ link: CADisplayLink) {
-        guard let model = model,
-              (!model.selectionBoundary.isEmpty || !model.selectionLasso.isEmpty || !model.selectedImageIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty) else {
+        guard let model = model, hasVisibleDashedOutline(model) else {
             stopDashAnimation()
             return
         }
-        dashPhase += 1
+        if #available(iOS 15.0, *) {
+            let active = model.isRotating || model.isMoving
+            let desiredMax: Float = active ? 120 : 30
+            if link.preferredFrameRateRange.maximum != desiredMax {
+                link.preferredFrameRateRange = active
+                    ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                    : CAFrameRateRange(minimum: 20, maximum: 30, preferred: 24)
+            }
+        }
+        dashPhase = CGFloat(CACurrentMediaTime().truncatingRemainder(dividingBy: 100) * 60)
         liveOverlay.dashPhase = dashPhase
         liveOverlay.setNeedsDisplay()
     }
@@ -1197,6 +1775,9 @@ class DrawingCanvasView: UIView {
 
         liveOverlay.frame = bounds
         liveOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        liveOverlay.strokePathCache = committedLayer.pathCache
+        liveOverlay.fillPathCache = committedLayer.fillPathCache
+        committedLayer.incrementalPath = liveOverlay.incrementalPath
         addSubview(liveOverlay)
 
         addSubview(inlineTextView)
@@ -1391,9 +1972,85 @@ class DrawingCanvasView: UIView {
         gridView.model = model
         syncInlineTextEditor()
         syncDashAnimationState()
-        gridView.setNeedsDisplay()
-        committedLayer.setNeedsDisplay()
-        liveOverlay.setNeedsDisplay()
+
+        guard let model else {
+            gridView.setNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            liveOverlay.setNeedsDisplay()
+            return
+        }
+
+        let gridFP = GridDirtyFingerprint(
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper,
+            canvasBackground: model.appSettings.canvasBackground,
+            isPDFMode: model.isPDFMode,
+            offsetWidth: offset.width,
+            offsetHeight: offset.height,
+            scale: scale,
+            boundsWidth: bounds.width,
+            boundsHeight: bounds.height
+        )
+        if gridFP != lastGridFingerprint {
+            lastGridFingerprint = gridFP
+            gridView.setNeedsDisplay()
+        }
+
+        let committedFP = CommittedDirtyFingerprint(
+            committedRevision: model.committedRevision,
+            pdfRenderRevision: model.pdfRenderRevision,
+            currentPDFPageIndex: model.currentPDFPageIndex,
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper,
+            isEditingText: model.isEditingText,
+            editingTextId: model.editingTextId,
+            isPDFMode: model.isPDFMode,
+            pdfScrollMode: model.pdfDocument?.scrollMode,
+            pdfAppearance: model.pdfDocument?.appearance,
+            liveTransformActive: model.liveTransformActive,
+            offsetWidth: offset.width,
+            offsetHeight: offset.height,
+            scale: scale,
+            boundsWidth: bounds.width,
+            boundsHeight: bounds.height
+        )
+        if committedFP != lastCommittedFingerprint {
+            lastCommittedFingerprint = committedFP
+            committedLayer.setNeedsDisplay()
+        }
+
+        let overlayFP = OverlayDirtyFingerprint(
+            selectionBoundaryCount: model.selectionBoundary.count,
+            selectionLassoCount: model.selectionLasso.count,
+            selectedStrokeCount: model.selectedStrokeIds.count,
+            selectedImageCount: model.selectedImageIds.count,
+            selectedFillCount: model.selectedFillIds.count,
+            selectedShapeCount: model.selectedShapeIds.count,
+            selectedTextCount: model.selectedTextIds.count,
+            currentShape: model.currentShape,
+            activeSnapTarget: model.activeSnapTarget,
+            isQuickConnecting: model.isQuickConnecting,
+            isRotating: model.isRotating,
+            isRotationSnapped: model.isRotationSnapped,
+            selectionRotationAngleBits: Double(model.selectionRotationAngle).bitPattern,
+            liveTransformActive: model.liveTransformActive,
+            liveSelectionTransform: model.liveSelectionTransform,
+            hasCurrentStroke: model.currentStroke != nil,
+            isEditingText: model.isEditingText,
+            editingTextId: model.editingTextId,
+            selectedPDFRedactionId: model.selectedPDFRedactionId,
+            selectedPDFLoupeId: model.selectedPDFLoupeId,
+            activePDFRedactionDrag: model.activePDFRedactionDrag,
+            offsetWidth: offset.width,
+            offsetHeight: offset.height,
+            scale: scale,
+            boundsWidth: bounds.width,
+            boundsHeight: bounds.height
+        )
+        if overlayFP != lastOverlayFingerprint {
+            lastOverlayFingerprint = overlayFP
+            liveOverlay.setNeedsDisplay()
+        }
     }
 
     private func syncInlineTextEditor() {
@@ -1821,7 +2478,7 @@ class DrawingCanvasView: UIView {
 
             gridView.setNeedsDisplay()
             committedLayer.setNeedsDisplay()
-            liveOverlay.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
 
             let settled = speed < 22
                 && abs(offset.width - clamped.offset.width) < 0.8
@@ -1831,7 +2488,7 @@ class DrawingCanvasView: UIView {
                 applyPDFClampIfNeeded()
                 gridView.setNeedsDisplay()
                 committedLayer.setNeedsDisplay()
-                liveOverlay.setNeedsDisplay()
+                if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
             } else if wasFast && !model.isPDFScrollingFast {
                 committedLayer.setNeedsDisplay()
             }
@@ -1843,7 +2500,7 @@ class DrawingCanvasView: UIView {
             inertiaVelocity.y *= decay
             gridView.setNeedsDisplay()
             committedLayer.setNeedsDisplay()
-            liveOverlay.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
             if hypot(inertiaVelocity.x, inertiaVelocity.y) < 22 {
                 stopScrollInertia(syncPage: false)
             }
@@ -1863,7 +2520,7 @@ class DrawingCanvasView: UIView {
         )
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
-        liveOverlay.setNeedsDisplay()
+        if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
         if rawT >= 1 {
             stopSceneAnimation()
         }
@@ -2348,16 +3005,22 @@ class DrawingCanvasView: UIView {
 
         if model.currentTool == .text {
             if model.isRotating {
+                let wasLive = model.liveTransformActive
                 let cur = toCanvas(touch.location(in: self))
                 model.updateRotate(to: cur, snapTo15Degrees: false)
-                committedLayer.setNeedsDisplay()
+                if !model.liveTransformActive || !wasLive {
+                    committedLayer.setNeedsDisplay()
+                }
                 liveOverlay.setNeedsDisplay()
             } else if model.isMoving {
+                let wasLive = model.liveTransformActive
                 let cur = toCanvas(touch.location(in: self))
                 let delta = CGSize(width: cur.x - model.lastMovePoint.x, height: cur.y - model.lastMovePoint.y)
                 model.moveSelected(by: delta)
                 model.lastMovePoint = cur
-                committedLayer.setNeedsDisplay()
+                if !model.liveTransformActive || !wasLive {
+                    committedLayer.setNeedsDisplay()
+                }
                 liveOverlay.setNeedsDisplay()
             }
             return
@@ -2394,16 +3057,22 @@ class DrawingCanvasView: UIView {
                 return
             }
             if model.isRotating {
+                let wasLive = model.liveTransformActive
                 let cur = toCanvas(touch.location(in: self))
                 model.updateRotate(to: cur, snapTo15Degrees: false)
-                committedLayer.setNeedsDisplay()
+                if !model.liveTransformActive || !wasLive {
+                    committedLayer.setNeedsDisplay()
+                }
                 liveOverlay.setNeedsDisplay()
             } else if model.isMoving || model.isResizing {
+                let wasLive = model.liveTransformActive
                 let cur = toCanvas(touch.location(in: self))
                 let delta = CGSize(width: cur.x - model.lastMovePoint.x, height: cur.y - model.lastMovePoint.y)
                 model.moveSelected(by: delta, scale: scale)
                 model.lastMovePoint = cur
-                committedLayer.setNeedsDisplay()
+                if !model.liveTransformActive || !wasLive {
+                    committedLayer.setNeedsDisplay()
+                }
                 liveOverlay.setNeedsDisplay()
             } else if !model.selectedImageIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty {
                 // Selected object — ignore touch moves unless dragging/resizing
@@ -2622,7 +3291,7 @@ class DrawingCanvasView: UIView {
         gesture.scale = 1
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
-        liveOverlay.setNeedsDisplay()
+        if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -2669,7 +3338,7 @@ class DrawingCanvasView: UIView {
             gesture.setTranslation(.zero, in: self)
             gridView.setNeedsDisplay()
             committedLayer.setNeedsDisplay()
-            liveOverlay.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
             return
         }
 
@@ -2693,7 +3362,7 @@ class DrawingCanvasView: UIView {
         gesture.setTranslation(.zero, in: self)
         gridView.setNeedsDisplay()
         committedLayer.setNeedsDisplay()
-        liveOverlay.setNeedsDisplay()
+        if hasVisibleLiveOverlayContent { liveOverlay.setNeedsDisplay() }
     }
 }
 
@@ -2966,20 +3635,50 @@ private struct BackgroundGridCanvas: View {
     }
 }
 
+/// Isolated observable tick holder so 120–240Hz active pen/highlighter samples
+/// invalidate ONLY the layer that draws them without re-evaluating `CanvasView.body`.
+@Observable
+private final class MacLiveCanvasTicker {
+    var pointCount: Int = 0
+    var liveHighlighterTick: Int = 0
+}
+
+/// Non-observed reference holder for macOS Draw-&-Hold timer state (avoids `CanvasView.body` churn).
+private final class MacShapeHoldController {
+    var workItem: DispatchWorkItem?
+    var anchor: CGPoint = .zero
+
+    func cancel() {
+        workItem?.cancel()
+        workItem = nil
+    }
+}
+
+/// Reference-type pointer bridge so `DrawingInputOverlay` receives a stable handler identity
+/// across pan/zoom/tick updates without recreating closures in `CanvasView.body`.
+final class StablePointerBridge {
+    var handler: CanvasPointerHandler?
+    var isConfigured: Bool = false
+}
+
 /// Isolated committed-content layer — draws spatial-culled cached `Path`s using a
 /// single GPU `GraphicsContext` transform (no 28MB CPU bitmap copy, no per-stroke
 /// vertex transformation, and NEVER invalidated by mouse hover or active stroke drag!).
 private struct CommittedStrokesCanvas: View {
     let model: DrawingModel
     let pathCache: StrokePathCache
+    let fillPathCache: FillPathCache
+    let highlighterSnapshot: LiveHighlighterSnapshotCache
+    let incrementalPath: IncrementalStrokePath
+    let liveTicker: MacLiveCanvasTicker
     let committedRevision: Int
     let pdfRenderRevision: Int
-    let liveHighlighterTick: Int
     let currentPDFPageIndex: Int
     let isDarkMode: Bool
     let isWarmPaper: Bool
     let editingTextId: UUID?
     let isEditingText: Bool
+    let liveTransformActive: Bool
     let offset: CGSize
     let scale: CGFloat
 
@@ -2987,9 +3686,36 @@ private struct CommittedStrokesCanvas: View {
         Canvas { context, size in
             let _ = committedRevision
             let _ = pdfRenderRevision
-            let _ = liveHighlighterTick
+            let _ = liveTicker.liveHighlighterTick
             let _ = currentPDFPageIndex
+            let _ = liveTransformActive
             let safeScale = max(scale, 0.01)
+            let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+            let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
+            if let liveH = liveHighlighter {
+                var renderedWithSnapshot = false
+                context.withCGContext { cgCtx in
+                    renderedWithSnapshot = highlighterSnapshot.drawWithSnapshot(
+                        in: cgCtx,
+                        viewSize: size,
+                        displayScale: backingScale,
+                        offset: offset,
+                        scale: safeScale,
+                        model: model,
+                        liveHighlighter: liveH,
+                        pathCache: pathCache,
+                        fillPathCache: fillPathCache,
+                        incrementalPath: incrementalPath
+                    )
+                }
+                if renderedWithSnapshot {
+                    return
+                }
+            } else {
+                highlighterSnapshot.invalidate()
+            }
+
             let visibleCanvasRect = CGRect(
                 x: -offset.width / safeScale,
                 y: -offset.height / safeScale,
@@ -3002,7 +3728,6 @@ private struct CommittedStrokesCanvas: View {
             context.scaleBy(x: safeScale, y: safeScale)
 
             if let pdf = model.pdfDocument {
-                let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
                 context.withCGContext { cgCtx in
                     PDFCanvasRenderer.drawCommittedPDFScene(
                         in: cgCtx,
@@ -3022,8 +3747,12 @@ private struct CommittedStrokesCanvas: View {
             model.spatialGrid.sync(with: model.strokes)
             let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
             let visibleStrokes = visibleIndices.map { model.strokes[$0] }
-            let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
             let eraserWidth = model.eraserSettings.size / safeScale
+            let skipShapes: Set<UUID>? = liveTransformActive
+                ? (model.liveTransformBoundConnectorIds.isEmpty
+                    ? model.selectedShapeIds
+                    : model.selectedShapeIds.union(model.liveTransformBoundConnectorIds))
+                : nil
 
             context.withCGContext { cgCtx in
                 StrokeRenderer.drawCanvasItemsInZOrder(
@@ -3050,426 +3779,531 @@ private struct CommittedStrokesCanvas: View {
                         }
                         return nil
                     },
+                    fillPathLookup: { fill in
+                        fillPathCache.entry(for: fill)?.cgPath
+                    },
+                    fillBoundsLookup: { fill in
+                        fillPathCache.entry(for: fill)?.bounds
+                    },
                     pathLookup: { stroke in
-                        if stroke.id == liveHighlighter?.id { return nil }
+                        if stroke.id == liveHighlighter?.id {
+                            return incrementalPath.path(for: stroke)
+                        }
                         return pathCache.entry(for: stroke)?.cgPath
                     },
+                    boundsLookup: { stroke in
+                        if stroke.id == liveHighlighter?.id {
+                            return GeometryEngine.strokeBounds(stroke)
+                        }
+                        return pathCache.entry(for: stroke)?.bounds
+                    },
                     skipTextId: isEditingText ? editingTextId : nil,
+                    skipStrokeIds: liveTransformActive && !model.selectedStrokeIds.isEmpty ? model.selectedStrokeIds : nil,
+                    skipImageIds: liveTransformActive && !model.selectedImageIds.isEmpty ? model.selectedImageIds : nil,
+                    skipFillIds: liveTransformActive && !model.selectedFillIds.isEmpty ? model.selectedFillIds : nil,
+                    skipShapeIds: (skipShapes?.isEmpty == false) ? skipShapes : nil,
+                    skipTextIds: liveTransformActive && !model.selectedTextIds.isEmpty ? model.selectedTextIds : nil,
                     eraserWidthOverride: eraserWidth,
                     extraLiveHighlighterStroke: liveHighlighter
                 )
             }
             pathCache.pruneIfNeeded(strokes: model.strokes)
+            fillPathCache.pruneIfNeeded(fills: model.fills)
         }
     }
 }
 
 /// Isolated live layer — draws ONLY the active in-progress stroke (via O(1)
-/// `IncrementalStrokePath`) and selection/lasso overlays.
+/// `IncrementalStrokePath`), live move/rotate GPU preview, and selection/lasso overlays.
 private struct LiveInteractionCanvas: View {
     let model: DrawingModel
+    let pathCache: StrokePathCache
+    let fillPathCache: FillPathCache
     let incrementalPath: IncrementalStrokePath
-    let activePointCount: Int
+    let liveTicker: MacLiveCanvasTicker
     let offset: CGSize
     let scale: CGFloat
 
-    private var hasActiveSelection: Bool {
-        !model.selectionBoundary.isEmpty
+    /// True only when a dashed marching-ants outline is actually visible on screen.
+    private var needsDashedAnts: Bool {
+        if !model.selectionBoundary.isEmpty
             || !model.selectionLasso.isEmpty
             || !model.selectedImageIds.isEmpty
-            || !model.selectedStrokeIds.isEmpty
-            || !model.selectedFillIds.isEmpty
-            || !model.selectedShapeIds.isEmpty
             || !model.selectedTextIds.isEmpty
+            || model.selectedPDFRedactionId != nil
+            || model.selectedPDFLoupeId != nil {
+            return true
+        }
+        if !model.selectedShapeIds.isEmpty {
+            return model.shapes.contains { model.selectedShapeIds.contains($0.id) && !$0.kind.isLineLike }
+        }
+        return false
     }
 
     var body: some View {
-        TimelineView(.animation(paused: !hasActiveSelection)) { timeline in
-            let dashPhase: CGFloat = hasActiveSelection
-                ? CGFloat(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100) * 60)
-                : 0
+        // Cap idle marching-ants redraws to 24fps while keeping active rotation/move at full native frame rate.
+        let activeTransform = model.isRotating || model.liveTransformActive
+        if needsDashedAnts && !activeTransform {
+            TimelineView(.periodic(from: .now, by: 1.0 / 24.0)) { timeline in
+                liveCanvasContent(
+                    dashPhase: CGFloat(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100) * 60)
+                )
+            }
+        } else {
+            liveCanvasContent(
+                dashPhase: needsDashedAnts
+                    ? CGFloat(Date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100) * 60)
+                    : 0
+            )
+        }
+    }
 
-            Canvas { context, _ in
-                let _ = activePointCount
-                let safeScale = max(scale, 0.01)
+    @ViewBuilder
+    private func liveCanvasContent(dashPhase: CGFloat) -> some View {
+        Canvas { context, _ in
+            let _ = liveTicker.pointCount
+            let liveTFActive = model.liveTransformActive
+            let liveTF = model.liveSelectionTransform
+            let safeScale = max(scale, 0.01)
 
-                // Active stroke rendered with the exact same path algorithm as committed strokes
-                // (Highlighter strokes render inside CommittedStrokesCanvas's unified transparency layer so mid-drag overlaps never darken.)
-                if let current = model.currentStroke,
-                   !current.isHighlighter,
-                   let cgPath = GeometryEngine.makeCGPath(for: current) {
-                    context.drawLayer { layerCtx in
-                        layerCtx.translateBy(x: offset.width, y: offset.height)
-                        layerCtx.scaleBy(x: safeScale, y: safeScale)
-                        if let pageRect = model.activePDFPageRect() {
-                            layerCtx.clip(to: Path(pageRect))
+            // Live GPU transform preview for active selection move / rotate (zero full-board array cloning)
+            if liveTFActive {
+                let shapeBg = StrokeRenderer.canvasBackgroundCGColor(
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper
+                )
+                let boundConnectors = model.liveTransformedBoundConnectors()
+                let selStrokes = model.selectedStrokeIds.isEmpty ? [] : model.strokes.filter { model.selectedStrokeIds.contains($0.id) }
+                let selImages = model.selectedImageIds.isEmpty ? [] : model.placedImages.filter { model.selectedImageIds.contains($0.id) }
+                let selFills = model.selectedFillIds.isEmpty ? [] : model.fills.filter { model.selectedFillIds.contains($0.id) }
+                let selShapes = model.selectedShapeIds.isEmpty ? [] : model.shapes.filter { model.selectedShapeIds.contains($0.id) }
+                let selTexts = model.selectedTextIds.isEmpty ? [] : model.textLabels.filter { model.selectedTextIds.contains($0.id) }
+
+                context.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: offset.width, y: offset.height)
+                    layerCtx.scaleBy(x: safeScale, y: safeScale)
+                    layerCtx.withCGContext { cgCtx in
+                        for conn in boundConnectors {
+                            StrokeRenderer.drawShape(conn, in: cgCtx, shapePresets: model.shapePresets, canvasBackgroundColor: shapeBg)
                         }
-                        let path = Path(cgPath)
-                        if current.isEraser {
-                            layerCtx.stroke(
-                                path,
-                                with: .color(.red.opacity(0.25)),
-                                style: StrokeStyle(lineWidth: model.eraserSettings.size / safeScale, lineCap: .round, lineJoin: .round)
-                            )
-                        } else if current.isSharpie && model.isPDFMode {
-                            layerCtx.stroke(
-                                path,
-                                with: .color(current.displayColor(for: model).opacity(0.36)),
-                                style: StrokeStyle(lineWidth: max(current.lineWidth * 3.2, 10), lineCap: .round, lineJoin: .round)
-                            )
-                        } else if current.isSharpie {
-                            layerCtx.stroke(
-                                path,
-                                with: .color(current.displayColor(for: model)),
-                                style: StrokeStyle(lineWidth: current.lineWidth + 3, lineCap: .round, lineJoin: .round)
-                            )
-                            let baseColor = model.appSettings.isDarkMode ? Color.black : Color.white
-                            layerCtx.stroke(
-                                path,
-                                with: .color(baseColor),
-                                style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
-                            )
-                        } else {
-                            layerCtx.stroke(
-                                path,
-                                with: .color(current.displayColor(for: model)),
-                                style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
-                            )
-                        }
+                        cgCtx.saveGState()
+                        cgCtx.concatenate(liveTF.cgAffineTransform)
+                        StrokeRenderer.drawCanvasItemsInZOrder(
+                            in: cgCtx,
+                            strokes: selStrokes,
+                            placedImages: selImages,
+                            fills: selFills,
+                            shapes: selShapes,
+                            textLabels: selTexts,
+                            penPresets: model.penPresets,
+                            sharpiePresets: model.sharpiePresets,
+                            highlighterPresets: model.highlighterPresets,
+                            fillPresets: model.fillPresets,
+                            shapePresets: model.shapePresets,
+                            textPresets: model.textPresets,
+                            isDarkMode: model.appSettings.isDarkMode,
+                            canvasBackgroundColor: shapeBg,
+                            imageLookup: { img in
+                                if let cached = model.imageCache[img.id] { return cached }
+                                if let imgObj = NSImage(data: img.imageData) {
+                                    model.imageCache[img.id] = imgObj
+                                    return imgObj
+                                }
+                                return nil
+                            },
+                            fillPathLookup: { fillPathCache.entry(for: $0)?.cgPath },
+                            fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                            pathLookup: { pathCache.entry(for: $0)?.cgPath },
+                            boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                            skipTextId: model.isEditingText ? model.editingTextId : nil
+                        )
+                        cgCtx.restoreGState()
                     }
                 }
+            }
 
-                // Active shape preview
-                if let currentShape = model.currentShape {
-                    context.drawLayer { layerCtx in
-                        layerCtx.translateBy(x: offset.width, y: offset.height)
-                        layerCtx.scaleBy(x: safeScale, y: safeScale)
-                        if let pageRect = model.activePDFPageRect() {
-                            layerCtx.clip(to: Path(pageRect))
-                        }
-                        let color = currentShape.displayColor(for: model)
-                        if currentShape.kind.isLineLike {
-                            let shaft = Path(currentShape.makeShaftCGPath())
-                            let dash = currentShape.strokeDash.dashLengths(lineWidth: currentShape.lineWidth)
+            // Active stroke rendered with incremental exact Gaussian+Catmull-Rom path (O(1) per sample)
+            // (Highlighter strokes render inside CommittedStrokesCanvas's unified transparency layer so mid-drag overlaps never darken.)
+            if model.currentStroke == nil {
+                incrementalPath.reset()
+            }
+            if let current = model.currentStroke,
+               !current.isHighlighter,
+               let cgPath = incrementalPath.path(for: current) {
+                context.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: offset.width, y: offset.height)
+                    layerCtx.scaleBy(x: safeScale, y: safeScale)
+                    if let pageRect = model.activePDFPageRect() {
+                        layerCtx.clip(to: Path(pageRect))
+                    }
+                    let path = Path(cgPath)
+                    if current.isEraser {
+                        layerCtx.stroke(
+                            path,
+                            with: .color(.red.opacity(0.25)),
+                            style: StrokeStyle(lineWidth: model.eraserSettings.size / safeScale, lineCap: .round, lineJoin: .round)
+                        )
+                    } else if current.isSharpie && model.isPDFMode {
+                        layerCtx.stroke(
+                            path,
+                            with: .color(current.displayColor(for: model).opacity(0.36)),
+                            style: StrokeStyle(lineWidth: max(current.lineWidth * 3.2, 10), lineCap: .round, lineJoin: .round)
+                        )
+                    } else if current.isSharpie {
+                        layerCtx.stroke(
+                            path,
+                            with: .color(current.displayColor(for: model)),
+                            style: StrokeStyle(lineWidth: current.lineWidth + 3, lineCap: .round, lineJoin: .round)
+                        )
+                        let baseColor = model.appSettings.isDarkMode ? Color.black : Color.white
+                        layerCtx.stroke(
+                            path,
+                            with: .color(baseColor),
+                            style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
+                        )
+                    } else {
+                        layerCtx.stroke(
+                            path,
+                            with: .color(current.displayColor(for: model)),
+                            style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                }
+            }
+
+            // Active shape preview
+            if let currentShape = model.currentShape {
+                context.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: offset.width, y: offset.height)
+                    layerCtx.scaleBy(x: safeScale, y: safeScale)
+                    if let pageRect = model.activePDFPageRect() {
+                        layerCtx.clip(to: Path(pageRect))
+                    }
+                    let color = currentShape.displayColor(for: model)
+                    if currentShape.kind.isLineLike {
+                        let shaft = Path(currentShape.makeShaftCGPath())
+                        let dash = currentShape.strokeDash.dashLengths(lineWidth: currentShape.lineWidth)
+                        layerCtx.stroke(
+                            shaft,
+                            with: .color(color),
+                            style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
+                        )
+                        let heads = currentShape.makeArrowheadPaths()
+                        if !heads.filled.isEmpty {
+                            let filledPath = Path(heads.filled)
+                            layerCtx.fill(filledPath, with: .color(color))
                             layerCtx.stroke(
-                                shaft,
+                                filledPath,
                                 with: .color(color),
-                                style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
+                                style: StrokeStyle(lineWidth: max(1, currentShape.lineWidth * 0.5), lineCap: .round, lineJoin: .round)
                             )
-                            let heads = currentShape.makeArrowheadPaths()
-                            if !heads.filled.isEmpty {
-                                let filledPath = Path(heads.filled)
-                                layerCtx.fill(filledPath, with: .color(color))
-                                layerCtx.stroke(
-                                    filledPath,
-                                    with: .color(color),
-                                    style: StrokeStyle(lineWidth: max(1, currentShape.lineWidth * 0.5), lineCap: .round, lineJoin: .round)
-                                )
-                            }
-                            if !heads.stroked.isEmpty {
-                                layerCtx.stroke(
-                                    Path(heads.stroked),
-                                    with: .color(color),
-                                    style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
-                                )
-                            }
-                        } else {
-                            let path = Path(currentShape.makeShaftCGPath())
-                            if currentShape.isFilled {
-                                layerCtx.fill(path, with: .color(color.opacity(0.20)))
-                            }
+                        }
+                        if !heads.stroked.isEmpty {
                             layerCtx.stroke(
-                                path,
+                                Path(heads.stroked),
                                 with: .color(color),
                                 style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
                             )
                         }
-                    }
-                }
-
-                let tf = CGAffineTransform(translationX: offset.width, y: offset.height)
-                    .scaledBy(x: safeScale, y: safeScale)
-
-                // Magnetic connector snap target highlight + anchor dots (macOS)
-                if let snap = model.activeSnapTarget,
-                   let target = model.shapes.first(where: { $0.id == snap.shapeId }) {
-                    context.drawLayer { layerCtx in
-                        layerCtx.translateBy(x: offset.width, y: offset.height)
-                        layerCtx.scaleBy(x: safeScale, y: safeScale)
-                        layerCtx.stroke(
-                            Path(target.makeCGPath()),
-                            with: .color(.blue.opacity(0.55)),
-                            lineWidth: 3 / safeScale
-                        )
-                    }
-                    for anchor in ConnectorAnchor.edgeAnchors {
-                        let ap = target.anchorPoint(for: anchor).applying(tf)
-                        let isSnapped = anchor == snap.anchor
-                        if isSnapped {
-                            let haloR: CGFloat = 12
-                            let haloRect = CGRect(x: ap.x - haloR, y: ap.y - haloR, width: haloR * 2, height: haloR * 2)
-                            context.fill(Path(ellipseIn: haloRect), with: .color(.blue.opacity(0.22)))
-                        }
-                        let r: CGFloat = isSnapped ? 6.5 : 4.5
-                        let dotRect = CGRect(x: ap.x - r, y: ap.y - r, width: r * 2, height: r * 2)
-                        context.fill(Path(ellipseIn: dotRect), with: .color(isSnapped ? .blue : .white))
-                        context.stroke(Path(ellipseIn: dotRect), with: .color(isSnapped ? .white : .blue), lineWidth: 1.75)
-                    }
-                }
-
-                if model.fillDrawPoints.count >= 2 {
-                    let pts = model.fillDrawPoints
-                    let first = pts[0]
-                    let last = pts[pts.count - 1]
-                    let endDist = hypot(last.x - first.x, last.y - first.y)
-                    let isReadyToFill = model.fillSettings.autoCloseDrawnShape || endDist <= model.fillLoopCloseThreshold(scale: safeScale)
-
-                    if pts.count >= 3 && isReadyToFill {
-                        let fillPath = smoothPolygonPath(pts, close: true, transform: tf)
-                        context.fill(fillPath, with: .color(model.fillColor.opacity(model.fillSettings.opacity)))
-                    }
-
-                    let openPath = smoothPolygonPath(pts, close: false, transform: tf)
-                    if model.fillSettings.drawOutline {
-                        context.stroke(
-                            openPath,
-                            with: .color(model.penColor),
-                            style: StrokeStyle(lineWidth: model.penSettings.thickness * safeScale, lineCap: .round, lineJoin: .round)
-                        )
-                        if model.fillSettings.autoCloseDrawnShape && endDist > 4 / safeScale {
-                            var closeGuide = Path()
-                            closeGuide.move(to: last.applying(tf))
-                            closeGuide.addLine(to: first.applying(tf))
-                            context.stroke(
-                                closeGuide,
-                                with: .color(model.penColor.opacity(0.45)),
-                                style: StrokeStyle(lineWidth: max(1.2, model.penSettings.thickness * safeScale * 0.7), lineCap: .round, dash: [5, 4])
-                            )
-                        }
                     } else {
-                        context.stroke(
-                            openPath,
-                            with: .color(model.fillColor.opacity(0.75)),
-                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round, dash: [6, 4])
+                        let path = Path(currentShape.makeShaftCGPath())
+                        if currentShape.isFilled {
+                            layerCtx.fill(path, with: .color(color.opacity(0.20)))
+                        }
+                        layerCtx.stroke(
+                            path,
+                            with: .color(color),
+                            style: StrokeStyle(lineWidth: currentShape.lineWidth, lineCap: .round, lineJoin: .round)
                         )
                     }
                 }
+            }
 
-                if !model.selectionLasso.isEmpty {
-                    let lPath = smoothPolygonPath(model.selectionLasso, close: false, transform: tf)
-                    context.stroke(
-                        lPath,
-                        with: .color(.blue.opacity(0.6)),
-                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
+            let tf = CGAffineTransform(translationX: offset.width, y: offset.height)
+                .scaledBy(x: safeScale, y: safeScale)
+            let selectionScreenTF = liveTFActive
+                ? liveTF.cgAffineTransform.concatenating(tf)
+                : tf
+
+            // Magnetic connector snap target highlight + anchor dots (macOS)
+            if let snap = model.activeSnapTarget,
+               let target = model.shapes.first(where: { $0.id == snap.shapeId }) {
+                context.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: offset.width, y: offset.height)
+                    layerCtx.scaleBy(x: safeScale, y: safeScale)
+                    layerCtx.stroke(
+                        Path(target.makeCGPath()),
+                        with: .color(.blue.opacity(0.55)),
+                        lineWidth: 3 / safeScale
                     )
                 }
+                for anchor in ConnectorAnchor.edgeAnchors {
+                    let ap = target.anchorPoint(for: anchor).applying(tf)
+                    let isSnapped = anchor == snap.anchor
+                    if isSnapped {
+                        let haloR: CGFloat = 12
+                        let haloRect = CGRect(x: ap.x - haloR, y: ap.y - haloR, width: haloR * 2, height: haloR * 2)
+                        context.fill(Path(ellipseIn: haloRect), with: .color(.blue.opacity(0.22)))
+                    }
+                    let r: CGFloat = isSnapped ? 6.5 : 4.5
+                    let dotRect = CGRect(x: ap.x - r, y: ap.y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: dotRect), with: .color(isSnapped ? .blue : .white))
+                    context.stroke(Path(ellipseIn: dotRect), with: .color(isSnapped ? .white : .blue), lineWidth: 1.75)
+                }
+            }
 
-                if !model.selectionBoundary.isEmpty {
-                    let bPath = smoothPolygonPath(model.selectionBoundary, close: true, transform: tf)
-                    context.stroke(
-                        bPath,
-                        with: .color(.blue),
-                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
-                    )
+            if model.fillDrawPoints.count >= 2 {
+                let pts = model.fillDrawPoints
+                let first = pts[0]
+                let last = pts[pts.count - 1]
+                let endDist = hypot(last.x - first.x, last.y - first.y)
+                let isReadyToFill = model.fillSettings.autoCloseDrawnShape || endDist <= model.fillLoopCloseThreshold(scale: safeScale)
+
+                if pts.count >= 3 && isReadyToFill {
+                    let fillPath = smoothPolygonPath(pts, close: true, transform: tf)
+                    context.fill(fillPath, with: .color(model.fillColor.opacity(model.fillSettings.opacity)))
                 }
 
-                for img in model.placedImages where model.selectedImageIds.contains(img.id) {
-                    let corners = img.rotatedCorners().map { $0.applying(tf) }
-                    guard corners.count == 4 else { continue }
+                let openPath = smoothPolygonPath(pts, close: false, transform: tf)
+                if model.fillSettings.drawOutline {
+                    context.stroke(
+                        openPath,
+                        with: .color(model.penColor),
+                        style: StrokeStyle(lineWidth: model.penSettings.thickness * safeScale, lineCap: .round, lineJoin: .round)
+                    )
+                    if model.fillSettings.autoCloseDrawnShape && endDist > 4 / safeScale {
+                        var closeGuide = Path()
+                        closeGuide.move(to: last.applying(tf))
+                        closeGuide.addLine(to: first.applying(tf))
+                        context.stroke(
+                            closeGuide,
+                            with: .color(model.penColor.opacity(0.45)),
+                            style: StrokeStyle(lineWidth: max(1.2, model.penSettings.thickness * safeScale * 0.7), lineCap: .round, dash: [5, 4])
+                        )
+                    }
+                } else {
+                    context.stroke(
+                        openPath,
+                        with: .color(model.fillColor.opacity(0.75)),
+                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round, dash: [6, 4])
+                    )
+                }
+            }
+
+            if !model.selectionLasso.isEmpty {
+                let lPath = smoothPolygonPath(model.selectionLasso, close: false, transform: tf)
+                context.stroke(
+                    lPath,
+                    with: .color(.blue.opacity(0.6)),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
+                )
+            }
+
+            if !model.selectionBoundary.isEmpty {
+                let bPath = smoothPolygonPath(model.selectionBoundary, close: true, transform: selectionScreenTF)
+                context.stroke(
+                    bPath,
+                    with: .color(.blue),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
+                )
+            }
+
+            for img in model.placedImages where model.selectedImageIds.contains(img.id) {
+                let corners = img.rotatedCorners().map { $0.applying(selectionScreenTF) }
+                guard corners.count == 4 else { continue }
+                var borderPath = Path()
+                borderPath.move(to: corners[0])
+                borderPath.addLine(to: corners[1])
+                borderPath.addLine(to: corners[2])
+                borderPath.addLine(to: corners[3])
+                borderPath.closeSubpath()
+                context.stroke(
+                    borderPath,
+                    with: .color(.blue),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
+                )
+                let hs: CGFloat = 9
+                for corner in corners {
+                    let handle = CGRect(x: corner.x - hs / 2, y: corner.y - hs / 2, width: hs, height: hs)
+                    context.fill(Path(ellipseIn: handle), with: .color(.blue))
+                    context.stroke(Path(ellipseIn: handle), with: .color(.white), lineWidth: 1.5)
+                }
+            }
+
+            for sh in model.shapes where model.selectedShapeIds.contains(sh.id) {
+                let handles = sh.rotatedCorners().map { $0.applying(selectionScreenTF) }
+                if !sh.kind.isLineLike, handles.count == 4 {
                     var borderPath = Path()
-                    borderPath.move(to: corners[0])
-                    borderPath.addLine(to: corners[1])
-                    borderPath.addLine(to: corners[2])
-                    borderPath.addLine(to: corners[3])
+                    borderPath.move(to: handles[0])
+                    borderPath.addLine(to: handles[1])
+                    borderPath.addLine(to: handles[2])
+                    borderPath.addLine(to: handles[3])
                     borderPath.closeSubpath()
                     context.stroke(
                         borderPath,
                         with: .color(.blue),
                         style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
                     )
-                    let hs: CGFloat = 9
-                    for corner in corners {
-                        let handle = CGRect(x: corner.x - hs / 2, y: corner.y - hs / 2, width: hs, height: hs)
-                        context.fill(Path(ellipseIn: handle), with: .color(.blue))
-                        context.stroke(Path(ellipseIn: handle), with: .color(.white), lineWidth: 1.5)
-                    }
                 }
-
-                for sh in model.shapes where model.selectedShapeIds.contains(sh.id) {
-                    let handles = sh.rotatedCorners().map { $0.applying(tf) }
-                    if !sh.kind.isLineLike, handles.count == 4 {
-                        var borderPath = Path()
-                        borderPath.move(to: handles[0])
-                        borderPath.addLine(to: handles[1])
-                        borderPath.addLine(to: handles[2])
-                        borderPath.addLine(to: handles[3])
-                        borderPath.closeSubpath()
-                        context.stroke(
-                            borderPath,
-                            with: .color(.blue),
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
-                        )
-                    }
-                    let hs: CGFloat = 9
-                    for (idx, pt) in handles.enumerated() {
-                        let isBound = sh.kind.isLineLike && ((idx == 0 && sh.startBinding != nil) || (idx == 1 && sh.endBinding != nil))
-                        let size: CGFloat = isBound ? 11 : hs
-                        let handle = CGRect(x: pt.x - size / 2, y: pt.y - size / 2, width: size, height: size)
-                        context.fill(Path(ellipseIn: handle), with: .color(isBound ? .green : .blue))
-                        context.stroke(Path(ellipseIn: handle), with: .color(.white), lineWidth: 1.5)
-                    }
+                let hs: CGFloat = 9
+                for (idx, pt) in handles.enumerated() {
+                    let isBound = sh.kind.isLineLike && ((idx == 0 && sh.startBinding != nil) || (idx == 1 && sh.endBinding != nil))
+                    let size: CGFloat = isBound ? 11 : hs
+                    let handle = CGRect(x: pt.x - size / 2, y: pt.y - size / 2, width: size, height: size)
+                    context.fill(Path(ellipseIn: handle), with: .color(isBound ? .green : .blue))
+                    context.stroke(Path(ellipseIn: handle), with: .color(.white), lineWidth: 1.5)
                 }
+            }
 
-                // Quick-connect handles around a single selected 2D shape (macOS)
-                let qcHandles = model.activeQuickConnectHandles(scale: safeScale)
-                for qh in qcHandles {
-                    let hp = qh.handlePoint.applying(tf)
-                    let r: CGFloat = 7.5
-                    let circle = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2, height: r * 2)
-                    context.fill(Path(ellipseIn: circle), with: .color(.blue.opacity(0.16)))
-                    context.stroke(Path(ellipseIn: circle), with: .color(.blue.opacity(0.85)), lineWidth: 1.4)
-                    var plus = Path()
-                    plus.move(to: CGPoint(x: hp.x - 3.2, y: hp.y))
-                    plus.addLine(to: CGPoint(x: hp.x + 3.2, y: hp.y))
-                    plus.move(to: CGPoint(x: hp.x, y: hp.y - 3.2))
-                    plus.addLine(to: CGPoint(x: hp.x, y: hp.y + 3.2))
-                    context.stroke(plus, with: .color(.blue), lineWidth: 1.4)
-                }
+            // Quick-connect handles around a single selected 2D shape (macOS)
+            let qcHandles = model.activeQuickConnectHandles(scale: safeScale)
+            for qh in qcHandles {
+                let hp = qh.handlePoint.applying(selectionScreenTF)
+                let r: CGFloat = 7.5
+                let circle = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2, height: r * 2)
+                context.fill(Path(ellipseIn: circle), with: .color(.blue.opacity(0.16)))
+                context.stroke(Path(ellipseIn: circle), with: .color(.blue.opacity(0.85)), lineWidth: 1.4)
+                var plus = Path()
+                plus.move(to: CGPoint(x: hp.x - 3.2, y: hp.y))
+                plus.addLine(to: CGPoint(x: hp.x + 3.2, y: hp.y))
+                plus.move(to: CGPoint(x: hp.x, y: hp.y - 3.2))
+                plus.addLine(to: CGPoint(x: hp.x, y: hp.y + 3.2))
+                context.stroke(plus, with: .color(.blue), lineWidth: 1.4)
+            }
 
-                for lbl in model.textLabels where model.selectedTextIds.contains(lbl.id) {
-                    if model.isEditingText && model.editingTextId == lbl.id { continue }
-                    let corners = lbl.rotatedCorners().map { $0.applying(tf) }
-                    guard corners.count == 4 else { continue }
-                    var borderPath = Path()
-                    borderPath.move(to: corners[0])
-                    borderPath.addLine(to: corners[1])
-                    borderPath.addLine(to: corners[2])
-                    borderPath.addLine(to: corners[3])
-                    borderPath.closeSubpath()
-                    context.stroke(
-                        borderPath,
-                        with: .color(.blue),
-                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
-                    )
-                }
+            for lbl in model.textLabels where model.selectedTextIds.contains(lbl.id) {
+                if model.isEditingText && model.editingTextId == lbl.id { continue }
+                let corners = lbl.rotatedCorners().map { $0.applying(selectionScreenTF) }
+                guard corners.count == 4 else { continue }
+                var borderPath = Path()
+                borderPath.move(to: corners[0])
+                borderPath.addLine(to: corners[1])
+                borderPath.addLine(to: corners[2])
+                borderPath.addLine(to: corners[3])
+                borderPath.closeSubpath()
+                context.stroke(
+                    borderPath,
+                    with: .color(.blue),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 5], dashPhase: dashPhase)
+                )
+            }
 
-                // Live rectangular marquee selection (Pointer tool), drag-to-redact preview, and selected PDF overlay rings
-                if let marquee = model.selectionMarqueeRect, marquee.width > 0.5 || marquee.height > 0.5 {
-                    let sr = marquee.applying(tf)
-                    context.fill(Path(sr), with: .color(.blue.opacity(0.12)))
-                    context.stroke(Path(sr), with: .color(.blue.opacity(0.85)), lineWidth: 1.5)
-                }
+            // Live rectangular marquee selection (Pointer tool), drag-to-redact preview, and selected PDF overlay rings
+            if let marquee = model.selectionMarqueeRect, marquee.width > 0.5 || marquee.height > 0.5 {
+                let sr = marquee.applying(tf)
+                context.fill(Path(sr), with: .color(.blue.opacity(0.12)))
+                context.stroke(Path(sr), with: .color(.blue.opacity(0.85)), lineWidth: 1.5)
+            }
 
-                if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
-                    let pr = pdf.pageRect(at: drag.pageIndex)
-                    let nr = drag.normalizedRect
+            if let drag = model.activePDFRedactionDrag, let pdf = model.pdfDocument {
+                let pr = pdf.pageRect(at: drag.pageIndex)
+                let nr = drag.normalizedRect
+                let cr = CGRect(
+                    x: pr.minX + CGFloat(nr.x) * pr.width,
+                    y: pr.minY + CGFloat(nr.y) * pr.height,
+                    width: CGFloat(nr.width) * pr.width,
+                    height: CGFloat(nr.height) * pr.height
+                )
+                let sr = cr.applying(tf)
+                context.fill(Path(sr), with: .color(.black.opacity(0.72)))
+                context.stroke(
+                    Path(sr),
+                    with: .color(.red),
+                    style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                )
+            }
+
+            if let pdf = model.pdfDocument {
+                if let selRedId = model.selectedPDFRedactionId,
+                   let red = pdf.redactions.first(where: { $0.id == selRedId }) {
+                    let pr = pdf.pageRect(at: red.pageIndex)
                     let cr = CGRect(
-                        x: pr.minX + CGFloat(nr.x) * pr.width,
-                        y: pr.minY + CGFloat(nr.y) * pr.height,
-                        width: CGFloat(nr.width) * pr.width,
-                        height: CGFloat(nr.height) * pr.height
+                        x: pr.minX + CGFloat(red.rect.x) * pr.width,
+                        y: pr.minY + CGFloat(red.rect.y) * pr.height,
+                        width: CGFloat(red.rect.width) * pr.width,
+                        height: CGFloat(red.rect.height) * pr.height
                     )
-                    let sr = cr.applying(tf)
-                    context.fill(Path(sr), with: .color(.black.opacity(0.72)))
+                    let sr = cr.applying(tf).insetBy(dx: -2, dy: -2)
                     context.stroke(
                         Path(sr),
-                        with: .color(.red),
-                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                        with: .color(.blue),
+                        style: StrokeStyle(lineWidth: 2.2, dash: [6, 4], dashPhase: dashPhase)
                     )
                 }
-
-                if let pdf = model.pdfDocument {
-                    if let selRedId = model.selectedPDFRedactionId,
-                       let red = pdf.redactions.first(where: { $0.id == selRedId }) {
-                        let pr = pdf.pageRect(at: red.pageIndex)
-                        let cr = CGRect(
-                            x: pr.minX + CGFloat(red.rect.x) * pr.width,
-                            y: pr.minY + CGFloat(red.rect.y) * pr.height,
-                            width: CGFloat(red.rect.width) * pr.width,
-                            height: CGFloat(red.rect.height) * pr.height
-                        )
-                        let sr = cr.applying(tf).insetBy(dx: -2, dy: -2)
-                        context.stroke(
-                            Path(sr),
-                            with: .color(.blue),
-                            style: StrokeStyle(lineWidth: 2.2, dash: [6, 4], dashPhase: dashPhase)
-                        )
-                    }
-                    if let selLoupeId = model.selectedPDFLoupeId,
-                       let loupe = pdf.loupes.first(where: { $0.id == selLoupeId }) {
-                        let pr = pdf.pageRect(at: loupe.pageIndex)
-                        let center = CGPoint(x: pr.minX + CGFloat(loupe.centerX) * pr.width, y: pr.minY + CGFloat(loupe.centerY) * pr.height).applying(tf)
-                        let r = CGFloat(loupe.radius) * min(pr.width, pr.height) * safeScale + 3
-                        let sr = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                        context.stroke(
-                            Path(ellipseIn: sr),
-                            with: .color(.blue),
-                            style: StrokeStyle(lineWidth: 2.4, dash: [6, 4], dashPhase: dashPhase)
-                        )
-                    }
+                if let selLoupeId = model.selectedPDFLoupeId,
+                   let loupe = pdf.loupes.first(where: { $0.id == selLoupeId }) {
+                    let pr = pdf.pageRect(at: loupe.pageIndex)
+                    let center = CGPoint(x: pr.minX + CGFloat(loupe.centerX) * pr.width, y: pr.minY + CGFloat(loupe.centerY) * pr.height).applying(tf)
+                    let r = CGFloat(loupe.radius) * min(pr.width, pr.height) * safeScale + 3
+                    let sr = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                    context.stroke(
+                        Path(ellipseIn: sr),
+                        with: .color(.blue),
+                        style: StrokeStyle(lineWidth: 2.4, dash: [6, 4], dashPhase: dashPhase)
+                    )
                 }
+            }
 
-                // Read rotation state so @Observable tracks live drag frames
-                let isRotating = model.isRotating
-                let isSnapped = model.isRotationSnapped
-                let _ = model.selectionRotationAngle
-                if model.currentTool.isSelectionTool, let geom = model.rotationHandleGeometry(scale: safeScale) {
-                    let stemStart = geom.stemStart.applying(tf)
-                    let handleCenter = geom.handleCenter.applying(tf)
-                    let accent: Color = (isRotating && isSnapped) ? .orange : .blue
+            // Read rotation state so @Observable tracks live drag frames
+            let isRotating = model.isRotating
+            let isSnapped = model.isRotationSnapped
+            let _ = model.selectionRotationAngle
+            if model.currentTool.isSelectionTool, let geom = model.rotationHandleGeometry(scale: safeScale) {
+                let stemStart = geom.stemStart.applying(tf)
+                let handleCenter = geom.handleCenter.applying(tf)
+                let accent: Color = (isRotating && isSnapped) ? .orange : .blue
 
-                    var stemPath = Path()
-                    stemPath.move(to: stemStart)
-                    stemPath.addLine(to: handleCenter)
-                    context.stroke(stemPath, with: .color(accent), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                var stemPath = Path()
+                stemPath.move(to: stemStart)
+                stemPath.addLine(to: handleCenter)
+                context.stroke(stemPath, with: .color(accent), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
 
-                    let radius: CGFloat = isRotating ? 10 : 9
-                    let knobRect = CGRect(
-                        x: handleCenter.x - radius,
-                        y: handleCenter.y - radius,
-                        width: radius * 2,
-                        height: radius * 2
+                let radius: CGFloat = isRotating ? 10 : 9
+                let knobRect = CGRect(
+                    x: handleCenter.x - radius,
+                    y: handleCenter.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                let knobFill: Color = isRotating
+                    ? accent
+                    : (model.appSettings.isDarkMode ? Color(white: 0.14) : .white)
+                context.fill(Path(ellipseIn: knobRect), with: .color(knobFill))
+                context.stroke(Path(ellipseIn: knobRect), with: .color(accent), lineWidth: 1.75)
+
+                let glyphColor: Color = isRotating ? .white : accent
+                let glyph = context.resolve(
+                    Text(Image(systemName: "arrow.trianglehead.2.clockwise"))
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(glyphColor)
+                )
+                context.draw(glyph, at: handleCenter, anchor: .center)
+
+                if isRotating {
+                    let dx = handleCenter.x - stemStart.x
+                    let dy = handleCenter.y - stemStart.y
+                    let len = max(hypot(dx, dy), 0.001)
+                    let badgeCenter = CGPoint(
+                        x: handleCenter.x + (dx / len) * 26,
+                        y: handleCenter.y + (dy / len) * 26
                     )
-                    let knobFill: Color = isRotating
-                        ? accent
-                        : (model.appSettings.isDarkMode ? Color(white: 0.14) : .white)
-                    context.fill(Path(ellipseIn: knobRect), with: .color(knobFill))
-                    context.stroke(Path(ellipseIn: knobRect), with: .color(accent), lineWidth: 1.75)
-
-                    let glyphColor: Color = isRotating ? .white : accent
-                    let glyph = context.resolve(
-                        Text(Image(systemName: "arrow.trianglehead.2.clockwise"))
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(glyphColor)
+                    let label = context.resolve(
+                        Text(model.activeRotationLabel)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
                     )
-                    context.draw(glyph, at: handleCenter, anchor: .center)
-
-                    if isRotating {
-                        let dx = handleCenter.x - stemStart.x
-                        let dy = handleCenter.y - stemStart.y
-                        let len = max(hypot(dx, dy), 0.001)
-                        let badgeCenter = CGPoint(
-                            x: handleCenter.x + (dx / len) * 26,
-                            y: handleCenter.y + (dy / len) * 26
-                        )
-                        let label = context.resolve(
-                            Text(model.activeRotationLabel)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white)
-                        )
-                        let textSize = label.measure(in: CGSize(width: 100, height: 30))
-                        let padX: CGFloat = 7
-                        let padY: CGFloat = 3
-                        let pillRect = CGRect(
-                            x: badgeCenter.x - textSize.width / 2 - padX,
-                            y: badgeCenter.y - textSize.height / 2 - padY,
-                            width: textSize.width + padX * 2,
-                            height: textSize.height + padY * 2
-                        )
-                        let pillBg: Color = isSnapped ? .orange : Color.black.opacity(0.78)
-                        context.fill(Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2), with: .color(pillBg))
-                        context.draw(label, at: badgeCenter, anchor: .center)
-                    }
+                    let textSize = label.measure(in: CGSize(width: 100, height: 30))
+                    let padX: CGFloat = 7
+                    let padY: CGFloat = 3
+                    let pillRect = CGRect(
+                        x: badgeCenter.x - textSize.width / 2 - padX,
+                        y: badgeCenter.y - textSize.height / 2 - padY,
+                        width: textSize.width + padX * 2,
+                        height: textSize.height + padY * 2
+                    )
+                    let pillBg: Color = isSnapped ? .orange : Color.black.opacity(0.78)
+                    context.fill(Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2), with: .color(pillBg))
+                    context.draw(label, at: badgeCenter, anchor: .center)
                 }
             }
         }
@@ -3497,7 +4331,7 @@ struct CanvasView: View {
 
     @State private var offset: CGSize = .zero
     @State private var scale: CGFloat = 1.0
-    @State private var pointCount: Int = 0
+    @State private var liveTicker = MacLiveCanvasTicker()
 
     static var lastSelectTap: Date = .distantPast
     static var lastEmptyTap: Date = .distantPast
@@ -3514,36 +4348,52 @@ struct CanvasView: View {
     @State private var lastMacPDFPageSyncTime: CFTimeInterval = 0
     @State private var sceneAnimTimer: Timer?
     @State private var scrollSettleWork: DispatchWorkItem?
-    @State private var shapeHoldWorkItem: DispatchWorkItem?
-    @State private var shapeHoldAnchor: CGPoint = .zero
+    @State private var shapeHold = MacShapeHoldController()
     @State private var viewSize: CGSize?
     @State private var pathCache = StrokePathCache()
+    @State private var fillPathCache = FillPathCache()
+    @State private var highlighterSnapshot = LiveHighlighterSnapshotCache()
     @State private var incrementalPath = IncrementalStrokePath()
+    @State private var pointerBridge = StablePointerBridge()
 
-    private var pointerHandler: CanvasPointerHandler {
-        CanvasPointerHandler(
-            model: model,
-            offset: offset,
-            scale: max(scale, 0.01),
-            onPoint: { count in
-                pointCount = count
-                if count == 0 {
-                    shapeHoldWorkItem?.cancel()
-                    shapeHoldWorkItem = nil
-                } else if let pt = model.currentStroke?.points.last,
-                          (model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter) {
-                    if hypot(pt.x - shapeHoldAnchor.x, pt.y - shapeHoldAnchor.y) > 6 / max(scale, 0.1) || shapeHoldWorkItem == nil {
-                        scheduleMacShapeHold(at: pt)
+    private func syncPointerBridge() -> StablePointerBridge {
+        let safeScale = max(scale, 0.01)
+        if let existing = pointerBridge.handler, existing.model === model {
+            existing.offset = offset
+            existing.scale = safeScale
+            existing.onBeginDraw = onBeginDraw
+        } else {
+            pointerBridge.handler = CanvasPointerHandler(
+                model: model,
+                offset: offset,
+                scale: safeScale,
+                onPoint: { count in
+                    if model.currentStroke?.isHighlighter == true {
+                        liveTicker.liveHighlighterTick &+= 1
+                    } else {
+                        liveTicker.pointCount = count
                     }
+                    if count == 0 {
+                        shapeHold.cancel()
+                        liveTicker.liveHighlighterTick &+= 1
+                    } else if let pt = model.currentStroke?.points.last,
+                              (model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter) {
+                        let curScale = max(pointerBridge.handler?.scale ?? 1.0, 0.1)
+                        if hypot(pt.x - shapeHold.anchor.x, pt.y - shapeHold.anchor.y) > 6 / curScale || shapeHold.workItem == nil {
+                            scheduleMacShapeHold(at: pt)
+                        }
+                    }
+                },
+                onBeginDraw: onBeginDraw,
+                onPan: { delta in
+                    offset.width += delta.width
+                    offset.height += delta.height
+                    clampMacPDFViewportIfNeeded()
                 }
-            },
-            onBeginDraw: onBeginDraw,
-            onPan: { delta in
-                offset.width += delta.width
-                offset.height += delta.height
-                clampMacPDFViewportIfNeeded()
-            }
-        )
+            )
+            pointerBridge.isConfigured = true
+        }
+        return pointerBridge
     }
 
     private var macCursorSignature: String {
@@ -3582,22 +4432,28 @@ struct CanvasView: View {
             CommittedStrokesCanvas(
                 model: model,
                 pathCache: pathCache,
+                fillPathCache: fillPathCache,
+                highlighterSnapshot: highlighterSnapshot,
+                incrementalPath: incrementalPath,
+                liveTicker: liveTicker,
                 committedRevision: model.committedRevision,
                 pdfRenderRevision: model.pdfRenderRevision,
-                liveHighlighterTick: (model.currentStroke?.isHighlighter == true) ? pointCount : 0,
                 currentPDFPageIndex: model.currentPDFPageIndex,
                 isDarkMode: model.appSettings.isDarkMode,
                 isWarmPaper: model.appSettings.isWarmPaper,
                 editingTextId: model.editingTextId,
                 isEditingText: model.isEditingText,
+                liveTransformActive: model.liveTransformActive,
                 offset: offset,
                 scale: scale
             )
 
             LiveInteractionCanvas(
                 model: model,
+                pathCache: pathCache,
+                fillPathCache: fillPathCache,
                 incrementalPath: incrementalPath,
-                activePointCount: pointCount,
+                liveTicker: liveTicker,
                 offset: offset,
                 scale: scale
             )
@@ -3612,7 +4468,7 @@ struct CanvasView: View {
                 }
             }
         )
-        .overlay(DrawingInputOverlay(handler: pointerHandler, cursorSignature: macCursorSignature))
+        .overlay(DrawingInputOverlay(bridge: syncPointerBridge(), cursorSignature: macCursorSignature))
         .overlay(alignment: .topLeading) {
             if model.isEditingText {
                 let safeScale = max(scale, 0.1)
@@ -3843,8 +4699,8 @@ struct CanvasView: View {
             sceneAnimTimer = nil
             scrollSettleWork?.cancel()
             scrollSettleWork = nil
-            shapeHoldWorkItem?.cancel()
-            shapeHoldWorkItem = nil
+            shapeHold.cancel()
+            highlighterSnapshot.invalidate()
             removeMonitors()
         }
     }
@@ -4632,14 +5488,18 @@ struct CanvasView: View {
     }
 
     private func scheduleMacShapeHold(at pt: CGPoint) {
-        shapeHoldWorkItem?.cancel()
-        shapeHoldAnchor = pt
+        shapeHold.cancel()
+        shapeHold.anchor = pt
         let item = DispatchWorkItem {
             if model.snapCurrentStrokeToShape() {
-                pointCount &+= 1
+                if model.currentStroke?.isHighlighter == true {
+                    liveTicker.liveHighlighterTick &+= 1
+                } else {
+                    liveTicker.pointCount &+= 1
+                }
             }
         }
-        shapeHoldWorkItem = item
+        shapeHold.workItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: item)
     }
 
@@ -4678,24 +5538,33 @@ struct CanvasView: View {
 // MARK: - Pointer Input + Zero-Lag Hardware Tool Cursors (macOS)
 
 struct DrawingInputOverlay: NSViewRepresentable {
-    let handler: CanvasPointerHandler
+    let bridge: StablePointerBridge
     let cursorSignature: String
 
     static var debugInputLogging = false
 
     func makeNSView(context: Context) -> InputView {
         let view = InputView()
-        view.handler = handler
+        view.bridge = bridge
+        view.lastCursorSignature = cursorSignature
         return view
     }
 
     func updateNSView(_ nsView: InputView, context: Context) {
-        nsView.handler = handler
-        nsView.refreshCursorIfOverCanvas()
+        nsView.bridge = bridge
+        if nsView.lastCursorSignature != cursorSignature {
+            nsView.lastCursorSignature = cursorSignature
+            nsView.lastHoverCheckPoint = nil
+            nsView.refreshCursorIfOverCanvas()
+        }
     }
 
     final class InputView: NSView {
-        var handler: CanvasPointerHandler?
+        var bridge: StablePointerBridge?
+        var handler: CanvasPointerHandler? { bridge?.handler }
+        var lastCursorSignature: String = ""
+        var lastHoverCheckPoint: CGPoint?
+        private var lastAppliedCursor: NSCursor?
         private var lastHoverPoint: CGPoint?
         private var isPencilInProximity: Bool = false
         private var lastTabletEventTime: CFTimeInterval = 0
@@ -4789,18 +5658,27 @@ struct DrawingInputOverlay: NSViewRepresentable {
             return hit === self || (hit != nil && hit!.isDescendant(of: self))
         }
 
+        private func applyCursor(_ cursor: NSCursor) {
+            if cursor !== lastAppliedCursor {
+                lastAppliedCursor = cursor
+                cursor.set()
+            }
+        }
+
         func refreshCursorIfOverCanvas() {
             guard let window else { return }
             let winPt = window.mouseLocationOutsideOfEventStream
             guard isWindowPointOverCanvas(winPt) else {
                 wasOverCanvas = false
+                lastAppliedCursor = nil
                 return
             }
             let localPt = convert(winPt, from: nil)
             lastHoverPoint = localPt
+            lastHoverCheckPoint = localPt
             handler?.model.lastPencilHoverScreenPoint = localPt
             wasOverCanvas = true
-            activeCanvasCursor(at: localPt).set()
+            applyCursor(activeCanvasCursor(at: localPt))
         }
 
         private func resizeCursor(forCorner corner: Int, rotation: CGFloat) -> NSCursor {
@@ -4858,7 +5736,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 if pdfTextSelectionDrag != nil {
                     return NSCursor.iBeam
                 }
-                if let pdf = model.pdfDocument {
+                if !model.isPDFScrollingFast, let pdf = model.pdfDocument {
                     let cp = canvasPoint(forViewPoint: point)
                     if let pageIdx = pdf.pageIndex(at: cp, activeSinglePage: model.currentPDFPageIndex) {
                         let pr = pdf.pageRect(at: pageIdx)
@@ -4942,7 +5820,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             return cachedToolCursor(for: model)
         }
 
-        private func updateHoverDot(at point: CGPoint?) {
+        private func updateHoverDot(at point: CGPoint?, force: Bool = false) {
             lastHoverPoint = point
             if let point {
                 handler?.model.lastPencilHoverScreenPoint = point
@@ -4950,23 +5828,37 @@ struct DrawingInputOverlay: NSViewRepresentable {
             guard let point else {
                 if wasOverCanvas {
                     wasOverCanvas = false
+                    lastHoverCheckPoint = nil
+                    lastAppliedCursor = nil
                     NSCursor.arrow.set()
                 }
                 return
             }
+            if !force, wasOverCanvas, let prev = lastHoverCheckPoint {
+                let dx = point.x - prev.x
+                let dy = point.y - prev.y
+                if dx * dx + dy * dy < 1.0 {
+                    return
+                }
+            }
+            lastHoverCheckPoint = point
             wasOverCanvas = true
-            activeCanvasCursor(at: point).set()
+            applyCursor(activeCanvasCursor(at: point))
         }
 
         override func cursorUpdate(with event: NSEvent) {
             if isWindowPointOverCanvas(event.locationInWindow) {
                 let p = convert(event.locationInWindow, from: nil)
                 lastHoverPoint = p
+                lastHoverCheckPoint = p
                 handler?.model.lastPencilHoverScreenPoint = p
                 wasOverCanvas = true
-                activeCanvasCursor(at: p).set()
+                let cur = activeCanvasCursor(at: p)
+                lastAppliedCursor = cur
+                cur.set()
             } else {
                 wasOverCanvas = false
+                lastAppliedCursor = nil
                 super.cursorUpdate(with: event)
             }
         }
@@ -5154,7 +6046,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                         pdfTextSelectionDrag = (pageIndex: pageIdx, startNorm: normPt)
                         h.model.isDraggingPDFTextSelection = true
                         h.model.activePDFTextSelection = nil
-                        NSCursor.iBeam.set()
+                        applyCursor(NSCursor.iBeam)
                         return
                     } else if h.model.activePDFTextSelection != nil {
                         h.model.isDraggingPDFTextSelection = false
@@ -5167,13 +6059,13 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 h.onBeginDraw?()
                 isFingerPanning = true
                 lastPanPoint = loc
-                NSCursor.closedHand.set()
+                applyCursor(NSCursor.closedHand)
                 return
             }
             isFingerPanning = false
             guard shouldAcceptInput(event, handler: h) else { return }
             h.onChange(cp, drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
-            updateHoverDot(at: loc)
+            updateHoverDot(at: loc, force: true)
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -5195,7 +6087,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                     pageIndex: textDrag.pageIndex,
                     in: pdf.pdfData
                 )
-                NSCursor.iBeam.set()
+                applyCursor(NSCursor.iBeam)
                 return
             }
             if let drag = h.model.activePDFRedactionDrag, let pdf = h.model.pdfDocument {
@@ -5238,18 +6130,24 @@ struct DrawingInputOverlay: NSViewRepresentable {
                         h.model.setPDFAnnotationMode(true)
                     }
                     h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
-                    updateHoverDot(at: loc)
+                    updateHoverDot(at: loc, force: true)
                     return
                 }
                 let delta = CGSize(width: loc.x - lastPanPoint.x, height: loc.y - lastPanPoint.y)
                 lastPanPoint = loc
                 h.onPan(delta)
-                NSCursor.closedHand.set()
+                applyCursor(NSCursor.closedHand)
                 return
             }
             guard shouldAcceptInput(event, handler: h) else { return }
             h.onChange(canvasPoint(for: event), drawing: false, shiftPressed: event.modifierFlags.contains(.shift))
-            updateHoverDot(at: loc)
+            let isActiveDrawDrag = h.model.currentStroke != nil || h.model.currentShape != nil || !h.model.fillDrawPoints.isEmpty
+            if isActiveDrawDrag {
+                lastHoverPoint = loc
+                h.model.lastPencilHoverScreenPoint = loc
+            } else {
+                updateHoverDot(at: loc)
+            }
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -5262,27 +6160,27 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if pdfTextSelectionDrag != nil {
                 pdfTextSelectionDrag = nil
                 handler?.model.isDraggingPDFTextSelection = false
-                updateHoverDot(at: loc)
+                updateHoverDot(at: loc, force: true)
                 return
             }
             if let h = handler, h.model.activePDFRedactionDrag != nil {
                 h.model.commitPDFRedactionDrag()
-                updateHoverDot(at: loc)
+                updateHoverDot(at: loc, force: true)
                 return
             }
             if draggingPDFOverlay != nil {
                 draggingPDFOverlay = nil
-                updateHoverDot(at: loc)
+                updateHoverDot(at: loc, force: true)
                 return
             }
             if isFingerPanning {
                 isFingerPanning = false
-                updateHoverDot(at: loc)
+                updateHoverDot(at: loc, force: true)
                 return
             }
             guard let h = handler, shouldAcceptInput(event, handler: h) else { return }
             h.onEnd()
-            updateHoverDot(at: loc)
+            updateHoverDot(at: loc, force: true)
         }
 
         override func rightMouseDown(with event: NSEvent) {
@@ -5367,13 +6265,29 @@ struct DrawingInputOverlay: NSViewRepresentable {
     }
 }
 
-struct CanvasPointerHandler {
+final class CanvasPointerHandler {
     let model: DrawingModel
-    let offset: CGSize
-    let scale: CGFloat
+    var offset: CGSize
+    var scale: CGFloat
     let onPoint: (Int) -> Void
-    let onBeginDraw: (() -> Void)?
+    var onBeginDraw: (() -> Void)?
     let onPan: (CGSize) -> Void
+
+    init(
+        model: DrawingModel,
+        offset: CGSize,
+        scale: CGFloat,
+        onPoint: @escaping (Int) -> Void,
+        onBeginDraw: (() -> Void)?,
+        onPan: @escaping (CGSize) -> Void
+    ) {
+        self.model = model
+        self.offset = offset
+        self.scale = scale
+        self.onPoint = onPoint
+        self.onBeginDraw = onBeginDraw
+        self.onPan = onPan
+    }
 
     func onChange(_ canvas: CGPoint, drawing: Bool, shiftPressed: Bool = false) {
         if drawing {

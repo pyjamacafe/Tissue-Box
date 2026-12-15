@@ -91,6 +91,89 @@ enum MarkdownTextEngine {
     static let horizontalInset: CGFloat = 4
     static let verticalInset: CGFloat = 2
 
+    // MARK: - Bounded Thread-Safe Caches (Fonts, Parsed AST, Label Measurements)
+
+    #if os(iOS)
+    private typealias CachedPlatformFont = UIFont
+    #else
+    private typealias CachedPlatformFont = NSFont
+    #endif
+
+    private nonisolated final class ParsedLinesBox: @unchecked Sendable {
+        let lines: [MarkdownLine]
+        init(_ lines: [MarkdownLine]) { self.lines = lines }
+    }
+
+    private nonisolated final class CGSizeBox: @unchecked Sendable {
+        let size: CGSize
+        init(_ size: CGSize) { self.size = size }
+    }
+
+    private nonisolated final class FontCacheStore: @unchecked Sendable {
+        private let cache: NSCache<NSString, CachedPlatformFont> = {
+            let c = NSCache<NSString, CachedPlatformFont>()
+            c.countLimit = 128
+            return c
+        }()
+
+        func object(forKey key: String) -> CachedPlatformFont? {
+            cache.object(forKey: key as NSString)
+        }
+
+        func setObject(_ font: CachedPlatformFont, forKey key: String) {
+            cache.setObject(font, forKey: key as NSString)
+        }
+
+        func removeAll() { cache.removeAllObjects() }
+    }
+
+    private nonisolated final class ParsedLinesCacheStore: @unchecked Sendable {
+        private let cache: NSCache<NSString, ParsedLinesBox> = {
+            let c = NSCache<NSString, ParsedLinesBox>()
+            c.countLimit = 512
+            c.totalCostLimit = 8 * 1024 * 1024
+            return c
+        }()
+
+        func object(forKey key: String) -> [MarkdownLine]? {
+            cache.object(forKey: key as NSString)?.lines
+        }
+
+        func setObject(_ lines: [MarkdownLine], forKey key: String, cost: Int) {
+            cache.setObject(ParsedLinesBox(lines), forKey: key as NSString, cost: max(1, cost))
+        }
+
+        func removeAll() { cache.removeAllObjects() }
+    }
+
+    private nonisolated final class LabelSizeCacheStore: @unchecked Sendable {
+        private let cache: NSCache<NSString, CGSizeBox> = {
+            let c = NSCache<NSString, CGSizeBox>()
+            c.countLimit = 512
+            return c
+        }()
+
+        func object(forKey key: String) -> CGSize? {
+            cache.object(forKey: key as NSString)?.size
+        }
+
+        func setObject(_ size: CGSize, forKey key: String) {
+            cache.setObject(CGSizeBox(size), forKey: key as NSString)
+        }
+
+        func removeAll() { cache.removeAllObjects() }
+    }
+
+    private nonisolated static let fontCache = FontCacheStore()
+    private nonisolated static let parsedLinesCache = ParsedLinesCacheStore()
+    private nonisolated static let labelSizeCache = LabelSizeCacheStore()
+
+    nonisolated static func clearCaches() {
+        fontCache.removeAll()
+        parsedLinesCache.removeAll()
+        labelSizeCache.removeAll()
+    }
+
     // MARK: - Lightweight Syntax Highlighter
 
     private nonisolated static let sharedKeywords: Set<String> = [
@@ -132,12 +215,14 @@ enum MarkdownTextEngine {
 
         var inBlockComment = false
         var allLines: [[SyntaxToken]] = []
+        allLines.reserveCapacity(lines.count)
 
         for line in lines {
             var tokens: [SyntaxToken] = []
             let chars = Array(line)
             let n = chars.count
             var i = 0
+            var plainStart: Int? = nil
 
             func appendToken(_ text: String, _ kind: SyntaxTokenKind) {
                 guard !text.isEmpty else { return }
@@ -148,8 +233,19 @@ enum MarkdownTextEngine {
                 }
             }
 
+            @inline(__always)
+            func flushPlain(upTo end: Int) {
+                if let start = plainStart {
+                    if end > start {
+                        appendToken(String(chars[start..<end]), .plain)
+                    }
+                    plainStart = nil
+                }
+            }
+
             while i < n {
                 if inBlockComment {
+                    flushPlain(upTo: i)
                     var j = i
                     while j + 1 < n && !(chars[j] == "*" && chars[j + 1] == "/") {
                         j += 1
@@ -169,6 +265,7 @@ enum MarkdownTextEngine {
 
                 // Block comment /* ... */
                 if !isJSON && ch == "/" && i + 1 < n && chars[i + 1] == "*" {
+                    flushPlain(upTo: i)
                     var j = i + 2
                     while j + 1 < n && !(chars[j] == "*" && chars[j + 1] == "/") {
                         j += 1
@@ -186,14 +283,17 @@ enum MarkdownTextEngine {
 
                 // Line comments: //, #, --
                 if !isJSON && ch == "/" && i + 1 < n && chars[i + 1] == "/" {
+                    flushPlain(upTo: i)
                     appendToken(String(chars[i..<n]), .comment)
                     break
                 }
                 if usesHashComment && ch == "#" {
+                    flushPlain(upTo: i)
                     appendToken(String(chars[i..<n]), .comment)
                     break
                 }
                 if usesDashComment && ch == "-" && i + 1 < n && chars[i + 1] == "-" {
+                    flushPlain(upTo: i)
                     appendToken(String(chars[i..<n]), .comment)
                     break
                 }
@@ -215,6 +315,7 @@ enum MarkdownTextEngine {
                         j += 1
                     }
                     if closed || ch != "'" {
+                        flushPlain(upTo: i)
                         appendToken(String(chars[i..<j]), .string)
                         i = j
                         continue
@@ -223,6 +324,7 @@ enum MarkdownTextEngine {
 
                 // Annotations / decorators / preprocessor: @MainActor, #include
                 if !isJSON && (ch == "@" || (!usesHashComment && ch == "#")) && i + 1 < n && (chars[i + 1].isLetter || chars[i + 1] == "_") {
+                    flushPlain(upTo: i)
                     var j = i + 1
                     while j < n && (chars[j].isLetter || chars[j].isNumber || chars[j] == "_") {
                         j += 1
@@ -234,6 +336,7 @@ enum MarkdownTextEngine {
 
                 // Numbers (decimal / hex)
                 if ch.isNumber && (i == 0 || !(chars[i - 1].isLetter || chars[i - 1] == "_")) {
+                    flushPlain(upTo: i)
                     var j = i
                     if ch == "0" && j + 1 < n && (chars[j + 1] == "x" || chars[j + 1] == "X") {
                         j += 2
@@ -271,15 +374,21 @@ enum MarkdownTextEngine {
                     } else {
                         kind = .plain
                     }
-                    appendToken(word, kind)
+                    if kind == .plain {
+                        if plainStart == nil { plainStart = i }
+                    } else {
+                        flushPlain(upTo: i)
+                        appendToken(word, kind)
+                    }
                     i = j
                     continue
                 }
 
-                appendToken(String(ch), .plain)
+                if plainStart == nil { plainStart = i }
                 i += 1
             }
 
+            flushPlain(upTo: n)
             allLines.append(tokens)
         }
 
@@ -328,27 +437,49 @@ enum MarkdownTextEngine {
 
     #if os(iOS)
     static func monospaceFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
-        let base = UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
-        guard italic else { return base }
-        var traits = base.fontDescriptor.symbolicTraits
-        traits.insert(.traitItalic)
-        if bold { traits.insert(.traitBold) }
-        if let desc = base.fontDescriptor.withSymbolicTraits(traits) {
-            return UIFont(descriptor: desc, size: size)
+        let key = "\(size.bitPattern)-\(bold ? 1 : 0)-\(italic ? 1 : 0)"
+        if let cached = fontCache.object(forKey: key) {
+            return cached
         }
-        let name = bold ? "Menlo-BoldItalic" : "Menlo-Italic"
-        return UIFont(name: name, size: size) ?? base
+        let base = UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+        let resolved: UIFont
+        if !italic {
+            resolved = base
+        } else {
+            var traits = base.fontDescriptor.symbolicTraits
+            traits.insert(.traitItalic)
+            if bold { traits.insert(.traitBold) }
+            if let desc = base.fontDescriptor.withSymbolicTraits(traits) {
+                resolved = UIFont(descriptor: desc, size: size)
+            } else {
+                let name = bold ? "Menlo-BoldItalic" : "Menlo-Italic"
+                resolved = UIFont(name: name, size: size) ?? base
+            }
+        }
+        fontCache.setObject(resolved, forKey: key)
+        return resolved
     }
     #else
     static func monospaceFont(size: CGFloat, bold: Bool, italic: Bool) -> NSFont {
-        let base = NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
-        guard italic else { return base }
-        let converted = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
-        if NSFontManager.shared.traits(of: converted).contains(.italicFontMask) {
-            return converted
+        let key = "\(size.bitPattern)-\(bold ? 1 : 0)-\(italic ? 1 : 0)"
+        if let cached = fontCache.object(forKey: key) {
+            return cached
         }
-        let name = bold ? "Menlo-BoldItalic" : "Menlo-Italic"
-        return NSFont(name: name, size: size) ?? base
+        let base = NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+        let resolved: NSFont
+        if !italic {
+            resolved = base
+        } else {
+            let converted = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            if NSFontManager.shared.traits(of: converted).contains(.italicFontMask) {
+                resolved = converted
+            } else {
+                let name = bold ? "Menlo-BoldItalic" : "Menlo-Italic"
+                resolved = NSFont(name: name, size: size) ?? base
+            }
+        }
+        fontCache.setObject(resolved, forKey: key)
+        return resolved
     }
     #endif
 
@@ -370,6 +501,9 @@ enum MarkdownTextEngine {
     // MARK: - Parsing
 
     static func parse(_ rawText: String) -> [MarkdownLine] {
+        if let cached = parsedLinesCache.object(forKey: rawText) {
+            return cached
+        }
         let rawLines = rawText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var result: [MarkdownLine] = []
         var i = 0
@@ -413,6 +547,7 @@ enum MarkdownTextEngine {
             i += 1
         }
 
+        parsedLinesCache.setObject(result, forKey: rawText, cost: max(64, rawText.utf8.count * 4))
         return result
     }
 
@@ -1017,6 +1152,10 @@ enum MarkdownTextEngine {
     }
 
     static func measureLabelSize(text: String, fontSize: CGFloat, baseBold: Bool) -> CGSize {
+        let cacheKey = "\(fontSize.bitPattern)-\(baseBold ? 1 : 0)-\(text)"
+        if let cached = labelSizeCache.object(forKey: cacheKey) {
+            return cached
+        }
         let parsed = parse(text)
         var maxW: CGFloat = 0
         var totalH: CGFloat = 0
@@ -1072,10 +1211,12 @@ enum MarkdownTextEngine {
         }
 
         let minLineH = fontSize * lineHeightMultiplier
-        return CGSize(
+        let measured = CGSize(
             width: max(24, ceil(maxW) + horizontalInset * 2),
             height: max(minLineH, ceil(totalH) + verticalInset * 2)
         )
+        labelSizeCache.setObject(measured, forKey: cacheKey)
+        return measured
     }
 
     static func drawTextLabel(

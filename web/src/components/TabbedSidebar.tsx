@@ -108,7 +108,7 @@ const isMacPlatform =
 
 export const SIDEBAR_SHORTCUT_HINT = isMacPlatform ? '⌥⌘S' : 'Ctrl+Alt+S';
 
-export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
+const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
   const searchInputId = useId();
   const [searchText, setSearchText] = useState('');
   const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
@@ -608,15 +608,17 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
           )}
         </summary>
 
-        <div className="tabbed-group-body">
-          {opts.boards.length === 0 ? (
-            <p className="tabbed-group-empty">{opts.emptyLabel}</p>
-          ) : (
-            <ul className="tabbed-entry-list" role="list">
-              {opts.boards.map((board) => renderBoardRow(board, opts.groupKey))}
-            </ul>
-          )}
-        </div>
+        {open && (
+          <div className="tabbed-group-body">
+            {opts.boards.length === 0 ? (
+              <p className="tabbed-group-empty">{opts.emptyLabel}</p>
+            ) : (
+              <ul className="tabbed-entry-list" role="list">
+                {opts.boards.map((board) => renderBoardRow(board, opts.groupKey))}
+              </ul>
+            )}
+          </div>
+        )}
       </details>
     );
   };
@@ -1608,6 +1610,9 @@ export const TabbedSidebar: React.FC<TabbedSidebarProps> = (props) => {
     </>
   );
 };
+
+export const TabbedSidebar = React.memo(TabbedSidebarInner);
+TabbedSidebar.displayName = 'TabbedSidebar';
 
 // MARK: - Resizable Split Handle
 

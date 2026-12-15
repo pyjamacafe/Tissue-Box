@@ -218,7 +218,7 @@ interface LinkHitTargetProps {
   onJumpToPage: (pageIndex: number) => void;
 }
 
-const LinkHitTarget: React.FC<LinkHitTargetProps> = ({ link, onJumpToPage }) => {
+const LinkHitTarget: React.FC<LinkHitTargetProps> = React.memo(({ link, onJumpToPage }) => {
   const [hovered, setHovered] = useState(false);
 
   const sharedStyle: React.CSSProperties = {
@@ -279,7 +279,7 @@ const LinkHitTarget: React.FC<LinkHitTargetProps> = ({ link, onJumpToPage }) => 
   }
 
   return null;
-};
+});
 
 /**
  * Transparent PDF text & link overlay aligned with visible PDF pages.
@@ -287,7 +287,175 @@ const LinkHitTarget: React.FC<LinkHitTargetProps> = ({ link, onJumpToPage }) => 
  * work effortlessly, while enabling clickable hyperlinks, native browser text
  * selection/copy, and a floating highlight/underline/strikethrough bar.
  */
-export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
+interface PDFTextPageContentProps {
+  data: PDFPageTextData | undefined;
+  screenWidth: number;
+  screenHeight: number;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  minFontSizePx: number;
+  enableTextSelection: boolean;
+  enableLinks: boolean;
+  onSpanPointerDown: (e: React.PointerEvent<HTMLSpanElement>) => void;
+  onJumpToPage: (pageIndex: number) => void;
+}
+
+const PDFTextPageContent: React.FC<PDFTextPageContentProps> = React.memo(
+  ({
+    data,
+    screenWidth,
+    screenHeight,
+    pageWidthPt,
+    pageHeightPt,
+    minFontSizePx,
+    enableTextSelection,
+    enableLinks,
+    onSpanPointerDown,
+    onJumpToPage,
+  }) => {
+    const vpW = data?.viewportWidth && data.viewportWidth > 0 ? data.viewportWidth : pageWidthPt;
+    const vpH = data?.viewportHeight && data.viewportHeight > 0 ? data.viewportHeight : pageHeightPt;
+    const pxPerPtX = screenWidth / Math.max(vpW, 1);
+    const pxPerPtY = screenHeight / Math.max(vpH, 1);
+    const pxPerPt = (pxPerPtX + pxPerPtY) * 0.5;
+
+    return (
+      <>
+        {/* Native selectable transparent text spans calibrated via PDF font metrics + scaleX */}
+        {enableTextSelection &&
+          data?.spans.map((span, idx) => {
+            const fontFamily = normalizePdfFontFamily(span.fontFamily);
+            const angleRad = span.angle ?? 0;
+            const isHorizontal = Math.abs(angleRad) < 1e-4;
+
+            let fontSizePx: number;
+            let targetWidthPx: number;
+            let leftPx: number;
+            let topPx: number;
+
+            if (
+              span.baselineX !== undefined &&
+              span.baselineY !== undefined &&
+              span.fontHeight !== undefined
+            ) {
+              fontSizePx = Math.max(1, span.fontHeight * pxPerPt);
+              targetWidthPx =
+                (span.advanceWidth ?? span.rect.width * vpW) * (isHorizontal ? pxPerPtX : pxPerPt);
+              const ascentRatio = measureBrowserFontAscentRatio(
+                fontFamily,
+                span.ascentRatio ?? 0.82
+              );
+              const fontAscentPx = fontSizePx * ascentRatio;
+              if (isHorizontal) {
+                leftPx = span.baselineX * pxPerPtX;
+                topPx = span.baselineY * pxPerPtY - fontAscentPx;
+              } else {
+                leftPx = span.baselineX * pxPerPtX + fontAscentPx * Math.sin(angleRad);
+                topPx = span.baselineY * pxPerPtY - fontAscentPx * Math.cos(angleRad);
+              }
+            } else {
+              fontSizePx = Math.max(4, span.rect.height * screenHeight * 0.86);
+              targetWidthPx = span.rect.width * screenWidth;
+              leftPx = span.rect.x * screenWidth;
+              topPx = span.rect.y * screenHeight;
+            }
+
+            const layout = computePdfSpanLayout({
+              str: span.str,
+              targetWidthPx,
+              fontSizePx,
+              fontFamily,
+              angleRad,
+              minFontSizePx,
+            });
+
+            const prevSpan = idx > 0 ? data.spans[idx - 1] : null;
+            let gapNode: React.ReactNode = null;
+            if (prevSpan && span.precededBy === 'break') {
+              gapNode = <br role="presentation" className="pdf-text-break" />;
+            } else if (prevSpan && span.precededBy === 'space') {
+              const gapLeftPx = (prevSpan.rect.x + prevSpan.rect.width) * screenWidth;
+              const gapRightPx = span.rect.x * screenWidth;
+              const gapWidthPx = Math.max(1, gapRightPx - gapLeftPx);
+              const gapTopPx = Math.min(prevSpan.rect.y, span.rect.y) * screenHeight;
+              const gapHeightPx = Math.max(prevSpan.rect.height, span.rect.height) * screenHeight;
+              gapNode = (
+                <span
+                  aria-hidden="true"
+                  className="pdf-text-gap"
+                  style={{
+                    position: 'absolute',
+                    left: gapLeftPx,
+                    top: gapTopPx,
+                    width: gapWidthPx,
+                    height: gapHeightPx,
+                    fontSize: `${Math.max(4, gapHeightPx * 0.86)}px`,
+                    lineHeight: 1,
+                    color: 'transparent',
+                    WebkitTextFillColor: 'transparent',
+                    whiteSpace: 'pre',
+                    pointerEvents: 'none',
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    overflow: 'hidden',
+                    padding: 0,
+                    margin: 0,
+                  }}
+                >
+                  {' '}
+                </span>
+              );
+            }
+
+            return (
+              <React.Fragment key={idx}>
+                {gapNode}
+                <span
+                  className="pdf-text-span"
+                  dir={span.dir === 'rtl' ? 'rtl' : undefined}
+                  style={{
+                    position: 'absolute',
+                    left: leftPx,
+                    top: topPx,
+                    fontSize: `${layout.cssFontSizePx}px`,
+                    fontFamily,
+                    fontStyle: 'normal',
+                    fontWeight: 'normal',
+                    lineHeight: 1,
+                    letterSpacing: 'normal',
+                    wordSpacing: 'normal',
+                    color: 'transparent',
+                    WebkitTextFillColor: 'transparent',
+                    whiteSpace: 'pre',
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    pointerEvents: 'auto',
+                    cursor: 'text',
+                    padding: 0,
+                    margin: 0,
+                    zIndex: 1,
+                    transformOrigin: '0% 0%',
+                    transform: layout.transform,
+                  }}
+                  onPointerDown={onSpanPointerDown}
+                >
+                  {span.str}
+                </span>
+              </React.Fragment>
+            );
+          })}
+
+        {/* Clickable internal & external hyperlink hit targets */}
+        {enableLinks &&
+          data?.links.map((link) => (
+            <LinkHitTarget key={link.id} link={link} onJumpToPage={onJumpToPage} />
+          ))}
+      </>
+    );
+  }
+);
+
+export const PDFTextLayer: React.FC<PDFTextLayerProps> = React.memo(({
   pdfDocument,
   textIndex,
   visiblePages,
@@ -297,6 +465,26 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
   onJumpToPage,
   onCreateMarkup,
 }) => {
+  const onJumpToPageRef = useRef(onJumpToPage);
+  onJumpToPageRef.current = onJumpToPage;
+  const stableJumpToPage = useCallback((idx: number) => onJumpToPageRef.current(idx), []);
+  const handleSpanPointerDown = useCallback((e: React.PointerEvent<HTMLSpanElement>) => {
+    // Allow primary mouse/stylus drag to perform native text selection while letting
+    // touch scrolling, middle-click/modifier panning, and native right-click pass through.
+    if (
+      e.pointerType !== 'touch' &&
+      e.button === 0 &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey
+    ) {
+      e.stopPropagation();
+      isPointerSelectingRef.current = true;
+      setIsDraggingSelection(true);
+      setActiveSelection(null);
+      setLookupState(null);
+    }
+  }, []);
   const rootRef = useRef<HTMLDivElement>(null);
   const pageDivRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const isPointerSelectingRef = useRef(false);
@@ -618,11 +806,6 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
         const screenWidth = pr.width * viewport.scale;
         const screenHeight = pr.height * viewport.scale;
         const data = pagesData[pageIdx];
-        const vpW = data?.viewportWidth && data.viewportWidth > 0 ? data.viewportWidth : pr.width;
-        const vpH = data?.viewportHeight && data.viewportHeight > 0 ? data.viewportHeight : pr.height;
-        const pxPerPtX = screenWidth / Math.max(vpW, 1);
-        const pxPerPtY = screenHeight / Math.max(vpH, 1);
-        const pxPerPt = (pxPerPtX + pxPerPtY) * 0.5;
 
         return (
           <div
@@ -658,151 +841,18 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
               overflow: 'hidden',
             }}
           >
-            {/* Native selectable transparent text spans calibrated via PDF font metrics + scaleX */}
-            {enableTextSelection &&
-              data?.spans.map((span, idx) => {
-                const fontFamily = normalizePdfFontFamily(span.fontFamily);
-                const angleRad = span.angle ?? 0;
-                const isHorizontal = Math.abs(angleRad) < 1e-4;
-
-                let fontSizePx: number;
-                let targetWidthPx: number;
-                let leftPx: number;
-                let topPx: number;
-
-                if (
-                  span.baselineX !== undefined &&
-                  span.baselineY !== undefined &&
-                  span.fontHeight !== undefined
-                ) {
-                  fontSizePx = Math.max(1, span.fontHeight * pxPerPt);
-                  targetWidthPx =
-                    (span.advanceWidth ?? span.rect.width * vpW) * (isHorizontal ? pxPerPtX : pxPerPt);
-                  const ascentRatio = measureBrowserFontAscentRatio(
-                    fontFamily,
-                    span.ascentRatio ?? 0.82
-                  );
-                  const fontAscentPx = fontSizePx * ascentRatio;
-                  if (isHorizontal) {
-                    leftPx = span.baselineX * pxPerPtX;
-                    topPx = span.baselineY * pxPerPtY - fontAscentPx;
-                  } else {
-                    leftPx = span.baselineX * pxPerPtX + fontAscentPx * Math.sin(angleRad);
-                    topPx = span.baselineY * pxPerPtY - fontAscentPx * Math.cos(angleRad);
-                  }
-                } else {
-                  fontSizePx = Math.max(4, span.rect.height * screenHeight * 0.86);
-                  targetWidthPx = span.rect.width * screenWidth;
-                  leftPx = span.rect.x * screenWidth;
-                  topPx = span.rect.y * screenHeight;
-                }
-
-                const layout = computePdfSpanLayout({
-                  str: span.str,
-                  targetWidthPx,
-                  fontSizePx,
-                  fontFamily,
-                  angleRad,
-                  minFontSizePx,
-                });
-
-                const prevSpan = idx > 0 ? data.spans[idx - 1] : null;
-                let gapNode: React.ReactNode = null;
-                if (prevSpan && span.precededBy === 'break') {
-                  gapNode = <br role="presentation" className="pdf-text-break" />;
-                } else if (prevSpan && span.precededBy === 'space') {
-                  const gapLeftPx = (prevSpan.rect.x + prevSpan.rect.width) * screenWidth;
-                  const gapRightPx = span.rect.x * screenWidth;
-                  const gapWidthPx = Math.max(1, gapRightPx - gapLeftPx);
-                  const gapTopPx = Math.min(prevSpan.rect.y, span.rect.y) * screenHeight;
-                  const gapHeightPx = Math.max(prevSpan.rect.height, span.rect.height) * screenHeight;
-                  gapNode = (
-                    <span
-                      aria-hidden="true"
-                      className="pdf-text-gap"
-                      style={{
-                        position: 'absolute',
-                        left: gapLeftPx,
-                        top: gapTopPx,
-                        width: gapWidthPx,
-                        height: gapHeightPx,
-                        fontSize: `${Math.max(4, gapHeightPx * 0.86)}px`,
-                        lineHeight: 1,
-                        color: 'transparent',
-                        WebkitTextFillColor: 'transparent',
-                        whiteSpace: 'pre',
-                        pointerEvents: 'none',
-                        userSelect: 'text',
-                        WebkitUserSelect: 'text',
-                        overflow: 'hidden',
-                        padding: 0,
-                        margin: 0,
-                      }}
-                    >
-                      {' '}
-                    </span>
-                  );
-                }
-
-                return (
-                  <React.Fragment key={idx}>
-                    {gapNode}
-                    <span
-                      className="pdf-text-span"
-                      dir={span.dir === 'rtl' ? 'rtl' : undefined}
-                      style={{
-                        position: 'absolute',
-                        left: leftPx,
-                        top: topPx,
-                        fontSize: `${layout.cssFontSizePx}px`,
-                        fontFamily,
-                        fontStyle: 'normal',
-                        fontWeight: 'normal',
-                        lineHeight: 1,
-                        letterSpacing: 'normal',
-                        wordSpacing: 'normal',
-                        color: 'transparent',
-                        WebkitTextFillColor: 'transparent',
-                        whiteSpace: 'pre',
-                        userSelect: 'text',
-                        WebkitUserSelect: 'text',
-                        pointerEvents: 'auto',
-                        cursor: 'text',
-                        padding: 0,
-                        margin: 0,
-                        zIndex: 1,
-                        transformOrigin: '0% 0%',
-                        transform: layout.transform,
-                      }}
-                      onPointerDown={(e) => {
-                        // Allow primary mouse/stylus drag to perform native text selection while letting
-                        // touch scrolling, middle-click/modifier panning, and native right-click pass through.
-                        if (
-                          e.pointerType !== 'touch' &&
-                          e.button === 0 &&
-                          !e.altKey &&
-                          !e.metaKey &&
-                          !e.ctrlKey
-                        ) {
-                          e.stopPropagation();
-                          isPointerSelectingRef.current = true;
-                          setIsDraggingSelection(true);
-                          setActiveSelection(null);
-                          setLookupState(null);
-                        }
-                      }}
-                    >
-                      {span.str}
-                    </span>
-                  </React.Fragment>
-                );
-              })}
-
-            {/* Clickable internal & external hyperlink hit targets */}
-            {enableLinks &&
-              data?.links.map((link) => (
-                <LinkHitTarget key={link.id} link={link} onJumpToPage={onJumpToPage} />
-              ))}
+            <PDFTextPageContent
+              data={data}
+              screenWidth={screenWidth}
+              screenHeight={screenHeight}
+              pageWidthPt={pr.width}
+              pageHeightPt={pr.height}
+              minFontSizePx={minFontSizePx}
+              enableTextSelection={enableTextSelection}
+              enableLinks={enableLinks}
+              onSpanPointerDown={handleSpanPointerDown}
+              onJumpToPage={stableJumpToPage}
+            />
           </div>
         );
       })}
@@ -1006,4 +1056,4 @@ export const PDFTextLayer: React.FC<PDFTextLayerProps> = ({
       )}
     </div>
   );
-};
+});

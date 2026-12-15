@@ -1385,7 +1385,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
             CGPoint(x: r.minX, y: r.maxY),
         ]
         guard rotation != 0 else { return raw }
-        let c = cgCenter
+        let c = CGPoint(x: cgPosition.x + s.width / 2, y: cgPosition.y + s.height / 2)
         return raw.map { GeometryEngine.rotatePoint($0, around: c, by: cgRotation) }
     }
 
@@ -1402,7 +1402,7 @@ nonisolated struct TextLabel: Identifiable, Codable, Equatable, Sendable {
 
     func containsPoint(_ point: CGPoint, padding: CGFloat = 6) -> Bool {
         let s = measuredSize()
-        let c = cgCenter
+        let c = CGPoint(x: cgPosition.x + s.width / 2, y: cgPosition.y + s.height / 2)
         let localPt = rotation != 0 ? GeometryEngine.rotatePoint(point, around: c, by: -cgRotation) : point
         return abs(localPt.x - c.x) <= s.width / 2 + padding &&
                abs(localPt.y - c.y) <= s.height / 2 + padding
@@ -2428,9 +2428,45 @@ final class DrawingModel {
     var selectedFillIds: Set<UUID> = []
     var selectedShapeIds: Set<UUID> = []
     var selectedTextIds: Set<UUID> = []
+    struct LiveSelectionTransform: Equatable {
+        var translation: CGSize = .zero
+        var rotationPivot: CGPoint = .zero
+        var rotationDelta: CGFloat = 0
+
+        var isIdentity: Bool {
+            translation == .zero && abs(rotationDelta) < 1e-9
+        }
+
+        var cgAffineTransform: CGAffineTransform {
+            if abs(rotationDelta) > 1e-9 {
+                return CGAffineTransform(translationX: rotationPivot.x, y: rotationPivot.y)
+                    .rotated(by: rotationDelta)
+                    .translatedBy(x: -rotationPivot.x, y: -rotationPivot.y)
+            }
+            return CGAffineTransform(translationX: translation.width, y: translation.height)
+        }
+
+        func apply(to p: CGPoint) -> CGPoint {
+            if abs(rotationDelta) > 1e-9 {
+                let cosA = cos(rotationDelta)
+                let sinA = sin(rotationDelta)
+                let dx = p.x - rotationPivot.x
+                let dy = p.y - rotationPivot.y
+                return CGPoint(
+                    x: rotationPivot.x + dx * cosA - dy * sinA,
+                    y: rotationPivot.y + dx * sinA + dy * cosA
+                )
+            }
+            return CGPoint(x: p.x + translation.width, y: p.y + translation.height)
+        }
+    }
+
     var isRotating: Bool = false
     var selectionRotationAngle: CGFloat = 0
     var isRotationSnapped: Bool = false
+    /// GPU transform preview state during active selection move/rotate drags (avoids 120Hz full-board cloning).
+    var liveSelectionTransform = LiveSelectionTransform()
+    var liveTransformActive: Bool = false
 
     // Inline text editing state
     var isEditingText: Bool = false
@@ -2714,6 +2750,30 @@ final class DrawingModel {
     @ObservationIgnored private var rotateSnapshotTexts: [UUID: (center: CGPoint, size: CGSize, rotation: Double)] = [:]
     @ObservationIgnored private var rotateSnapshotBoundary: [CGPoint] = []
     @ObservationIgnored private var rotateSnapshotTaken: Bool = false
+    @ObservationIgnored private var cachedBoundConnectorIds: Set<UUID> = []
+
+    private struct RotationHandleCacheKey: Equatable {
+        let committedRevision: Int
+        let selectedStrokeIds: Set<UUID>
+        let selectedImageIds: Set<UUID>
+        let selectedFillIds: Set<UUID>
+        let selectedShapeIds: Set<UUID>
+        let selectedTextIds: Set<UUID>
+        let selectionBoundaryCount: Int
+        let selectionBoundaryFirst: CGPoint?
+        let selectionRotationAngleBits: UInt64
+        let selectionRotationPivot: CGPoint?
+        let isRotating: Bool
+    }
+    private struct CachedRotationHandleBase {
+        let key: RotationHandleCacheKey
+        let pivot: CGPoint
+        let maxExtent: CGFloat
+        let baseAngle: CGFloat
+    }
+    @ObservationIgnored private var cachedRotationHandleBase: CachedRotationHandleBase?
+    @ObservationIgnored private var pdfSearchDebounceWorkItem: DispatchWorkItem?
+    @ObservationIgnored private let pdfSearchQueue = DispatchQueue(label: "com.tissuebox.pdfSearch", qos: .userInitiated)
 
     /// Minimum canvas-space squared distance between consecutive raw stroke points.
     @ObservationIgnored private let minStrokePointDistanceSq: CGFloat = 1.25 * 1.25
@@ -4979,6 +5039,8 @@ final class DrawingModel {
         showPDFExportOptions = false
         pdfFormWidgets = []
         pdfSearchToken = UUID()
+        pdfSearchDebounceWorkItem?.cancel()
+        pdfSearchDebounceWorkItem = nil
         pdfOutlineLoadToken = UUID()
         currentViewportCenter = .zero
         currentViewportScale = 1.0
@@ -5006,6 +5068,10 @@ final class DrawingModel {
         resizeImageId = nil
         resizeShapeId = nil
         moveSnapshotTaken = false
+        liveTransformActive = false
+        liveSelectionTransform = LiveSelectionTransform()
+        cachedBoundConnectorIds.removeAll()
+        cachedRotationHandleBase = nil
         history.clear()
         updateUndoRedo()
     }
@@ -5640,24 +5706,61 @@ final class DrawingModel {
                     spatialGrid: spatialGrid
                 )
             }
+            let eraserRadius = max(stroke.lineWidth / 2, 6)
+            let eraserRawBounds = GeometryEngine.strokeBounds(stroke)
             let updatedFills: [FillShape]
             if (eraserSettings.eraseTarget == .all || eraserSettings.eraseTarget == .fill) && !fills.isEmpty {
                 updatedFills = fills.filter { fill in
+                    let fillBox = fill.boundingBox()
+                    guard !fillBox.isNull, fillBox.intersects(eraserRawBounds) else { return true }
                     let path = fill.makeCGPath()
-                    return !stroke.points.contains { path.contains($0, using: .evenOdd) }
+                    for p in stroke.points {
+                        if fillBox.contains(p) && path.contains(p, using: .evenOdd) {
+                            return false
+                        }
+                    }
+                    return true
                 }
             } else {
                 updatedFills = fills
             }
-            let eraserRadius = max(stroke.lineWidth / 2, 6)
             let updatedShapes: [CanvasShape]
             let updatedTexts: [TextLabel]
             if eraserSettings.eraseTarget == .all {
-                updatedShapes = shapes.filter { shape in
-                    !stroke.points.contains { shape.containsPoint($0, tolerance: eraserRadius) }
+                if !shapes.isEmpty {
+                    updatedShapes = shapes.filter { shape in
+                        let expandedBox = shape.rotatedBoundingBox().insetBy(dx: -eraserRadius, dy: -eraserRadius)
+                        guard !expandedBox.isNull, expandedBox.intersects(eraserRawBounds) else { return true }
+                        for p in stroke.points {
+                            if expandedBox.contains(p) && shape.containsPoint(p, tolerance: eraserRadius) {
+                                return false
+                            }
+                        }
+                        return true
+                    }
+                } else {
+                    updatedShapes = shapes
                 }
-                updatedTexts = textLabels.filter { label in
-                    !stroke.points.contains { label.containsPoint($0, padding: eraserRadius) }
+                if !textLabels.isEmpty {
+                    updatedTexts = textLabels.filter { label in
+                        let expandedBox = label.rotatedBoundingBox().insetBy(dx: -eraserRadius, dy: -eraserRadius)
+                        guard !expandedBox.isNull, expandedBox.intersects(eraserRawBounds) else { return true }
+                        let s = label.measuredSize()
+                        let c = CGPoint(x: label.cgPosition.x + s.width / 2, y: label.cgPosition.y + s.height / 2)
+                        let halfW = s.width / 2 + eraserRadius
+                        let halfH = s.height / 2 + eraserRadius
+                        let rot = label.rotation != 0 ? -label.cgRotation : 0
+                        for p in stroke.points {
+                            guard expandedBox.contains(p) else { continue }
+                            let localPt = rot != 0 ? GeometryEngine.rotatePoint(p, around: c, by: rot) : p
+                            if abs(localPt.x - c.x) <= halfW && abs(localPt.y - c.y) <= halfH {
+                                return false
+                            }
+                        }
+                        return true
+                    }
+                } else {
+                    updatedTexts = textLabels
                 }
             } else {
                 updatedShapes = shapes
@@ -5671,11 +5774,19 @@ final class DrawingModel {
             let textsChanged = updatedTexts.count != textLabels.count
             if strokesChanged || fillsChanged || shapesChanged || textsChanged {
                 saveState()
-                strokes = updatedStrokes
-                fills = updatedFills
-                shapes = updatedShapes
-                textLabels = updatedTexts
-                spatialGrid.rebuild(with: strokes)
+                if strokesChanged {
+                    strokes = updatedStrokes
+                    spatialGrid.rebuild(with: strokes)
+                }
+                if fillsChanged {
+                    fills = updatedFills
+                }
+                if shapesChanged {
+                    shapes = updatedShapes
+                }
+                if textsChanged {
+                    textLabels = updatedTexts
+                }
                 updateUndoRedo()
                 scheduleAutoSave()
             }
@@ -6174,6 +6285,54 @@ final class DrawingModel {
         selectionRotationAngle = 0
         isRotationSnapped = false
         selectionRotationPivot = nil
+        if liveTransformActive {
+            liveTransformActive = false
+            liveSelectionTransform = LiveSelectionTransform()
+            cachedBoundConnectorIds.removeAll()
+            committedRevision &+= 1
+        }
+        cachedRotationHandleBase = nil
+    }
+
+    /// IDs of unselected line-like connectors attached to any currently selected 2D shape.
+    var liveTransformBoundConnectorIds: Set<UUID> {
+        cachedBoundConnectorIds
+    }
+
+    private func computeBoundConnectorIdsForSelectedShapes() -> Set<UUID> {
+        guard !selectedShapeIds.isEmpty else { return [] }
+        var ids = Set<UUID>()
+        for sh in shapes where sh.kind.isLineLike && !selectedShapeIds.contains(sh.id) {
+            if let sb = sh.startBinding, selectedShapeIds.contains(sb.shapeId) {
+                ids.insert(sh.id)
+            } else if let eb = sh.endBinding, selectedShapeIds.contains(eb.shapeId) {
+                ids.insert(sh.id)
+            }
+        }
+        return ids
+    }
+
+    /// Returns unselected connectors bound to moving/rotating 2D shapes with live rubber-banded endpoints.
+    func liveTransformedBoundConnectors() -> [CanvasShape] {
+        guard liveTransformActive, !cachedBoundConnectorIds.isEmpty else { return [] }
+        var targetsById: [UUID: CanvasShape] = [:]
+        for sh in shapes where !sh.kind.isLineLike && selectedShapeIds.contains(sh.id) {
+            targetsById[sh.id] = sh
+        }
+        let tf = liveSelectionTransform
+        var result: [CanvasShape] = []
+        result.reserveCapacity(cachedBoundConnectorIds.count)
+        for sh in shapes where cachedBoundConnectorIds.contains(sh.id) {
+            var copy = sh
+            if let sb = sh.startBinding, let target = targetsById[sb.shapeId] {
+                copy.start = CodablePoint(tf.apply(to: target.anchorPoint(for: sb.anchor)))
+            }
+            if let eb = sh.endBinding, let target = targetsById[eb.shapeId] {
+                copy.end = CodablePoint(tf.apply(to: target.anchorPoint(for: eb.anchor)))
+            }
+            result.append(copy)
+        }
+        return result
     }
 
     func clearSelection() {
@@ -6192,24 +6351,25 @@ final class DrawingModel {
     /// For a single selected image, 2D shape, or text label, reflects its persistent `rotation`;
     /// otherwise the cumulative rotation applied during the active selection session.
     var effectiveSelectionRotation: CGFloat {
+        let liveRotDelta: CGFloat = liveTransformActive ? liveSelectionTransform.rotationDelta : 0
         if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedShapeIds.isEmpty && selectedTextIds.isEmpty,
            selectedImageIds.count == 1,
            let id = selectedImageIds.first,
            let img = placedImages.first(where: { $0.id == id }) {
-            return GeometryEngine.normalizeAngle(img.cgRotation)
+            return GeometryEngine.normalizeAngle(img.cgRotation + liveRotDelta)
         }
         if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedTextIds.isEmpty,
            selectedShapeIds.count == 1,
            let id = selectedShapeIds.first,
            let sh = shapes.first(where: { $0.id == id }),
            !sh.kind.isLineLike {
-            return GeometryEngine.normalizeAngle(sh.cgRotation)
+            return GeometryEngine.normalizeAngle(sh.cgRotation + liveRotDelta)
         }
         if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedShapeIds.isEmpty,
            selectedTextIds.count == 1,
            let id = selectedTextIds.first,
            let lbl = textLabels.first(where: { $0.id == id }) {
-            return GeometryEngine.normalizeAngle(lbl.cgRotation)
+            return GeometryEngine.normalizeAngle(lbl.cgRotation + liveRotDelta)
         }
         return GeometryEngine.normalizeAngle(selectionRotationAngle)
     }
@@ -6241,89 +6401,121 @@ final class DrawingModel {
         guard hasSelectedItems else { return nil }
         let stemLength: CGFloat = 28 / max(scale, 0.1)
 
+        // When live GPU transform preview is active, derive handle geometry in O(1) from cached base.
+        if liveTransformActive, let base = cachedRotationHandleBase {
+            let pivot = liveSelectionTransform.apply(to: base.pivot)
+            let angle = GeometryEngine.normalizeAngle(base.baseAngle + liveSelectionTransform.rotationDelta)
+            let up = CGPoint(x: sin(angle), y: -cos(angle))
+            let stemStart = CGPoint(x: pivot.x + up.x * base.maxExtent, y: pivot.y + up.y * base.maxExtent)
+            let handleCenter = CGPoint(x: pivot.x + up.x * (base.maxExtent + stemLength), y: pivot.y + up.y * (base.maxExtent + stemLength))
+            return RotationHandleGeometry(pivot: pivot, stemStart: stemStart, handleCenter: handleCenter, displayAngleRadians: angle)
+        }
+
+        let cacheKey = RotationHandleCacheKey(
+            committedRevision: committedRevision,
+            selectedStrokeIds: selectedStrokeIds,
+            selectedImageIds: selectedImageIds,
+            selectedFillIds: selectedFillIds,
+            selectedShapeIds: selectedShapeIds,
+            selectedTextIds: selectedTextIds,
+            selectionBoundaryCount: selectionBoundary.count,
+            selectionBoundaryFirst: selectionBoundary.first,
+            selectionRotationAngleBits: Double(selectionRotationAngle).bitPattern,
+            selectionRotationPivot: selectionRotationPivot,
+            isRotating: isRotating
+        )
+
+        if let cached = cachedRotationHandleBase, cached.key == cacheKey {
+            let pivot = liveTransformActive ? liveSelectionTransform.apply(to: cached.pivot) : cached.pivot
+            let angle = liveTransformActive
+                ? GeometryEngine.normalizeAngle(cached.baseAngle + liveSelectionTransform.rotationDelta)
+                : cached.baseAngle
+            let up = CGPoint(x: sin(angle), y: -cos(angle))
+            let stemStart = CGPoint(x: pivot.x + up.x * cached.maxExtent, y: pivot.y + up.y * cached.maxExtent)
+            let handleCenter = CGPoint(x: pivot.x + up.x * (cached.maxExtent + stemLength), y: pivot.y + up.y * (cached.maxExtent + stemLength))
+            return RotationHandleGeometry(pivot: pivot, stemStart: stemStart, handleCenter: handleCenter, displayAngleRadians: angle)
+        }
+
+        var computedPivot: CGPoint
+        var computedExtent: CGFloat
+        var computedAngle: CGFloat
+
         // Single PlacedImage selected: attach handle to the rotated image's top edge.
         if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedShapeIds.isEmpty && selectedTextIds.isEmpty,
            selectedImageIds.count == 1,
            let imgId = selectedImageIds.first,
            let img = placedImages.first(where: { $0.id == imgId }) {
-            let pivot = img.cgCenter
-            let angle = GeometryEngine.normalizeAngle(img.cgRotation)
-            let up = CGPoint(x: sin(angle), y: -cos(angle))
-            let halfH = img.cgSize.height / 2
-            let stemStart = CGPoint(x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH)
-            let handleCenter = CGPoint(x: pivot.x + up.x * (halfH + stemLength), y: pivot.y + up.y * (halfH + stemLength))
-            return RotationHandleGeometry(pivot: pivot, stemStart: stemStart, handleCenter: handleCenter, displayAngleRadians: angle)
-        }
-
-        // Single 2D CanvasShape selected: attach handle to the rotated shape's top edge.
-        if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedTextIds.isEmpty,
-           selectedShapeIds.count == 1,
-           let shId = selectedShapeIds.first,
-           let sh = shapes.first(where: { $0.id == shId }),
-           !sh.kind.isLineLike {
-            let pivot = sh.cgCenter
-            let angle = GeometryEngine.normalizeAngle(sh.cgRotation)
-            let up = CGPoint(x: sin(angle), y: -cos(angle))
-            let halfH = sh.rect.height / 2
-            let stemStart = CGPoint(x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH)
-            let handleCenter = CGPoint(x: pivot.x + up.x * (halfH + stemLength), y: pivot.y + up.y * (halfH + stemLength))
-            return RotationHandleGeometry(pivot: pivot, stemStart: stemStart, handleCenter: handleCenter, displayAngleRadians: angle)
-        }
-
-        // Single TextLabel selected: attach handle to the rotated label's top edge.
-        if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedShapeIds.isEmpty,
-           selectedTextIds.count == 1,
-           let lblId = selectedTextIds.first,
-           let lbl = textLabels.first(where: { $0.id == lblId }) {
-            let pivot = lbl.cgCenter
-            let angle = GeometryEngine.normalizeAngle(lbl.cgRotation)
-            let up = CGPoint(x: sin(angle), y: -cos(angle))
-            let halfH = lbl.measuredSize().height / 2
-            let stemStart = CGPoint(x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH)
-            let handleCenter = CGPoint(x: pivot.x + up.x * (halfH + stemLength), y: pivot.y + up.y * (halfH + stemLength))
-            return RotationHandleGeometry(pivot: pivot, stemStart: stemStart, handleCenter: handleCenter, displayAngleRadians: angle)
-        }
-
-        let selStrokes = strokes.filter { selectedStrokeIds.contains($0.id) }
-        let selImages = placedImages.filter { selectedImageIds.contains($0.id) }
-        let selFills = fills.filter { selectedFillIds.contains($0.id) }
-        let selShapes = shapes.filter { selectedShapeIds.contains($0.id) }
-        let selTexts = textLabels.filter { selectedTextIds.contains($0.id) }
-        guard let box = GeometryEngine.boundingBox(of: selStrokes, images: selImages, fills: selFills, shapes: selShapes, textLabels: selTexts, padding: 0) else {
-            return nil
-        }
-
-        let pivot: CGPoint
-        if isRotating {
-            pivot = rotatePivot
-        } else if let tracked = selectionRotationPivot {
-            pivot = tracked
+            computedPivot = img.cgCenter
+            computedAngle = GeometryEngine.normalizeAngle(img.cgRotation)
+            computedExtent = img.cgSize.height / 2
+        } else if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedTextIds.isEmpty,
+                  selectedShapeIds.count == 1,
+                  let shId = selectedShapeIds.first,
+                  let sh = shapes.first(where: { $0.id == shId }),
+                  !sh.kind.isLineLike {
+            // Single 2D CanvasShape selected: attach handle to the rotated shape's top edge.
+            computedPivot = sh.cgCenter
+            computedAngle = GeometryEngine.normalizeAngle(sh.cgRotation)
+            computedExtent = sh.rect.height / 2
+        } else if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedShapeIds.isEmpty,
+                  selectedTextIds.count == 1,
+                  let lblId = selectedTextIds.first,
+                  let lbl = textLabels.first(where: { $0.id == lblId }) {
+            // Single TextLabel selected: attach handle to the rotated label's top edge.
+            let sz = lbl.measuredSize()
+            computedPivot = CGPoint(x: lbl.cgPosition.x + sz.width / 2, y: lbl.cgPosition.y + sz.height / 2)
+            computedAngle = GeometryEngine.normalizeAngle(lbl.cgRotation)
+            computedExtent = sz.height / 2
         } else {
-            pivot = CGPoint(x: box.midX, y: box.midY)
+            let selStrokes = strokes.filter { selectedStrokeIds.contains($0.id) }
+            let selImages = placedImages.filter { selectedImageIds.contains($0.id) }
+            let selFills = fills.filter { selectedFillIds.contains($0.id) }
+            let selShapes = shapes.filter { selectedShapeIds.contains($0.id) }
+            let selTexts = textLabels.filter { selectedTextIds.contains($0.id) }
+            guard let box = GeometryEngine.boundingBox(of: selStrokes, images: selImages, fills: selFills, shapes: selShapes, textLabels: selTexts, padding: 0) else {
+                return nil
+            }
+
+            if isRotating {
+                computedPivot = rotatePivot
+            } else if let tracked = selectionRotationPivot {
+                computedPivot = tracked
+            } else {
+                computedPivot = CGPoint(x: box.midX, y: box.midY)
+            }
+
+            computedAngle = GeometryEngine.normalizeAngle(selectionRotationAngle)
+            let up = CGPoint(x: sin(computedAngle), y: -cos(computedAngle))
+
+            var maxExtent: CGFloat = 0
+            func consider(_ p: CGPoint) {
+                let proj = (p.x - computedPivot.x) * up.x + (p.y - computedPivot.y) * up.y
+                if proj > maxExtent { maxExtent = proj }
+            }
+            for s in selStrokes { for p in s.points { consider(p) } }
+            for f in selFills { for loop in f.contours { for p in loop { consider(p) } } }
+            for img in selImages { for c in img.rotatedCorners() { consider(c) } }
+            for sh in selShapes { for c in sh.rotatedCorners() { consider(c) } }
+            for lbl in selTexts { for c in lbl.rotatedCorners() { consider(c) } }
+            for p in selectionBoundary { consider(p) }
+            computedExtent = maxExtent
         }
 
-        let angle = GeometryEngine.normalizeAngle(selectionRotationAngle)
-        let up = CGPoint(x: sin(angle), y: -cos(angle))
+        cachedRotationHandleBase = CachedRotationHandleBase(
+            key: cacheKey,
+            pivot: computedPivot,
+            maxExtent: computedExtent,
+            baseAngle: computedAngle
+        )
 
-        var maxExtent: CGFloat = 0
-        func consider(_ p: CGPoint) {
-            let proj = (p.x - pivot.x) * up.x + (p.y - pivot.y) * up.y
-            if proj > maxExtent { maxExtent = proj }
-        }
-        for s in selStrokes { for p in s.points { consider(p) } }
-        for f in selFills { for loop in f.contours { for p in loop { consider(p) } } }
-        for img in selImages { for c in img.rotatedCorners() { consider(c) } }
-        for sh in selShapes { for c in sh.rotatedCorners() { consider(c) } }
-        for lbl in selTexts { for c in lbl.rotatedCorners() { consider(c) } }
-        for p in selectionBoundary { consider(p) }
-
-        let stemStart = CGPoint(x: pivot.x + up.x * maxExtent, y: pivot.y + up.y * maxExtent)
-        let handleCenter = CGPoint(x: pivot.x + up.x * (maxExtent + stemLength), y: pivot.y + up.y * (maxExtent + stemLength))
+        let up = CGPoint(x: sin(computedAngle), y: -cos(computedAngle))
+        let stemStart = CGPoint(x: computedPivot.x + up.x * computedExtent, y: computedPivot.y + up.y * computedExtent)
+        let handleCenter = CGPoint(x: computedPivot.x + up.x * (computedExtent + stemLength), y: computedPivot.y + up.y * (computedExtent + stemLength))
         return RotationHandleGeometry(
-            pivot: pivot,
+            pivot: computedPivot,
             stemStart: stemStart,
             handleCenter: handleCenter,
-            displayAngleRadians: angle
+            displayAngleRadians: computedAngle
         )
     }
 
@@ -6344,28 +6536,33 @@ final class DrawingModel {
         rotateInitialSelectionAngle = effectiveSelectionRotation
         rotateSnapshotTaken = false
         isRotationSnapped = false
+        liveSelectionTransform = LiveSelectionTransform(translation: .zero, rotationPivot: geom.pivot, rotationDelta: 0)
+        liveTransformActive = false
+        cachedBoundConnectorIds.removeAll()
 
-        rotateSnapshotStrokes = [:]
-        for s in strokes where selectedStrokeIds.contains(s.id) {
-            rotateSnapshotStrokes[s.id] = s.points
+        if isPDFMode {
+            rotateSnapshotStrokes = [:]
+            for s in strokes where selectedStrokeIds.contains(s.id) {
+                rotateSnapshotStrokes[s.id] = s.points
+            }
+            rotateSnapshotFills = [:]
+            for f in fills where selectedFillIds.contains(f.id) {
+                rotateSnapshotFills[f.id] = f.contours
+            }
+            rotateSnapshotImages = [:]
+            for img in placedImages where selectedImageIds.contains(img.id) {
+                rotateSnapshotImages[img.id] = (center: img.cgCenter, size: img.cgSize, rotation: img.rotation)
+            }
+            rotateSnapshotShapes = [:]
+            for sh in shapes where selectedShapeIds.contains(sh.id) {
+                rotateSnapshotShapes[sh.id] = sh
+            }
+            rotateSnapshotTexts = [:]
+            for lbl in textLabels where selectedTextIds.contains(lbl.id) {
+                rotateSnapshotTexts[lbl.id] = (center: lbl.cgCenter, size: lbl.measuredSize(), rotation: lbl.rotation)
+            }
+            rotateSnapshotBoundary = selectionBoundary
         }
-        rotateSnapshotFills = [:]
-        for f in fills where selectedFillIds.contains(f.id) {
-            rotateSnapshotFills[f.id] = f.contours
-        }
-        rotateSnapshotImages = [:]
-        for img in placedImages where selectedImageIds.contains(img.id) {
-            rotateSnapshotImages[img.id] = (center: img.cgCenter, size: img.cgSize, rotation: img.rotation)
-        }
-        rotateSnapshotShapes = [:]
-        for sh in shapes where selectedShapeIds.contains(sh.id) {
-            rotateSnapshotShapes[sh.id] = sh
-        }
-        rotateSnapshotTexts = [:]
-        for lbl in textLabels where selectedTextIds.contains(lbl.id) {
-            rotateSnapshotTexts[lbl.id] = (center: lbl.cgCenter, size: lbl.measuredSize(), rotation: lbl.rotation)
-        }
-        rotateSnapshotBoundary = selectionBoundary
     }
 
     func updateRotate(to point: CGPoint, snapTo15Degrees: Bool = false) {
@@ -6381,6 +6578,23 @@ final class DrawingModel {
         if abs(appliedDelta) > 1e-6, !rotateSnapshotTaken {
             saveState()
             rotateSnapshotTaken = true
+        }
+
+        // GPU transform fast-path on whiteboard canvases: keep arrays immutable at 120Hz and bake on commitRotate().
+        if !isPDFMode {
+            if abs(appliedDelta) > 1e-6 && !liveTransformActive {
+                cachedBoundConnectorIds = computeBoundConnectorIdsForSelectedShapes()
+                liveTransformActive = true
+                committedRevision &+= 1
+            }
+            liveSelectionTransform = LiveSelectionTransform(
+                translation: .zero,
+                rotationPivot: rotatePivot,
+                rotationDelta: appliedDelta
+            )
+            selectionRotationAngle = snappedTotal
+            isRotationSnapped = snapped
+            return
         }
 
         let pivot = rotatePivot
@@ -6511,8 +6725,16 @@ final class DrawingModel {
 
     func commitRotate() {
         let didMutate = rotateSnapshotTaken
+        let wasLiveTransform = liveTransformActive
+        let appliedDelta = liveSelectionTransform.rotationDelta
+        let pivot = rotatePivot
+
         isRotating = false
         isRotationSnapped = false
+        liveTransformActive = false
+        liveSelectionTransform = LiveSelectionTransform()
+        cachedBoundConnectorIds.removeAll()
+        cachedRotationHandleBase = nil
         rotateSnapshotStrokes.removeAll()
         rotateSnapshotFills.removeAll()
         rotateSnapshotImages.removeAll()
@@ -6520,8 +6742,138 @@ final class DrawingModel {
         rotateSnapshotTexts.removeAll()
         rotateSnapshotBoundary.removeAll()
         rotateSnapshotTaken = false
+
+        if wasLiveTransform && abs(appliedDelta) > 1e-9 {
+            let cosA = cos(appliedDelta)
+            let sinA = sin(appliedDelta)
+            func rotatePt(_ p: CGPoint) -> CGPoint {
+                let dx = p.x - pivot.x
+                let dy = p.y - pivot.y
+                return CGPoint(x: pivot.x + dx * cosA - dy * sinA, y: pivot.y + dx * sinA + dy * cosA)
+            }
+            if !selectedStrokeIds.isEmpty {
+                strokes = strokes.map { s in
+                    guard selectedStrokeIds.contains(s.id) else { return s }
+                    return Stroke(
+                        id: s.id,
+                        points: s.points.map(rotatePt),
+                        codableColor: s.color,
+                        lineWidth: s.lineWidth,
+                        isEraser: s.isEraser,
+                        presetIndex: s.presetIndex,
+                        isCatmullRom: s.isCatmullRom,
+                        isSharpie: s.isSharpie,
+                        isHighlighter: s.isHighlighter,
+                        zOrder: s.zOrder
+                    )
+                }
+            }
+            if !selectedFillIds.isEmpty {
+                fills = fills.map { f in
+                    guard selectedFillIds.contains(f.id) else { return f }
+                    return FillShape(
+                        id: f.id,
+                        contours: f.contours.map { $0.map(rotatePt) },
+                        codableColor: f.color,
+                        opacity: f.opacity,
+                        presetIndex: f.presetIndex,
+                        zOrder: f.zOrder
+                    )
+                }
+            }
+            if !selectedImageIds.isEmpty {
+                placedImages = placedImages.map { img in
+                    guard selectedImageIds.contains(img.id) else { return img }
+                    let newCenter = rotatePt(img.cgCenter)
+                    let sz = img.cgSize
+                    let newOrigin = CGPoint(x: newCenter.x - sz.width / 2, y: newCenter.y - sz.height / 2)
+                    let newRot = Double(GeometryEngine.normalizeAngle(img.cgRotation + appliedDelta))
+                    return img.withGeometry(position: newOrigin, size: sz, rotation: newRot)
+                }
+            }
+            if !selectedShapeIds.isEmpty {
+                shapes = shapes.map { sh in
+                    guard selectedShapeIds.contains(sh.id) else { return sh }
+                    if sh.kind.isLineLike {
+                        let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                        let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                        return CanvasShape(
+                            id: sh.id,
+                            kind: sh.kind,
+                            start: rotatePt(sh.cgStart),
+                            end: rotatePt(sh.cgEnd),
+                            codableColor: sh.color,
+                            presetIndex: sh.presetIndex,
+                            lineWidth: sh.lineWidth,
+                            isFilled: sh.isFilled,
+                            rotation: 0,
+                            connectorStyle: sh.connectorStyle,
+                            startBinding: keepStart,
+                            endBinding: keepEnd,
+                            startArrowhead: sh.startArrowhead,
+                            endArrowhead: sh.endArrowhead,
+                            strokeDash: sh.strokeDash,
+                            label: sh.label,
+                            zOrder: sh.zOrder
+                        )
+                    } else {
+                        let origCenter = sh.cgCenter
+                        let newCenter = rotatePt(origCenter)
+                        let dx = newCenter.x - origCenter.x
+                        let dy = newCenter.y - origCenter.y
+                        let newRot = Double(GeometryEngine.normalizeAngle(sh.cgRotation + appliedDelta))
+                        return CanvasShape(
+                            id: sh.id,
+                            kind: sh.kind,
+                            start: CGPoint(x: sh.cgStart.x + dx, y: sh.cgStart.y + dy),
+                            end: CGPoint(x: sh.cgEnd.x + dx, y: sh.cgEnd.y + dy),
+                            codableColor: sh.color,
+                            presetIndex: sh.presetIndex,
+                            lineWidth: sh.lineWidth,
+                            isFilled: sh.isFilled,
+                            rotation: newRot,
+                            startArrowhead: sh.startArrowhead,
+                            endArrowhead: sh.endArrowhead,
+                            strokeDash: sh.strokeDash,
+                            label: sh.label,
+                            zOrder: sh.zOrder
+                        )
+                    }
+                }
+                refreshBoundConnectors()
+            }
+            if !selectedTextIds.isEmpty {
+                textLabels = textLabels.map { lbl in
+                    guard selectedTextIds.contains(lbl.id) else { return lbl }
+                    let sz = lbl.measuredSize()
+                    let origCenter = CGPoint(x: lbl.cgPosition.x + sz.width / 2, y: lbl.cgPosition.y + sz.height / 2)
+                    let newCenter = rotatePt(origCenter)
+                    let newOrigin = CGPoint(x: newCenter.x - sz.width / 2, y: newCenter.y - sz.height / 2)
+                    let newRot = Double(GeometryEngine.normalizeAngle(lbl.cgRotation + appliedDelta))
+                    return TextLabel(
+                        id: lbl.id,
+                        text: lbl.text,
+                        position: newOrigin,
+                        fontSize: lbl.fontSize,
+                        codableColor: lbl.color,
+                        presetIndex: lbl.presetIndex,
+                        isBold: lbl.isBold,
+                        rotation: newRot,
+                        zOrder: lbl.zOrder
+                    )
+                }
+            }
+            if !selectionBoundary.isEmpty {
+                selectionBoundary = selectionBoundary.map(rotatePt)
+            }
+        } else if wasLiveTransform {
+            committedRevision &+= 1
+        }
+
         if didMutate {
-            spatialGrid.rebuild(with: strokes)
+            if !selectedStrokeIds.isEmpty {
+                spatialGrid.rebuild(with: strokes)
+            }
             updateUndoRedo()
             scheduleAutoSave()
         }
@@ -6719,6 +7071,7 @@ final class DrawingModel {
         let thresholdSq: CGFloat = 15 * 15
         for s in strokes where selectedStrokeIds.contains(s.id) {
             guard s.points.count >= 2 else { continue }
+            guard GeometryEngine.strokeBounds(s).insetBy(dx: -15, dy: -15).contains(point) else { continue }
             for i in 0..<(s.points.count - 1) {
                 if GeometryEngine.pointSegmentDistanceSquared(point, s.points[i], s.points[i + 1]) < thresholdSq {
                     return true
@@ -6740,7 +7093,10 @@ final class DrawingModel {
             if lbl.containsPoint(point, padding: 8) { return true }
         }
         for fill in fills where selectedFillIds.contains(fill.id) {
-            if fill.makeCGPath().contains(point, using: .evenOdd) { return true }
+            let box = fill.boundingBox()
+            if !box.isNull && box.contains(point) && fill.makeCGPath().contains(point, using: .evenOdd) {
+                return true
+            }
         }
         return false
     }
@@ -6819,6 +7175,9 @@ final class DrawingModel {
             isMoving = true
             lastMovePoint = point
             moveSnapshotTaken = false
+            liveSelectionTransform = LiveSelectionTransform()
+            liveTransformActive = false
+            cachedBoundConnectorIds.removeAll()
             return
         }
         guard isPointOnSelectedItem(point) else {
@@ -6829,6 +7188,9 @@ final class DrawingModel {
         isMoving = true
         lastMovePoint = point
         moveSnapshotTaken = false
+        liveSelectionTransform = LiveSelectionTransform()
+        liveTransformActive = false
+        cachedBoundConnectorIds.removeAll()
     }
 
     func commitMove() {
@@ -6838,15 +7200,113 @@ final class DrawingModel {
         }
         activeSnapTarget = nil
         let didMutate = moveSnapshotTaken
+        let wasLiveTransform = liveTransformActive
+        let totalOffset = liveSelectionTransform.translation
         isResizing = false
         isMoving = false
         resizeImageId = nil
         resizeShapeId = nil
         moveSnapshotTaken = false
+        liveTransformActive = false
+        liveSelectionTransform = LiveSelectionTransform()
+        cachedBoundConnectorIds.removeAll()
+        cachedRotationHandleBase = nil
+
+        if wasLiveTransform && totalOffset != .zero {
+            applyTranslationToSelection(totalOffset)
+        } else if wasLiveTransform {
+            committedRevision &+= 1
+        }
         if didMutate {
-            spatialGrid.rebuild(with: strokes)
+            if !selectedStrokeIds.isEmpty {
+                spatialGrid.rebuild(with: strokes)
+            }
             updateUndoRedo()
             scheduleAutoSave()
+        }
+    }
+
+    private func applyTranslationToSelection(_ offset: CGSize) {
+        if !selectedStrokeIds.isEmpty {
+            strokes = strokes.map { s in
+                guard selectedStrokeIds.contains(s.id) else { return s }
+                return Stroke(
+                    id: s.id,
+                    points: s.points.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) },
+                    codableColor: s.color,
+                    lineWidth: s.lineWidth,
+                    isEraser: s.isEraser,
+                    presetIndex: s.presetIndex,
+                    isCatmullRom: s.isCatmullRom,
+                    isSharpie: s.isSharpie,
+                    isHighlighter: s.isHighlighter,
+                    zOrder: s.zOrder
+                )
+            }
+        }
+        if !selectedImageIds.isEmpty {
+            placedImages = placedImages.map { img in
+                guard selectedImageIds.contains(img.id) else { return img }
+                return img.withGeometry(position: CGPoint(x: img.cgPosition.x + offset.width, y: img.cgPosition.y + offset.height))
+            }
+        }
+        if !selectedFillIds.isEmpty {
+            fills = fills.map { fill in
+                guard selectedFillIds.contains(fill.id) else { return fill }
+                let shifted = fill.contours.map { loop in
+                    loop.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
+                }
+                return FillShape(id: fill.id, contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: fill.zOrder)
+            }
+        }
+        if !selectedShapeIds.isEmpty {
+            shapes = shapes.map { sh in
+                guard selectedShapeIds.contains(sh.id) else { return sh }
+                let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
+                return CanvasShape(
+                    id: sh.id,
+                    kind: sh.kind,
+                    start: CGPoint(x: sh.cgStart.x + offset.width, y: sh.cgStart.y + offset.height),
+                    end: CGPoint(x: sh.cgEnd.x + offset.width, y: sh.cgEnd.y + offset.height),
+                    codableColor: sh.color,
+                    presetIndex: sh.presetIndex,
+                    lineWidth: sh.lineWidth,
+                    isFilled: sh.isFilled,
+                    rotation: sh.rotation,
+                    connectorStyle: sh.connectorStyle,
+                    startBinding: keepStart,
+                    endBinding: keepEnd,
+                    startArrowhead: sh.startArrowhead,
+                    endArrowhead: sh.endArrowhead,
+                    strokeDash: sh.strokeDash,
+                    label: sh.label,
+                    zOrder: sh.zOrder
+                )
+            }
+            refreshBoundConnectors()
+        }
+        if !selectedTextIds.isEmpty {
+            textLabels = textLabels.map { lbl in
+                guard selectedTextIds.contains(lbl.id) else { return lbl }
+                return TextLabel(
+                    id: lbl.id,
+                    text: lbl.text,
+                    position: CGPoint(x: lbl.cgPosition.x + offset.width, y: lbl.cgPosition.y + offset.height),
+                    fontSize: lbl.fontSize,
+                    codableColor: lbl.color,
+                    presetIndex: lbl.presetIndex,
+                    isBold: lbl.isBold,
+                    rotation: lbl.rotation,
+                    zOrder: lbl.zOrder
+                )
+            }
+        }
+        if !selectionBoundary.isEmpty {
+            selectionBoundary = selectionBoundary.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
+        }
+        if let pivot = selectionRotationPivot {
+            selectionRotationPivot = CGPoint(x: pivot.x + offset.width, y: pivot.y + offset.height)
         }
     }
 
@@ -7038,87 +7498,20 @@ final class DrawingModel {
             saveState()
             moveSnapshotTaken = true
         }
-        if !selectedStrokeIds.isEmpty {
-            strokes = strokes.map { s in
-                guard selectedStrokeIds.contains(s.id) else { return s }
-                return Stroke(
-                    id: s.id,
-                    points: s.points.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) },
-                    codableColor: s.color,
-                    lineWidth: s.lineWidth,
-                    isEraser: s.isEraser,
-                    presetIndex: s.presetIndex,
-                    isCatmullRom: s.isCatmullRom,
-                    isSharpie: s.isSharpie,
-                    isHighlighter: s.isHighlighter,
-                    zOrder: s.zOrder
-                )
+        // GPU transform fast-path on whiteboard canvases: keep arrays immutable at 120Hz and bake on commitMove().
+        if !isPDFMode {
+            if !liveTransformActive {
+                // Prime rotation handle base cache before activating live transform preview
+                _ = rotationHandleGeometry(scale: scale)
+                cachedBoundConnectorIds = computeBoundConnectorIdsForSelectedShapes()
+                liveTransformActive = true
+                committedRevision &+= 1
             }
+            liveSelectionTransform.translation.width += offset.width
+            liveSelectionTransform.translation.height += offset.height
+            return
         }
-        if !selectedImageIds.isEmpty {
-            placedImages = placedImages.map { img in
-                guard selectedImageIds.contains(img.id) else { return img }
-                return img.withGeometry(position: CGPoint(x: img.cgPosition.x + offset.width, y: img.cgPosition.y + offset.height))
-            }
-        }
-        if !selectedFillIds.isEmpty {
-            fills = fills.map { fill in
-                guard selectedFillIds.contains(fill.id) else { return fill }
-                let shifted = fill.contours.map { loop in
-                    loop.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
-                }
-                return FillShape(id: fill.id, contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: fill.zOrder)
-            }
-        }
-        if !selectedShapeIds.isEmpty {
-            shapes = shapes.map { sh in
-                guard selectedShapeIds.contains(sh.id) else { return sh }
-                let keepStart = sh.startBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
-                let keepEnd = sh.endBinding.flatMap { selectedShapeIds.contains($0.shapeId) ? $0 : nil }
-                return CanvasShape(
-                    id: sh.id,
-                    kind: sh.kind,
-                    start: CGPoint(x: sh.cgStart.x + offset.width, y: sh.cgStart.y + offset.height),
-                    end: CGPoint(x: sh.cgEnd.x + offset.width, y: sh.cgEnd.y + offset.height),
-                    codableColor: sh.color,
-                    presetIndex: sh.presetIndex,
-                    lineWidth: sh.lineWidth,
-                    isFilled: sh.isFilled,
-                    rotation: sh.rotation,
-                    connectorStyle: sh.connectorStyle,
-                    startBinding: keepStart,
-                    endBinding: keepEnd,
-                    startArrowhead: sh.startArrowhead,
-                    endArrowhead: sh.endArrowhead,
-                    strokeDash: sh.strokeDash,
-                    label: sh.label,
-                    zOrder: sh.zOrder
-                )
-            }
-            refreshBoundConnectors()
-        }
-        if !selectedTextIds.isEmpty {
-            textLabels = textLabels.map { lbl in
-                guard selectedTextIds.contains(lbl.id) else { return lbl }
-                return TextLabel(
-                    id: lbl.id,
-                    text: lbl.text,
-                    position: CGPoint(x: lbl.cgPosition.x + offset.width, y: lbl.cgPosition.y + offset.height),
-                    fontSize: lbl.fontSize,
-                    codableColor: lbl.color,
-                    presetIndex: lbl.presetIndex,
-                    isBold: lbl.isBold,
-                    rotation: lbl.rotation,
-                    zOrder: lbl.zOrder
-                )
-            }
-        }
-        if !selectionBoundary.isEmpty {
-            selectionBoundary = selectionBoundary.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
-        }
-        if let pivot = selectionRotationPivot {
-            selectionRotationPivot = CGPoint(x: pivot.x + offset.width, y: pivot.y + offset.height)
-        }
+        applyTranslationToSelection(offset)
     }
 
     func smoothCatmullRom(_ points: [CGPoint]) -> [CGPoint] {
@@ -8985,6 +9378,8 @@ final class DrawingModel {
     }
 
     func closePDFSearch() {
+        pdfSearchDebounceWorkItem?.cancel()
+        pdfSearchDebounceWorkItem = nil
         showPDFSearchBar = false
         pdfSearchQuery = ""
         pdfSearchMatches = []
@@ -8994,6 +9389,8 @@ final class DrawingModel {
     }
 
     func runPDFSearch(_ query: String) {
+        pdfSearchDebounceWorkItem?.cancel()
+        pdfSearchDebounceWorkItem = nil
         pdfSearchQuery = query
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = UUID()
@@ -9005,18 +9402,23 @@ final class DrawingModel {
             return
         }
         isPDFSearching = true
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let hits = PDFTextEngine.search(query: trimmed, in: data)
-            Task { @MainActor [weak self] in
-                guard let self, self.pdfSearchToken == token else { return }
-                self.pdfSearchMatches = hits
-                self.pdfActiveSearchMatchIndex = 0
-                self.isPDFSearching = false
-                if let first = hits.first {
-                    self.goToPDFPage(first.pageIndex, recordHistory: first.pageIndex != self.currentPDFPageIndex)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pdfSearchToken == token else { return }
+            self.pdfSearchQueue.async { [weak self] in
+                let hits = PDFTextEngine.search(query: trimmed, in: data)
+                Task { @MainActor [weak self] in
+                    guard let self, self.pdfSearchToken == token else { return }
+                    self.pdfSearchMatches = hits
+                    self.pdfActiveSearchMatchIndex = 0
+                    self.isPDFSearching = false
+                    if let first = hits.first {
+                        self.goToPDFPage(first.pageIndex, recordHistory: first.pageIndex != self.currentPDFPageIndex)
+                    }
                 }
             }
         }
+        pdfSearchDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
     }
 
     func nextPDFSearchMatch() {

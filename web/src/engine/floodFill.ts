@@ -520,17 +520,38 @@ function rasterizeBarriers(
   return out;
 }
 
-export function traceStrokeToContext(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+const smoothedCatmullRomCache = new WeakMap<Point[], { len: number; smoothed: Point[] }>();
+const strokePath2DCache = new WeakMap<
+  Point[],
+  { len: number; isCatmullRom: boolean; path: Path2D }
+>();
+
+function getCachedSmoothedCatmullRom(pts: Point[]): Point[] {
+  const cached = smoothedCatmullRomCache.get(pts);
+  if (cached && cached.len === pts.length) {
+    return cached.smoothed;
+  }
+  const smoothed = smoothCatmullRom(pts);
+  smoothedCatmullRomCache.set(pts, { len: pts.length, smoothed });
+  return smoothed;
+}
+
+type PathTraceTarget = Pick<
+  CanvasRenderingContext2D,
+  'moveTo' | 'lineTo' | 'bezierCurveTo' | 'quadraticCurveTo'
+>;
+
+function traceStrokeToTarget(target: PathTraceTarget, stroke: Stroke): void {
   const pts = stroke.points;
   if (pts.length < 2) return;
 
   if (stroke.isCatmullRom) {
-    const smoothed = smoothCatmullRom(pts);
+    const smoothed = getCachedSmoothedCatmullRom(pts);
     if (smoothed.length >= 4) {
-      ctx.moveTo(smoothed[0].x, smoothed[0].y);
+      target.moveTo(smoothed[0].x, smoothed[0].y);
       let i = 1;
       while (i + 2 < smoothed.length) {
-        ctx.bezierCurveTo(
+        target.bezierCurveTo(
           smoothed[i].x,
           smoothed[i].y,
           smoothed[i + 1].x,
@@ -541,24 +562,48 @@ export function traceStrokeToContext(ctx: CanvasRenderingContext2D, stroke: Stro
         i += 3;
       }
       while (i < smoothed.length) {
-        ctx.lineTo(smoothed[i].x, smoothed[i].y);
+        target.lineTo(smoothed[i].x, smoothed[i].y);
         i += 1;
       }
       return;
     }
   }
 
-  ctx.moveTo(pts[0].x, pts[0].y);
+  target.moveTo(pts[0].x, pts[0].y);
   let prev = pts[0];
   for (let i = 1; i < pts.length; i++) {
     const pt = pts[i];
     const midX = (prev.x + pt.x) * 0.5;
     const midY = (prev.y + pt.y) * 0.5;
-    ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
+    target.quadraticCurveTo(prev.x, prev.y, midX, midY);
     prev = pt;
   }
   const last = pts[pts.length - 1];
-  ctx.lineTo(last.x, last.y);
+  target.lineTo(last.x, last.y);
+}
+
+/**
+ * Returns a cached `Path2D` for committed strokes (or null in headless/Node environments
+ * where `Path2D` is unavailable, or for strokes with fewer than 2 points).
+ * Automatically invalidates if `stroke.points.length` grows during live drawing.
+ */
+export function getCachedStrokePath2D(stroke: Stroke): Path2D | null {
+  if (typeof Path2D === 'undefined') return null;
+  const pts = stroke.points;
+  if (pts.length < 2) return null;
+  const isCatmullRom = Boolean(stroke.isCatmullRom);
+  const cached = strokePath2DCache.get(pts);
+  if (cached && cached.len === pts.length && cached.isCatmullRom === isCatmullRom) {
+    return cached.path;
+  }
+  const path = new Path2D();
+  traceStrokeToTarget(path, stroke);
+  strokePath2DCache.set(pts, { len: pts.length, isCatmullRom, path });
+  return path;
+}
+
+export function traceStrokeToContext(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+  traceStrokeToTarget(ctx, stroke);
 }
 
 function findOpenSeed(

@@ -17,21 +17,117 @@ struct PDFOutlineItem: Identifiable, Hashable, Sendable {
     let children: [PDFOutlineItem]
 }
 
-/// Thread-safe, lazy LRU zoom-aware `PDFKit` (with `CGPDFDocument` fallback) tile & thumbnail renderer.
+/// Fast O(1) content fingerprint for keying per-lane `PDFDocument` caches without hashing multi-MB PDFs.
+nonisolated struct PDFDataFingerprint: Hashable, Sendable {
+    let byteCount: Int
+    let headHash: UInt64
+    let midHash: UInt64
+    let tailHash: UInt64
+
+    init(_ data: Data) {
+        self.byteCount = data.count
+        guard !data.isEmpty else {
+            self.headHash = 0
+            self.midHash = 0
+            self.tailHash = 0
+            return
+        }
+        let sampleLen = 128
+        self.headHash = Self.fnv1a(data.prefix(sampleLen))
+        let midStart = max(0, (data.count - sampleLen) / 2)
+        let midEnd = min(data.count, midStart + sampleLen)
+        self.midHash = Self.fnv1a(data[midStart..<midEnd])
+        self.tailHash = Self.fnv1a(data.suffix(sampleLen))
+    }
+
+    private static func fnv1a(_ slice: Data.SubSequence) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in slice {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return hash
+    }
+}
+
+/// Serialized LRU cache of unlocked `PDFKit.PDFDocument` instances for one isolated execution lane.
+/// PDFKit is not cross-thread reentrant on a single `PDFDocument` instance, so each lane holds its own
+/// lock-serialized cache (metadata lane, interactive text/link lane, search lane, render lane).
+nonisolated final class PDFDocumentLaneCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(fingerprint: PDFDataFingerprint, document: PDFKit.PDFDocument)] = []
+    private let maxEntries: Int
+
+    init(maxEntries: Int = 2) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    func withDocument<T>(for data: Data, _ body: (PDFKit.PDFDocument) -> T) -> T? {
+        guard !data.isEmpty else { return nil }
+        let fp = PDFDataFingerprint(data)
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let idx = entries.firstIndex(where: { $0.fingerprint == fp }) {
+            let entry = entries.remove(at: idx)
+            entries.append(entry)
+            return body(entry.document)
+        }
+
+        guard let doc = PDFCanvasCache.openUnlockedPDFKitDocument(from: data) else {
+            return nil
+        }
+        entries.append((fingerprint: fp, document: doc))
+        while entries.count > maxEntries {
+            entries.removeFirst()
+        }
+        return body(doc)
+    }
+
+    func remove(for fingerprint: PDFDataFingerprint) {
+        lock.lock()
+        entries.removeAll { $0.fingerprint == fingerprint }
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        entries.removeAll()
+        lock.unlock()
+    }
+}
+
+/// Thread-safe, lazy byte-budgeted LRU zoom-aware `PDFKit` (with `CGPDFDocument` fallback) tile & thumbnail renderer.
 /// - Parses `PDFKit.PDFDocument` lazily on its dedicated serial `renderQueue` (never across threads)
 ///   so annotations (`/Annots` — PencilKit/Freeform ink, Preview markup, stamps, form widgets,
 ///   appearance streams `/AP`) and owner-encrypted PDFs render identically to macOS Preview.
 /// - Quantizes zoom into discrete buckets `[1.0, 1.5, 2.0, 3.0, 4.0, 6.0]` × display scale,
 ///   capped at `4096px` max dimension per tile so memory stays tightly bounded.
-/// - Maintains an LRU cache (`CGImage`) plus a lightweight ~120pt thumbnail cache
-///   for the Pages navigator and instant low-res fallback during fast scrolling/zooming.
+/// - Enforces strict byte-budgeted LRU caps for both tiles (~128 MB macOS / ~96 MB iOS) and thumbnails
+///   (~32 MB macOS / ~24 MB iOS), and prioritizes visible pages over thumbnails & adjacent prefetches
+///   while dropping stale off-screen jobs immediately during fast scrolls/zooms.
 nonisolated final class PDFCanvasCache: @unchecked Sendable {
     static let zoomBuckets: [CGFloat] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
     static let maxTilePixelDimension: CGFloat = 4096
-    static let maxCachedTiles: Int = 14
+    static let maxCachedTiles: Int = 48
+    static let maxCachedThumbs: Int = 120
     static let thumbnailTargetWidthPt: CGFloat = 120
+    #if os(iOS)
+    static let maxTileCacheBytes: Int = 96 * 1024 * 1024
+    static let maxThumbCacheBytes: Int = 24 * 1024 * 1024
+    #else
+    static let maxTileCacheBytes: Int = 128 * 1024 * 1024
+    static let maxThumbCacheBytes: Int = 32 * 1024 * 1024
+    #endif
 
     private static let sharedCIContext = CIContext(options: nil)
+    /// Shared metadata/outline/widget `PDFDocument` lane so opening a PDF reuses one parsed document
+    /// across page-size extraction, outline extraction, and signature widget inspection.
+    private static let metadataDocumentCache = PDFDocumentLaneCache(maxEntries: 2)
+
+    static func withSharedMetadataDocument<T>(for data: Data, _ body: (PDFKit.PDFDocument) -> T) -> T? {
+        metadataDocumentCache.withDocument(for: data, body)
+    }
 
     private struct TileKey: Hashable {
         let pageIndex: Int
@@ -44,7 +140,32 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         let smartInvert: Bool
     }
 
+    private enum RenderPriority: Int, Comparable {
+        case visibleMissing = 0
+        case visibleUpgrade = 1
+        case thumbnail = 2
+        case prefetch = 3
+
+        static func < (lhs: RenderPriority, rhs: RenderPriority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    private enum JobKey: Hashable {
+        case tile(TileKey)
+        case thumb(ThumbKey)
+    }
+
+    private struct QueuedJob {
+        let key: JobKey
+        let displayScale: CGFloat
+        var priority: RenderPriority
+        var sequence: UInt64
+        var completions: [@MainActor () -> Void]
+    }
+
     private let pdfData: Data
+    private let dataFingerprint: PDFDataFingerprint
     private let pageSizes: [CodablePoint]
     private let pdfDocument: CGPDFDocument?
     /// Accessed strictly on the serial `renderQueue` to preserve PDFKit thread-safety.
@@ -54,16 +175,33 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     private let lock = NSLock()
 
     private var tileCache: [TileKey: CGImage] = [:]
+    private var tileByteCosts: [TileKey: Int] = [:]
+    private var tileCacheBytes: Int = 0
     private var tileLRUOrder: [TileKey] = []
     private var inFlightTiles: Set<TileKey> = []
 
     private var thumbCGImages: [ThumbKey: CGImage] = [:]
+    private var thumbByteCosts: [ThumbKey: Int] = [:]
+    private var thumbCacheBytes: Int = 0
+    private var thumbLRUOrder: [ThumbKey] = []
     private var inFlightThumbs: Set<ThumbKey> = []
+
+    private var pendingJobs: [QueuedJob] = []
+    private var isRenderLoopActive: Bool = false
+    private var nextJobSequence: UInt64 = 0
+    private var cacheGeneration: UInt64 = 0
+
+    private var hasViewportFocus: Bool = false
+    private var activeVisiblePages: Set<Int> = []
+    private var activeAdjacentPages: Set<Int> = []
+    private var activeBucketIndex: Int = 0
+    private var activeSmartInvert: Bool = false
 
     private var debouncedWorkItems: [Int: DispatchWorkItem] = [:]
 
     init(pdfData: Data, pageSizes: [CodablePoint]) {
         self.pdfData = pdfData
+        self.dataFingerprint = PDFDataFingerprint(pdfData)
         self.pageSizes = pageSizes
         self.pdfDocument = Self.openUnlockedCGPDFDocument(from: pdfData)
     }
@@ -118,15 +256,18 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     /// and respecting each page's rotation. Never rasterizes any page content.
     static func extractPageSizes(from data: Data) -> [CodablePoint]? {
         guard !data.isEmpty else { return nil }
-        if let kitDoc = openUnlockedPDFKitDocument(from: data), kitDoc.pageCount > 0 {
-            var sizes: [CodablePoint] = []
-            sizes.reserveCapacity(kitDoc.pageCount)
+        if let sizes: [CodablePoint] = withSharedMetadataDocument(for: data, { kitDoc in
+            guard kitDoc.pageCount > 0 else { return [] }
+            var result: [CodablePoint] = []
+            result.reserveCapacity(kitDoc.pageCount)
             for idx in 0..<kitDoc.pageCount {
                 guard let page = kitDoc.page(at: idx) else { continue }
                 let sz = effectivePageSize(for: page)
-                sizes.append(CodablePoint(CGPoint(x: sz.width, y: sz.height)))
+                result.append(CodablePoint(CGPoint(x: sz.width, y: sz.height)))
             }
-            if !sizes.isEmpty { return sizes }
+            return result
+        }), !sizes.isEmpty {
+            return sizes
         }
         guard let doc = openUnlockedCGPDFDocument(from: data),
               doc.numberOfPages > 0 else {
@@ -181,42 +322,43 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     /// Extracts the hierarchical Table of Contents (outline) from raw PDF bytes via `PDFKit`.
     /// Runs safely off the main thread and returns an empty array if the PDF has no outline.
     static func extractOutline(from data: Data) -> [PDFOutlineItem] {
-        guard !data.isEmpty,
-              let pdfDoc = openUnlockedPDFKitDocument(from: data),
-              let root = pdfDoc.outlineRoot,
-              root.numberOfChildren > 0 else {
-            return []
-        }
-
-        func walk(_ node: PDFOutline, prefix: String, depth: Int) -> [PDFOutlineItem] {
-            guard depth < 16 else { return [] }
-            var result: [PDFOutlineItem] = []
-            let count = node.numberOfChildren
-            result.reserveCapacity(count)
-            for i in 0..<count {
-                guard let child = node.child(at: i) else { continue }
-                let rawTitle = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let destPage: PDFPage? = child.destination?.page
-                    ?? (child.action as? PDFActionGoTo)?.destination.page
-                let resolvedIndex: Int? = {
-                    guard let page = destPage else { return nil }
-                    let idx = pdfDoc.index(for: page)
-                    return idx == NSNotFound ? nil : idx
-                }()
-                let itemId = prefix.isEmpty ? "\(i)" : "\(prefix).\(i)"
-                let subItems = walk(child, prefix: itemId, depth: depth + 1)
-                let title = rawTitle.isEmpty ? (resolvedIndex.map { "Page \($0 + 1)" } ?? "Untitled") : rawTitle
-                result.append(PDFOutlineItem(
-                    id: itemId,
-                    title: title,
-                    pageIndex: resolvedIndex,
-                    children: subItems
-                ))
+        guard !data.isEmpty else { return [] }
+        return withSharedMetadataDocument(for: data) { pdfDoc in
+            guard let root = pdfDoc.outlineRoot,
+                  root.numberOfChildren > 0 else {
+                return []
             }
-            return result
-        }
 
-        return walk(root, prefix: "", depth: 0)
+            func walk(_ node: PDFOutline, prefix: String, depth: Int) -> [PDFOutlineItem] {
+                guard depth < 16 else { return [] }
+                var result: [PDFOutlineItem] = []
+                let count = node.numberOfChildren
+                result.reserveCapacity(count)
+                for i in 0..<count {
+                    guard let child = node.child(at: i) else { continue }
+                    let rawTitle = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let destPage: PDFPage? = child.destination?.page
+                        ?? (child.action as? PDFActionGoTo)?.destination.page
+                    let resolvedIndex: Int? = {
+                        guard let page = destPage else { return nil }
+                        let idx = pdfDoc.index(for: page)
+                        return idx == NSNotFound ? nil : idx
+                    }()
+                    let itemId = prefix.isEmpty ? "\(i)" : "\(prefix).\(i)"
+                    let subItems = walk(child, prefix: itemId, depth: depth + 1)
+                    let title = rawTitle.isEmpty ? (resolvedIndex.map { "Page \($0 + 1)" } ?? "Untitled") : rawTitle
+                    result.append(PDFOutlineItem(
+                        id: itemId,
+                        title: title,
+                        pageIndex: resolvedIndex,
+                        children: subItems
+                    ))
+                }
+                return result
+            }
+
+            return walk(root, prefix: "", depth: 0)
+        } ?? []
     }
 
     // MARK: - Zoom Quantization
@@ -276,10 +418,59 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         // Fallback 2: cached thumbnail for same page & invert mode
         let thumbKey = ThumbKey(pageIndex: pageIndex, smartInvert: wantInvert)
         if let thumb = thumbCGImages[thumbKey] {
+            touchThumbLRUUnlocked(thumbKey)
             return (thumb, false)
         }
 
         return nil
+    }
+
+    // MARK: - Viewport Focus & Priority Tile/Thumbnail Scheduler
+
+    /// Updates currently visible pages and zoom/appearance focus so the render scheduler
+    /// prioritizes visible pages, cancels stale off-screen/old-zoom jobs, and protects visible tiles during LRU eviction.
+    func updateViewportFocus(
+        visiblePages: [Int],
+        targetScale: CGFloat,
+        appearance: PDFPageAppearance
+    ) {
+        let wantInvert = (appearance == .smartInvert)
+        let desiredBucket = Self.bucketIndex(for: targetScale)
+        let visibleSet = Set(visiblePages)
+        var adjacentSet = Set<Int>()
+        if let first = visiblePages.first, let last = visiblePages.last {
+            for candidate in [first - 1, last + 1, last + 2] where candidate >= 0 && candidate < pageCount {
+                adjacentSet.insert(candidate)
+            }
+        }
+
+        lock.lock()
+        hasViewportFocus = true
+        activeVisiblePages = visibleSet
+        activeAdjacentPages = adjacentSet
+        activeBucketIndex = desiredBucket
+        activeSmartInvert = wantInvert
+
+        // Prune queued tile jobs that are no longer visible/adjacent or belong to an obsolete zoom/appearance
+        var kept: [QueuedJob] = []
+        kept.reserveCapacity(pendingJobs.count)
+        for job in pendingJobs {
+            switch job.key {
+            case .tile(let tileKey):
+                let matchesStyle = (tileKey.bucketIndex == desiredBucket && tileKey.smartInvert == wantInvert)
+                let isVisible = visibleSet.contains(tileKey.pageIndex)
+                let isAdjacent = adjacentSet.contains(tileKey.pageIndex)
+                if matchesStyle && (isVisible || (job.priority == .prefetch && isAdjacent)) {
+                    kept.append(job)
+                } else {
+                    inFlightTiles.remove(tileKey)
+                }
+            case .thumb:
+                kept.append(job)
+            }
+        }
+        pendingJobs = kept
+        lock.unlock()
     }
 
     // MARK: - Asynchronous Tile Rendering
@@ -291,87 +482,70 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         appearance: PDFPageAppearance = .original,
         completion: @escaping @MainActor () -> Void
     ) {
+        enqueueTileRender(
+            pageIndex: pageIndex,
+            targetScale: targetScale,
+            displayScale: displayScale,
+            appearance: appearance,
+            priority: .visibleMissing,
+            completion: completion
+        )
+    }
+
+    private func enqueueTileRender(
+        pageIndex: Int,
+        targetScale: CGFloat,
+        displayScale: CGFloat,
+        appearance: PDFPageAppearance,
+        priority: RenderPriority,
+        completion: @escaping @MainActor () -> Void
+    ) {
         guard pageIndex >= 0, pageIndex < pageCount else { return }
         let wantInvert = (appearance == .smartInvert)
         let bIdx = Self.bucketIndex(for: targetScale)
         let key = TileKey(pageIndex: pageIndex, bucketIndex: bIdx, smartInvert: wantInvert)
+        let jobKey = JobKey.tile(key)
 
         lock.lock()
-        if tileCache[key] != nil || inFlightTiles.contains(key) {
+        if tileCache[key] != nil {
+            touchLRUUnlocked(key)
+            lock.unlock()
+            return
+        }
+        if let existingIdx = pendingJobs.firstIndex(where: { $0.key == jobKey }) {
+            if priority < pendingJobs[existingIdx].priority {
+                pendingJobs[existingIdx].priority = priority
+            }
+            pendingJobs[existingIdx].completions.append(completion)
+            lock.unlock()
+            return
+        }
+        if inFlightTiles.contains(key) {
             lock.unlock()
             return
         }
         inFlightTiles.insert(key)
+        nextJobSequence &+= 1
+        pendingJobs.append(QueuedJob(
+            key: jobKey,
+            displayScale: max(displayScale, 1.0),
+            priority: priority,
+            sequence: nextJobSequence,
+            completions: [completion]
+        ))
+        let shouldStartLoop = !isRenderLoopActive
+        if shouldStartLoop { isRenderLoopActive = true }
         lock.unlock()
 
-        let bucketScale = Self.zoomBuckets[bIdx]
-        let rawPixelScale = bucketScale * max(displayScale, 1.0)
-
-        renderQueue.async { [weak self] in
-            guard let self else { return }
-            defer {
-                self.lock.lock()
-                self.inFlightTiles.remove(key)
-                self.lock.unlock()
-            }
-
-            let rendered: CGImage?
-            if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
-               let kitPage = kitDoc.page(at: pageIndex) {
-                let ptSize: CGSize
-                if self.pageSizes.indices.contains(pageIndex) {
-                    ptSize = CGSize(width: self.pageSizes[pageIndex].x, height: self.pageSizes[pageIndex].y)
-                } else {
-                    ptSize = Self.effectivePageSize(for: kitPage)
-                }
-                let maxPt = max(ptSize.width, ptSize.height, 1)
-                let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
-                let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
-                let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
-                rendered = Self.renderPageCGImage(
-                    page: kitPage,
-                    pixelWidth: pxW,
-                    pixelHeight: pxH,
-                    smartInvert: wantInvert
-                )
-            } else if let doc = self.pdfDocument,
-                      let page = doc.page(at: pageIndex + 1) {
-                let ptSize: CGSize
-                if self.pageSizes.indices.contains(pageIndex) {
-                    ptSize = CGSize(width: self.pageSizes[pageIndex].x, height: self.pageSizes[pageIndex].y)
-                } else {
-                    ptSize = Self.effectivePageSize(for: page)
-                }
-                let maxPt = max(ptSize.width, ptSize.height, 1)
-                let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
-                let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
-                let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
-                rendered = Self.renderPageCGImage(
-                    page: page,
-                    pixelWidth: pxW,
-                    pixelHeight: pxH,
-                    smartInvert: wantInvert
-                )
-            } else {
-                rendered = nil
-            }
-
-            guard let cgImg = rendered else {
-                return
-            }
-
-            self.lock.lock()
-            self.insertTileUnlocked(cgImg, for: key)
-            self.lock.unlock()
-
-            Task { @MainActor in
-                completion()
+        if shouldStartLoop {
+            renderQueue.async { [weak self] in
+                self?.drainRenderQueue()
             }
         }
     }
 
-    /// Schedules a debounced tile render (~120ms) when a lower-resolution fallback tile is already visible,
-    /// or dispatches immediately when no image is cached yet so pages never stay blank.
+    /// Schedules a debounced tile render (~50ms) when a lower-resolution fallback tile is already visible,
+    /// or dispatches immediately at top priority when no image is cached yet so pages never stay blank.
     func scheduleRenderIfNeeded(
         pageIndex: Int,
         targetScale: CGFloat,
@@ -381,11 +555,12 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         completion: @escaping @MainActor () -> Void
     ) {
         if !hasFallback {
-            requestRender(
+            enqueueTileRender(
                 pageIndex: pageIndex,
                 targetScale: targetScale,
                 displayScale: displayScale,
                 appearance: appearance,
+                priority: .visibleMissing,
                 completion: completion
             )
             return
@@ -394,11 +569,12 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         lock.lock()
         debouncedWorkItems[pageIndex]?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            self?.requestRender(
+            self?.enqueueTileRender(
                 pageIndex: pageIndex,
                 targetScale: targetScale,
                 displayScale: displayScale,
                 appearance: appearance,
+                priority: .visibleUpgrade,
                 completion: completion
             )
         }
@@ -409,7 +585,8 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     }
 
     /// Background-prefetches neighboring pages (`max+1`, `min-1`, `max+2`) at the current zoom bucket
-    /// so scrolling forward or backward lands on already-crisp tiles.
+    /// at lowest queue priority so scrolling forward or backward lands on already-crisp tiles
+    /// without delaying visible pages.
     func prefetchAdjacentPages(
         around visiblePages: [Int],
         targetScale: CGFloat,
@@ -419,11 +596,12 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         guard let first = visiblePages.first, let last = visiblePages.last, pageCount > 1 else { return }
         let candidates = [last + 1, first - 1, last + 2].filter { $0 >= 0 && $0 < pageCount }
         for idx in candidates {
-            requestRender(
+            enqueueTileRender(
                 pageIndex: idx,
                 targetScale: targetScale,
                 displayScale: displayScale,
                 appearance: appearance,
+                priority: .prefetch,
                 completion: {}
             )
         }
@@ -439,84 +617,254 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         guard pageIndex >= 0, pageIndex < pageCount else { return nil }
         let wantInvert = (appearance == .smartInvert)
         let key = ThumbKey(pageIndex: pageIndex, smartInvert: wantInvert)
+        let jobKey = JobKey.thumb(key)
 
         lock.lock()
         if let cgImg = thumbCGImages[key] {
+            touchThumbLRUUnlocked(key)
             lock.unlock()
             return Self.platformImage(from: cgImg)
+        }
+        if let existingIdx = pendingJobs.firstIndex(where: { $0.key == jobKey }) {
+            nextJobSequence &+= 1
+            pendingJobs[existingIdx].sequence = nextJobSequence
+            pendingJobs[existingIdx].completions.append(completion)
+            lock.unlock()
+            return nil
         }
         if inFlightThumbs.contains(key) {
             lock.unlock()
             return nil
         }
         inFlightThumbs.insert(key)
+        nextJobSequence &+= 1
+        pendingJobs.append(QueuedJob(
+            key: jobKey,
+            displayScale: 2.0,
+            priority: .thumbnail,
+            sequence: nextJobSequence,
+            completions: [completion]
+        ))
+
+        // Cap queued thumbnail backlog so fast scrolling a 500-page Pages sidebar never stalls on obsolete thumbs
+        let maxQueuedThumbs = 28
+        var queuedThumbIndices: [Int] = []
+        for (idx, j) in pendingJobs.enumerated() where j.priority == .thumbnail {
+            queuedThumbIndices.append(idx)
+        }
+        if queuedThumbIndices.count > maxQueuedThumbs {
+            let excess = queuedThumbIndices.count - maxQueuedThumbs
+            let toDrop = queuedThumbIndices.prefix(excess).sorted(by: >)
+            for idx in toDrop {
+                let removed = pendingJobs.remove(at: idx)
+                if case .thumb(let tKey) = removed.key {
+                    inFlightThumbs.remove(tKey)
+                }
+            }
+        }
+
+        let shouldStartLoop = !isRenderLoopActive
+        if shouldStartLoop { isRenderLoopActive = true }
         lock.unlock()
 
-        renderQueue.async { [weak self] in
-            guard let self else { return }
-            defer {
-                self.lock.lock()
-                self.inFlightThumbs.remove(key)
-                self.lock.unlock()
-            }
-
-            let rendered: CGImage?
-            if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
-               let kitPage = kitDoc.page(at: pageIndex) {
-                let ptSize = Self.effectivePageSize(for: kitPage)
-                let aspect = ptSize.height / max(ptSize.width, 1)
-                // Render at 2x for crisp Retina thumbnails (~240px wide)
-                let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
-                let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
-                rendered = Self.renderPageCGImage(
-                    page: kitPage,
-                    pixelWidth: pxW,
-                    pixelHeight: pxH,
-                    smartInvert: wantInvert
-                )
-            } else if let doc = self.pdfDocument,
-                      let page = doc.page(at: pageIndex + 1) {
-                let ptSize = Self.effectivePageSize(for: page)
-                let aspect = ptSize.height / max(ptSize.width, 1)
-                // Render at 2x for crisp Retina thumbnails (~240px wide)
-                let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
-                let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
-                rendered = Self.renderPageCGImage(
-                    page: page,
-                    pixelWidth: pxW,
-                    pixelHeight: pxH,
-                    smartInvert: wantInvert
-                )
-            } else {
-                rendered = nil
-            }
-
-            guard let cgImg = rendered else {
-                return
-            }
-
-            self.lock.lock()
-            self.thumbCGImages[key] = cgImg
-            self.lock.unlock()
-
-            Task { @MainActor in
-                completion()
+        if shouldStartLoop {
+            renderQueue.async { [weak self] in
+                self?.drainRenderQueue()
             }
         }
         return nil
     }
 
+    /// Runs strictly on `renderQueue`, draining queued tile/thumbnail jobs in priority order
+    /// and skipping any stale jobs cancelled by viewport changes or cache resets.
+    private func drainRenderQueue() {
+        while true {
+            lock.lock()
+            guard !pendingJobs.isEmpty else {
+                isRenderLoopActive = false
+                lock.unlock()
+                return
+            }
+
+            // Pick highest-priority job (lowest rawValue); for thumbnails prefer most recent (LIFO),
+            // for visible tiles & prefetches preserve FIFO order within the same priority.
+            var bestIdx = 0
+            for idx in 1..<pendingJobs.count {
+                let lhs = pendingJobs[idx]
+                let rhs = pendingJobs[bestIdx]
+                if lhs.priority < rhs.priority {
+                    bestIdx = idx
+                } else if lhs.priority == rhs.priority {
+                    if lhs.priority == .thumbnail {
+                        if lhs.sequence > rhs.sequence { bestIdx = idx }
+                    } else if lhs.sequence < rhs.sequence {
+                        bestIdx = idx
+                    }
+                }
+            }
+            let job = pendingJobs.remove(at: bestIdx)
+            let startGen = cacheGeneration
+
+            // Re-check staleness before doing any rasterization work
+            if case .tile(let tileKey) = job.key, hasViewportFocus {
+                let styleMatches = (tileKey.bucketIndex == activeBucketIndex && tileKey.smartInvert == activeSmartInvert)
+                let stillRelevant: Bool
+                switch job.priority {
+                case .visibleMissing, .visibleUpgrade:
+                    stillRelevant = styleMatches && activeVisiblePages.contains(tileKey.pageIndex)
+                case .prefetch:
+                    stillRelevant = styleMatches && (activeAdjacentPages.contains(tileKey.pageIndex) || activeVisiblePages.contains(tileKey.pageIndex))
+                case .thumbnail:
+                    stillRelevant = true
+                }
+                if !stillRelevant {
+                    inFlightTiles.remove(tileKey)
+                    lock.unlock()
+                    continue
+                }
+            }
+            lock.unlock()
+
+            switch job.key {
+            case .tile(let key):
+                let bucketScale = Self.zoomBuckets[key.bucketIndex]
+                let rawPixelScale = bucketScale * job.displayScale
+                let rendered: CGImage? = autoreleasepool {
+                    if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
+                       let kitPage = kitDoc.page(at: key.pageIndex) {
+                        let ptSize: CGSize
+                        if self.pageSizes.indices.contains(key.pageIndex) {
+                            ptSize = CGSize(width: self.pageSizes[key.pageIndex].x, height: self.pageSizes[key.pageIndex].y)
+                        } else {
+                            ptSize = Self.effectivePageSize(for: kitPage)
+                        }
+                        let maxPt = max(ptSize.width, ptSize.height, 1)
+                        let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
+                        let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
+                        let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
+                        return Self.renderPageCGImage(
+                            page: kitPage,
+                            pixelWidth: pxW,
+                            pixelHeight: pxH,
+                            smartInvert: key.smartInvert
+                        )
+                    } else if let doc = self.pdfDocument,
+                              let page = doc.page(at: key.pageIndex + 1) {
+                        let ptSize: CGSize
+                        if self.pageSizes.indices.contains(key.pageIndex) {
+                            ptSize = CGSize(width: self.pageSizes[key.pageIndex].x, height: self.pageSizes[key.pageIndex].y)
+                        } else {
+                            ptSize = Self.effectivePageSize(for: page)
+                        }
+                        let maxPt = max(ptSize.width, ptSize.height, 1)
+                        let cappedScale = min(rawPixelScale, Self.maxTilePixelDimension / maxPt)
+                        let pxW = max(2, Int((ptSize.width * cappedScale).rounded()))
+                        let pxH = max(2, Int((ptSize.height * cappedScale).rounded()))
+                        return Self.renderPageCGImage(
+                            page: page,
+                            pixelWidth: pxW,
+                            pixelHeight: pxH,
+                            smartInvert: key.smartInvert
+                        )
+                    }
+                    return nil
+                }
+
+                var shouldNotify = false
+                lock.lock()
+                inFlightTiles.remove(key)
+                if let cgImg = rendered, cacheGeneration == startGen {
+                    insertTileUnlocked(cgImg, for: key)
+                    shouldNotify = true
+                }
+                lock.unlock()
+
+                if shouldNotify {
+                    let callbacks = job.completions
+                    Task { @MainActor in
+                        for cb in callbacks { cb() }
+                    }
+                }
+
+            case .thumb(let key):
+                let rendered: CGImage? = autoreleasepool {
+                    if let kitDoc = self.resolvedPDFKitDocumentOnRenderQueue(),
+                       let kitPage = kitDoc.page(at: key.pageIndex) {
+                        let ptSize = Self.effectivePageSize(for: kitPage)
+                        let aspect = ptSize.height / max(ptSize.width, 1)
+                        // Render at 2x for crisp Retina thumbnails (~240px wide)
+                        let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
+                        let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
+                        return Self.renderPageCGImage(
+                            page: kitPage,
+                            pixelWidth: pxW,
+                            pixelHeight: pxH,
+                            smartInvert: key.smartInvert
+                        )
+                    } else if let doc = self.pdfDocument,
+                              let page = doc.page(at: key.pageIndex + 1) {
+                        let ptSize = Self.effectivePageSize(for: page)
+                        let aspect = ptSize.height / max(ptSize.width, 1)
+                        // Render at 2x for crisp Retina thumbnails (~240px wide)
+                        let pxW = Int((Self.thumbnailTargetWidthPt * 2).rounded())
+                        let pxH = max(2, min(480, Int((CGFloat(pxW) * aspect).rounded())))
+                        return Self.renderPageCGImage(
+                            page: page,
+                            pixelWidth: pxW,
+                            pixelHeight: pxH,
+                            smartInvert: key.smartInvert
+                        )
+                    }
+                    return nil
+                }
+
+                var shouldNotify = false
+                lock.lock()
+                inFlightThumbs.remove(key)
+                if let cgImg = rendered, cacheGeneration == startGen {
+                    insertThumbUnlocked(cgImg, for: key)
+                    shouldNotify = true
+                }
+                lock.unlock()
+
+                if shouldNotify {
+                    let callbacks = job.completions
+                    Task { @MainActor in
+                        for cb in callbacks { cb() }
+                    }
+                }
+            }
+        }
+    }
+
     func clearCaches() {
         lock.lock()
+        cacheGeneration &+= 1
         tileCache.removeAll()
+        tileByteCosts.removeAll()
+        tileCacheBytes = 0
         tileLRUOrder.removeAll()
         thumbCGImages.removeAll()
+        thumbByteCosts.removeAll()
+        thumbCacheBytes = 0
+        thumbLRUOrder.removeAll()
+        pendingJobs.removeAll()
+        inFlightTiles.removeAll()
+        inFlightThumbs.removeAll()
         for item in debouncedWorkItems.values { item.cancel() }
         debouncedWorkItems.removeAll()
         lock.unlock()
+
+        Self.metadataDocumentCache.remove(for: dataFingerprint)
+        PDFTextEngine.clearCache(for: dataFingerprint)
     }
 
-    // MARK: - LRU Maintenance (Lock Held)
+    // MARK: - Byte-Budgeted LRU Maintenance (Lock Held)
+
+    private static func imageByteCost(_ image: CGImage) -> Int {
+        let rowBytes = image.bytesPerRow > 0 ? image.bytesPerRow : image.width * 4
+        return max(1, rowBytes * image.height)
+    }
 
     private func touchLRUUnlocked(_ key: TileKey) {
         if let idx = tileLRUOrder.firstIndex(of: key) {
@@ -526,11 +874,53 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     }
 
     private func insertTileUnlocked(_ image: CGImage, for key: TileKey) {
+        if let oldCost = tileByteCosts[key] {
+            tileCacheBytes = max(0, tileCacheBytes - oldCost)
+        }
+        let cost = Self.imageByteCost(image)
         tileCache[key] = image
+        tileByteCosts[key] = cost
+        tileCacheBytes += cost
         touchLRUUnlocked(key)
-        while tileLRUOrder.count > Self.maxCachedTiles {
-            let evicted = tileLRUOrder.removeFirst()
+
+        while (tileCacheBytes > Self.maxTileCacheBytes && tileLRUOrder.count > 1)
+                || tileLRUOrder.count > Self.maxCachedTiles {
+            // Prefer evicting the oldest non-visible tile so currently displayed pages stay crisp
+            let evictIdx = tileLRUOrder.firstIndex(where: { $0 != key && !activeVisiblePages.contains($0.pageIndex) })
+                ?? tileLRUOrder.firstIndex(where: { $0 != key })
+                ?? 0
+            let evicted = tileLRUOrder.remove(at: evictIdx)
             tileCache.removeValue(forKey: evicted)
+            if let old = tileByteCosts.removeValue(forKey: evicted) {
+                tileCacheBytes = max(0, tileCacheBytes - old)
+            }
+        }
+    }
+
+    private func touchThumbLRUUnlocked(_ key: ThumbKey) {
+        if let idx = thumbLRUOrder.firstIndex(of: key) {
+            thumbLRUOrder.remove(at: idx)
+        }
+        thumbLRUOrder.append(key)
+    }
+
+    private func insertThumbUnlocked(_ image: CGImage, for key: ThumbKey) {
+        if let oldCost = thumbByteCosts[key] {
+            thumbCacheBytes = max(0, thumbCacheBytes - oldCost)
+        }
+        let cost = Self.imageByteCost(image)
+        thumbCGImages[key] = image
+        thumbByteCosts[key] = cost
+        thumbCacheBytes += cost
+        touchThumbLRUUnlocked(key)
+
+        while (thumbCacheBytes > Self.maxThumbCacheBytes && thumbLRUOrder.count > 1)
+                || thumbLRUOrder.count > Self.maxCachedThumbs {
+            let evicted = thumbLRUOrder.removeFirst()
+            thumbCGImages.removeValue(forKey: evicted)
+            if let old = thumbByteCosts.removeValue(forKey: evicted) {
+                thumbCacheBytes = max(0, thumbCacheBytes - old)
+            }
         }
     }
 
@@ -606,14 +996,16 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         pixelHeight: Int,
         smartInvert: Bool
     ) -> CGImage? {
-        if let kitDoc = openUnlockedPDFKitDocument(from: pdfData),
-           let kitPage = kitDoc.page(at: pageIndex) {
+        if let rendered: CGImage = withSharedMetadataDocument(for: pdfData, { kitDoc -> CGImage? in
+            guard let kitPage = kitDoc.page(at: pageIndex) else { return nil }
             return renderPageCGImage(
                 page: kitPage,
                 pixelWidth: pixelWidth,
                 pixelHeight: pixelHeight,
                 smartInvert: smartInvert
             )
+        }).flatMap({ $0 }) {
+            return rendered
         }
         if let cgDoc = openUnlockedCGPDFDocument(from: pdfData),
            let cgPage = cgDoc.page(at: pageIndex + 1) {
@@ -776,6 +1168,11 @@ enum PDFCanvasRenderer {
         let eraserWidth = model.eraserSettings.size / max(scale, 0.01)
 
         model.spatialGrid.sync(with: model.strokes)
+
+        if let cache = model.pdfCache {
+            cache.updateViewportFocus(visiblePages: visiblePages, targetScale: scale, appearance: appearance)
+        }
+        PDFTextEngine.prewarmPages(visiblePages, in: pdf.pdfData)
 
         for pageIdx in visiblePages {
             let pageRect = pdf.pageRect(at: pageIdx)

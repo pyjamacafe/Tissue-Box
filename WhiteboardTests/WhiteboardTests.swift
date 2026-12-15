@@ -5204,4 +5204,260 @@ final class WhiteboardTests: XCTestCase {
         model.flushAutoSave(drainBackgroundQueue: true)
         XCTAssertEqual(model.boards.first(where: { $0.id == boardId })?.markdownWordCount, 1)
     }
+
+    // MARK: - Phase P1 Canvas, MarkdownTextEngine & Eraser Optimization Tests
+
+    private func cgPathElements(_ path: CGPath) -> [(CGPathElementType, [CGPoint])] {
+        var elements: [(CGPathElementType, [CGPoint])] = []
+        path.applyWithBlock { ptr in
+            let el = ptr.pointee
+            switch el.type {
+            case .moveToPoint, .addLineToPoint:
+                elements.append((el.type, [el.points[0]]))
+            case .addQuadCurveToPoint:
+                elements.append((el.type, [el.points[0], el.points[1]]))
+            case .addCurveToPoint:
+                elements.append((el.type, [el.points[0], el.points[1], el.points[2]]))
+            case .closeSubpath:
+                elements.append((el.type, []))
+            @unknown default:
+                break
+            }
+        }
+        return elements
+    }
+
+    func testIncrementalStrokePathExactCatmullRomAndSnapResetParity() throws {
+        let incremental = IncrementalStrokePath()
+        let strokeId = UUID()
+        var points: [CGPoint] = [CGPoint(x: 10, y: 20)]
+
+        // Feed points 1-by-1 from n=2 to n=35 and assert exact bit-identical CGPath elements
+        for step in 1..<35 {
+            let x = 10 + CGFloat(step) * 7.5 + sin(CGFloat(step) * 0.45) * 14.0
+            let y = 20 + CGFloat(step) * 4.2 + cos(CGFloat(step) * 0.35) * 18.0
+            points.append(CGPoint(x: x, y: y))
+
+            let stroke = Stroke(
+                id: strokeId,
+                points: points,
+                color: .black,
+                lineWidth: 3,
+                isEraser: false,
+                isCatmullRom: true
+            )
+            let incPath = try XCTUnwrap(incremental.path(for: stroke))
+            let refPath = try XCTUnwrap(GeometryEngine.makeCGPath(for: stroke))
+
+            let incEls = cgPathElements(incPath)
+            let refEls = cgPathElements(refPath)
+            XCTAssertEqual(incEls.count, refEls.count, "Element count mismatch at n=\(points.count)")
+            for (idx, pair) in zip(incEls, refEls).enumerated() {
+                XCTAssertEqual(pair.0.0, pair.1.0, "Element type mismatch at n=\(points.count), el=\(idx)")
+                XCTAssertEqual(pair.0.1.count, pair.1.1.count)
+                for (pA, pB) in zip(pair.0.1, pair.1.1) {
+                    XCTAssertEqual(pA.x, pB.x, accuracy: 1e-10, "X mismatch at n=\(points.count), el=\(idx)")
+                    XCTAssertEqual(pA.y, pB.y, accuracy: 1e-10, "Y mismatch at n=\(points.count), el=\(idx)")
+                }
+            }
+        }
+
+        // Simulate Draw-&-Hold shape snap (same strokeId, isCatmullRom flips to false, points replaced)
+        let snappedStroke = Stroke(
+            id: strokeId,
+            points: [CGPoint(x: 10, y: 20), CGPoint(x: 250, y: 20), CGPoint(x: 250, y: 140), CGPoint(x: 10, y: 140), CGPoint(x: 10, y: 20)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false,
+            isCatmullRom: false
+        )
+        let snappedInc = try XCTUnwrap(incremental.path(for: snappedStroke))
+        let snappedRef = try XCTUnwrap(GeometryEngine.makeCGPath(for: snappedStroke))
+        let snappedIncEls = cgPathElements(snappedInc)
+        let snappedRefEls = cgPathElements(snappedRef)
+        XCTAssertEqual(snappedIncEls.count, snappedRefEls.count)
+        for (pairA, pairB) in zip(snappedIncEls, snappedRefEls) {
+            XCTAssertEqual(pairA.0, pairB.0)
+            for (pA, pB) in zip(pairA.1, pairB.1) {
+                XCTAssertEqual(pA.x, pB.x, accuracy: 1e-10)
+                XCTAssertEqual(pA.y, pB.y, accuracy: 1e-10)
+            }
+        }
+    }
+
+    func testMarkdownTextEngineCachesAndTokenizeCodeBlockPlainRuns() {
+        MarkdownTextEngine.clearCaches()
+        let sample = """
+        # Title <c:1>Accent</c>
+        - [x] **Done** `inline` _italic_
+        ```swift
+        @MainActor func compute(x: Int) -> Int { // comment
+            let value = 0x2A + 3.14 /* block
+               continues */
+            return value + x
+        }
+        ```
+        """
+
+        // Parse & measurement caches return identical results across cold and warm hits
+        let parsedCold = MarkdownTextEngine.parse(sample)
+        let parsedWarm = MarkdownTextEngine.parse(sample)
+        XCTAssertEqual(parsedCold, parsedWarm)
+
+        let sizeCold = MarkdownTextEngine.measureLabelSize(text: sample, fontSize: 16, baseBold: false)
+        let sizeWarm = MarkdownTextEngine.measureLabelSize(text: sample, fontSize: 16, baseBold: false)
+        let sizeBold = MarkdownTextEngine.measureLabelSize(text: sample, fontSize: 16, baseBold: true)
+        XCTAssertEqual(sizeCold, sizeWarm)
+        XCTAssertGreaterThan(sizeCold.width, 48)
+        XCTAssertGreaterThan(sizeCold.height, 40)
+        XCTAssertGreaterThanOrEqual(sizeBold.width, sizeCold.width * 0.9)
+
+        // Font cache returns identical font instances for identical (size, bold, italic)
+        let f1 = MarkdownTextEngine.monospaceFont(size: 14, bold: false, italic: true)
+        let f2 = MarkdownTextEngine.monospaceFont(size: 14, bold: false, italic: true)
+        XCTAssertEqual(f1, f2)
+
+        // tokenizeCodeBlock slice-based .plain accumulation preserves exact tokens with zero adjacent .plain splits
+        let longPlainIndent = String(repeating: " ", count: 256)
+        let codeLines = [
+            "\(longPlainIndent)let count = 42 + foo_bar // trailing comment",
+            "/* start block",
+            "end block */ @MainActor var label: String = \"hi\\\"there\"",
+        ]
+        let tokenized = MarkdownTextEngine.tokenizeCodeBlock(codeLines, language: "swift")
+        XCTAssertEqual(tokenized.count, 3)
+
+        // Reconstructing raw line text from tokens must be 100% lossless
+        for (rawLine, lineTokens) in zip(codeLines, tokenized) {
+            XCTAssertEqual(lineTokens.map(\.text).joined(), rawLine)
+            // Adjacent tokens must never share the same kind (all contiguous .plain runs merged)
+            for idx in 1..<lineTokens.count {
+                XCTAssertNotEqual(lineTokens[idx - 1].kind, lineTokens[idx].kind)
+            }
+        }
+        XCTAssertEqual(tokenized[0].first, SyntaxToken(text: longPlainIndent, kind: .plain))
+        XCTAssertTrue(tokenized[0].contains(SyntaxToken(text: "let", kind: .keyword)))
+        XCTAssertTrue(tokenized[0].contains(SyntaxToken(text: "42", kind: .number)))
+        XCTAssertTrue(tokenized[0].contains(SyntaxToken(text: "// trailing comment", kind: .comment)))
+        XCTAssertTrue(tokenized[2].contains(SyntaxToken(text: "@MainActor", kind: .annotation)))
+        XCTAssertTrue(tokenized[2].contains(SyntaxToken(text: "String", kind: .type)))
+        XCTAssertTrue(tokenized[2].contains(SyntaxToken(text: "\"hi\\\"there\"", kind: .string)))
+    }
+
+    func testEraserAABBPreFilterAccuracyAndNoOpSkip() {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.eraserSettings.mode = .partial
+        model.eraserSettings.eraseTarget = .all
+        model.eraserSettings.size = 20
+
+        // Near elements (around x=50, y=50) and far-away elements (around x=2000, y=2000)
+        let nearStroke = Stroke(
+            points: [CGPoint(x: 0, y: 50), CGPoint(x: 50, y: 50), CGPoint(x: 100, y: 50)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false
+        )
+        let farStroke = Stroke(
+            points: [CGPoint(x: 2000, y: 2000), CGPoint(x: 2100, y: 2000)],
+            color: .black,
+            lineWidth: 3,
+            isEraser: false
+        )
+        let nearFill = FillShape(
+            contours: [[CGPoint(x: 30, y: 30), CGPoint(x: 70, y: 30), CGPoint(x: 70, y: 70), CGPoint(x: 30, y: 70)]],
+            color: .blue,
+            opacity: 0.5
+        )
+        let farFill = FillShape(
+            contours: [[CGPoint(x: 2000, y: 2000), CGPoint(x: 2050, y: 2000), CGPoint(x: 2050, y: 2050), CGPoint(x: 2000, y: 2050)]],
+            color: .green,
+            opacity: 0.5
+        )
+        let nearShape = CanvasShape(kind: .rectangle, start: CGPoint(x: 25, y: 25), end: CGPoint(x: 75, y: 75), color: .red)
+        let farShape = CanvasShape(kind: .rectangle, start: CGPoint(x: 2000, y: 2000), end: CGPoint(x: 2100, y: 2100), color: .red)
+        let nearText = TextLabel(text: "Erase me", position: CGPoint(x: 30, y: 35), fontSize: 18, color: .black)
+        let farText = TextLabel(text: "Keep me safe", position: CGPoint(x: 2000, y: 2000), fontSize: 18, color: .black)
+
+        model.strokes = [nearStroke, farStroke]
+        model.fills = [nearFill, farFill]
+        model.shapes = [nearShape, farShape]
+        model.textLabels = [nearText, farText]
+        model.spatialGrid.rebuild(with: model.strokes)
+
+        // 1) Erasing empty canvas space must NOT bump committedRevision or record undo state
+        let revBeforeMiss = model.committedRevision
+        model.beginStroke(at: CGPoint(x: 900, y: 900), isEraser: true)
+        model.addPoint(CGPoint(x: 950, y: 950))
+        model.endStroke()
+        XCTAssertEqual(model.committedRevision, revBeforeMiss)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertEqual(model.strokes.count, 2)
+        XCTAssertEqual(model.strokes[0].id, nearStroke.id)
+        XCTAssertEqual(model.strokes[1].id, farStroke.id)
+
+        // 2) Erasing across (50, 50) erases near elements while preserving far elements with original UUIDs
+        model.beginStroke(at: CGPoint(x: 50, y: 20), isEraser: true)
+        model.addPoint(CGPoint(x: 50, y: 50))
+        model.addPoint(CGPoint(x: 50, y: 80))
+        model.endStroke()
+
+        XCTAssertTrue(model.strokes.contains(where: { $0.id == farStroke.id }))
+        XCTAssertFalse(model.strokes.contains(where: { $0.id == nearStroke.id }))
+        XCTAssertEqual(model.fills.map(\.id), [farFill.id])
+        XCTAssertEqual(model.shapes.map(\.id), [farShape.id])
+        XCTAssertEqual(model.textLabels.map(\.id), [farText.id])
+    }
+
+    func testLiveMoveAndRotateTransformFastPathAndCachedRotationHandle() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.currentTool = .select
+
+        let stroke = Stroke(points: [CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)], color: .black, lineWidth: 2, isEraser: false)
+        let boxA = CanvasShape(kind: .rectangle, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 100, y: 80), color: .black)
+        let boxB = CanvasShape(kind: .rectangle, start: CGPoint(x: 260, y: 100), end: CGPoint(x: 360, y: 180), color: .black)
+        let conn = CanvasShape(
+            kind: .arrow,
+            start: boxA.anchorPoint(for: .right),
+            end: boxB.anchorPoint(for: .left),
+            color: .black,
+            startBinding: ConnectorBinding(shapeId: boxA.id, anchor: .right),
+            endBinding: ConnectorBinding(shapeId: boxB.id, anchor: .left)
+        )
+        model.strokes = [stroke]
+        model.shapes = [boxA, boxB, conn]
+        model.spatialGrid.rebuild(with: model.strokes)
+
+        // Select stroke + boxA and drag via live GPU transform fast-path
+        model.selectedStrokeIds = [stroke.id]
+        model.selectedShapeIds = [boxA.id]
+        let geomBefore = try XCTUnwrap(model.rotationHandleGeometry(scale: 1.0))
+
+        model.beginMove(at: CGPoint(x: 40, y: 40), scale: 1.0)
+        model.moveSelected(by: CGSize(width: 25, height: 35), scale: 1.0)
+
+        // Mid-drag: arrays stay immutable while live preview & bound connector rubber-banding update
+        XCTAssertTrue(model.liveTransformActive)
+        XCTAssertEqual(model.strokes[0].points[0].x, 0, accuracy: 0.01)
+        let liveConns = model.liveTransformedBoundConnectors()
+        XCTAssertEqual(liveConns.count, 1)
+        XCTAssertEqual(liveConns[0].cgStart.x, boxA.anchorPoint(for: .right).x + 25, accuracy: 0.1)
+        XCTAssertEqual(liveConns[0].cgStart.y, boxA.anchorPoint(for: .right).y + 35, accuracy: 0.1)
+        XCTAssertEqual(liveConns[0].cgEnd.x, boxB.anchorPoint(for: .left).x, accuracy: 0.1)
+        let geomDuring = try XCTUnwrap(model.rotationHandleGeometry(scale: 1.0))
+        XCTAssertEqual(geomDuring.pivot.x, geomBefore.pivot.x + 25, accuracy: 0.1)
+        XCTAssertEqual(geomDuring.pivot.y, geomBefore.pivot.y + 35, accuracy: 0.1)
+
+        // Commit bakes final geometry cleanly and clears liveTransformActive
+        model.commitMove()
+        XCTAssertFalse(model.liveTransformActive)
+        XCTAssertEqual(model.strokes[0].points[0].x, 25, accuracy: 0.01)
+        XCTAssertEqual(model.strokes[0].points[0].y, 35, accuracy: 0.01)
+        let committedConn = try XCTUnwrap(model.shapes.first(where: { $0.id == conn.id }))
+        XCTAssertEqual(committedConn.cgStart.x, boxA.anchorPoint(for: .right).x + 25, accuracy: 0.1)
+
+        // Single undo reverts cleanly to pre-move state
+        model.undo()
+        XCTAssertEqual(model.strokes[0].points[0].x, 0, accuracy: 0.01)
+        XCTAssertEqual(model.strokes[0].points[0].y, 0, accuracy: 0.01)
+    }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { drawingStore, shallowEqual, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
   isSelectionTool,
@@ -101,8 +101,61 @@ function contrastOnColor(c: { r: number; g: number; b: number }): string {
   return lum > 0.6 ? '#000000' : '#ffffff';
 }
 
-export const Toolbar: React.FC<ToolbarProps> = (props) => {
-  const state = useDrawingState();
+export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
+  const state = useDrawingSelector(
+    (s) => ({
+      activePDFOverlayTool: s.activePDFOverlayTool,
+      appSettings: s.appSettings,
+      canRedo: s.canRedo,
+      canUndo: s.canUndo,
+      currentPDFPageIndex: s.currentPDFPageIndex,
+      currentTool: s.currentTool,
+      isEditingText: s.isEditingText,
+      isPDFAnnotationMode: s.isPDFAnnotationMode,
+      isPDFZoomLocked: s.isPDFZoomLocked,
+      isPDFMode: s.pdfDocument !== null,
+      pdfPageCount: s.pdfDocument?.pageSizes.length ?? 0,
+      pdfScrollMode: s.pdfDocument?.scrollMode ?? 'continuous',
+      pdfAppearance: s.pdfDocument?.appearance ?? 'original',
+      pdfBookmarks: s.pdfDocument?.bookmarks,
+      pdfZoomMode: s.pdfZoomMode,
+      pinnedToolbarItems: s.pinnedToolbarItems,
+      scenesCount: s.scenes.length,
+      hasSelection:
+        s.selectedStrokeIds.length > 0 ||
+        s.selectedFillIds.length > 0 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0,
+      isImageOnlySelection:
+        s.selectedImageIds.length > 0 &&
+        s.selectedStrokeIds.length === 0 &&
+        s.selectedFillIds.length === 0 &&
+        s.selectedShapeIds.length === 0 &&
+        s.selectedTextIds.length === 0,
+      isEmptyCanvas:
+        s.strokes.length === 0 &&
+        s.fills.length === 0 &&
+        s.placedImages.length === 0 &&
+        s.shapes.length === 0 &&
+        s.textLabels.length === 0,
+      sessionStylusMode: s.sessionStylusMode,
+      zoomPct: Math.round(s.zoomDisplayScale * 100),
+      penPresetIndex: s.penPresetIndex,
+      sharpiePresetIndex: s.sharpiePresetIndex,
+      highlighterPresetIndex: s.highlighterPresetIndex,
+      fillPresetIndex: s.fillPresetIndex,
+      shapePresetIndex: s.shapePresetIndex,
+      textPresetIndex: s.textPresetIndex,
+      penSettings: s.penSettings,
+      sharpieSettings: s.sharpieSettings,
+      highlighterSettings: s.highlighterSettings,
+      fillSettings: s.fillSettings,
+      shapeSettings: s.shapeSettings,
+      textSettings: s.textSettings,
+    }),
+    shallowEqual
+  );
   const [draggedItem, setDraggedItem] = useState<ToolbarItemID | null>(null);
   const [trayDropActive, setTrayDropActive] = useState(false);
   const [activeMoreTab, setActiveMoreTab] = useState<'tools' | 'actions' | 'export' | 'config'>('tools');
@@ -128,8 +181,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
   const isVertical =
     state.appSettings.toolbarDockEdge === 'left' || state.appSettings.toolbarDockEdge === 'right';
-  const isPDFMode = state.pdfDocument !== null;
-  const pdfPageCount = state.pdfDocument?.pageSizes.length ?? 0;
+  const isPDFMode = state.isPDFMode;
+  const pdfPageCount = state.pdfPageCount;
 
   useEffect(() => {
     if (!isPDFMode) {
@@ -155,13 +208,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       input.select();
     }
   }, [isEditingPageNum]);
-  const hasSelection = drawingStore.hasSelection;
-  const isEmptyCanvas =
-    state.strokes.length === 0 &&
-    state.fills.length === 0 &&
-    state.placedImages.length === 0 &&
-    state.shapes.length === 0 &&
-    state.textLabels.length === 0;
+  const hasSelection = state.hasSelection;
+  const isEmptyCanvas = state.isEmptyCanvas;
 
   const getIcon = (id: ToolbarItemID): IconName => {
     if (id === 'darkMode') {
@@ -457,7 +505,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
         {isPDFMode && !props.isCustomizing ? (
           <>
             {(() => {
-              const isTwoPage = state.pdfDocument?.scrollMode === 'twoPage';
+              const isTwoPage = state.pdfScrollMode === 'twoPage';
               const clampedIdx = Math.min(
                 Math.max(state.currentPDFPageIndex, 0),
                 Math.max(pdfPageCount - 1, 0)
@@ -489,7 +537,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
               };
 
               const zm = state.pdfZoomMode;
-              const zoomPct = Math.round(state.zoomDisplayScale * 100);
+              const zoomPct = state.zoomPct;
               const zoomLocked = state.isPDFZoomLocked;
               const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
               const zoomModeTooltip = zoomLocked
@@ -804,7 +852,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
           if (item === 'scenes') {
             if (isPDFMode) {
-              const isTwoPage = state.pdfDocument?.scrollMode === 'twoPage';
+              const isTwoPage = state.pdfScrollMode === 'twoPage';
               const clampedIdx = Math.min(Math.max(state.currentPDFPageIndex, 0), Math.max(pdfPageCount - 1, 0));
               const spreadLeft = Math.floor(clampedIdx / 2) * 2;
               const atFirst = isTwoPage ? spreadLeft <= 0 : state.currentPDFPageIndex <= 0;
@@ -903,7 +951,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                   <button
                     type="button"
                     className="toolbar-btn compact"
-                    disabled={state.scenes.length === 0}
+                    disabled={state.scenesCount === 0}
                     data-tooltip="Previous Scene"
                     data-shortcut=","
                     aria-label="Previous Scene (,)"
@@ -927,14 +975,14 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
                     }}
                   >
                     <Icon name="scenes" size={17} />
-                    {state.scenes.length > 0 && (
-                      <span className="count-badge">{state.scenes.length}</span>
+                    {state.scenesCount > 0 && (
+                      <span className="count-badge">{state.scenesCount}</span>
                     )}
                   </button>
                   <button
                     type="button"
                     className="toolbar-btn compact"
-                    disabled={state.scenes.length === 0}
+                    disabled={state.scenesCount === 0}
                     data-tooltip="Next Scene"
                     data-shortcut="."
                     aria-label="Next Scene (.)"
@@ -1032,7 +1080,7 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
           Math.max(state.currentPDFPageIndex, 0),
           Math.max(pdfPageCount - 1, 0)
         );
-        const isBookmarked = (state.pdfDocument?.bookmarks ?? []).some(
+        const isBookmarked = (state.pdfBookmarks ?? []).some(
           (b) => b.pageIndex === clampedIdx
         );
         return (
@@ -1115,8 +1163,8 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
 
       {/* View Options Sub-Toolbar */}
       {isPDFMode && props.activePDFSubBar === 'viewOptions' && !props.isCustomizing && (() => {
-        const scrollMode = state.pdfDocument?.scrollMode ?? 'continuous';
-        const appearance = state.pdfDocument?.appearance ?? 'original';
+        const scrollMode = state.pdfScrollMode;
+        const appearance = state.pdfAppearance;
         const showShadow = state.appSettings.showPDFPageShadow !== false;
         return (
           <div
@@ -1248,15 +1296,10 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       })()}
 
       {(() => {
-        const isImageOnlySelection =
-          state.selectedImageIds.length > 0 &&
-          state.selectedStrokeIds.length === 0 &&
-          state.selectedFillIds.length === 0 &&
-          state.selectedShapeIds.length === 0 &&
-          state.selectedTextIds.length === 0;
+        const isImageOnlySelection = state.isImageOnlySelection;
         const hasInlineSelectionPill =
           isSelectionTool(state.currentTool) &&
-          drawingStore.hasSelection &&
+          state.hasSelection &&
           !state.isEditingText &&
           !isImageOnlySelection;
         const hasToolSettingsPill = Boolean(
@@ -1807,4 +1850,4 @@ export const Toolbar: React.FC<ToolbarProps> = (props) => {
       )}
     </>
   );
-};
+});

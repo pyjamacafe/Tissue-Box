@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
@@ -8,25 +8,13 @@ import {
   PDFSidebar,
   usePDFOutline,
 } from './components/PDFNavigation';
-import { PDFSearchBar } from './components/PDFSearchBar';
-import { SignatureModal } from './components/SignatureModal';
-import { PDFContactSheet } from './components/PDFContactSheet';
-import { PDFSlideshow } from './components/PDFSlideshow';
-import { PDFPageOrganizer } from './components/PDFPageOrganizer';
-import { PDFInspectorModal, type PDFInspectorTab } from './components/PDFInspectorModal';
-import {
-  PDFDigitalSignatureBanner,
-  PDFDigitalSignModal,
-} from './components/PDFDigitalSignatureUI';
-import { PDFPasswordUnlockModal, PDFProtectExportModal } from './components/PDFPasswordModals';
-import { PDFExportOptionsModal } from './components/PDFExportOptionsModal';
+import type { PDFInspectorTab } from './components/PDFInspectorModal';
 import { RadialPalette } from './components/RadialPalette';
 import { ScenesPopover } from './components/ScenesPopover';
 import { QuickSelectionMenu, SelectionPill } from './components/SelectionPill';
-import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import type { SettingsTabId } from './components/SettingsModal';
 import { Toolbar, type ActivePDFSubBar } from './components/Toolbar';
 import { ToolSettingsPill } from './components/ToolSettingsPill';
-import { WalkthroughOverlay } from './components/WalkthroughOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import {
   TabbedCollapsedSidebarToggle,
@@ -35,16 +23,6 @@ import {
   TabbedSidebarResizeHandle,
   TabbedTrashDetail,
 } from './components/TabbedSidebar';
-import { MarkdownWorkspace } from './components/MarkdownWorkspace';
-import {
-  computeMarkdownStats,
-  renderMarkdownThumbnailDataUrl,
-} from './engine/markdownDocument';
-import {
-  exportMarkdownAsHTML,
-  exportMarkdownAsMD,
-  exportMarkdownAsPDF,
-} from './engine/markdownExport';
 import {
   registerMarkdownWebHandle,
   unregisterMarkdownWebHandle,
@@ -63,39 +41,12 @@ import {
   removeFileLastLocation,
   saveFileLastLocation,
 } from './utils/fileLastLocation';
-import {
-  downloadBlob,
-  exportAnnotatedPDFBytes,
-  exportCanvasPDFBytes,
-  exportScenesPDFBytes,
-} from './engine/pdfExport';
-import {
-  applyExportFiltersAndRedactions,
-  printPDFBytes,
-} from './engine/pdfExportFiltersAndOCR';
-import {
-  checkAndUnlockPDF,
-  encryptPDFBytesWeb,
-  inspectPDFDocument,
-  type PDFDocumentInfo,
-} from './engine/pdfFormsAndSecurity';
-import {
-  addUserTrustedCertificate,
-  signPDFDigitally,
-  verifyPDFDigitalSignatures,
-  type PDFDigitalSignRequest,
-  type PDFSignatureVerificationReport,
+import type { PDFDocumentInfo } from './engine/pdfFormsAndSecurity';
+import type {
+  PDFDigitalSignRequest,
+  PDFSignatureVerificationReport,
 } from './engine/pdfDigitalSignature';
-import {
-  cropPDFPages,
-  deletePDFPages,
-  extractPDFPages,
-  insertBlankPDFPage,
-  mergePDFPages,
-  reorderPDFPages,
-  rotatePDFPages,
-  type PDFEditableState,
-} from './engine/pdfPageEditor';
+import type { PDFEditableState } from './engine/pdfPageEditor';
 import { acquireSharedPDFTextIndex, releaseSharedPDFTextIndex } from './engine/pdfTextEngine';
 import { isLineLikeShape } from './engine/geometry';
 import { PDF_DEFAULT_PAGE_GAP } from './engine/pdfLayout';
@@ -109,7 +60,58 @@ import {
 import { createStarterTissueSaveData } from './engine/starterTissue';
 import { base64ToBytes, bytesToBase64, decodeWBFile, encodeWBBinary } from './engine/wbCodec';
 import { boardStore, computePDFContentHash } from './store/boardStore';
-import { drawingStore, TISSUE_BOX_CLIPBOARD_PREFIX, useDrawingState } from './store/drawingStore';
+import {
+  drawingStore,
+  shallowEqual,
+  TISSUE_BOX_CLIPBOARD_PREFIX,
+  useDrawingSelector,
+} from './store/drawingStore';
+
+// Lazy-loaded heavy workspaces & modals (kept off startup bundle, Workbox-cached for offline PWA)
+const MarkdownWorkspace = React.lazy(() =>
+  import('./components/MarkdownWorkspace').then((m) => ({ default: m.MarkdownWorkspace }))
+);
+const PDFSearchBar = React.lazy(() =>
+  import('./components/PDFSearchBar').then((m) => ({ default: m.PDFSearchBar }))
+);
+const SignatureModal = React.lazy(() =>
+  import('./components/SignatureModal').then((m) => ({ default: m.SignatureModal }))
+);
+const PDFContactSheet = React.lazy(() =>
+  import('./components/PDFContactSheet').then((m) => ({ default: m.PDFContactSheet }))
+);
+const PDFSlideshow = React.lazy(() =>
+  import('./components/PDFSlideshow').then((m) => ({ default: m.PDFSlideshow }))
+);
+const PDFPageOrganizer = React.lazy(() =>
+  import('./components/PDFPageOrganizer').then((m) => ({ default: m.PDFPageOrganizer }))
+);
+const PDFInspectorModal = React.lazy(() =>
+  import('./components/PDFInspectorModal').then((m) => ({ default: m.PDFInspectorModal }))
+);
+const PDFDigitalSignatureBanner = React.lazy(() =>
+  import('./components/PDFDigitalSignatureUI').then((m) => ({
+    default: m.PDFDigitalSignatureBanner,
+  }))
+);
+const PDFDigitalSignModal = React.lazy(() =>
+  import('./components/PDFDigitalSignatureUI').then((m) => ({ default: m.PDFDigitalSignModal }))
+);
+const PDFPasswordUnlockModal = React.lazy(() =>
+  import('./components/PDFPasswordModals').then((m) => ({ default: m.PDFPasswordUnlockModal }))
+);
+const PDFProtectExportModal = React.lazy(() =>
+  import('./components/PDFPasswordModals').then((m) => ({ default: m.PDFProtectExportModal }))
+);
+const PDFExportOptionsModal = React.lazy(() =>
+  import('./components/PDFExportOptionsModal').then((m) => ({ default: m.PDFExportOptionsModal }))
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const WalkthroughOverlay = React.lazy(() =>
+  import('./components/WalkthroughOverlay').then((m) => ({ default: m.WalkthroughOverlay }))
+);
 import {
   buildBoardUrl,
   isDedicatedWindowFromLocation,
@@ -149,6 +151,160 @@ import {
   type TrashEntry,
 } from './types/model';
 
+function downloadBlobLocal(blob: Blob, filename: string): void {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    void blob.arrayBuffer().then((buf) =>
+      desktop.saveFile({
+        defaultName: filename,
+        bytes: new Uint8Array(buf),
+        mimeType: blob.type || undefined,
+      })
+    );
+    return;
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Lightweight word counter matching `computeMarkdownStats(source).words` without pulling
+ * `markdownDocument.ts` (`katex` + `mermaidRenderer`) into the eager startup bundle.
+ */
+function computeMarkdownWordCount(source: string): number {
+  const normalized = source.replace(/\r\n?/g, '\n');
+  let lines = normalized.split('\n');
+  if (lines[0]?.trim() === '---') {
+    for (let i = 1; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (t === '---' || t === '...') {
+        lines = lines.slice(i + 1);
+        break;
+      }
+    }
+  }
+
+  let inFence: string | null = null;
+  const wordParts: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (inFence) {
+      if (trimmed.startsWith(inFence) && trimmed.replace(new RegExp(`^${inFence[0]}+`), '').trim() === '') {
+        inFence = null;
+      }
+      continue;
+    }
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      inFence = fenceMatch[1];
+      continue;
+    }
+    wordParts.push(line);
+  }
+
+  const plainForWords = wordParts
+    .join(' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~#>|[\](){}]/g, ' ')
+    .trim();
+  return plainForWords ? plainForWords.split(/\s+/).filter(Boolean).length : 0;
+}
+
+const PDF_BYTERANGE_BYTES = new Uint8Array([0x2f, 0x42, 0x79, 0x74, 0x65, 0x52, 0x61, 0x6e, 0x67, 0x65]);
+const PDF_SIG_BYTES = new Uint8Array([0x2f, 0x53, 0x69, 0x67]);
+
+function containsAsciiMarker(haystack: Uint8Array, needle: Uint8Array): boolean {
+  const nLen = needle.length;
+  const limit = haystack.length - nLen;
+  if (limit < 0) return false;
+  const first = needle[0];
+  outer: for (let i = 0; i <= limit; i++) {
+    if (haystack[i] !== first) continue;
+    for (let j = 1; j < nLen; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function fastHasPDFSignatureBytes(bytes: Uint8Array): boolean {
+  return containsAsciiMarker(bytes, PDF_BYTERANGE_BYTES) || containsAsciiMarker(bytes, PDF_SIG_BYTES);
+}
+
+/**
+ * Isolated transient Zoom Indicator Pill so high-frequency pinch/wheel zoom updates
+ * never re-render `App` or `TabbedSidebar`.
+ */
+const ZoomIndicatorPill: React.FC<{ showWelcome: boolean }> = React.memo(({ showWelcome }) => {
+  const zoom = useDrawingSelector(
+    (s) => ({
+      zoomDisplayScale: s.zoomDisplayScale,
+      isToolbarVisible: s.isToolbarVisible,
+      hasPDF: s.pdfDocument !== null,
+      isPDFZoomLocked: s.isPDFZoomLocked,
+      toolbarDockEdge: s.appSettings.toolbarDockEdge,
+    }),
+    shallowEqual
+  );
+  const [visible, setVisible] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (showWelcome) return;
+    setVisible(true);
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => setVisible(false), 2000);
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, [zoom.zoomDisplayScale, showWelcome]);
+
+  if (!visible || !zoom.isToolbarVisible) return null;
+
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const lockedTip = `Zoom Locked (${isMac ? '⌘' : 'Ctrl+'}L to unlock)`;
+  const zoomLocked = Boolean(zoom.hasPDF && zoom.isPDFZoomLocked);
+
+  return (
+    <div
+      className={`glass-capsule zoom-pill ${zoom.toolbarDockEdge === 'bottom' ? 'raised' : ''}`}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className="zoom-label-btn"
+        disabled={zoomLocked}
+        title={zoomLocked ? lockedTip : 'Reset Zoom to 100%'}
+        onClick={() => drawingStore.requestResetZoom()}
+      >
+        {Math.round(zoom.zoomDisplayScale * 100)}%
+      </button>
+      <div className="pill-divider short" />
+      <button
+        type="button"
+        className="zoom-icon-btn"
+        disabled={zoomLocked}
+        title={zoomLocked ? lockedTip : zoom.hasPDF ? 'Fit Page' : 'Fit All Content'}
+        onClick={() => drawingStore.requestFitToContent()}
+      >
+        <Icon name="fit" size={13} />
+      </button>
+    </div>
+  );
+});
+ZoomIndicatorPill.displayName = 'ZoomIndicatorPill';
+
 function applyInitialBoardViewportLocation(boardId: string, data: SaveData): void {
   const saved = loadFileLastLocation(boardId);
   if (data.pdfDocument) {
@@ -182,7 +338,50 @@ interface PendingExternalFile {
 }
 
 export const App: React.FC = () => {
-  const state = useDrawingState();
+  // Narrow selector boundary: excludes high-frequency live drawing/pan/zoom/marquee state
+  // so active strokes and zoom gestures never cascade re-renders through App or TabbedSidebar.
+  const state = useDrawingSelector(
+    (s) => ({
+      pdfDocument: s.pdfDocument,
+      markdownDocument: s.markdownDocument,
+      appSettings: s.appSettings,
+      currentTool: s.currentTool,
+      isEditingText: s.isEditingText,
+      editingShapeLabelId: s.editingShapeLabelId,
+      isToolbarVisible: s.isToolbarVisible,
+      pinnedToolbarItems: s.pinnedToolbarItems,
+      lastErrorMessage: s.lastErrorMessage,
+      showQuickMenu: s.showQuickMenu,
+      showWelcomeWalkthrough: s.showWelcomeWalkthrough,
+      welcomeWalkthroughStep: s.welcomeWalkthroughStep,
+      showCanvasWalkthrough: s.showCanvasWalkthrough,
+      canvasWalkthroughStep: s.canvasWalkthroughStep,
+      currentPDFPageIndex: s.currentPDFPageIndex,
+      isPDFAnnotationMode: s.isPDFAnnotationMode,
+      isPDFZoomLocked: s.isPDFZoomLocked,
+      activePDFOverlayTool: s.activePDFOverlayTool,
+      activePDFStickyNoteId: s.activePDFStickyNoteId,
+      showPDFJumpHistoryPill: s.showPDFJumpHistoryPill,
+      pdfBackStackLength: s.pdfBackStack.length,
+      pdfForwardStackLength: s.pdfForwardStack.length,
+      pdfSearchMatchCount: s.pdfSearchMatches.length,
+      pdfActiveSearchMatchIndex: s.pdfActiveSearchMatchIndex,
+      selectedImageIds: s.selectedImageIds,
+      hasOnlyImageSelection:
+        s.selectedImageIds.length > 0 &&
+        s.selectedStrokeIds.length === 0 &&
+        s.selectedFillIds.length === 0 &&
+        s.selectedShapeIds.length === 0 &&
+        s.selectedTextIds.length === 0,
+      hasAnySelection:
+        s.selectedStrokeIds.length > 0 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedFillIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0,
+    }),
+    shallowEqual
+  );
 
   // Library state
   const [viewMode, setViewMode] = useState<LibraryViewMode>(() => loadLibraryViewMode());
@@ -270,7 +469,6 @@ export const App: React.FC = () => {
   }, []);
   const [isExternalFileDragActive, setIsExternalFileDragActive] = useState(false);
   const fileDropQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [showZoomPill, setShowZoomPill] = useState(false);
   const [libraryReady, setLibraryReady] = useState(false);
   const [desktopUpdateStatus, setDesktopUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [updateToastDismissedVersion, setUpdateToastDismissedVersion] = useState<string | null>(null);
@@ -287,7 +485,6 @@ export const App: React.FC = () => {
   });
 
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
-  const zoomHideTimer = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const wbInputRef = useRef<HTMLInputElement>(null);
   const currentBoardIdRef = useRef<string | null>(null);
@@ -455,7 +652,8 @@ export const App: React.FC = () => {
     };
   }, [showPDFSearch, pdfSearchQuery, state.pdfDocument?.pdfDataBase64]);
 
-  // Automatically verify embedded digital signatures whenever a PDF loads or changes
+  // Automatically verify embedded digital signatures whenever a PDF loads or changes.
+  // Fast byte pre-scan avoids importing `pdfDigitalSignature` / `node-forge` / `pdf-lib` on unsigned PDFs.
   useEffect(() => {
     const b64 = state.pdfDocument?.pdfDataBase64;
     if (!b64 || showWelcome) {
@@ -465,8 +663,21 @@ export const App: React.FC = () => {
       return;
     }
     let cancelled = false;
+    const rawBytes = base64ToBytes(b64);
+    if (!fastHasPDFSignatureBytes(rawBytes)) {
+      setPdfSignatureReport({
+        signatures: [],
+        unsignedFields: [],
+        overallStatus: null,
+        bannerSummary: '',
+        verifiedAt: new Date().toISOString(),
+      });
+      setIsVerifyingPDFSignatures(false);
+      return;
+    }
     setIsVerifyingPDFSignatures(true);
-    void verifyPDFDigitalSignatures(b64)
+    void import('./engine/pdfDigitalSignature')
+      .then(({ verifyPDFDigitalSignatures }) => verifyPDFDigitalSignatures(rawBytes))
       .then((report) => {
         if (!cancelled) {
           setPdfSignatureReport(report);
@@ -490,6 +701,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleTrustSignatureCertificate = useCallback(async (derBase64: string, label: string) => {
+    const { addUserTrustedCertificate } = await import('./engine/pdfDigitalSignature');
     await addUserTrustedCertificate(base64ToBytes(derBase64), label);
     setPdfSigVerifyNonce((n) => n + 1);
   }, []);
@@ -504,6 +716,7 @@ export const App: React.FC = () => {
       let sourceBytes: Uint8Array;
       if (flattenFirst) {
         const expPresets = drawingStore.exportPresets;
+        const { exportAnnotatedPDFBytes } = await import('./engine/pdfExport');
         const flattened = await exportAnnotatedPDFBytes({
           pdfDocument: doc,
           strokes: snap.strokes,
@@ -520,6 +733,7 @@ export const App: React.FC = () => {
         sourceBytes = base64ToBytes(doc.pdfDataBase64);
       }
 
+      const { signPDFDigitally } = await import('./engine/pdfDigitalSignature');
       const signedBytes = await signPDFDigitally(sourceBytes, request);
       const signedBase64 = bytesToBase64(signedBytes);
       drawingStore.applySignedPDFBytes(signedBase64, flattenFirst);
@@ -528,7 +742,7 @@ export const App: React.FC = () => {
       setPdfSigVerifyNonce((n) => n + 1);
 
       if (exportToFile) {
-        downloadBlob(
+        downloadBlobLocal(
           new Blob([signedBytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
           `${currentBoardName}-Signed.pdf`
         );
@@ -542,7 +756,10 @@ export const App: React.FC = () => {
     if (!showPDFInspector || !state.pdfDocument?.pdfDataBase64) return;
     let cancelled = false;
     setPdfInspectorLoading(true);
-    void inspectPDFDocument(state.pdfDocument.pdfDataBase64, state.pdfDocument.metadata)
+    const b64 = state.pdfDocument.pdfDataBase64;
+    const meta = state.pdfDocument.metadata;
+    void import('./engine/pdfFormsAndSecurity')
+      .then(({ inspectPDFDocument }) => inspectPDFDocument(b64, meta))
       .then((info) => {
         if (!cancelled) {
           setPdfInspectorInfo(info);
@@ -754,27 +971,32 @@ export const App: React.FC = () => {
         if (cancelled) return;
         if (!data) continue;
 
-        const url = data.markdownDocument
-          ? renderMarkdownThumbnailDataUrl(data.markdownDocument.source, b.name, {
-              isDarkMode: isDark,
-              isWarmPaper: data.markdownDocument.warmPaper ?? isWarm,
-            })
-          : await renderBoardThumbnailDataUrl({
-              strokes: data.strokes,
-              placedImages: data.placedImages,
-              fills: data.fills,
-              shapes: data.shapes ?? [],
-              textLabels: data.textLabels ?? [],
-              pdfDocument: data.pdfDocument ?? null,
-              penPresets: drawingStore.penPresets,
-              sharpiePresets: drawingStore.sharpiePresets,
-              highlighterPresets: drawingStore.highlighterPresets,
-              fillPresets: drawingStore.fillPresets,
-              shapePresets: drawingStore.shapePresets,
-              textPresets: drawingStore.textPresets,
-              isDarkMode: isDark,
-              isWarmPaper: isWarm,
-            });
+        let url: string | null;
+        if (data.markdownDocument) {
+          const { renderMarkdownThumbnailDataUrl } = await import('./engine/markdownDocument');
+          if (cancelled) return;
+          url = renderMarkdownThumbnailDataUrl(data.markdownDocument.source, b.name, {
+            isDarkMode: isDark,
+            isWarmPaper: data.markdownDocument.warmPaper ?? isWarm,
+          });
+        } else {
+          url = await renderBoardThumbnailDataUrl({
+            strokes: data.strokes,
+            placedImages: data.placedImages,
+            fills: data.fills,
+            shapes: data.shapes ?? [],
+            textLabels: data.textLabels ?? [],
+            pdfDocument: data.pdfDocument ?? null,
+            penPresets: drawingStore.penPresets,
+            sharpiePresets: drawingStore.sharpiePresets,
+            highlighterPresets: drawingStore.highlighterPresets,
+            fillPresets: drawingStore.fillPresets,
+            shapePresets: drawingStore.shapePresets,
+            textPresets: drawingStore.textPresets,
+            isDarkMode: isDark,
+            isWarmPaper: isWarm,
+          });
+        }
         if (cancelled) return;
         if (url) {
           await boardStore.saveThumbnail(b.id, isDark, url);
@@ -984,7 +1206,7 @@ export const App: React.FC = () => {
       ...(mdDoc
         ? {
             isMarkdown: true,
-            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            markdownWordCount: computeMarkdownWordCount(mdDoc.source),
             ...(pending.kind === 'markdown' ? { sourceMarkdownHash: pending.sourceHash } : {}),
             ...(mdDoc.linkedFilePath || (pending.kind === 'markdown' && pending.linkedFilePath)
               ? { linkedMarkdownPath: mdDoc.linkedFilePath ?? pending.linkedFilePath }
@@ -1062,7 +1284,7 @@ export const App: React.FC = () => {
                 ...(data.markdownDocument
                   ? {
                       isMarkdown: true,
-                      markdownWordCount: computeMarkdownStats(data.markdownDocument.source).words,
+                      markdownWordCount: computeMarkdownWordCount(data.markdownDocument.source),
                       ...(data.markdownDocument.linkedFilePath
                         ? { linkedMarkdownPath: data.markdownDocument.linkedFilePath }
                         : {}),
@@ -1083,17 +1305,6 @@ export const App: React.FC = () => {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
-
-  // Transient Zoom Indicator Pill
-  useEffect(() => {
-    if (showWelcome) return;
-    setShowZoomPill(true);
-    if (zoomHideTimer.current !== null) window.clearTimeout(zoomHideTimer.current);
-    zoomHideTimer.current = window.setTimeout(() => setShowZoomPill(false), 2000);
-    return () => {
-      if (zoomHideTimer.current !== null) window.clearTimeout(zoomHideTimer.current);
-    };
-  }, [state.zoomDisplayScale, showWelcome]);
 
   // MARK: - Board CRUD
 
@@ -1126,7 +1337,7 @@ export const App: React.FC = () => {
       ...(mdDoc
         ? {
             isMarkdown: true,
-            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            markdownWordCount: computeMarkdownWordCount(mdDoc.source),
             ...(mdDoc.linkedFilePath ? { linkedMarkdownPath: mdDoc.linkedFilePath } : {}),
           }
         : {}),
@@ -1476,7 +1687,7 @@ export const App: React.FC = () => {
       ...(mdDoc
         ? {
             isMarkdown: true,
-            markdownWordCount: computeMarkdownStats(mdDoc.source).words,
+            markdownWordCount: computeMarkdownWordCount(mdDoc.source),
             ...(mdDoc.linkedFilePath ? { linkedMarkdownPath: mdDoc.linkedFilePath } : {}),
           }
         : {}),
@@ -1627,6 +1838,7 @@ export const App: React.FC = () => {
       isStandaloneExternalSessionRef.current = true;
       const bytes = new Uint8Array(await file.arrayBuffer());
       diagnosticsLogger.log('info', 'pdf:open-external', `Opening external PDF (${bytes.byteLength} bytes)`);
+      const { checkAndUnlockPDF } = await import('./engine/pdfFormsAndSecurity');
       const check = await checkAndUnlockPDF(bytes);
       if (check.status === 'password_required') {
         setPendingLockedPDF({
@@ -1917,6 +2129,7 @@ export const App: React.FC = () => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       diagnosticsLogger.log('info', 'pdf:open', `Opening PDF (${bytes.byteLength} bytes)`);
+      const { checkAndUnlockPDF } = await import('./engine/pdfFormsAndSecurity');
       const check = await checkAndUnlockPDF(bytes);
       if (check.status === 'password_required') {
         diagnosticsLogger.log('info', 'pdf:open', 'PDF requires user password');
@@ -2033,7 +2246,7 @@ export const App: React.FC = () => {
         baseName,
         {
           isMarkdown: true,
-          markdownWordCount: computeMarkdownStats(text).words,
+          markdownWordCount: computeMarkdownWordCount(text),
           sourceMarkdownHash: contentHash,
           ...(linkedFilePath ? { linkedMarkdownPath: linkedFilePath } : {}),
         }
@@ -2346,6 +2559,7 @@ export const App: React.FC = () => {
     setIsUnlockingPDF(true);
     setPdfUnlockError(null);
     try {
+      const { checkAndUnlockPDF } = await import('./engine/pdfFormsAndSecurity');
       const res = await checkAndUnlockPDF(pendingLockedPDF.bytes, password);
       if (res.status === 'ok') {
         const target = pendingLockedPDF;
@@ -2394,6 +2608,7 @@ export const App: React.FC = () => {
   const handleRotatePDFPages = async (indices: number[], clockwise: boolean) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { rotatePDFPages } = await import('./engine/pdfPageEditor');
     const res = await rotatePDFPages(indices, clockwise, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
   };
@@ -2401,6 +2616,7 @@ export const App: React.FC = () => {
   const handleDeletePDFPages = async (indices: number[]) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { deletePDFPages } = await import('./engine/pdfPageEditor');
     const res = await deletePDFPages(indices, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
     else drawingStore.setError('A PDF must keep at least one page.');
@@ -2409,6 +2625,7 @@ export const App: React.FC = () => {
   const handleReorderPDFPages = async (newOrder: number[]) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { reorderPDFPages } = await import('./engine/pdfPageEditor');
     const res = await reorderPDFPages(newOrder, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
   };
@@ -2416,6 +2633,7 @@ export const App: React.FC = () => {
   const handleInsertBlankPDFPage = async (insertIndex: number) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { insertBlankPDFPage } = await import('./engine/pdfPageEditor');
     const res = await insertBlankPDFPage(insertIndex, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
   };
@@ -2423,6 +2641,7 @@ export const App: React.FC = () => {
   const handleMergeOtherPDF = async (otherBytes: Uint8Array, insertIndex: number) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { mergePDFPages } = await import('./engine/pdfPageEditor');
     const res = await mergePDFPages(otherBytes, insertIndex, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
     else drawingStore.setError('Could not merge selected PDF.');
@@ -2431,13 +2650,14 @@ export const App: React.FC = () => {
   const handleExtractSelectedPDFPages = async (indices: number[]) => {
     const doc = drawingStore.getSnapshot().pdfDocument;
     if (!doc?.pdfDataBase64) return;
+    const { extractPDFPages } = await import('./engine/pdfPageEditor');
     const extracted = await extractPDFPages(indices, doc.pdfDataBase64);
     if (!extracted) {
       drawingStore.setError('Could not extract selected pages.');
       return;
     }
     const suffix = indices.map((i) => i + 1).slice(0, 4).join('-');
-    downloadBlob(
+    downloadBlobLocal(
       new Blob([extracted.buffer as ArrayBuffer], { type: 'application/pdf' }),
       `${currentBoardName}-pages-${suffix}.pdf`
     );
@@ -2446,6 +2666,7 @@ export const App: React.FC = () => {
   const handleCropPDFPages = async (indices: number[], cropRect: PDFNormalizedRect) => {
     const editable = currentPDFEditableState();
     if (!editable) return;
+    const { cropPDFPages } = await import('./engine/pdfPageEditor');
     const res = await cropPDFPages(indices, cropRect, editable);
     if (res) drawingStore.applyPDFPageEdit(res);
   };
@@ -2454,6 +2675,7 @@ export const App: React.FC = () => {
     const data = drawingStore.exportSaveData();
     if (!data.pdfDocument || !data.pdfDocument.pdfDataBase64) return null;
     const expPresets = drawingStore.exportPresets;
+    const { exportAnnotatedPDFBytes } = await import('./engine/pdfExport');
     return await exportAnnotatedPDFBytes({
       pdfDocument: data.pdfDocument,
       strokes: data.strokes,
@@ -2478,6 +2700,7 @@ export const App: React.FC = () => {
         drawingStore.setError('Could not export PDF.');
         return;
       }
+      const { applyExportFiltersAndRedactions } = await import('./engine/pdfExportFiltersAndOCR');
       const processed = await applyExportFiltersAndRedactions(baseBytes, {
         filter,
         redactions: doc.redactions ?? [],
@@ -2485,7 +2708,7 @@ export const App: React.FC = () => {
         onProgress: (done, total) => setExportStatusMessage(`Processing page ${done} of ${total}…`),
       });
       const suffix = filter === 'none' ? '' : `-${filter}`;
-      downloadBlob(
+      downloadBlobLocal(
         new Blob([processed.buffer as ArrayBuffer], { type: 'application/pdf' }),
         `${currentBoardName}${suffix}.pdf`
       );
@@ -2506,8 +2729,9 @@ export const App: React.FC = () => {
         drawingStore.setError('Could not export PDF.');
         return;
       }
+      const { encryptPDFBytesWeb } = await import('./engine/pdfFormsAndSecurity');
       const res = await encryptPDFBytesWeb(baseBytes, options);
-      downloadBlob(
+      downloadBlobLocal(
         new Blob([res.bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
         `${currentBoardName}-protected.pdf`
       );
@@ -2528,6 +2752,7 @@ export const App: React.FC = () => {
         drawingStore.setError('Could not prepare PDF for printing.');
         return;
       }
+      const { printPDFBytes } = await import('./engine/pdfExportFiltersAndOCR');
       const ok = await printPDFBytes(bytes, currentBoardName);
       if (!ok) {
         drawingStore.setError('Browser blocked the print dialog. Allow popups or export the PDF first.');
@@ -2629,7 +2854,7 @@ export const App: React.FC = () => {
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
       : currentBoardName;
     const binary = await encodeWBBinary(data);
-    downloadBlob(new Blob([new Uint8Array(binary)], { type: 'application/octet-stream' }), `${name}.wb`);
+    downloadBlobLocal(new Blob([new Uint8Array(binary)], { type: 'application/octet-stream' }), `${name}.wb`);
   };
 
   const handleExportPNG = async (overrideBoardId?: string) => {
@@ -2645,20 +2870,21 @@ export const App: React.FC = () => {
         drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
         return;
       }
+      const snap = drawingStore.getSnapshot();
       const blob = await renderPDFPageImageBlob({
         pdfDocument: data.pdfDocument,
-        pageIndex: overrideBoardId ? 0 : state.currentPDFPageIndex,
+        pageIndex: overrideBoardId ? 0 : snap.currentPDFPageIndex,
         strokes: data.strokes,
         placedImages: data.placedImages,
         fills: data.fills,
         shapes: data.shapes ?? [],
         textLabels: data.textLabels ?? [],
-        penPresets: state.penSettings.lightPresets,
-        sharpiePresets: state.sharpieSettings.lightPresets,
-        highlighterPresets: state.highlighterSettings.lightPresets,
-        fillPresets: state.fillSettings.lightPresets,
-        shapePresets: state.shapeSettings.lightPresets,
-        textPresets: state.textSettings.lightPresets,
+        penPresets: snap.penSettings.lightPresets,
+        sharpiePresets: snap.sharpieSettings.lightPresets,
+        highlighterPresets: snap.highlighterSettings.lightPresets,
+        fillPresets: snap.fillSettings.lightPresets,
+        shapePresets: snap.shapeSettings.lightPresets,
+        textPresets: snap.textSettings.lightPresets,
         format: 'image/png',
         scale: 2.5,
       });
@@ -2666,7 +2892,7 @@ export const App: React.FC = () => {
         drawingStore.setError('Could not render PDF page to PNG.');
         return;
       }
-      downloadBlob(blob, `${name}.png`);
+      downloadBlobLocal(blob, `${name}.png`);
       return;
     }
     const expPresets = drawingStore.exportPresets;
@@ -2684,7 +2910,7 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
-    downloadBlob(blob, `${name}.png`);
+    downloadBlobLocal(blob, `${name}.png`);
   };
 
   const handleExportJPEG = async (overrideBoardId?: string) => {
@@ -2700,20 +2926,21 @@ export const App: React.FC = () => {
         drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
         return;
       }
+      const snap = drawingStore.getSnapshot();
       const blob = await renderPDFPageImageBlob({
         pdfDocument: data.pdfDocument,
-        pageIndex: overrideBoardId ? 0 : state.currentPDFPageIndex,
+        pageIndex: overrideBoardId ? 0 : snap.currentPDFPageIndex,
         strokes: data.strokes,
         placedImages: data.placedImages,
         fills: data.fills,
         shapes: data.shapes ?? [],
         textLabels: data.textLabels ?? [],
-        penPresets: state.penSettings.lightPresets,
-        sharpiePresets: state.sharpieSettings.lightPresets,
-        highlighterPresets: state.highlighterSettings.lightPresets,
-        fillPresets: state.fillSettings.lightPresets,
-        shapePresets: state.shapeSettings.lightPresets,
-        textPresets: state.textSettings.lightPresets,
+        penPresets: snap.penSettings.lightPresets,
+        sharpiePresets: snap.sharpieSettings.lightPresets,
+        highlighterPresets: snap.highlighterSettings.lightPresets,
+        fillPresets: snap.fillSettings.lightPresets,
+        shapePresets: snap.shapeSettings.lightPresets,
+        textPresets: snap.textSettings.lightPresets,
         format: 'image/jpeg',
         scale: 2.5,
       });
@@ -2721,7 +2948,7 @@ export const App: React.FC = () => {
         drawingStore.setError('Could not render PDF page to JPEG.');
         return;
       }
-      downloadBlob(blob, `${name}.jpg`);
+      downloadBlobLocal(blob, `${name}.jpg`);
       return;
     }
     const expPresets = drawingStore.exportPresets;
@@ -2739,7 +2966,7 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
-    downloadBlob(blob, `${name}.jpg`);
+    downloadBlobLocal(blob, `${name}.jpg`);
   };
 
   const handleExportPDF = async (overrideBoardId?: string) => {
@@ -2755,6 +2982,7 @@ export const App: React.FC = () => {
     }
     if (data.markdownDocument) {
       const md = data.markdownDocument;
+      const { exportMarkdownAsPDF } = await import('./engine/markdownExport');
       await exportMarkdownAsPDF({
         source: md.source,
         title: name,
@@ -2771,6 +2999,7 @@ export const App: React.FC = () => {
       return;
     }
     const expPresets = drawingStore.exportPresets;
+    const { exportAnnotatedPDFBytes, exportCanvasPDFBytes } = await import('./engine/pdfExport');
     const bytes = data.pdfDocument
       ? await exportAnnotatedPDFBytes({
           pdfDocument: data.pdfDocument,
@@ -2797,7 +3026,7 @@ export const App: React.FC = () => {
       drawingStore.setError('Nothing on this tissue to export.');
       return;
     }
-    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}.pdf`);
+    downloadBlobLocal(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}.pdf`);
   };
 
   const handleExportBoardMarkdown = async (overrideBoardId?: string) => {
@@ -2808,6 +3037,7 @@ export const App: React.FC = () => {
       ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Document'
       : currentBoardName;
     if (!data?.markdownDocument) return;
+    const { exportMarkdownAsMD } = await import('./engine/markdownExport');
     exportMarkdownAsMD(data.markdownDocument.source, name);
   };
 
@@ -2820,6 +3050,12 @@ export const App: React.FC = () => {
       : currentBoardName;
     if (!data?.markdownDocument) return;
     const md = data.markdownDocument;
+    // Dynamically ensure KaTeX CSS is loaded in `document.styleSheets` before off-screen HTML export
+    // (when MarkdownWorkspace has not mounted yet).
+    const [, { exportMarkdownAsHTML }] = await Promise.all([
+      import('katex/dist/katex.min.css'),
+      import('./engine/markdownExport'),
+    ]);
     exportMarkdownAsHTML({
       source: md.source,
       title: name,
@@ -2843,6 +3079,7 @@ export const App: React.FC = () => {
       return;
     }
     const expPresets = drawingStore.exportPresets;
+    const { exportScenesPDFBytes } = await import('./engine/pdfExport');
     const bytes = await exportScenesPDFBytes({
       scenes: data.scenes,
       strokes: data.strokes,
@@ -2858,20 +3095,22 @@ export const App: React.FC = () => {
       drawingStore.setError('Add at least one scene to export a slide deck PDF.');
       return;
     }
-    downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}-Scenes.pdf`);
+    downloadBlobLocal(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}-Scenes.pdf`);
   };
 
   const handleExportSingleScenePDF = async (sceneId?: string) => {
     const data = drawingStore.exportSaveData();
+    const activeSceneId = drawingStore.getSnapshot().activeSceneId;
     const targetScene =
       (sceneId ? data.scenes.find((s) => s.id === sceneId) : undefined) ??
-      (state.activeSceneId ? data.scenes.find((s) => s.id === state.activeSceneId) : undefined) ??
+      (activeSceneId ? data.scenes.find((s) => s.id === activeSceneId) : undefined) ??
       data.scenes[0];
     if (!targetScene) {
       drawingStore.setError('Add at least one scene to export.');
       return;
     }
     const expPresets = drawingStore.exportPresets;
+    const { exportScenesPDFBytes } = await import('./engine/pdfExport');
     const bytes = await exportScenesPDFBytes({
       scenes: [targetScene],
       strokes: data.strokes,
@@ -2888,7 +3127,7 @@ export const App: React.FC = () => {
       return;
     }
     const safeScene = targetScene.name.replace(/\//g, '-');
-    downloadBlob(
+    downloadBlobLocal(
       new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
       `${currentBoardName}-${safeScene}.pdf`
     );
@@ -3449,7 +3688,7 @@ export const App: React.FC = () => {
             } else {
               drawingStore.previousPDFPage();
             }
-          } else if (state.scenes.length > 1) {
+          } else if (drawingStore.getSnapshot().scenes.length > 1) {
             drawingStore.goToPreviousScene();
           } else {
             drawingStore.panViewportBy(120, 0);
@@ -3464,7 +3703,7 @@ export const App: React.FC = () => {
             } else {
               drawingStore.nextPDFPage();
             }
-          } else if (state.scenes.length > 1) {
+          } else if (drawingStore.getSnapshot().scenes.length > 1) {
             drawingStore.goToNextScene();
           } else {
             drawingStore.panViewportBy(-120, 0);
@@ -3686,21 +3925,23 @@ export const App: React.FC = () => {
           }
           if (state.markdownDocument && activeDocumentLocationKey) {
             return (
-              <MarkdownWorkspace
-                key={workspaceSessionKey}
-                boardId={activeDocumentLocationKey}
-                boardName={currentBoardName}
-                document={state.markdownDocument}
-                isDarkMode={state.appSettings.isDarkMode}
-                doubleClickToEdit={state.appSettings.markdownDoubleClickToEdit !== false}
-                isStandaloneExternal={isStandaloneExternalSession}
-                onClose={() => closeBoard()}
-                onExportWB={() => void handleExportWB()}
-                onOpenFilePicker={() => void handleOpenFilePicker()}
-                onRenameBoard={() => {
-                  if (currentBoardId) setShowRenameTissue(true);
-                }}
-              />
+              <Suspense fallback={null}>
+                <MarkdownWorkspace
+                  key={workspaceSessionKey}
+                  boardId={activeDocumentLocationKey}
+                  boardName={currentBoardName}
+                  document={state.markdownDocument}
+                  isDarkMode={state.appSettings.isDarkMode}
+                  doubleClickToEdit={state.appSettings.markdownDoubleClickToEdit !== false}
+                  isStandaloneExternal={isStandaloneExternalSession}
+                  onClose={() => closeBoard()}
+                  onExportWB={() => void handleExportWB()}
+                  onOpenFilePicker={() => void handleOpenFilePicker()}
+                  onRenameBoard={() => {
+                    if (currentBoardId) setShowRenameTissue(true);
+                  }}
+                />
+              </Suspense>
             );
           }
           return (
@@ -3801,21 +4042,23 @@ export const App: React.FC = () => {
                     showPDFSearch &&
                     activePDFSubBar === 'none' &&
                     !state.isPDFAnnotationMode && (
-                      <PDFSearchBar
-                        query={pdfSearchQuery}
-                        matchCount={state.pdfSearchMatches.length}
-                        activeMatchIndex={state.pdfActiveSearchMatchIndex}
-                        isSearching={isPDFSearching}
-                        focusTrigger={pdfSearchFocusTrigger}
-                        onQueryChange={setPdfSearchQuery}
-                        onNext={() => drawingStore.nextPDFSearchMatch()}
-                        onPrev={() => drawingStore.prevPDFSearchMatch()}
-                        onClose={() => {
-                          setShowPDFSearch(false);
-                          setPdfSearchQuery('');
-                          drawingStore.setPDFSearchState([], 0);
-                        }}
-                      />
+                      <Suspense fallback={null}>
+                        <PDFSearchBar
+                          query={pdfSearchQuery}
+                          matchCount={state.pdfSearchMatchCount}
+                          activeMatchIndex={state.pdfActiveSearchMatchIndex}
+                          isSearching={isPDFSearching}
+                          focusTrigger={pdfSearchFocusTrigger}
+                          onQueryChange={setPdfSearchQuery}
+                          onNext={() => drawingStore.nextPDFSearchMatch()}
+                          onPrev={() => drawingStore.prevPDFSearchMatch()}
+                          onClose={() => {
+                            setShowPDFSearch(false);
+                            setPdfSearchQuery('');
+                            drawingStore.setPDFSearchState([], 0);
+                          }}
+                        />
+                      </Suspense>
                     )}
 
                   {!isCustomizing &&
@@ -3832,15 +4075,9 @@ export const App: React.FC = () => {
                         !showPDFSearch)) &&
                     !(
                       isSelectionTool(state.currentTool) &&
-                      drawingStore.hasSelection &&
+                      state.hasAnySelection &&
                       !state.isEditingText &&
-                      !(
-                        state.selectedImageIds.length > 0 &&
-                        state.selectedStrokeIds.length === 0 &&
-                        state.selectedFillIds.length === 0 &&
-                        state.selectedShapeIds.length === 0 &&
-                        state.selectedTextIds.length === 0
-                      )
+                      !state.hasOnlyImageSelection
                     ) &&
                     settingsTool &&
                     settingsTool !== 'text' && (
@@ -3858,50 +4095,11 @@ export const App: React.FC = () => {
 
               {state.pdfDocument &&
                 state.showPDFJumpHistoryPill &&
-                (state.pdfBackStack.length > 0 || state.pdfForwardStack.length > 0) && (
+                (state.pdfBackStackLength > 0 || state.pdfForwardStackLength > 0) && (
                   <PDFReturnPill outline={pdfOutline} />
                 )}
 
-              {showZoomPill && state.isToolbarVisible && (() => {
-                const isMac =
-                  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-                const lockedTip = `Zoom Locked (${isMac ? '⌘' : 'Ctrl+'}L to unlock)`;
-                const zoomLocked = Boolean(state.pdfDocument && state.isPDFZoomLocked);
-                return (
-                  <div
-                    className={`glass-capsule zoom-pill ${
-                      state.appSettings.toolbarDockEdge === 'bottom' ? 'raised' : ''
-                    }`}
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      className="zoom-label-btn"
-                      disabled={zoomLocked}
-                      title={zoomLocked ? lockedTip : 'Reset Zoom to 100%'}
-                      onClick={() => drawingStore.requestResetZoom()}
-                    >
-                      {Math.round(state.zoomDisplayScale * 100)}%
-                    </button>
-                    <div className="pill-divider short" />
-                    <button
-                      type="button"
-                      className="zoom-icon-btn"
-                      disabled={zoomLocked}
-                      title={
-                        zoomLocked
-                          ? lockedTip
-                          : state.pdfDocument
-                            ? 'Fit Page'
-                            : 'Fit All Content'
-                      }
-                      onClick={() => drawingStore.requestFitToContent()}
-                    >
-                      <Icon name="fit" size={13} />
-                    </button>
-                  </div>
-                );
-              })()}
+              <ZoomIndicatorPill showWelcome={showWelcome} />
             </div>
           </div>
 
@@ -3915,177 +4113,185 @@ export const App: React.FC = () => {
 
           {state.isToolbarVisible && <QuickSelectionMenu />}
 
-          {state.pdfDocument && showSignatureModal && (
-            <SignatureModal
-              onSelectSignature={(sig: SavedSignature) => {
-                drawingStore.insertSavedSignature(sig);
-                setShowSignatureModal(false);
-              }}
-              onClose={() => setShowSignatureModal(false)}
-            />
-          )}
-
-          {state.pdfDocument && showContactSheet && (
-            <PDFContactSheet
-              pdfDocument={state.pdfDocument}
-              currentPageIndex={state.currentPDFPageIndex}
-              onSelectPage={(idx) => {
-                drawingStore.goToPDFPage(idx, undefined, true);
-                setShowContactSheet(false);
-              }}
-              onToggleBookmark={(idx) => {
-                const existing = (state.pdfDocument?.bookmarks ?? []).find((b) => b.pageIndex === idx);
-                if (existing) drawingStore.deletePDFBookmark(existing.id);
-                else drawingStore.addPDFBookmark(idx, `Page ${idx + 1}`);
-              }}
-              onOrganizePages={() => {
-                setShowContactSheet(false);
-                setShowPageOrganizer(true);
-              }}
-              onClose={() => setShowContactSheet(false)}
-            />
-          )}
-
-          {state.pdfDocument && showSlideshow && (
-            <PDFSlideshow
-              pdfDocument={state.pdfDocument}
-              initialPageIndex={state.currentPDFPageIndex}
-              strokes={state.strokes}
-              fills={state.fills}
-              shapes={state.shapes}
-              textLabels={state.textLabels}
-              placedImages={state.placedImages}
-              penPresets={drawingStore.exportPresets.penPresets}
-              sharpiePresets={drawingStore.exportPresets.sharpiePresets}
-              highlighterPresets={drawingStore.exportPresets.highlighterPresets}
-              fillPresets={drawingStore.exportPresets.fillPresets}
-              shapePresets={drawingStore.exportPresets.shapePresets}
-              textPresets={drawingStore.exportPresets.textPresets}
-              onPageChange={handleSlideshowPageChange}
-              onClose={handleCloseSlideshow}
-            />
-          )}
-
-          {state.pdfDocument && showPageOrganizer && (
-            <PDFPageOrganizer
-              pdfDocument={state.pdfDocument}
-              currentPageIndex={state.currentPDFPageIndex}
-              boardName={currentBoardName}
-              onRotate={handleRotatePDFPages}
-              onDelete={handleDeletePDFPages}
-              onReorder={handleReorderPDFPages}
-              onInsertBlank={handleInsertBlankPDFPage}
-              onMergePDF={handleMergeOtherPDF}
-              onExtractPages={handleExtractSelectedPDFPages}
-              onCropPages={handleCropPDFPages}
-              onSelectPage={(idx) => {
-                drawingStore.goToPDFPage(idx, undefined, true);
-                setShowPageOrganizer(false);
-              }}
-              onClose={() => setShowPageOrganizer(false)}
-            />
-          )}
-
-          {state.pdfDocument &&
-            pdfSignatureReport &&
-            pdfSignatureReport.signatures.length > 0 &&
-            !isPDFSigBannerDismissed && (
-              <PDFDigitalSignatureBanner
-                report={pdfSignatureReport}
-                dockEdge={state.appSettings.toolbarDockEdge}
-                onInspectSignatures={() => handleOpenPDFInspectorTab('signatures')}
-                onSignPDF={() => setShowPDFDigitalSignModal(true)}
-                onDismiss={() => setIsPDFSigBannerDismissed(true)}
+          <Suspense fallback={null}>
+            {state.pdfDocument && showSignatureModal && (
+              <SignatureModal
+                onSelectSignature={(sig: SavedSignature) => {
+                  drawingStore.insertSavedSignature(sig);
+                  setShowSignatureModal(false);
+                }}
+                onClose={() => setShowSignatureModal(false)}
               />
             )}
 
-          {state.pdfDocument && showPDFInspector && (
-            <PDFInspectorModal
-              documentName={currentBoardName}
-              info={pdfInspectorInfo}
-              loading={pdfInspectorLoading}
-              initialTab={pdfInspectorInitialTab}
-              signatureReport={pdfSignatureReport}
-              verifyingSignatures={isVerifyingPDFSignatures}
-              counts={{
-                strokes: state.strokes.length,
-                markups: state.pdfDocument.textMarkups?.length ?? 0,
-                stickyNotes: state.pdfDocument.stickyNotes?.length ?? 0,
-                bookmarks: state.pdfDocument.bookmarks?.length ?? 0,
-                redactions: state.pdfDocument.redactions?.length ?? 0,
-                formFields: state.pdfDocument.formFields?.length ?? 0,
-              }}
-              onSaveMetadata={(meta) => drawingStore.updatePDFMetadata(meta)}
-              onOpenProtectExport={() => {
-                setShowPDFInspector(false);
-                setShowProtectExport(true);
-              }}
-              onReverifySignatures={() => setPdfSigVerifyNonce((n) => n + 1)}
-              onTrustCertificate={(derB64, label) => void handleTrustSignatureCertificate(derB64, label)}
-              onRemoveTrustedRoot={() => setPdfSigVerifyNonce((n) => n + 1)}
-              onToggleBuiltInCCA={() => setPdfSigVerifyNonce((n) => n + 1)}
-              onJumpToPage={(idx) => {
-                setShowPDFInspector(false);
-                drawingStore.goToPDFPage(idx, undefined, true);
-              }}
-              onOpenDigitalSign={() => {
-                setShowPDFInspector(false);
-                setShowPDFDigitalSignModal(true);
-              }}
-              onClose={() => setShowPDFInspector(false)}
-            />
-          )}
-
-          {state.pdfDocument && showPDFDigitalSignModal && (
-            <PDFDigitalSignModal
-              documentName={currentBoardName}
-              pageCount={state.pdfDocument.pageSizes.length}
-              currentPageIndex={state.currentPDFPageIndex}
-              unsignedFields={pdfSignatureReport?.unsignedFields ?? []}
-              hasUnsavedCanvasAnnotations={
-                state.strokes.length > 0 ||
-                state.placedImages.length > 0 ||
-                state.fills.length > 0 ||
-                state.shapes.length > 0 ||
-                state.textLabels.length > 0 ||
-                (state.pdfDocument.textMarkups?.length ?? 0) > 0 ||
-                (state.pdfDocument.stickyNotes?.length ?? 0) > 0 ||
-                (state.pdfDocument.redactions?.length ?? 0) > 0 ||
-                (state.pdfDocument.formFields?.length ?? 0) > 0
-              }
-              hasExistingDigitalSignatures={(pdfSignatureReport?.signatures.length ?? 0) > 0}
-              onPerformSign={handlePerformDigitalSign}
-              onClose={() => setShowPDFDigitalSignModal(false)}
-            />
-          )}
-
-          {state.pdfDocument && showProtectExport && (
-            <PDFProtectExportModal
-              onConfirm={(opts) => void handleProtectAndExportPDF(opts)}
-              onCancel={() => setShowProtectExport(false)}
-            />
-          )}
-
-          {state.pdfDocument && showPDFExportOptions && (() => {
-            const redactions = state.pdfDocument.redactions ?? [];
-            const redactedPages = new Set(redactions.map((r) => r.pageIndex)).size;
-            const approxBaseBytes = Math.round((state.pdfDocument.pdfDataBase64.length * 3) / 4);
-            return (
-              <PDFExportOptionsModal
-                documentTitle={currentBoardName}
-                pageCount={state.pdfDocument.pageSizes.length}
-                baseByteCount={approxBaseBytes}
-                redactionCount={redactions.length}
-                redactedPageCount={redactedPages}
-                isExporting={isExportingFilteredPDF}
-                isPrinting={isPrintingPDF}
-                statusMessage={exportStatusMessage}
-                onExport={(filter, bake) => handleExportFilteredPDF(filter, bake)}
-                onPrint={() => handlePrintCurrentPDF()}
-                onClose={() => setShowPDFExportOptions(false)}
+            {state.pdfDocument && showContactSheet && (
+              <PDFContactSheet
+                pdfDocument={state.pdfDocument}
+                currentPageIndex={state.currentPDFPageIndex}
+                onSelectPage={(idx) => {
+                  drawingStore.goToPDFPage(idx, undefined, true);
+                  setShowContactSheet(false);
+                }}
+                onToggleBookmark={(idx) => {
+                  const existing = (state.pdfDocument?.bookmarks ?? []).find((b) => b.pageIndex === idx);
+                  if (existing) drawingStore.deletePDFBookmark(existing.id);
+                  else drawingStore.addPDFBookmark(idx, `Page ${idx + 1}`);
+                }}
+                onOrganizePages={() => {
+                  setShowContactSheet(false);
+                  setShowPageOrganizer(true);
+                }}
+                onClose={() => setShowContactSheet(false)}
               />
-            );
-          })()}
+            )}
+
+            {state.pdfDocument && showSlideshow && (() => {
+              const snap = drawingStore.getSnapshot();
+              return (
+                <PDFSlideshow
+                  pdfDocument={state.pdfDocument}
+                  initialPageIndex={state.currentPDFPageIndex}
+                  strokes={snap.strokes}
+                  fills={snap.fills}
+                  shapes={snap.shapes}
+                  textLabels={snap.textLabels}
+                  placedImages={snap.placedImages}
+                  penPresets={drawingStore.exportPresets.penPresets}
+                  sharpiePresets={drawingStore.exportPresets.sharpiePresets}
+                  highlighterPresets={drawingStore.exportPresets.highlighterPresets}
+                  fillPresets={drawingStore.exportPresets.fillPresets}
+                  shapePresets={drawingStore.exportPresets.shapePresets}
+                  textPresets={drawingStore.exportPresets.textPresets}
+                  onPageChange={handleSlideshowPageChange}
+                  onClose={handleCloseSlideshow}
+                />
+              );
+            })()}
+
+            {state.pdfDocument && showPageOrganizer && (
+              <PDFPageOrganizer
+                pdfDocument={state.pdfDocument}
+                currentPageIndex={state.currentPDFPageIndex}
+                boardName={currentBoardName}
+                onRotate={handleRotatePDFPages}
+                onDelete={handleDeletePDFPages}
+                onReorder={handleReorderPDFPages}
+                onInsertBlank={handleInsertBlankPDFPage}
+                onMergePDF={handleMergeOtherPDF}
+                onExtractPages={handleExtractSelectedPDFPages}
+                onCropPages={handleCropPDFPages}
+                onSelectPage={(idx) => {
+                  drawingStore.goToPDFPage(idx, undefined, true);
+                  setShowPageOrganizer(false);
+                }}
+                onClose={() => setShowPageOrganizer(false)}
+              />
+            )}
+
+            {state.pdfDocument &&
+              pdfSignatureReport &&
+              pdfSignatureReport.signatures.length > 0 &&
+              !isPDFSigBannerDismissed && (
+                <PDFDigitalSignatureBanner
+                  report={pdfSignatureReport}
+                  dockEdge={state.appSettings.toolbarDockEdge}
+                  onInspectSignatures={() => handleOpenPDFInspectorTab('signatures')}
+                  onSignPDF={() => setShowPDFDigitalSignModal(true)}
+                  onDismiss={() => setIsPDFSigBannerDismissed(true)}
+                />
+              )}
+
+            {state.pdfDocument && showPDFInspector && (
+              <PDFInspectorModal
+                documentName={currentBoardName}
+                info={pdfInspectorInfo}
+                loading={pdfInspectorLoading}
+                initialTab={pdfInspectorInitialTab}
+                signatureReport={pdfSignatureReport}
+                verifyingSignatures={isVerifyingPDFSignatures}
+                counts={{
+                  strokes: drawingStore.getSnapshot().strokes.length,
+                  markups: state.pdfDocument.textMarkups?.length ?? 0,
+                  stickyNotes: state.pdfDocument.stickyNotes?.length ?? 0,
+                  bookmarks: state.pdfDocument.bookmarks?.length ?? 0,
+                  redactions: state.pdfDocument.redactions?.length ?? 0,
+                  formFields: state.pdfDocument.formFields?.length ?? 0,
+                }}
+                onSaveMetadata={(meta) => drawingStore.updatePDFMetadata(meta)}
+                onOpenProtectExport={() => {
+                  setShowPDFInspector(false);
+                  setShowProtectExport(true);
+                }}
+                onReverifySignatures={() => setPdfSigVerifyNonce((n) => n + 1)}
+                onTrustCertificate={(derB64, label) => void handleTrustSignatureCertificate(derB64, label)}
+                onRemoveTrustedRoot={() => setPdfSigVerifyNonce((n) => n + 1)}
+                onToggleBuiltInCCA={() => setPdfSigVerifyNonce((n) => n + 1)}
+                onJumpToPage={(idx) => {
+                  setShowPDFInspector(false);
+                  drawingStore.goToPDFPage(idx, undefined, true);
+                }}
+                onOpenDigitalSign={() => {
+                  setShowPDFInspector(false);
+                  setShowPDFDigitalSignModal(true);
+                }}
+                onClose={() => setShowPDFInspector(false)}
+              />
+            )}
+
+            {state.pdfDocument && showPDFDigitalSignModal && (() => {
+              const snap = drawingStore.getSnapshot();
+              return (
+                <PDFDigitalSignModal
+                  documentName={currentBoardName}
+                  pageCount={state.pdfDocument.pageSizes.length}
+                  currentPageIndex={state.currentPDFPageIndex}
+                  unsignedFields={pdfSignatureReport?.unsignedFields ?? []}
+                  hasUnsavedCanvasAnnotations={
+                    snap.strokes.length > 0 ||
+                    snap.placedImages.length > 0 ||
+                    snap.fills.length > 0 ||
+                    snap.shapes.length > 0 ||
+                    snap.textLabels.length > 0 ||
+                    (state.pdfDocument.textMarkups?.length ?? 0) > 0 ||
+                    (state.pdfDocument.stickyNotes?.length ?? 0) > 0 ||
+                    (state.pdfDocument.redactions?.length ?? 0) > 0 ||
+                    (state.pdfDocument.formFields?.length ?? 0) > 0
+                  }
+                  hasExistingDigitalSignatures={(pdfSignatureReport?.signatures.length ?? 0) > 0}
+                  onPerformSign={handlePerformDigitalSign}
+                  onClose={() => setShowPDFDigitalSignModal(false)}
+                />
+              );
+            })()}
+
+            {state.pdfDocument && showProtectExport && (
+              <PDFProtectExportModal
+                onConfirm={(opts) => void handleProtectAndExportPDF(opts)}
+                onCancel={() => setShowProtectExport(false)}
+              />
+            )}
+
+            {state.pdfDocument && showPDFExportOptions && (() => {
+              const redactions = state.pdfDocument.redactions ?? [];
+              const redactedPages = new Set(redactions.map((r) => r.pageIndex)).size;
+              const approxBaseBytes = Math.round((state.pdfDocument.pdfDataBase64.length * 3) / 4);
+              return (
+                <PDFExportOptionsModal
+                  documentTitle={currentBoardName}
+                  pageCount={state.pdfDocument.pageSizes.length}
+                  baseByteCount={approxBaseBytes}
+                  redactionCount={redactions.length}
+                  redactedPageCount={redactedPages}
+                  isExporting={isExportingFilteredPDF}
+                  isPrinting={isPrintingPDF}
+                  statusMessage={exportStatusMessage}
+                  onExport={(filter, bake) => handleExportFilteredPDF(filter, bake)}
+                  onPrint={() => handlePrintCurrentPDF()}
+                  onClose={() => setShowPDFExportOptions(false)}
+                />
+              );
+            })()}
+          </Suspense>
             </>
           );
         };
@@ -4204,30 +4410,36 @@ export const App: React.FC = () => {
       )}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showSettings && (
-        <SettingsModal
-          initialTab={settingsInitialTab}
-          onClose={() => setShowSettings(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            initialTab={settingsInitialTab}
+            onClose={() => setShowSettings(false)}
+          />
+        </Suspense>
       )}
 
       {!isResolvingInitialUrl && !isTabbedMode && showWelcome && state.showWelcomeWalkthrough && (
-        <WalkthroughOverlay
-          mode="welcome"
-          stepIndex={state.welcomeWalkthroughStep}
-          onStepChange={(next) => drawingStore.setWelcomeWalkthroughStep(next)}
-          onSkip={() => drawingStore.skipWelcomeWalkthrough()}
-          onFinish={handleFinishWelcomeWalkthrough}
-        />
+        <Suspense fallback={null}>
+          <WalkthroughOverlay
+            mode="welcome"
+            stepIndex={state.welcomeWalkthroughStep}
+            onStepChange={(next) => drawingStore.setWelcomeWalkthroughStep(next)}
+            onSkip={() => drawingStore.skipWelcomeWalkthrough()}
+            onFinish={handleFinishWelcomeWalkthrough}
+          />
+        </Suspense>
       )}
 
       {!isResolvingInitialUrl && !showWelcome && !state.markdownDocument && state.showCanvasWalkthrough && (
-        <WalkthroughOverlay
-          mode="canvas"
-          stepIndex={state.canvasWalkthroughStep}
-          onStepChange={(next) => drawingStore.setCanvasWalkthroughStep(next)}
-          onSkip={() => drawingStore.completeCanvasWalkthrough()}
-          onFinish={() => drawingStore.completeCanvasWalkthrough()}
-        />
+        <Suspense fallback={null}>
+          <WalkthroughOverlay
+            mode="canvas"
+            stepIndex={state.canvasWalkthroughStep}
+            onStepChange={(next) => drawingStore.setCanvasWalkthroughStep(next)}
+            onSkip={() => drawingStore.completeCanvasWalkthrough()}
+            onFinish={() => drawingStore.completeCanvasWalkthrough()}
+          />
+        </Suspense>
       )}
 
       {showClearConfirm && (
@@ -4277,7 +4489,9 @@ export const App: React.FC = () => {
       )}
 
       {state.editingShapeLabelId !== null && (() => {
-        const editingShape = state.shapes.find((s) => s.id === state.editingShapeLabelId);
+        const editingShape = drawingStore
+          .getSnapshot()
+          .shapes.find((s) => s.id === state.editingShapeLabelId);
         const isConnector = editingShape ? isLineLikeShape(editingShape.kind) : false;
         return (
           <PromptModal
@@ -4296,21 +4510,23 @@ export const App: React.FC = () => {
       })()}
 
       {pendingLockedPDF && (
-        <PDFPasswordUnlockModal
-          documentName={pendingLockedPDF.fileName}
-          errorMessage={pdfUnlockError}
-          isUnlocking={isUnlockingPDF}
-          onUnlock={(pw) => void handleUnlockPendingPDF(pw)}
-          onCancel={() => {
-            const wasExternal = Boolean(pendingLockedPDF.isExternalLaunch);
-            setPendingLockedPDF(null);
-            setPdfUnlockError(null);
-            setIsUnlockingPDF(false);
-            if (wasExternal && isStandaloneExternalSessionRef.current && !currentBoardIdRef.current && !pendingExternalFileRef.current) {
-              closeBoard(false);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <PDFPasswordUnlockModal
+            documentName={pendingLockedPDF.fileName}
+            errorMessage={pdfUnlockError}
+            isUnlocking={isUnlockingPDF}
+            onUnlock={(pw) => void handleUnlockPendingPDF(pw)}
+            onCancel={() => {
+              const wasExternal = Boolean(pendingLockedPDF.isExternalLaunch);
+              setPendingLockedPDF(null);
+              setPdfUnlockError(null);
+              setIsUnlockingPDF(false);
+              if (wasExternal && isStandaloneExternalSessionRef.current && !currentBoardIdRef.current && !pendingExternalFileRef.current) {
+                closeBoard(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {state.lastErrorMessage && (

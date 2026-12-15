@@ -28,6 +28,8 @@ import {
   LineJoinStyle,
   setStrokingColor,
   setFillingColor,
+  type PDFFont,
+  type PDFImage,
 } from 'pdf-lib';
 import type {
   CanvasScene,
@@ -65,7 +67,8 @@ import {
   wrapShapeLabelLines,
 } from './geometry';
 import { pdfPageRect } from './pdfLayout';
-import { applyFormFieldsAndMetadataToPDF } from './pdfFormsAndSecurity';
+import { applyFormFieldsAndMetadataToPDFDoc } from './pdfFormsAndSecurity';
+import { computePDFKeyFromBase64 } from './pdfRenderer';
 import {
   DEFAULT_HIGHLIGHTER_LIGHT_PRESETS,
   strokeHighlighterOpacity,
@@ -94,7 +97,7 @@ import {
   syntaxColorRgb,
   tokenizeCodeBlock,
 } from './markdown';
-import { stripDataUrlPrefix } from './wbCodec';
+import { base64ToBytes, stripDataUrlPrefix } from './wbCodec';
 import { getDesktopBridge } from '../utils/desktopBridge';
 
 function toPdfRgb(c: CodableColor) {
@@ -119,11 +122,35 @@ function sanitizePdfText(s: string): string {
 }
 
 function base64ToUint8Array(b64: string): Uint8Array {
-  const clean = stripDataUrlPrefix(b64);
-  const bin = globalThis.atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
+  return base64ToBytes(stripDataUrlPrefix(b64));
+}
+
+/**
+ * Per-PDFDocument resource cache deduplicating repeated image embeds and standard font embeds
+ * across scenes and multi-page annotated PDF exports.
+ */
+interface PDFExportResourceCache {
+  images: Map<string, PDFImage>;
+  fonts: Map<StandardFonts, PDFFont>;
+}
+
+function createPDFExportResourceCache(): PDFExportResourceCache {
+  return {
+    images: new Map(),
+    fonts: new Map(),
+  };
+}
+
+async function getCachedFont(
+  doc: PDFDocument,
+  cache: PDFExportResourceCache,
+  fontName: StandardFonts
+): Promise<PDFFont> {
+  const hit = cache.fonts.get(fontName);
+  if (hit) return hit;
+  const embedded = await doc.embedFont(fontName);
+  cache.fonts.set(fontName, embedded);
+  return embedded;
 }
 
 async function drawPageContent(
@@ -151,9 +178,11 @@ async function drawPageContent(
     skipBackground?: boolean;
     isPDFOverlay?: boolean;
     sharpieExtGStateName?: string;
+    resourceCache?: PDFExportResourceCache;
   }
 ): Promise<void> {
   const { pageWidth, pageHeight, offsetX, offsetY, scale } = params;
+  const resourceCache = params.resourceCache ?? createPDFExportResourceCache();
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
   const highlighterPresets = params.highlighterPresets ?? DEFAULT_HIGHLIGHTER_LIGHT_PRESETS;
@@ -202,27 +231,34 @@ async function drawPageContent(
   for (const img of params.placedImages) {
     if (!img.imageDataBase64) continue;
     try {
-      let bytes = base64ToUint8Array(img.imageDataBase64);
-      let isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
-      if (img.blurEdges && typeof document !== 'undefined') {
-        try {
-          const { loadHtmlImage, getFeatheredImageCanvas } = await import('./renderer');
-          const { imageBase64ToDataUrl } = await import('./wbCodec');
-          const htmlImg = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-          const feathered = getFeatheredImageCanvas(img.id, htmlImg);
-          if (feathered) {
-            const dataUrl = feathered.toDataURL('image/png');
-            const comma = dataUrl.indexOf(',');
-            if (comma >= 0) {
-              bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
-              isJpeg = false;
+      const imgCacheKey = img.blurEdges
+        ? `blur:${img.id}:${computePDFKeyFromBase64(img.imageDataBase64)}`
+        : computePDFKeyFromBase64(img.imageDataBase64);
+      let embedded = resourceCache.images.get(imgCacheKey);
+      if (!embedded) {
+        let bytes = base64ToUint8Array(img.imageDataBase64);
+        let isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+        if (img.blurEdges && typeof document !== 'undefined') {
+          try {
+            const { loadHtmlImage, getFeatheredImageCanvas } = await import('./renderer');
+            const { imageBase64ToDataUrl } = await import('./wbCodec');
+            const htmlImg = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
+            const feathered = getFeatheredImageCanvas(img.id, htmlImg);
+            if (feathered) {
+              const dataUrl = feathered.toDataURL('image/png');
+              const comma = dataUrl.indexOf(',');
+              if (comma >= 0) {
+                bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
+                isJpeg = false;
+              }
             }
+          } catch {
+            // fallback to original bytes in headless / Node test environments
           }
-        } catch {
-          // fallback to original bytes in headless / Node test environments
         }
+        embedded = isJpeg ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+        resourceCache.images.set(imgCacheKey, embedded);
       }
-      const embedded = isJpeg ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
       const w = img.size.width * scale;
       const h = img.size.height * scale;
       const centerX = mapX(img.position.x + img.size.width / 2);
@@ -272,7 +308,7 @@ async function drawPageContent(
       // Optional tiny monospace caption centered below the image
       const caption = img.caption?.trim();
       if (caption) {
-        const captionFont = await doc.embedFont(StandardFonts.Courier);
+        const captionFont = await getCachedFont(doc, resourceCache, StandardFonts.Courier);
         const captionSize = 10.5 * scale;
         const capColor = params.isDarkMode
           ? rgb(0.78, 0.78, 0.78)
@@ -351,7 +387,9 @@ async function drawPageContent(
 
   // 3. Vector Shapes (Rectangle, Ellipse, Triangle, Diamond, Line, Arrow)
   const hasAnyShapeLabel = shapes.some((sh) => Boolean(sh.label?.trim()));
-  const shapeLabelFont = hasAnyShapeLabel ? await doc.embedFont(StandardFonts.Helvetica) : null;
+  const shapeLabelFont = hasAnyShapeLabel
+    ? await getCachedFont(doc, resourceCache, StandardFonts.Helvetica)
+    : null;
 
   for (const sh of shapes) {
     const resolved = resolveShapeColor(sh, shapePresets);
@@ -873,6 +911,7 @@ async function drawPageContent(
       continue;
     }
     if (s.isSharpie) {
+      const sharpieOps = buildPathOps();
       if (params.isPDFOverlay && params.sharpieExtGStateName) {
         page.pushOperators(
           pushGraphicsState(),
@@ -881,7 +920,7 @@ async function drawPageContent(
           setLineJoin(LineJoinStyle.Round),
           setStrokingColor(toPdfRgb(resolved)),
           setLineWidth((s.lineWidth * 3 + 6) * scale),
-          ...buildPathOps(),
+          ...sharpieOps,
           stroke(),
           popGraphicsState()
         );
@@ -893,11 +932,11 @@ async function drawPageContent(
           setLineJoin(LineJoinStyle.Round),
           setStrokingColor(toPdfRgb(resolved)),
           setLineWidth((s.lineWidth + 3) * scale),
-          ...buildPathOps(),
+          ...sharpieOps,
           stroke(),
           setStrokingColor(coreColor),
           setLineWidth(s.lineWidth * scale),
-          ...buildPathOps(),
+          ...sharpieOps,
           stroke(),
           popGraphicsState()
         );
@@ -918,10 +957,45 @@ async function drawPageContent(
 
   // 5. Selectable Vector Text Labels (Monospace + Markdown)
   if (textLabels.length > 0) {
-    const monoRegular = await doc.embedFont(StandardFonts.Courier);
-    const monoBold = await doc.embedFont(StandardFonts.CourierBold);
-    const monoItalic = await doc.embedFont(StandardFonts.CourierOblique);
-    const monoBoldItalic = await doc.embedFont(StandardFonts.CourierBoldOblique);
+    // Parse once & embed only the Courier font variants actually referenced by these labels.
+    const parsedByLabel = textLabels.map((lbl) => (lbl.text ? parseMarkdown(lbl.text) : null));
+    let needsBold = false;
+    let needsItalic = false;
+    let needsBoldItalic = false;
+    for (let idx = 0; idx < textLabels.length; idx++) {
+      const lbl = textLabels[idx];
+      const parsed = parsedByLabel[idx];
+      if (!parsed) continue;
+      if (lbl.isBold) needsBold = true;
+      for (const line of parsed) {
+        if (line.kind.type === 'codeBlock') {
+          if (line.kind.isFirst && line.kind.language) needsBold = true;
+          // Code tokens can contain keywords (bold) and comments (italic / bold-italic).
+          needsBold = true;
+          needsItalic = true;
+          if (lbl.isBold) needsBoldItalic = true;
+          continue;
+        }
+        for (const span of line.spans) {
+          const b = lbl.isBold || line.forcesBold || span.isBold;
+          const it = line.defaultsItalic || span.isItalic;
+          if (b && it) needsBoldItalic = true;
+          else if (b) needsBold = true;
+          else if (it) needsItalic = true;
+        }
+      }
+    }
+
+    const monoRegular = await getCachedFont(doc, resourceCache, StandardFonts.Courier);
+    const monoBold = needsBold
+      ? await getCachedFont(doc, resourceCache, StandardFonts.CourierBold)
+      : monoRegular;
+    const monoItalic = needsItalic
+      ? await getCachedFont(doc, resourceCache, StandardFonts.CourierOblique)
+      : monoRegular;
+    const monoBoldItalic = needsBoldItalic
+      ? await getCachedFont(doc, resourceCache, StandardFonts.CourierBoldOblique)
+      : monoRegular;
 
     const pickFont = (bold: boolean, italic: boolean) => {
       if (bold && italic) return monoBoldItalic;
@@ -930,8 +1004,10 @@ async function drawPageContent(
       return monoRegular;
     };
 
-    for (const lbl of textLabels) {
-      if (!lbl.text) continue;
+    for (let lblIdx = 0; lblIdx < textLabels.length; lblIdx++) {
+      const lbl = textLabels[lblIdx];
+      const parsed = parsedByLabel[lblIdx];
+      if (!lbl.text || !parsed) continue;
       const resolved = resolveTextColor(lbl, textPresets);
       const color = toPdfRgb(resolved);
       const mutedColor = blendRgbOnBg(resolved, 0.75, bgR, bgG, bgB);
@@ -943,7 +1019,6 @@ async function drawPageContent(
       const dividerColor = blendRgbOnBg(resolved, 0.16, bgR, bgG, bgB);
       const barColor = blendRgbOnBg(resolved, 0.45, bgR, bgG, bgB);
       const checkBgColor = blendRgbOnBg(resolved, 0.18, bgR, bgG, bgB);
-      const parsed = parseMarkdown(lbl.text);
       const center = textLabelCenter(lbl);
       const rot = lbl.rotation || 0;
       const pdfRotDeg = (-rot * 180) / Math.PI;
@@ -1290,6 +1365,7 @@ export async function exportCanvasPDFBytes(params: {
   if (!bounds) return null;
 
   const doc = await PDFDocument.create();
+  const resourceCache = createPDFExportResourceCache();
   const pageWidth = Math.max(100, bounds.width);
   const pageHeight = Math.max(100, bounds.height);
   const page = doc.addPage([pageWidth, pageHeight]);
@@ -1301,6 +1377,7 @@ export async function exportCanvasPDFBytes(params: {
     offsetX: -bounds.x,
     offsetY: -bounds.y,
     scale: 1,
+    resourceCache,
   });
 
   return doc.save({ useObjectStreams: true });
@@ -1324,6 +1401,7 @@ export async function exportScenesPDFBytes(params: {
 }): Promise<Uint8Array | null> {
   if (params.scenes.length === 0) return null;
   const doc = await PDFDocument.create();
+  const resourceCache = createPDFExportResourceCache();
   const pageWidth = 1200;
   const pageHeight = 900;
 
@@ -1337,6 +1415,7 @@ export async function exportScenesPDFBytes(params: {
       offsetX: pageWidth / 2 - scene.centerX * s,
       offsetY: pageHeight / 2 - scene.centerY * s,
       scale: s,
+      resourceCache,
     });
   }
 
@@ -1371,39 +1450,92 @@ export async function exportAnnotatedPDFBytes(params: {
   if (rawBytes.length === 0) return null;
 
   const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
+  const resourceCache = createPDFExportResourceCache();
   const pages = doc.getPages();
   const shapes = params.shapes ?? [];
   const textLabels = params.textLabels ?? [];
+
+  // Precompute annotation bounding boxes & page-keyed overlay buckets ONCE (avoids O(P * M) recomputation).
+  const indexedStrokes = params.strokes
+    .filter((s) => !s.isEraser)
+    .map((s) => {
+      const bbox = strokeBounds(s);
+      if (!bbox) return null;
+      const simplified = s.points.length > 4 ? { ...s, points: simplifyRDP(s.points, 0.4) } : s;
+      return { item: simplified, bbox };
+    })
+    .filter((e): e is { item: Stroke; bbox: NonNullable<ReturnType<typeof strokeBounds>> } => e !== null);
+
+  const indexedImages = params.placedImages.map((item) => ({
+    item,
+    bbox: imageRotatedBoundingBox(item),
+  }));
+
+  const indexedFills = params.fills
+    .map((item) => {
+      const bbox = fillBoundingBox(item);
+      return bbox ? { item, bbox } : null;
+    })
+    .filter((e): e is { item: FillShape; bbox: NonNullable<ReturnType<typeof fillBoundingBox>> } => e !== null);
+
+  const indexedShapes = shapes.map((item) => ({
+    item,
+    bbox: shapeRotatedBoundingBox(item),
+  }));
+
+  const indexedTexts = textLabels.map((item) => ({
+    item,
+    bbox: textLabelRotatedBoundingBox(item),
+  }));
+
+  const markupsByPage = new Map<number, NonNullable<PDFCanvasDocument['textMarkups']>>();
+  for (const m of pdfDocument.textMarkups ?? []) {
+    const list = markupsByPage.get(m.pageIndex);
+    if (list) list.push(m);
+    else markupsByPage.set(m.pageIndex, [m]);
+  }
+  const notesByPage = new Map<number, NonNullable<PDFCanvasDocument['stickyNotes']>>();
+  for (const n of pdfDocument.stickyNotes ?? []) {
+    const list = notesByPage.get(n.pageIndex);
+    if (list) list.push(n);
+    else notesByPage.set(n.pageIndex, [n]);
+  }
+  const redactionsByPage = new Map<number, NonNullable<PDFCanvasDocument['redactions']>>();
+  for (const r of pdfDocument.redactions ?? []) {
+    const list = redactionsByPage.get(r.pageIndex);
+    if (list) list.push(r);
+    else redactionsByPage.set(r.pageIndex, [r]);
+  }
 
   for (let i = 0; i < pages.length && i < pdfDocument.pageSizes.length; i++) {
     const page = pages[i];
     const pr = pdfPageRect(pdfDocument, i);
     if (pr.width <= 0 || pr.height <= 0) continue;
 
-    const pageStrokes = params.strokes
-      .filter((s) => {
-        if (s.isEraser) return false;
-        const b = strokeBounds(s);
-        return b ? rectsIntersect(b, pr) : false;
-      })
-      .map((s) =>
-        s.points.length > 4 ? { ...s, points: simplifyRDP(s.points, 0.4) } : s
-      );
-    const pageImages = params.placedImages.filter((img) =>
-      rectsIntersect(imageRotatedBoundingBox(img), pr)
-    );
-    const pageFills = params.fills.filter((f) => {
-      const b = fillBoundingBox(f);
-      return b ? rectsIntersect(b, pr) : false;
-    });
-    const pageShapes = shapes.filter((sh) => rectsIntersect(shapeRotatedBoundingBox(sh), pr));
-    const pageTexts = textLabels.filter((lbl) =>
-      rectsIntersect(textLabelRotatedBoundingBox(lbl), pr)
-    );
+    const pageStrokes: Stroke[] = [];
+    for (const e of indexedStrokes) {
+      if (rectsIntersect(e.bbox, pr)) pageStrokes.push(e.item);
+    }
+    const pageImages: PlacedImage[] = [];
+    for (const e of indexedImages) {
+      if (rectsIntersect(e.bbox, pr)) pageImages.push(e.item);
+    }
+    const pageFills: FillShape[] = [];
+    for (const e of indexedFills) {
+      if (rectsIntersect(e.bbox, pr)) pageFills.push(e.item);
+    }
+    const pageShapes: CanvasShape[] = [];
+    for (const e of indexedShapes) {
+      if (rectsIntersect(e.bbox, pr)) pageShapes.push(e.item);
+    }
+    const pageTexts: TextLabel[] = [];
+    for (const e of indexedTexts) {
+      if (rectsIntersect(e.bbox, pr)) pageTexts.push(e.item);
+    }
 
-    const pageTextMarkups = (pdfDocument.textMarkups ?? []).filter((m) => m.pageIndex === i);
-    const pageStickyNotes = (pdfDocument.stickyNotes ?? []).filter((n) => n.pageIndex === i);
-    const pageRedactions = (pdfDocument.redactions ?? []).filter((r) => r.pageIndex === i);
+    const pageTextMarkups = markupsByPage.get(i) ?? [];
+    const pageStickyNotes = notesByPage.get(i) ?? [];
+    const pageRedactions = redactionsByPage.get(i) ?? [];
 
     if (
       pageStrokes.length === 0 &&
@@ -1525,6 +1657,7 @@ export async function exportAnnotatedPDFBytes(params: {
       skipBackground: true,
       isPDFOverlay: true,
       sharpieExtGStateName,
+      resourceCache,
     });
 
     // Phase 2: Sticky Notes (badge) & Redactions (opaque black)
@@ -1561,15 +1694,15 @@ export async function exportAnnotatedPDFBytes(params: {
     page.pushOperators(popGraphicsState());
   }
 
-  let saved = await doc.save({ useObjectStreams: true });
+  // Apply form values & document metadata in-place BEFORE saving (single pdf-lib serialize pass).
   if ((pdfDocument.formFields?.length ?? 0) > 0 || pdfDocument.metadata) {
-    saved = await applyFormFieldsAndMetadataToPDF(
-      saved,
+    await applyFormFieldsAndMetadataToPDFDoc(
+      doc,
       pdfDocument.formFields ?? [],
       pdfDocument.metadata ?? null
     );
   }
-  return saved;
+  return await doc.save({ useObjectStreams: true });
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

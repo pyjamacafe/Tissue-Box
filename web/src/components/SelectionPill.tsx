@@ -1,5 +1,5 @@
-import React, { useRef } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import React, { useMemo, useRef } from 'react';
+import { drawingStore, shallowEqual, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
   colorToHex,
@@ -30,42 +30,64 @@ interface SelectionPillProps {
   onEditImageCaption?: () => void;
 }
 
-export const SelectionPill: React.FC<SelectionPillProps> = ({
+const HIDDEN_SELECTION_PILL = { visible: false as const };
+
+export const SelectionPill: React.FC<SelectionPillProps> = React.memo(({
   mode = 'docked',
   onEditImageCaption,
 }) => {
-  const state = useDrawingState();
+  const selSlice = useDrawingSelector(
+    (s) => {
+      const hasSelection =
+        s.selectedStrokeIds.length > 0 ||
+        s.selectedFillIds.length > 0 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0;
+      if (!isSelectionTool(s.currentTool) || !hasSelection || s.isEditingText) {
+        return HIDDEN_SELECTION_PILL;
+      }
+      const isImageOnlySelection =
+        s.selectedImageIds.length > 0 &&
+        s.selectedStrokeIds.length === 0 &&
+        s.selectedFillIds.length === 0 &&
+        s.selectedShapeIds.length === 0 &&
+        s.selectedTextIds.length === 0;
+      if (mode === 'docked' && isImageOnlySelection) return HIDDEN_SELECTION_PILL;
+      if (mode === 'floatingImage' && !isImageOnlySelection) return HIDDEN_SELECTION_PILL;
+      return {
+        visible: true as const,
+        hasClipboardContent: s.hasClipboardContent,
+        selectedStrokeIds: s.selectedStrokeIds,
+        selectedFillIds: s.selectedFillIds,
+        selectedImageIds: s.selectedImageIds,
+        selectedShapeIds: s.selectedShapeIds,
+        selectedTextIds: s.selectedTextIds,
+        selectionRotationAngle: s.selectionRotationAngle,
+        committedRevision: s.committedRevision,
+        isDarkMode: s.appSettings.isDarkMode,
+        penSettings: s.penSettings,
+        sharpieSettings: s.sharpieSettings,
+        highlighterSettings: s.highlighterSettings,
+        fillSettings: s.fillSettings,
+        shapeSettings: s.shapeSettings,
+        textSettings: s.textSettings,
+      };
+    },
+    shallowEqual
+  );
   const customColorInputRef = useRef<HTMLInputElement>(null);
-  const hasSelection =
-    state.selectedStrokeIds.length > 0 ||
-    state.selectedFillIds.length > 0 ||
-    state.selectedImageIds.length > 0 ||
-    state.selectedShapeIds.length > 0 ||
-    state.selectedTextIds.length > 0;
-  const isImageOnlySelection =
-    state.selectedImageIds.length > 0 &&
-    state.selectedStrokeIds.length === 0 &&
-    state.selectedFillIds.length === 0 &&
-    state.selectedShapeIds.length === 0 &&
-    state.selectedTextIds.length === 0;
 
-  if (!isSelectionTool(state.currentTool) || !hasSelection || state.isEditingText) return null;
-  if (mode === 'docked' && isImageOnlySelection) return null;
-  if (mode === 'floatingImage' && !isImageOnlySelection) return null;
-
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-  const modKey = isMac ? '⌘' : 'Ctrl+';
-
-  const canReset = drawingStore.canResetSelectionRotation;
-
-  const selectionRecolorPresets = (): CodableColor[] => {
-    const hasStrokes = state.selectedStrokeIds.length > 0;
-    const hasFills = state.selectedFillIds.length > 0;
-    const hasShapes = state.selectedShapeIds.length > 0;
-    const hasTexts = state.selectedTextIds.length > 0;
+  const presets = useMemo((): CodableColor[] => {
+    if (!selSlice.visible) return [];
+    const hasStrokes = selSlice.selectedStrokeIds.length > 0;
+    const hasFills = selSlice.selectedFillIds.length > 0;
+    const hasShapes = selSlice.selectedShapeIds.length > 0;
+    const hasTexts = selSlice.selectedTextIds.length > 0;
     if (hasStrokes && !hasFills && !hasShapes && !hasTexts) {
-      const selSet = new Set(state.selectedStrokeIds);
-      const selStrokes = state.strokes.filter((s) => selSet.has(s.id));
+      const strokes = drawingStore.getSnapshot().strokes;
+      const selSet = new Set(selSlice.selectedStrokeIds);
+      const selStrokes = strokes.filter((s) => selSet.has(s.id));
       if (selStrokes.length > 0 && selStrokes.every((s) => Boolean(s.isHighlighter))) {
         return drawingStore.highlighterPresets;
       }
@@ -78,8 +100,23 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
     if (!hasStrokes && !hasFills && hasShapes && !hasTexts) return drawingStore.shapePresets;
     if (!hasStrokes && !hasFills && !hasShapes && hasTexts) return drawingStore.textPresets;
     return drawingStore.penPresets;
-  };
-  const presets = selectionRecolorPresets();
+  }, [selSlice]);
+
+  if (!selSlice.visible) return null;
+
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+
+  const canReset = drawingStore.canResetSelectionRotation;
+  const hasSelectedConnectors = drawingStore.hasSelectedConnectors;
+  const activeConnectorStyle = hasSelectedConnectors
+    ? drawingStore.activeSelectedConnectorStyle
+    : null;
+  const selectedSingleShape = drawingStore.selectedSingleShape;
+  const hasSelectedImages = selSlice.selectedImageIds.length > 0;
+  const selectedImagesHaveBorder = hasSelectedImages ? drawingStore.selectedImagesHaveBorder : false;
+  const selectedImagesHaveBlurEdges = hasSelectedImages ? drawingStore.selectedImagesHaveBlurEdges : false;
+  const selectedImageCaption = hasSelectedImages ? drawingStore.selectedImageCaption : '';
 
   return (
     <div className="glass-capsule selection-pill" onPointerDown={(e) => e.stopPropagation()}>
@@ -107,7 +144,7 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
       >
         <Icon name="copy" size={14} />
       </button>
-      {state.hasClipboardContent && (
+      {selSlice.hasClipboardContent && (
         <button
           type="button"
           className="sel-btn"
@@ -145,10 +182,10 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
         <Icon name="sendToBack" size={14} />
       </button>
 
-      {(state.selectedStrokeIds.length > 0 ||
-        state.selectedFillIds.length > 0 ||
-        state.selectedShapeIds.length > 0 ||
-        state.selectedTextIds.length > 0) && (
+      {(selSlice.selectedStrokeIds.length > 0 ||
+        selSlice.selectedFillIds.length > 0 ||
+        selSlice.selectedShapeIds.length > 0 ||
+        selSlice.selectedTextIds.length > 0) && (
         <>
           <div className="pill-divider short" />
           <div className="sel-swatches">
@@ -179,7 +216,7 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
         </>
       )}
 
-      {drawingStore.hasSelectedConnectors && (
+      {hasSelectedConnectors && (
         <>
           <div className="pill-divider short" />
           {(
@@ -193,7 +230,7 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
               key={opt.style}
               type="button"
               className={`sel-btn ${
-                drawingStore.activeSelectedConnectorStyle === opt.style ? 'active' : ''
+                activeConnectorStyle === opt.style ? 'active' : ''
               }`}
               data-tooltip={opt.label}
               title={opt.label}
@@ -253,17 +290,17 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
         </>
       )}
 
-      {drawingStore.selectedSingleShape !== null && (
+      {selectedSingleShape !== null && (
         <>
           <div className="pill-divider short" />
           <button
             type="button"
-            className={`sel-btn ${drawingStore.selectedSingleShape.label?.trim() ? 'active' : ''}`}
+            className={`sel-btn ${selectedSingleShape.label?.trim() ? 'active' : ''}`}
             data-tooltip={
-              drawingStore.selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
+              selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
             }
             title={
-              drawingStore.selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
+              selectedSingleShape.label?.trim() ? 'Edit Label' : 'Add Label'
             }
             onClick={() => drawingStore.openShapeLabelEditor()}
           >
@@ -272,14 +309,14 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
         </>
       )}
 
-      {state.selectedImageIds.length > 0 && (
+      {hasSelectedImages && (
         <>
           <div className="pill-divider short" />
           <button
             type="button"
-            className={`sel-btn ${drawingStore.selectedImagesHaveBorder ? 'active' : ''}`}
+            className={`sel-btn ${selectedImagesHaveBorder ? 'active' : ''}`}
             data-tooltip={
-              drawingStore.selectedImagesHaveBorder ? 'Remove 1pt Border' : 'Add 1pt Border'
+              selectedImagesHaveBorder ? 'Remove 1pt Border' : 'Add 1pt Border'
             }
             onClick={() => drawingStore.toggleSelectedImagesBorder()}
           >
@@ -287,9 +324,9 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
           </button>
           <button
             type="button"
-            className={`sel-btn ${drawingStore.selectedImagesHaveBlurEdges ? 'active' : ''}`}
+            className={`sel-btn ${selectedImagesHaveBlurEdges ? 'active' : ''}`}
             data-tooltip={
-              drawingStore.selectedImagesHaveBlurEdges ? 'Disable Soft Edges' : 'Blend / Blur Edges'
+              selectedImagesHaveBlurEdges ? 'Disable Soft Edges' : 'Blend / Blur Edges'
             }
             onClick={() => drawingStore.toggleSelectedImagesBlurEdges()}
           >
@@ -297,8 +334,8 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
           </button>
           <button
             type="button"
-            className={`sel-btn ${drawingStore.selectedImageCaption ? 'active' : ''}`}
-            data-tooltip={drawingStore.selectedImageCaption ? 'Edit Caption' : 'Add Caption'}
+            className={`sel-btn ${selectedImageCaption ? 'active' : ''}`}
+            data-tooltip={selectedImageCaption ? 'Edit Caption' : 'Add Caption'}
             onClick={() => onEditImageCaption?.()}
           >
             <Icon name="caption" size={14} />
@@ -346,25 +383,39 @@ export const SelectionPill: React.FC<SelectionPillProps> = ({
       </button>
     </div>
   );
-};
+});
 
-export const QuickSelectionMenu: React.FC = () => {
-  const state = useDrawingState();
-  if (!state.showQuickMenu) return null;
+const HIDDEN_QUICK_MENU = { showQuickMenu: false as const };
 
-  const hasSel =
-    state.selectedStrokeIds.length > 0 ||
-    state.selectedFillIds.length > 0 ||
-    state.selectedImageIds.length > 0 ||
-    state.selectedShapeIds.length > 0 ||
-    state.selectedTextIds.length > 0;
+export const QuickSelectionMenu: React.FC = React.memo(() => {
+  const menu = useDrawingSelector(
+    (s) => {
+      if (!s.showQuickMenu) return HIDDEN_QUICK_MENU;
+      return {
+        showQuickMenu: true as const,
+        quickMenuLocation: s.quickMenuLocation,
+        hasClipboardContent: s.hasClipboardContent,
+        hasSel:
+          s.selectedStrokeIds.length > 0 ||
+          s.selectedFillIds.length > 0 ||
+          s.selectedImageIds.length > 0 ||
+          s.selectedShapeIds.length > 0 ||
+          s.selectedTextIds.length > 0,
+        hasSelectedImages: s.selectedImageIds.length > 0,
+      };
+    },
+    shallowEqual
+  );
+  if (!menu.showQuickMenu) return null;
+
+  const { hasSel, hasClipboardContent, hasSelectedImages, quickMenuLocation } = menu;
 
   return (
     <div
       className="glass-capsule quick-menu"
       style={{
-        left: Math.max(12, Math.min(window.innerWidth - 220, state.quickMenuLocation.x)),
-        top: Math.max(64, Math.min(window.innerHeight - 64, state.quickMenuLocation.y)),
+        left: Math.max(12, Math.min(window.innerWidth - 220, quickMenuLocation.x)),
+        top: Math.max(64, Math.min(window.innerHeight - 64, quickMenuLocation.y)),
       }}
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -404,7 +455,7 @@ export const QuickSelectionMenu: React.FC = () => {
             <Icon name="copy" size={14} />
             <span>Copy</span>
           </button>
-          {state.hasClipboardContent && (
+          {hasClipboardContent && (
             <button
               type="button"
               className="quick-menu-btn"
@@ -417,7 +468,7 @@ export const QuickSelectionMenu: React.FC = () => {
               <span>Paste</span>
             </button>
           )}
-          {state.selectedImageIds.length > 0 && (
+          {hasSelectedImages && (
             <>
               <button
                 type="button"
@@ -458,4 +509,4 @@ export const QuickSelectionMenu: React.FC = () => {
       )}
     </div>
   );
-};
+});

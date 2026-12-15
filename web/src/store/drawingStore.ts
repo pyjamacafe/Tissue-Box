@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { diagnosticsLogger } from '../utils/diagnosticsLogger';
 import type {
   ActiveRichTextState,
@@ -143,6 +143,22 @@ export interface RotationHandleGeometry {
   displayAngleRadians: number;
 }
 
+export type LiveSelectionTransform =
+  | {
+      kind: 'move';
+      dx: number;
+      dy: number;
+      boundConnectorIds: ReadonlySet<string>;
+    }
+  | {
+      kind: 'rotate';
+      pivot: Point;
+      deltaAngle: number;
+      snappedTotalAngle: number;
+      isSnapped: boolean;
+      boundConnectorIds: ReadonlySet<string>;
+    };
+
 export const TISSUE_BOX_CLIPBOARD_PREFIX = '__TISSUE_BOX_CLIPBOARD_V1__:';
 
 export interface ClipboardPayload {
@@ -263,6 +279,7 @@ export interface DrawingState {
   selectedFillIds: string[];
   selectedShapeIds: string[];
   selectedTextIds: string[];
+  isMovingSelection: boolean;
   isRotating: boolean;
   selectionRotationAngle: number;
   isRotationSnapped: boolean;
@@ -303,6 +320,7 @@ export interface DrawingState {
 
 export class DrawingStore {
   private listeners = new Set<() => void>();
+  private liveListeners = new Set<() => void>();
   private history = new CanvasHistory(100);
   readonly spatialGrid = new SpatialHashGrid(256);
   private state: DrawingState;
@@ -322,23 +340,30 @@ export class DrawingStore {
   pendingDeselectPoint: Point | null = null;
   needsDefaultSceneCapture = false;
   private moveSnapshotTaken = false;
+  private liveMoveDelta = { dx: 0, dy: 0 };
+  private liveRotateDelta = 0;
+  private liveBoundConnectorIds = new Set<string>();
+  private rotHandleCache: {
+    selectedStrokeIds: string[];
+    selectedFillIds: string[];
+    selectedImageIds: string[];
+    selectedShapeIds: string[];
+    selectedTextIds: string[];
+    strokes: Stroke[];
+    fills: FillShape[];
+    placedImages: PlacedImage[];
+    shapes: CanvasShape[];
+    textLabels: TextLabel[];
+    selectionBoundary: Point[];
+    selectionRotationAngle: number;
+    selectionRotationPivot: Point | null;
+    result: { pivot: Point; up: Point; maxExtent: number; displayAngleRadians: number } | null;
+  } | null = null;
 
   private selectionRotationPivot: Point | null = null;
   private rotatePivot: Point = { x: 0, y: 0 };
   private rotateStartPointerAngle = 0;
   private rotateInitialSelectionAngle = 0;
-  private rotateSnapshotStrokes = new Map<string, Point[]>();
-  private rotateSnapshotFills = new Map<string, Point[][]>();
-  private rotateSnapshotImages = new Map<
-    string,
-    { center: Point; size: { width: number; height: number }; rotation: number }
-  >();
-  private rotateSnapshotShapes = new Map<string, CanvasShape>();
-  private rotateSnapshotTexts = new Map<
-    string,
-    { center: Point; size: { width: number; height: number }; rotation: number }
-  >();
-  private rotateSnapshotBoundary: Point[] = [];
   private rotateSnapshotTaken = false;
   private internalClipboard: ClipboardPayload | null = null;
   private preferInternalClipboard = false;
@@ -415,6 +440,7 @@ export class DrawingStore {
       selectedFillIds: [],
       selectedShapeIds: [],
       selectedTextIds: [],
+      isMovingSelection: false,
       isRotating: false,
       selectionRotationAngle: 0,
       isRotationSnapped: false,
@@ -1417,7 +1443,7 @@ export class DrawingStore {
   updatePDFRedactionDrag(currentNorm: Point): void {
     const drag = this.state.activePDFRedactionDrag;
     if (!drag) return;
-    this.emit({
+    this.emitLive({
       activePDFRedactionDrag: {
         ...drag,
         currentNorm: {
@@ -1664,7 +1690,34 @@ export class DrawingStore {
     return () => this.listeners.delete(listener);
   };
 
+  subscribeLive = (listener: () => void): (() => void) => {
+    this.liveListeners.add(listener);
+    return () => this.liveListeners.delete(listener);
+  };
+
   getSnapshot = (): DrawingState => this.state;
+
+  get liveSelectionTransform(): LiveSelectionTransform | null {
+    if (this.isMoving && this.state.isMovingSelection) {
+      return {
+        kind: 'move',
+        dx: this.liveMoveDelta.dx,
+        dy: this.liveMoveDelta.dy,
+        boundConnectorIds: this.liveBoundConnectorIds,
+      };
+    }
+    if (this.state.isRotating) {
+      return {
+        kind: 'rotate',
+        pivot: this.rotatePivot,
+        deltaAngle: this.liveRotateDelta,
+        snappedTotalAngle: this.state.selectionRotationAngle,
+        isSnapped: this.state.isRotationSnapped,
+        boundConnectorIds: this.liveBoundConnectorIds,
+      };
+    }
+    return null;
+  }
 
   private emit(patch: Partial<DrawingState>, bumpCommitted = false): void {
     this.state = {
@@ -1675,6 +1728,16 @@ export class DrawingStore {
         : this.state.committedRevision,
     };
     for (const l of this.listeners) l();
+  }
+
+  private emitLive(patch?: Partial<DrawingState>): void {
+    if (patch) {
+      this.state = {
+        ...this.state,
+        ...patch,
+      };
+    }
+    for (const l of this.liveListeners) l();
   }
 
   private persistSettings(): void {
@@ -2009,6 +2072,9 @@ export class DrawingStore {
 
   get effectiveSelectionRotation(): number {
     const s = this.state;
+    if (s.isRotating) {
+      return normalizeAngle(s.selectionRotationAngle);
+    }
     if (
       s.selectedStrokeIds.length === 0 &&
       s.selectedFillIds.length === 0 &&
@@ -3210,7 +3276,7 @@ export class DrawingStore {
         cur.start
       );
       if (endSnap) {
-        this.emit({
+        this.emitLive({
           activeSnapTarget: endSnap,
           currentShape: {
             ...cur,
@@ -3220,7 +3286,7 @@ export class DrawingStore {
         });
       } else {
         const end = constrain ? constrainShapeEnd(cur.start, point, cur.kind) : { ...point };
-        this.emit({
+        this.emitLive({
           activeSnapTarget: null,
           currentShape: { ...cur, end, endBinding: null },
         });
@@ -3228,7 +3294,7 @@ export class DrawingStore {
       return;
     }
     const end = constrain ? constrainShapeEnd(cur.start, point, cur.kind) : { ...point };
-    this.emit({ activeSnapTarget: null, currentShape: { ...cur, end } });
+    this.emitLive({ activeSnapTarget: null, currentShape: { ...cur, end } });
   }
 
   endShape(): void {
@@ -3448,17 +3514,27 @@ export class DrawingStore {
    */
   cancelActiveInteraction(): void {
     this.pendingDeselectPoint = null;
+    const wasMoving = this.isMoving || this.state.isMovingSelection;
     this.isMoving = false;
     this.isResizing = false;
     this.resizeImageId = null;
     this.resizeShapeId = null;
+    this.moveSnapshotTaken = false;
+    this.liveMoveDelta = { dx: 0, dy: 0 };
+    this.liveRotateDelta = 0;
+    this.rotateSnapshotTaken = false;
+    this.liveBoundConnectorIds.clear();
     const hasActive =
+      wasMoving ||
       this.state.currentStroke !== null ||
       this.state.currentShape !== null ||
       this.state.activeSnapTarget !== null ||
       this.state.activeDrawingPDFPageIndex !== null ||
       this.state.isQuickConnecting ||
       this.state.selectionLasso.length > 0 ||
+      this.state.fillDrawPoints.length > 0 ||
+      this.state.selectionMarqueeRect !== null ||
+      this.state.activePDFRedactionDrag !== null ||
       this.state.isRotating;
     if (!hasActive) return;
     this.emit({
@@ -3468,6 +3544,10 @@ export class DrawingStore {
       activeDrawingPDFPageIndex: null,
       isQuickConnecting: false,
       selectionLasso: [],
+      fillDrawPoints: [],
+      selectionMarqueeRect: null,
+      activePDFRedactionDrag: null,
+      isMovingSelection: false,
       isRotating: false,
       selectionRotationAngle: 0,
       isRotationSnapped: false,
@@ -4487,7 +4567,24 @@ export class DrawingStore {
     const last = cur.points[cur.points.length - 1];
     if (last && distanceSquared(last, point) < MIN_POINT_DIST_SQ) return;
     cur.points.push(point);
-    this.emit({ currentStroke: { ...cur } });
+    this.emitLive();
+  }
+
+  addStrokePoints(points: Point[]): void {
+    if (this.isCurrentStrokeSnapped || points.length === 0) return;
+    const cur = this.state.currentStroke;
+    if (!cur) return;
+    let added = false;
+    for (let i = 0; i < points.length; i++) {
+      const point = points[i];
+      const last = cur.points[cur.points.length - 1];
+      if (last && distanceSquared(last, point) < MIN_POINT_DIST_SQ) continue;
+      cur.points.push(point);
+      added = true;
+    }
+    if (added) {
+      this.emitLive();
+    }
   }
 
   snapCurrentStrokeToShape(): boolean {
@@ -4500,6 +4597,7 @@ export class DrawingStore {
     this.emit({
       currentStroke: { ...cur, points: snapped, isCatmullRom: false },
     });
+    this.emitLive();
     return true;
   }
 
@@ -4527,17 +4625,40 @@ export class DrawingStore {
         this.state.eraserSettings.eraseTarget
       );
       const eraserRadius = Math.max(scaledEraser.lineWidth / 2, 6);
+      const eraserRawBounds = strokeBounds(scaledEraser);
+      const eraserTextBounds: Rect | null = eraserRawBounds
+        ? {
+            x: eraserRawBounds.x - eraserRadius - 2,
+            y: eraserRawBounds.y - eraserRadius - 2,
+            width: eraserRawBounds.width + (eraserRadius + 2) * 2,
+            height: eraserRawBounds.height + (eraserRadius + 2) * 2,
+          }
+        : null;
       const nextShapes =
         this.state.eraserSettings.eraseTarget === 'all'
-          ? this.state.shapes.filter(
-              (sh) => !scaledEraser.points.some((pt) => shapeContainsPoint(sh, pt, eraserRadius))
-            )
+          ? this.state.shapes.filter((sh) => {
+              if (eraserRawBounds) {
+                const pad = Math.max(eraserRadius, sh.lineWidth / 2 + 6) + 6;
+                const sb = shapeRotatedBoundingBox(sh);
+                const expandedEraser: Rect = {
+                  x: eraserRawBounds.x - pad,
+                  y: eraserRawBounds.y - pad,
+                  width: eraserRawBounds.width + pad * 2,
+                  height: eraserRawBounds.height + pad * 2,
+                };
+                if (!rectsIntersect(sb, expandedEraser)) return true;
+              }
+              return !scaledEraser.points.some((pt) => shapeContainsPoint(sh, pt, eraserRadius));
+            })
           : this.state.shapes;
       const nextTexts =
         this.state.eraserSettings.eraseTarget === 'all'
-          ? this.state.textLabels.filter(
-              (lbl) => !scaledEraser.points.some((pt) => textLabelContainsPoint(lbl, pt, eraserRadius))
-            )
+          ? this.state.textLabels.filter((lbl) => {
+              if (eraserTextBounds && !rectsIntersect(textLabelRotatedBoundingBox(lbl), eraserTextBounds)) {
+                return true;
+              }
+              return !scaledEraser.points.some((pt) => textLabelContainsPoint(lbl, pt, eraserRadius));
+            })
           : this.state.textLabels;
       const changed =
         nextStrokes.length !== this.state.strokes.length ||
@@ -4682,7 +4803,8 @@ export class DrawingStore {
     const cur = this.state.fillDrawPoints;
     if (cur.length === 0) return;
     if (distanceSquared(cur[cur.length - 1], point) < 4) return;
-    this.emit({ fillDrawPoints: [...cur, point] });
+    cur.push(point);
+    this.emitLive();
   }
 
   cancelFillDraw(): void {
@@ -4767,7 +4889,8 @@ export class DrawingStore {
   addLassoPoint(point: Point): void {
     const cur = this.state.selectionLasso;
     if (cur.length > 0 && distanceSquared(cur[cur.length - 1], point) < 25) return;
-    this.emit({ selectionLasso: [...cur, point] });
+    cur.push(point);
+    this.emitLive();
   }
 
   endLasso(scale = 1): void {
@@ -5168,13 +5291,10 @@ export class DrawingStore {
 
   resetSelectionRotationTracking(): void {
     this.selectionRotationPivot = null;
-    this.rotateSnapshotStrokes.clear();
-    this.rotateSnapshotFills.clear();
-    this.rotateSnapshotImages.clear();
-    this.rotateSnapshotShapes.clear();
-    this.rotateSnapshotTexts.clear();
-    this.rotateSnapshotBoundary = [];
+    this.liveRotateDelta = 0;
     this.rotateSnapshotTaken = false;
+    this.liveBoundConnectorIds.clear();
+    this.rotHandleCache = null;
     if (
       this.state.isRotating ||
       this.state.selectionRotationAngle !== 0 ||
@@ -5193,7 +5313,7 @@ export class DrawingStore {
   }
 
   updateMarqueeSelection(start: Point, current: Point): void {
-    this.emit({
+    this.emitLive({
       selectionMarqueeRect: {
         x: Math.min(start.x, current.x),
         y: Math.min(start.y, current.y),
@@ -5322,49 +5442,106 @@ export class DrawingStore {
   }
 
   isPointOnSelectedItem(point: Point): boolean {
-    const selS = new Set(this.state.selectedStrokeIds);
-    const threshSq = 15 * 15;
-    for (const s of this.state.strokes) {
-      if (!selS.has(s.id) || s.points.length < 2) continue;
-      for (let i = 0; i < s.points.length - 1; i++) {
-        if (pointSegmentDistanceSquared(point, s.points[i], s.points[i + 1]) < threshSq) {
-          return true;
+    if (this.state.selectedStrokeIds.length > 0) {
+      const selS = new Set(this.state.selectedStrokeIds);
+      const thresh = 15;
+      const threshSq = thresh * thresh;
+      for (const s of this.state.strokes) {
+        if (!selS.has(s.id) || s.points.length < 2) continue;
+        const sb = strokeBounds(s);
+        if (
+          !sb ||
+          point.x < sb.x - thresh ||
+          point.x > sb.x + sb.width + thresh ||
+          point.y < sb.y - thresh ||
+          point.y > sb.y + sb.height + thresh
+        ) {
+          continue;
+        }
+        for (let i = 0; i < s.points.length - 1; i++) {
+          if (pointSegmentDistanceSquared(point, s.points[i], s.points[i + 1]) < threshSq) {
+            return true;
+          }
         }
       }
     }
-    const selI = new Set(this.state.selectedImageIds);
-    for (const img of this.state.placedImages) {
-      if (selI.has(img.id) && imageContainsPoint(img, point)) return true;
+    if (this.state.selectedImageIds.length > 0) {
+      const selI = new Set(this.state.selectedImageIds);
+      for (const img of this.state.placedImages) {
+        if (selI.has(img.id) && imageContainsPoint(img, point)) return true;
+      }
     }
-    const selSh = new Set(this.state.selectedShapeIds);
-    for (const sh of this.state.shapes) {
-      if (!selSh.has(sh.id)) continue;
-      if (shapeContainsPoint(sh, point, 14)) return true;
-      if (!isLineLikeShape(sh.kind)) {
-        const local = sh.rotation ? rotatePoint(point, shapeCenter(sh), -sh.rotation) : point;
-        const r = shapeRect(sh);
-        if (local.x >= r.x && local.x <= r.x + r.width && local.y >= r.y && local.y <= r.y + r.height) {
-          return true;
+    if (this.state.selectedShapeIds.length > 0) {
+      const selSh = new Set(this.state.selectedShapeIds);
+      for (const sh of this.state.shapes) {
+        if (!selSh.has(sh.id)) continue;
+        const rb = shapeRotatedBoundingBox(sh);
+        const pad = Math.max(14, sh.lineWidth / 2 + 6) + 4;
+        if (
+          point.x < rb.x - pad ||
+          point.x > rb.x + rb.width + pad ||
+          point.y < rb.y - pad ||
+          point.y > rb.y + rb.height + pad
+        ) {
+          continue;
+        }
+        if (shapeContainsPoint(sh, point, 14)) return true;
+        if (!isLineLikeShape(sh.kind)) {
+          const local = sh.rotation ? rotatePoint(point, shapeCenter(sh), -sh.rotation) : point;
+          const r = shapeRect(sh);
+          if (local.x >= r.x && local.x <= r.x + r.width && local.y >= r.y && local.y <= r.y + r.height) {
+            return true;
+          }
         }
       }
     }
-    const selT = new Set(this.state.selectedTextIds);
-    for (const lbl of this.state.textLabels) {
-      if (selT.has(lbl.id) && textLabelContainsPoint(lbl, point, 8)) return true;
+    if (this.state.selectedTextIds.length > 0) {
+      const selT = new Set(this.state.selectedTextIds);
+      for (const lbl of this.state.textLabels) {
+        if (selT.has(lbl.id) && textLabelContainsPoint(lbl, point, 8)) return true;
+      }
     }
-    const selF = new Set(this.state.selectedFillIds);
-    for (const f of this.state.fills) {
-      if (selF.has(f.id) && fillContainsPoint(f, point)) return true;
+    if (this.state.selectedFillIds.length > 0) {
+      const selF = new Set(this.state.selectedFillIds);
+      for (const f of this.state.fills) {
+        if (selF.has(f.id) && fillContainsPoint(f, point)) return true;
+      }
     }
     return false;
   }
 
   // MARK: - Rotation Handle & Resize Handles
 
-  rotationHandleGeometry(scale: number): RotationHandleGeometry | null {
+  private getBaseRotationHandleGeometry(): {
+    pivot: Point;
+    up: Point;
+    maxExtent: number;
+    displayAngleRadians: number;
+  } | null {
     if (!this.hasSelection) return null;
-    const stemLength = 28 / Math.max(scale, 0.1);
     const st = this.state;
+    const baseAngle = st.isRotating ? this.rotateInitialSelectionAngle : st.selectionRotationAngle;
+    const c = this.rotHandleCache;
+    if (
+      c &&
+      c.selectedStrokeIds === st.selectedStrokeIds &&
+      c.selectedFillIds === st.selectedFillIds &&
+      c.selectedImageIds === st.selectedImageIds &&
+      c.selectedShapeIds === st.selectedShapeIds &&
+      c.selectedTextIds === st.selectedTextIds &&
+      c.strokes === st.strokes &&
+      c.fills === st.fills &&
+      c.placedImages === st.placedImages &&
+      c.shapes === st.shapes &&
+      c.textLabels === st.textLabels &&
+      c.selectionBoundary === st.selectionBoundary &&
+      c.selectionRotationAngle === baseAngle &&
+      c.selectionRotationPivot === this.selectionRotationPivot
+    ) {
+      return c.result;
+    }
+
+    let result: { pivot: Point; up: Point; maxExtent: number; displayAngleRadians: number } | null = null;
 
     if (
       st.selectedStrokeIds.length === 0 &&
@@ -5374,23 +5551,13 @@ export class DrawingStore {
       st.selectedImageIds.length === 1
     ) {
       const img = st.placedImages.find((im) => im.id === st.selectedImageIds[0]);
-      if (!img) return null;
-      const pivot = imageCenter(img);
-      const angle = normalizeAngle(img.rotation);
-      const up = { x: Math.sin(angle), y: -Math.cos(angle) };
-      const halfH = img.size.height / 2;
-      return {
-        pivot,
-        stemStart: { x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH },
-        handleCenter: {
-          x: pivot.x + up.x * (halfH + stemLength),
-          y: pivot.y + up.y * (halfH + stemLength),
-        },
-        displayAngleRadians: angle,
-      };
-    }
-
-    if (
+      if (img) {
+        const pivot = imageCenter(img);
+        const angle = normalizeAngle(img.rotation);
+        const up = { x: Math.sin(angle), y: -Math.cos(angle) };
+        result = { pivot, up, maxExtent: img.size.height / 2, displayAngleRadians: angle };
+      }
+    } else if (
       st.selectedStrokeIds.length === 0 &&
       st.selectedFillIds.length === 0 &&
       st.selectedImageIds.length === 0 &&
@@ -5402,20 +5569,9 @@ export class DrawingStore {
         const pivot = shapeCenter(sh);
         const angle = normalizeAngle(sh.rotation);
         const up = { x: Math.sin(angle), y: -Math.cos(angle) };
-        const halfH = shapeRect(sh).height / 2;
-        return {
-          pivot,
-          stemStart: { x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH },
-          handleCenter: {
-            x: pivot.x + up.x * (halfH + stemLength),
-            y: pivot.y + up.y * (halfH + stemLength),
-          },
-          displayAngleRadians: angle,
-        };
+        result = { pivot, up, maxExtent: shapeRect(sh).height / 2, displayAngleRadians: angle };
       }
-    }
-
-    if (
+    } else if (
       st.selectedStrokeIds.length === 0 &&
       st.selectedFillIds.length === 0 &&
       st.selectedImageIds.length === 0 &&
@@ -5424,62 +5580,103 @@ export class DrawingStore {
     ) {
       const lbl = st.textLabels.find((x) => x.id === st.selectedTextIds[0]);
       if (lbl) {
-        const pivot = textLabelCenter(lbl);
+        const sz = textLabelSize(lbl);
+        const pivot = { x: lbl.position.x + sz.width / 2, y: lbl.position.y + sz.height / 2 };
         const angle = normalizeAngle(lbl.rotation);
         const up = { x: Math.sin(angle), y: -Math.cos(angle) };
-        const halfH = textLabelSize(lbl).height / 2;
-        return {
-          pivot,
-          stemStart: { x: pivot.x + up.x * halfH, y: pivot.y + up.y * halfH },
-          handleCenter: {
-            x: pivot.x + up.x * (halfH + stemLength),
-            y: pivot.y + up.y * (halfH + stemLength),
-          },
-          displayAngleRadians: angle,
-        };
+        result = { pivot, up, maxExtent: sz.height / 2, displayAngleRadians: angle };
       }
     }
 
-    const selS = new Set(st.selectedStrokeIds);
-    const selI = new Set(st.selectedImageIds);
-    const selF = new Set(st.selectedFillIds);
-    const selSh = new Set(st.selectedShapeIds);
-    const selT = new Set(st.selectedTextIds);
-    const selStrokes = st.strokes.filter((s) => selS.has(s.id));
-    const selImages = st.placedImages.filter((im) => selI.has(im.id));
-    const selFills = st.fills.filter((f) => selF.has(f.id));
-    const selShapes = st.shapes.filter((sh) => selSh.has(sh.id));
-    const selTexts = st.textLabels.filter((lbl) => selT.has(lbl.id));
-    const box = boundingBox(selStrokes, selImages, selFills, 0, selShapes, selTexts);
-    if (!box) return null;
+    if (!result) {
+      const selS = st.selectedStrokeIds.length > 0 ? new Set(st.selectedStrokeIds) : null;
+      const selI = st.selectedImageIds.length > 0 ? new Set(st.selectedImageIds) : null;
+      const selF = st.selectedFillIds.length > 0 ? new Set(st.selectedFillIds) : null;
+      const selSh = st.selectedShapeIds.length > 0 ? new Set(st.selectedShapeIds) : null;
+      const selT = st.selectedTextIds.length > 0 ? new Set(st.selectedTextIds) : null;
+      const selStrokes = selS ? st.strokes.filter((s) => selS.has(s.id)) : [];
+      const selImages = selI ? st.placedImages.filter((im) => selI.has(im.id)) : [];
+      const selFills = selF ? st.fills.filter((f) => selF.has(f.id)) : [];
+      const selShapes = selSh ? st.shapes.filter((sh) => selSh.has(sh.id)) : [];
+      const selTexts = selT ? st.textLabels.filter((lbl) => selT.has(lbl.id)) : [];
+      const box = boundingBox(selStrokes, selImages, selFills, 0, selShapes, selTexts);
+      if (box) {
+        const pivot =
+          this.selectionRotationPivot ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const angle = normalizeAngle(baseAngle);
+        const up = { x: Math.sin(angle), y: -Math.cos(angle) };
 
-    const pivot = st.isRotating
-      ? this.rotatePivot
-      : this.selectionRotationPivot ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        let maxExtent = 0;
+        const consider = (p: Point) => {
+          const proj = (p.x - pivot.x) * up.x + (p.y - pivot.y) * up.y;
+          if (proj > maxExtent) maxExtent = proj;
+        };
+        for (const s of selStrokes) for (const p of s.points) consider(p);
+        for (const f of selFills) for (const loop of f.contours) for (const p of loop) consider(p);
+        for (const img of selImages) for (const pt of imageRotatedCorners(img)) consider(pt);
+        for (const sh of selShapes) for (const pt of shapeRotatedCorners(sh)) consider(pt);
+        for (const lbl of selTexts) for (const pt of textLabelRotatedCorners(lbl)) consider(pt);
+        for (const p of st.selectionBoundary) consider(p);
 
-    const angle = normalizeAngle(st.selectionRotationAngle);
-    const up = { x: Math.sin(angle), y: -Math.cos(angle) };
+        result = { pivot, up, maxExtent, displayAngleRadians: angle };
+      }
+    }
 
-    let maxExtent = 0;
-    const consider = (p: Point) => {
-      const proj = (p.x - pivot.x) * up.x + (p.y - pivot.y) * up.y;
-      if (proj > maxExtent) maxExtent = proj;
+    this.rotHandleCache = {
+      selectedStrokeIds: st.selectedStrokeIds,
+      selectedFillIds: st.selectedFillIds,
+      selectedImageIds: st.selectedImageIds,
+      selectedShapeIds: st.selectedShapeIds,
+      selectedTextIds: st.selectedTextIds,
+      strokes: st.strokes,
+      fills: st.fills,
+      placedImages: st.placedImages,
+      shapes: st.shapes,
+      textLabels: st.textLabels,
+      selectionBoundary: st.selectionBoundary,
+      selectionRotationAngle: baseAngle,
+      selectionRotationPivot: this.selectionRotationPivot,
+      result,
     };
-    for (const s of selStrokes) for (const p of s.points) consider(p);
-    for (const f of selFills) for (const loop of f.contours) for (const p of loop) consider(p);
-    for (const img of selImages) for (const c of imageRotatedCorners(img)) consider(c);
-    for (const sh of selShapes) for (const c of shapeRotatedCorners(sh)) consider(c);
-    for (const lbl of selTexts) for (const c of textLabelRotatedCorners(lbl)) consider(c);
-    for (const p of st.selectionBoundary) consider(p);
+    return result;
+  }
+
+  rotationHandleGeometry(scale: number): RotationHandleGeometry | null {
+    const base = this.getBaseRotationHandleGeometry();
+    if (!base) return null;
+    const stemLength = 28 / Math.max(scale, 0.1);
+    const st = this.state;
+
+    if (st.isRotating) {
+      const pivot = this.rotatePivot;
+      const angle = normalizeAngle(st.selectionRotationAngle);
+      const up = { x: Math.sin(angle), y: -Math.cos(angle) };
+      return {
+        pivot,
+        stemStart: { x: pivot.x + up.x * base.maxExtent, y: pivot.y + up.y * base.maxExtent },
+        handleCenter: {
+          x: pivot.x + up.x * (base.maxExtent + stemLength),
+          y: pivot.y + up.y * (base.maxExtent + stemLength),
+        },
+        displayAngleRadians: angle,
+      };
+    }
+
+    const dx = this.isMoving && st.isMovingSelection ? this.liveMoveDelta.dx : 0;
+    const dy = this.isMoving && st.isMovingSelection ? this.liveMoveDelta.dy : 0;
+    const pivot = dx !== 0 || dy !== 0 ? { x: base.pivot.x + dx, y: base.pivot.y + dy } : base.pivot;
 
     return {
       pivot,
-      stemStart: { x: pivot.x + up.x * maxExtent, y: pivot.y + up.y * maxExtent },
-      handleCenter: {
-        x: pivot.x + up.x * (maxExtent + stemLength),
-        y: pivot.y + up.y * (maxExtent + stemLength),
+      stemStart: {
+        x: pivot.x + base.up.x * base.maxExtent,
+        y: pivot.y + base.up.y * base.maxExtent,
       },
-      displayAngleRadians: angle,
+      handleCenter: {
+        x: pivot.x + base.up.x * (base.maxExtent + stemLength),
+        y: pivot.y + base.up.y * (base.maxExtent + stemLength),
+      },
+      displayAngleRadians: base.displayAngleRadians,
     };
   }
 
@@ -5522,69 +5719,43 @@ export class DrawingStore {
     return null;
   }
 
+  private computeLiveBoundConnectorIds(): Set<string> {
+    const ids = new Set<string>();
+    if (this.state.selectedShapeIds.length === 0) return ids;
+    const selSh = new Set(this.state.selectedShapeIds);
+    for (const sh of this.state.shapes) {
+      if (selSh.has(sh.id) || !isLineLikeShape(sh.kind)) continue;
+      if (
+        (sh.startBinding && selSh.has(sh.startBinding.shapeId)) ||
+        (sh.endBinding && selSh.has(sh.endBinding.shapeId))
+      ) {
+        ids.add(sh.id);
+      }
+    }
+    return ids;
+  }
+
   beginRotate(point: Point, scale = 1): void {
     const geom = this.rotationHandleGeometry(scale);
     if (!geom) return;
     this.isMoving = false;
     this.isResizing = false;
+    this.liveMoveDelta = { dx: 0, dy: 0 };
     this.rotatePivot = geom.pivot;
     this.selectionRotationPivot = geom.pivot;
     this.rotateStartPointerAngle = Math.atan2(point.y - geom.pivot.y, point.x - geom.pivot.x);
     this.rotateInitialSelectionAngle = this.effectiveSelectionRotation;
+    this.liveRotateDelta = 0;
     this.rotateSnapshotTaken = false;
+    this.liveBoundConnectorIds = this.computeLiveBoundConnectorIds();
 
-    const selS = new Set(this.state.selectedStrokeIds);
-    const selF = new Set(this.state.selectedFillIds);
-    const selI = new Set(this.state.selectedImageIds);
-    const selSh = new Set(this.state.selectedShapeIds);
-    const selT = new Set(this.state.selectedTextIds);
-
-    this.rotateSnapshotStrokes.clear();
-    for (const s of this.state.strokes) {
-      if (selS.has(s.id)) this.rotateSnapshotStrokes.set(s.id, s.points.map((p) => ({ ...p })));
-    }
-    this.rotateSnapshotFills.clear();
-    for (const f of this.state.fills) {
-      if (selF.has(f.id)) {
-        this.rotateSnapshotFills.set(
-          f.id,
-          f.contours.map((loop) => loop.map((p) => ({ ...p })))
-        );
-      }
-    }
-    this.rotateSnapshotImages.clear();
-    for (const img of this.state.placedImages) {
-      if (selI.has(img.id)) {
-        this.rotateSnapshotImages.set(img.id, {
-          center: imageCenter(img),
-          size: { ...img.size },
-          rotation: img.rotation,
-        });
-      }
-    }
-    this.rotateSnapshotShapes.clear();
-    for (const sh of this.state.shapes) {
-      if (selSh.has(sh.id)) {
-        this.rotateSnapshotShapes.set(sh.id, {
-          ...sh,
-          start: { ...sh.start },
-          end: { ...sh.end },
-          color: { ...sh.color },
-        });
-      }
-    }
-    this.rotateSnapshotTexts.clear();
-    for (const lbl of this.state.textLabels) {
-      if (selT.has(lbl.id)) {
-        this.rotateSnapshotTexts.set(lbl.id, {
-          center: textLabelCenter(lbl),
-          size: textLabelSize(lbl),
-          rotation: lbl.rotation,
-        });
-      }
-    }
-    this.rotateSnapshotBoundary = this.state.selectionBoundary.map((p) => ({ ...p }));
-    this.emit({ isRotating: true, isRotationSnapped: false, showQuickMenu: false });
+    this.emit({
+      isMovingSelection: false,
+      isRotating: true,
+      selectionRotationAngle: this.rotateInitialSelectionAngle,
+      isRotationSnapped: false,
+      showQuickMenu: false,
+    });
   }
 
   updateRotate(point: Point, snapTo15Degrees = false): void {
@@ -5602,131 +5773,128 @@ export class DrawingStore {
       this.rotateSnapshotTaken = true;
     }
 
-    const pivot = this.rotatePivot;
-    const cosA = Math.cos(appliedDelta);
-    const sinA = Math.sin(appliedDelta);
-    const rot = (p: Point): Point => {
-      const dx = p.x - pivot.x;
-      const dy = p.y - pivot.y;
-      return { x: pivot.x + dx * cosA - dy * sinA, y: pivot.y + dx * sinA + dy * cosA };
-    };
+    this.liveRotateDelta = appliedDelta;
+    this.emitLive({
+      selectionRotationAngle: snappedTotal,
+      isRotationSnapped: snapped,
+    });
+  }
 
-    const nextStrokes =
-      this.rotateSnapshotStrokes.size > 0
-        ? this.state.strokes.map((s) => {
-            const orig = this.rotateSnapshotStrokes.get(s.id);
-            return orig ? { ...s, points: orig.map(rot) } : s;
-          })
+  commitRotate(): void {
+    const didMutate = this.rotateSnapshotTaken;
+    const appliedDelta = this.liveRotateDelta;
+    const pivot = this.rotatePivot;
+    this.liveRotateDelta = 0;
+    this.rotateSnapshotTaken = false;
+    this.liveBoundConnectorIds.clear();
+
+    if (didMutate && Math.abs(appliedDelta) > 1e-6) {
+      const cosA = Math.cos(appliedDelta);
+      const sinA = Math.sin(appliedDelta);
+      const rot = (p: Point): Point => {
+        const dx = p.x - pivot.x;
+        const dy = p.y - pivot.y;
+        return { x: pivot.x + dx * cosA - dy * sinA, y: pivot.y + dx * sinA + dy * cosA };
+      };
+
+      const selS = this.state.selectedStrokeIds.length > 0 ? new Set(this.state.selectedStrokeIds) : null;
+      const selF = this.state.selectedFillIds.length > 0 ? new Set(this.state.selectedFillIds) : null;
+      const selI = this.state.selectedImageIds.length > 0 ? new Set(this.state.selectedImageIds) : null;
+      const selSh = this.state.selectedShapeIds.length > 0 ? new Set(this.state.selectedShapeIds) : null;
+      const selT = this.state.selectedTextIds.length > 0 ? new Set(this.state.selectedTextIds) : null;
+
+      const nextStrokes = selS
+        ? this.state.strokes.map((s) => (selS.has(s.id) ? { ...s, points: s.points.map(rot) } : s))
         : this.state.strokes;
 
-    const nextFills =
-      this.rotateSnapshotFills.size > 0
-        ? this.state.fills.map((f) => {
-            const orig = this.rotateSnapshotFills.get(f.id);
-            return orig ? { ...f, contours: orig.map((loop) => loop.map(rot)) } : f;
-          })
+      const nextFills = selF
+        ? this.state.fills.map((f) =>
+            selF.has(f.id) ? { ...f, contours: f.contours.map((loop) => loop.map(rot)) } : f
+          )
         : this.state.fills;
 
-    const nextImages =
-      this.rotateSnapshotImages.size > 0
+      const nextImages = selI
         ? this.state.placedImages.map((img) => {
-            const orig = this.rotateSnapshotImages.get(img.id);
-            if (!orig) return img;
-            const newCenter = rot(orig.center);
+            if (!selI.has(img.id)) return img;
+            const newCenter = rot(imageCenter(img));
             return {
               ...img,
               position: {
-                x: newCenter.x - orig.size.width / 2,
-                y: newCenter.y - orig.size.height / 2,
+                x: newCenter.x - img.size.width / 2,
+                y: newCenter.y - img.size.height / 2,
               },
-              rotation: normalizeAngle(orig.rotation + appliedDelta),
+              rotation: normalizeAngle(img.rotation + appliedDelta),
             };
           })
         : this.state.placedImages;
 
-    const nextShapes =
-      this.rotateSnapshotShapes.size > 0
+      const nextShapes = selSh
         ? this.resolveBoundConnectors(
             this.state.shapes.map((sh) => {
-              const orig = this.rotateSnapshotShapes.get(sh.id);
-              if (!orig) return sh;
-              if (isLineLikeShape(orig.kind)) {
+              if (!selSh.has(sh.id)) return sh;
+              if (isLineLikeShape(sh.kind)) {
                 const keepStart =
-                  orig.startBinding && this.rotateSnapshotShapes.has(orig.startBinding.shapeId)
-                    ? orig.startBinding
-                    : null;
+                  sh.startBinding && selSh.has(sh.startBinding.shapeId) ? sh.startBinding : null;
                 const keepEnd =
-                  orig.endBinding && this.rotateSnapshotShapes.has(orig.endBinding.shapeId)
-                    ? orig.endBinding
-                    : null;
+                  sh.endBinding && selSh.has(sh.endBinding.shapeId) ? sh.endBinding : null;
                 return {
                   ...sh,
-                  start: rot(orig.start),
-                  end: rot(orig.end),
+                  start: rot(sh.start),
+                  end: rot(sh.end),
                   rotation: 0,
                   startBinding: keepStart,
                   endBinding: keepEnd,
                 };
               }
-              const oc = shapeCenter(orig);
+              const oc = shapeCenter(sh);
               const nc = rot(oc);
               const dx = nc.x - oc.x;
               const dy = nc.y - oc.y;
               return {
                 ...sh,
-                start: { x: orig.start.x + dx, y: orig.start.y + dy },
-                end: { x: orig.end.x + dx, y: orig.end.y + dy },
-                rotation: normalizeAngle(orig.rotation + appliedDelta),
+                start: { x: sh.start.x + dx, y: sh.start.y + dy },
+                end: { x: sh.end.x + dx, y: sh.end.y + dy },
+                rotation: normalizeAngle(sh.rotation + appliedDelta),
               };
             })
           )
         : this.state.shapes;
 
-    const nextTexts =
-      this.rotateSnapshotTexts.size > 0
+      const nextTexts = selT
         ? this.state.textLabels.map((lbl) => {
-            const orig = this.rotateSnapshotTexts.get(lbl.id);
-            if (!orig) return lbl;
-            const nc = rot(orig.center);
+            if (!selT.has(lbl.id)) return lbl;
+            const sz = textLabelSize(lbl);
+            const nc = rot({ x: lbl.position.x + sz.width / 2, y: lbl.position.y + sz.height / 2 });
             return {
               ...lbl,
-              position: { x: nc.x - orig.size.width / 2, y: nc.y - orig.size.height / 2 },
-              rotation: normalizeAngle(orig.rotation + appliedDelta),
+              position: { x: nc.x - sz.width / 2, y: nc.y - sz.height / 2 },
+              rotation: normalizeAngle(lbl.rotation + appliedDelta),
             };
           })
         : this.state.textLabels;
 
-    const nextBoundary =
-      this.rotateSnapshotBoundary.length > 0
-        ? this.rotateSnapshotBoundary.map(rot)
-        : this.state.selectionBoundary;
+      const nextBoundary =
+        this.state.selectionBoundary.length > 0
+          ? this.state.selectionBoundary.map(rot)
+          : this.state.selectionBoundary;
 
-    this.emit(
-      {
-        strokes: nextStrokes,
-        fills: nextFills,
-        placedImages: nextImages,
-        shapes: nextShapes,
-        textLabels: nextTexts,
-        selectionBoundary: nextBoundary,
-        selectionRotationAngle: snappedTotal,
-        isRotationSnapped: snapped,
-      },
-      true
-    );
-  }
-
-  commitRotate(): void {
-    const didMutate = this.rotateSnapshotTaken;
-    this.rotateSnapshotStrokes.clear();
-    this.rotateSnapshotFills.clear();
-    this.rotateSnapshotImages.clear();
-    this.rotateSnapshotShapes.clear();
-    this.rotateSnapshotTexts.clear();
-    this.rotateSnapshotBoundary = [];
-    this.rotateSnapshotTaken = false;
-    if (didMutate) {
-      this.spatialGrid.rebuild(this.state.strokes);
+      this.spatialGrid.rebuild(nextStrokes);
+      this.emit(
+        {
+          strokes: nextStrokes,
+          fills: nextFills,
+          placedImages: nextImages,
+          shapes: nextShapes,
+          textLabels: nextTexts,
+          selectionBoundary: nextBoundary,
+          isRotating: false,
+          isRotationSnapped: false,
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
+      this.scheduleAutoSave();
+    } else if (didMutate) {
       this.emit({ isRotating: false, isRotationSnapped: false, ...this.syncUndoFlags() });
       this.scheduleAutoSave();
     } else {
@@ -5921,7 +6089,9 @@ export class DrawingStore {
     this.isResizing = false;
     this.lastMovePoint = point;
     this.moveSnapshotTaken = false;
-    this.emit({ showQuickMenu: false });
+    this.liveMoveDelta = { dx: 0, dy: 0 };
+    this.liveBoundConnectorIds = this.computeLiveBoundConnectorIds();
+    this.emit({ isMovingSelection: true, showQuickMenu: false });
   }
 
   moveSelected(offset: { width: number; height: number }, lockAspect = false, scale = 1): void {
@@ -6100,49 +6270,67 @@ export class DrawingStore {
       this.recordUndo();
       this.moveSnapshotTaken = true;
     }
-    const selS = new Set(this.state.selectedStrokeIds);
-    const selI = new Set(this.state.selectedImageIds);
-    const selF = new Set(this.state.selectedFillIds);
-    const selSh = new Set(this.state.selectedShapeIds);
-    const selT = new Set(this.state.selectedTextIds);
+    this.liveMoveDelta = {
+      dx: this.liveMoveDelta.dx + offset.width,
+      dy: this.liveMoveDelta.dy + offset.height,
+    };
+    this.emitLive();
+  }
 
-    const nextStrokes =
-      selS.size > 0
+  commitMove(): void {
+    if (this.state.isQuickConnecting) {
+      this.endShape();
+      return;
+    }
+    const wasMoving = this.isMoving;
+    const didMutate = this.moveSnapshotTaken;
+    const { dx, dy } = this.liveMoveDelta;
+    const hadSnap = this.state.activeSnapTarget !== null;
+    this.isMoving = false;
+    this.isResizing = false;
+    this.resizeImageId = null;
+    this.resizeShapeId = null;
+    this.moveSnapshotTaken = false;
+    this.liveMoveDelta = { dx: 0, dy: 0 };
+    this.liveBoundConnectorIds.clear();
+
+    if (wasMoving && didMutate && (dx !== 0 || dy !== 0)) {
+      const selS = this.state.selectedStrokeIds.length > 0 ? new Set(this.state.selectedStrokeIds) : null;
+      const selI = this.state.selectedImageIds.length > 0 ? new Set(this.state.selectedImageIds) : null;
+      const selF = this.state.selectedFillIds.length > 0 ? new Set(this.state.selectedFillIds) : null;
+      const selSh = this.state.selectedShapeIds.length > 0 ? new Set(this.state.selectedShapeIds) : null;
+      const selT = this.state.selectedTextIds.length > 0 ? new Set(this.state.selectedTextIds) : null;
+
+      const nextStrokes = selS
         ? this.state.strokes.map((s) =>
             selS.has(s.id)
-              ? { ...s, points: s.points.map((p) => ({ x: p.x + offset.width, y: p.y + offset.height })) }
+              ? { ...s, points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) }
               : s
           )
         : this.state.strokes;
 
-    const nextImages =
-      selI.size > 0
+      const nextImages = selI
         ? this.state.placedImages.map((img) =>
             selI.has(img.id)
-              ? {
-                  ...img,
-                  position: { x: img.position.x + offset.width, y: img.position.y + offset.height },
-                }
+              ? { ...img, position: { x: img.position.x + dx, y: img.position.y + dy } }
               : img
           )
         : this.state.placedImages;
 
-    const nextFills =
-      selF.size > 0
+      const nextFills = selF
         ? this.state.fills.map((f) =>
             selF.has(f.id)
               ? {
                   ...f,
                   contours: f.contours.map((loop) =>
-                    loop.map((p) => ({ x: p.x + offset.width, y: p.y + offset.height }))
+                    loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))
                   ),
                 }
               : f
           )
         : this.state.fills;
 
-    const nextShapes =
-      selSh.size > 0
+      const nextShapes = selSh
         ? this.resolveBoundConnectors(
             this.state.shapes.map((sh) => {
               if (!selSh.has(sh.id)) return sh;
@@ -6152,69 +6340,56 @@ export class DrawingStore {
                 sh.endBinding && selSh.has(sh.endBinding.shapeId) ? sh.endBinding : null;
               return {
                 ...sh,
-                start: { x: sh.start.x + offset.width, y: sh.start.y + offset.height },
-                end: { x: sh.end.x + offset.width, y: sh.end.y + offset.height },
+                start: { x: sh.start.x + dx, y: sh.start.y + dy },
+                end: { x: sh.end.x + dx, y: sh.end.y + dy },
                 ...(isLineLikeShape(sh.kind) ? { startBinding: keepStart, endBinding: keepEnd } : {}),
               };
             })
           )
         : this.state.shapes;
 
-    const nextTexts =
-      selT.size > 0
+      const nextTexts = selT
         ? this.state.textLabels.map((lbl) =>
             selT.has(lbl.id)
-              ? {
-                  ...lbl,
-                  position: { x: lbl.position.x + offset.width, y: lbl.position.y + offset.height },
-                }
+              ? { ...lbl, position: { x: lbl.position.x + dx, y: lbl.position.y + dy } }
               : lbl
           )
         : this.state.textLabels;
 
-    const nextBoundary = this.state.selectionBoundary.map((p) => ({
-      x: p.x + offset.width,
-      y: p.y + offset.height,
-    }));
+      const nextBoundary = this.state.selectionBoundary.map((p) => ({
+        x: p.x + dx,
+        y: p.y + dy,
+      }));
 
-    if (this.selectionRotationPivot) {
-      this.selectionRotationPivot = {
-        x: this.selectionRotationPivot.x + offset.width,
-        y: this.selectionRotationPivot.y + offset.height,
-      };
-    }
+      if (this.selectionRotationPivot) {
+        this.selectionRotationPivot = {
+          x: this.selectionRotationPivot.x + dx,
+          y: this.selectionRotationPivot.y + dy,
+        };
+      }
 
-    this.emit(
-      {
-        strokes: nextStrokes,
-        placedImages: nextImages,
-        fills: nextFills,
-        shapes: nextShapes,
-        textLabels: nextTexts,
-        selectionBoundary: nextBoundary,
-      },
-      true
-    );
-  }
-
-  commitMove(): void {
-    if (this.state.isQuickConnecting) {
-      this.endShape();
-      return;
-    }
-    const didMutate = this.moveSnapshotTaken;
-    const hadSnap = this.state.activeSnapTarget !== null;
-    this.isMoving = false;
-    this.isResizing = false;
-    this.resizeImageId = null;
-    this.resizeShapeId = null;
-    this.moveSnapshotTaken = false;
-    if (didMutate) {
-      this.spatialGrid.rebuild(this.state.strokes);
-      this.emit({ activeSnapTarget: null, ...this.syncUndoFlags() });
+      this.spatialGrid.rebuild(nextStrokes);
+      this.emit(
+        {
+          strokes: nextStrokes,
+          placedImages: nextImages,
+          fills: nextFills,
+          shapes: nextShapes,
+          textLabels: nextTexts,
+          selectionBoundary: nextBoundary,
+          isMovingSelection: false,
+          activeSnapTarget: null,
+          ...this.syncUndoFlags(),
+        },
+        true
+      );
       this.scheduleAutoSave();
-    } else if (hadSnap) {
-      this.emit({ activeSnapTarget: null });
+    } else if (didMutate) {
+      this.spatialGrid.rebuild(this.state.strokes);
+      this.emit({ isMovingSelection: false, activeSnapTarget: null, ...this.syncUndoFlags() });
+      this.scheduleAutoSave();
+    } else if (wasMoving || hadSnap) {
+      this.emit({ isMovingSelection: false, activeSnapTarget: null });
     }
   }
 
@@ -7522,6 +7697,65 @@ export class DrawingStore {
 
 export const drawingStore = new DrawingStore(true);
 
+export function shallowEqual<T extends Record<string, unknown>>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function useDrawingState(): DrawingState {
   return useSyncExternalStore(drawingStore.subscribe, drawingStore.getSnapshot);
+}
+
+export function useDrawingSelector<T>(
+  selector: (state: DrawingState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is
+): T {
+  const selectorRef = useRef(selector);
+  const isEqualRef = useRef(isEqual);
+  selectorRef.current = selector;
+  isEqualRef.current = isEqual;
+
+  const cacheRef = useRef<{
+    hasValue: boolean;
+    state: DrawingState;
+    selector: (state: DrawingState) => T;
+    selected: T;
+  }>({
+    hasValue: false,
+    state: drawingStore.getSnapshot(),
+    selector,
+    selected: undefined as unknown as T,
+  });
+
+  const getSelection = useCallback((): T => {
+    const nextState = drawingStore.getSnapshot();
+    const curSelector = selectorRef.current;
+    const cache = cacheRef.current;
+    if (cache.hasValue && cache.state === nextState && cache.selector === curSelector) {
+      return cache.selected;
+    }
+    const nextSelected = curSelector(nextState);
+    if (cache.hasValue && isEqualRef.current(cache.selected, nextSelected)) {
+      cache.state = nextState;
+      cache.selector = curSelector;
+      return cache.selected;
+    }
+    cache.hasValue = true;
+    cache.state = nextState;
+    cache.selector = curSelector;
+    cache.selected = nextSelected;
+    return nextSelected;
+  }, []);
+
+  return useSyncExternalStore(drawingStore.subscribe, getSelection, getSelection);
 }

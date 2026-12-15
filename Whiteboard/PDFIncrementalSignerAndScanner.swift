@@ -49,16 +49,11 @@ nonisolated enum PDFDigitalSignatureEngine {
                 return true
             }()
 
-            var signedBytes = Data()
             var coversEntireDoc = false
             var hasSubsequentUpdates = false
 
             if coversValidRange {
-                let (o1, l1, o2, l2) = (range[0], range[1], range[2], range[3])
-                signedBytes.reserveCapacity(l1 + l2)
-                signedBytes.append(pdfData[o1..<(o1 + l1)])
-                signedBytes.append(pdfData[o2..<(o2 + l2)])
-
+                let (_, _, o2, l2) = (range[0], range[1], range[2], range[3])
                 let endOfSigned = o2 + l2
                 let trailingData = pdfData[endOfSigned..<pdfData.count]
                 let onlyWhitespaceTrailing = trailingData.allSatisfy {
@@ -74,9 +69,11 @@ nonisolated enum PDFDigitalSignatureEngine {
 
             let cmsResult: PDFCMSEngine.VerificationResult
             if coversValidRange, let cmsDER = hexStringToData(raw.contentsHex), !cmsDER.isEmpty {
-                cmsResult = PDFCMSEngine.verify(
+                let (o1, l1, o2, l2) = (range[0], range[1], range[2], range[3])
+                cmsResult = verifyCMSSliced(
                     cmsDER: cmsDER,
-                    signedBytes: signedBytes,
+                    slice1: pdfData[o1..<(o1 + l1)],
+                    slice2: pdfData[o2..<(o2 + l2)],
                     subFilter: raw.subFilter,
                     extraTrustedRoots: extraTrustedRoots,
                     useBuiltInCCARoots: useBuiltInCCARoots,
@@ -192,6 +189,147 @@ nonisolated enum PDFDigitalSignatureEngine {
             unsignedFields: widgetInfo.unsignedFields,
             verifiedAt: Date()
         )
+    }
+
+    /// Streams ByteRange digest hashing directly over the two PDF slices without copying the entire PDF into a new `Data` buffer.
+    /// Falls back to a contiguous copy only for the rare legacy CMS signature without `signedAttrs` and without `adbe.pkcs7.sha1` `eContent`.
+    private static func verifyCMSSliced(
+        cmsDER: Data,
+        slice1: Data.SubSequence,
+        slice2: Data.SubSequence,
+        subFilter: String,
+        extraTrustedRoots: [Data],
+        useBuiltInCCARoots: Bool,
+        defaults: UserDefaults
+    ) -> PDFCMSEngine.VerificationResult {
+        if let streamedMatch = evaluateStreamedCMSDigestIfSupported(
+            cmsDER: cmsDER,
+            slice1: slice1,
+            slice2: slice2,
+            subFilter: subFilter
+        ) {
+            var result = PDFCMSEngine.verify(
+                cmsDER: cmsDER,
+                signedBytes: Data(),
+                subFilter: subFilter,
+                extraTrustedRoots: extraTrustedRoots,
+                useBuiltInCCARoots: useBuiltInCCARoots,
+                defaults: defaults
+            )
+            result.digestMatches = streamedMatch
+            return result
+        }
+
+        // Rare legacy fallback: no signedAttrs and not adbe.pkcs7.sha1 (SecKeyVerifySignature requires contiguous message bytes)
+        var signedBytes = Data()
+        signedBytes.reserveCapacity(slice1.count + slice2.count)
+        signedBytes.append(slice1)
+        signedBytes.append(slice2)
+        return PDFCMSEngine.verify(
+            cmsDER: cmsDER,
+            signedBytes: signedBytes,
+            subFilter: subFilter,
+            extraTrustedRoots: extraTrustedRoots,
+            useBuiltInCCARoots: useBuiltInCCARoots,
+            defaults: defaults
+        )
+    }
+
+    private static func evaluateStreamedCMSDigestIfSupported(
+        cmsDER: Data,
+        slice1: Data.SubSequence,
+        slice2: Data.SubSequence,
+        subFilter: String
+    ) -> Bool? {
+        guard let rootNode = ASN1DER.parse(cmsDER) else { return nil }
+        let trimmedDER = cmsDER.subdata(in: rootNode.totalRange)
+
+        guard let contentInfo = ASN1DER.parse(trimmedDER),
+              contentInfo.tag == ASN1DER.tagSequence,
+              contentInfo.children.count >= 2,
+              ASN1DER.decodeOID(contentInfo.children[0], in: trimmedDER) == PKCSOID.signedData,
+              let signedDataWrapper = contentInfo.child(withContextTag: 0),
+              let signedData = signedDataWrapper.children.first,
+              signedData.tag == ASN1DER.tagSequence,
+              signedData.children.count >= 4,
+              let signerInfosSet = signedData.children.last(where: { $0.tag == ASN1DER.tagSet }),
+              let signerInfo = signerInfosSet.children.first,
+              signerInfo.tag == ASN1DER.tagSequence,
+              signerInfo.children.count >= 5 else {
+            return nil
+        }
+
+        let encapNode = signedData.children[2]
+        var encapsulatedContent: Data?
+        if let eContentWrap = encapNode.child(withContextTag: 0),
+           let eContentOctet = eContentWrap.children.first {
+            encapsulatedContent = ASN1DER.decodeOctetString(eContentOctet, in: trimmedDER)
+        }
+
+        let digestAlgNode = signerInfo.children[2]
+        let digestOID = digestAlgNode.children.first.flatMap { ASN1DER.decodeOID($0, in: trimmedDER) } ?? PKCSOID.sha256
+
+        var signedAttrsNode: ASN1Node?
+        if signerInfo.children.count > 3,
+           signerInfo.children[3].tagClass == 2,
+           signerInfo.children[3].tagNumber == 0 {
+            signedAttrsNode = signerInfo.children[3]
+        }
+
+        if let saNode = signedAttrsNode {
+            var attrMessageDigest: Data?
+            for attr in saNode.children where attr.tag == ASN1DER.tagSequence && attr.children.count >= 2 {
+                let attrOID = ASN1DER.decodeOID(attr.children[0], in: trimmedDER)
+                if attrOID == PKCSOID.messageDigest, let firstVal = attr.children[1].children.first {
+                    attrMessageDigest = ASN1DER.decodeOctetString(firstVal, in: trimmedDER)
+                    break
+                }
+            }
+            guard let attrDigest = attrMessageDigest else {
+                return false
+            }
+            if subFilter == "adbe.pkcs7.sha1", let eContent = encapsulatedContent {
+                let pdfSHA1 = computeStreamingDigest(oid: PKCSOID.sha1, slice1: slice1, slice2: slice2)
+                let eContentDigest = computeStreamingDigest(oid: digestOID, slice1: eContent[...], slice2: Data()[...])
+                return (eContent == pdfSHA1) && (attrDigest == eContentDigest)
+            } else {
+                let computed = computeStreamingDigest(oid: digestOID, slice1: slice1, slice2: slice2)
+                return attrDigest == computed
+            }
+        } else if subFilter == "adbe.pkcs7.sha1", let eContent = encapsulatedContent {
+            let pdfSHA1 = computeStreamingDigest(oid: PKCSOID.sha1, slice1: slice1, slice2: slice2)
+            return eContent == pdfSHA1
+        }
+        return nil
+    }
+
+    private static func computeStreamingDigest(
+        oid: String,
+        slice1: Data.SubSequence,
+        slice2: Data.SubSequence
+    ) -> Data {
+        switch oid {
+        case PKCSOID.sha1:
+            var h = Insecure.SHA1()
+            if !slice1.isEmpty { h.update(data: slice1) }
+            if !slice2.isEmpty { h.update(data: slice2) }
+            return Data(h.finalize())
+        case PKCSOID.sha384:
+            var h = SHA384()
+            if !slice1.isEmpty { h.update(data: slice1) }
+            if !slice2.isEmpty { h.update(data: slice2) }
+            return Data(h.finalize())
+        case PKCSOID.sha512:
+            var h = SHA512()
+            if !slice1.isEmpty { h.update(data: slice1) }
+            if !slice2.isEmpty { h.update(data: slice2) }
+            return Data(h.finalize())
+        default:
+            var h = SHA256()
+            if !slice1.isEmpty { h.update(data: slice1) }
+            if !slice2.isEmpty { h.update(data: slice2) }
+            return Data(h.finalize())
+        }
     }
 
     // MARK: - Public Incremental Signing Entry Point
@@ -728,41 +866,83 @@ nonisolated enum PDFDigitalSignatureEngine {
     private static func extractSignatureWidgetsFromPDFKit(
         pdfData: Data
     ) -> (signedWidgets: [SignedWidgetMatch], unsignedFields: [PDFUnsignedSignatureField]) {
-        guard let doc = PDFKit.PDFDocument(data: pdfData), !doc.isLocked else {
-            return ([], [])
-        }
-        var signed: [SignedWidgetMatch] = []
-        var unsigned: [PDFUnsignedSignatureField] = []
+        PDFCanvasCache.withSharedMetadataDocument(for: pdfData) { doc -> (signedWidgets: [SignedWidgetMatch], unsignedFields: [PDFUnsignedSignatureField]) in
+            guard !doc.isLocked else { return ([], []) }
+            var signed: [SignedWidgetMatch] = []
+            var unsigned: [PDFUnsignedSignatureField] = []
 
-        for pageIdx in 0..<doc.pageCount {
-            guard let page = doc.page(at: pageIdx) else { continue }
-            for (annotIdx, annot) in page.annotations.enumerated() {
-                guard annot.type == "Widget" || annot.type == PDFAnnotationSubtype.widget.rawValue else { continue }
-                let rawFT = annot.widgetFieldType.rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-                guard rawFT == "Sig" else { continue }
+            for pageIdx in 0..<doc.pageCount {
+                guard let page = doc.page(at: pageIdx) else { continue }
+                for (annotIdx, annot) in page.annotations.enumerated() {
+                    guard annot.type == "Widget" || annot.type == PDFAnnotationSubtype.widget.rawValue else { continue }
+                    let rawFT = annot.widgetFieldType.rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                    guard rawFT == "Sig" else { continue }
 
-                let fieldName = (annot.fieldName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedName = fieldName.isEmpty ? "Signature_\(pageIdx + 1)_\(annotIdx + 1)" : fieldName
-                let normRect = normalizedRect(for: annot.bounds, on: page)
+                    let fieldName = (annot.fieldName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedName = fieldName.isEmpty ? "Signature_\(pageIdx + 1)_\(annotIdx + 1)" : fieldName
+                    let normRect = normalizedRect(for: annot.bounds, on: page)
 
-                let kv = annot.annotationKeyValues
-                let hasValue = kv[PDFAnnotationKey.widgetValue] != nil || kv[PDFAnnotationKey(rawValue: "/V")] != nil
+                    let kv = annot.annotationKeyValues
+                    let hasValue = kv[PDFAnnotationKey.widgetValue] != nil || kv[PDFAnnotationKey(rawValue: "/V")] != nil
 
-                if hasValue {
-                    signed.append(SignedWidgetMatch(fieldName: resolvedName, pageIndex: pageIdx, rect: normRect))
-                } else if let normRect {
-                    unsigned.append(PDFUnsignedSignatureField(fieldName: resolvedName, pageIndex: pageIdx, rect: normRect))
+                    if hasValue {
+                        signed.append(SignedWidgetMatch(fieldName: resolvedName, pageIndex: pageIdx, rect: normRect))
+                    } else if let normRect {
+                        unsigned.append(PDFUnsignedSignatureField(fieldName: resolvedName, pageIndex: pageIdx, rect: normRect))
+                    }
                 }
             }
-        }
-        return (signed, unsigned)
+            return (signed, unsigned)
+        } ?? ([], [])
     }
 
+    /// Resolves an existing `/FT /Sig` field object number by walking `/Root -> /AcroForm -> /Fields` (and `/Kids`)
+    /// first, avoiding O(N) full-object scans across the PDF; falls back to full scan only if `/AcroForm` is absent.
     private static func findExistingSignatureFieldObjectNumber(
         fieldName: String,
         structure: PDFXRefStructure,
         pdfData: Data
     ) -> Int? {
+        if let rootDict = structure.readObjectDictionaryString(objNum: structure.rootObjNum, in: pdfData) {
+            let acroFormDict: String? = {
+                if let ref = extractIndirectRef(forKey: "AcroForm", in: rootDict) {
+                    return structure.readObjectDictionaryString(objNum: ref.objNum, in: pdfData)
+                }
+                return extractInlineDictionary(forKey: "AcroForm", in: rootDict)
+            }()
+
+            if let acroFormDict {
+                let fieldRefs = extractDictionaryRefArray(forKey: "Fields", in: acroFormDict, structure: structure, pdfData: pdfData)
+                var visited = Set<Int>()
+                var queue: [(objNum: Int, inheritedSigFT: Bool, parentName: String?)] = fieldRefs.map { ($0, false, nil) }
+
+                while !queue.isEmpty {
+                    let current = queue.removeFirst()
+                    guard visited.insert(current.objNum).inserted,
+                          let dict = structure.readObjectDictionaryString(objNum: current.objNum, in: pdfData) else {
+                        continue
+                    }
+                    let isSigFT = current.inheritedSigFT || dict.contains("/FT /Sig") || dict.contains("/FT/Sig")
+                    let localT = extractPDFStringValue(forKey: "T", in: dict)
+                    let fullT: String? = {
+                        guard let localT, !localT.isEmpty else { return current.parentName }
+                        if let p = current.parentName, !p.isEmpty { return "\(p).\(localT)" }
+                        return localT
+                    }()
+
+                    if isSigFT && (localT == fieldName || fullT == fieldName) {
+                        return current.objNum
+                    }
+
+                    let kidRefs = extractDictionaryRefArray(forKey: "Kids", in: dict, structure: structure, pdfData: pdfData)
+                    for kid in kidRefs {
+                        queue.append((kid, isSigFT, fullT))
+                    }
+                }
+            }
+        }
+
+        // Fallback: full object scan only if `/AcroForm` tree was missing or non-standard
         for objNum in structure.objectLocations.keys.sorted() {
             guard let dict = structure.readObjectDictionaryString(objNum: objNum, in: pdfData) else { continue }
             if dict.contains("/FT /Sig") || dict.contains("/FT/Sig") {
@@ -774,31 +954,51 @@ nonisolated enum PDFDigitalSignatureEngine {
         return nil
     }
 
+    private static func extractDictionaryRefArray(
+        forKey key: String,
+        in dictString: String,
+        structure: PDFXRefStructure,
+        pdfData: Data
+    ) -> [Int] {
+        guard let (_, rawVal) = findDictionaryEntryValue(key: key, in: dictString) else { return [] }
+        let trimmed = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            return PDFXRefParser.parseAllRefObjNums(in: trimmed)
+        }
+        if let ref = parseSingleIndirectRef(trimmed),
+           let objBody = structure.readObjectRawString(objNum: ref.objNum, in: pdfData),
+           let openIdx = objBody.firstIndex(of: "["),
+           let closeIdx = objBody.lastIndex(of: "]") {
+            return PDFXRefParser.parseAllRefObjNums(in: String(objBody[openIdx...closeIdx]))
+        }
+        return []
+    }
+
     // MARK: - Coordinate Conversion (Normalized Top-Left <-> PDF Page Space)
 
     private static func pdfPageRect(for norm: PDFNormalizedRect, pageIndex: Int, pdfData: Data) -> CGRect {
-        guard let doc = PDFKit.PDFDocument(data: pdfData),
-              let page = doc.page(at: pageIndex) else {
-            return CGRect(x: 36, y: 36, width: 200, height: 72)
-        }
-        let crop = page.bounds(for: .cropBox)
-        let box = (!crop.isNull && !crop.isEmpty && crop.width > 0 && crop.height > 0)
-            ? crop
-            : page.bounds(for: .mediaBox)
-        let rot = ((page.rotation % 360) + 360) % 360
-        let displayW = (rot == 90 || rot == 270) ? box.height : box.width
-        let displayH = (rot == 90 || rot == 270) ? box.width : box.height
+        let fallbackRect = CGRect(x: 36, y: 36, width: 200, height: 72)
+        return PDFCanvasCache.withSharedMetadataDocument(for: pdfData) { doc -> CGRect in
+            guard let page = doc.page(at: pageIndex) else { return fallbackRect }
+            let crop = page.bounds(for: .cropBox)
+            let box = (!crop.isNull && !crop.isEmpty && crop.width > 0 && crop.height > 0)
+                ? crop
+                : page.bounds(for: .mediaBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let displayW = (rot == 90 || rot == 270) ? box.height : box.width
+            let displayH = (rot == 90 || rot == 270) ? box.width : box.height
 
-        // Convert top-left normalized [0...1] -> bottom-left display box
-        let dispMinX = CGFloat(norm.x) * displayW
-        let dispMaxY = displayH - CGFloat(norm.y) * displayH
-        let dispW = max(CGFloat(norm.width) * displayW, 48)
-        let dispH = max(CGFloat(norm.height) * displayH, 24)
-        let dispRect = CGRect(x: dispMinX, y: max(0, dispMaxY - dispH), width: dispW, height: dispH)
+            // Convert top-left normalized [0...1] -> bottom-left display box
+            let dispMinX = CGFloat(norm.x) * displayW
+            let dispMaxY = displayH - CGFloat(norm.y) * displayH
+            let dispW = max(CGFloat(norm.width) * displayW, 48)
+            let dispH = max(CGFloat(norm.height) * displayH, 24)
+            let dispRect = CGRect(x: dispMinX, y: max(0, dispMaxY - dispH), width: dispW, height: dispH)
 
-        // Invert `page.transform(for: .cropBox)` to map back to unrotated PDF page space
-        let inv = page.transform(for: .cropBox).inverted()
-        return dispRect.applying(inv).standardized
+            // Invert `page.transform(for: .cropBox)` to map back to unrotated PDF page space
+            let inv = page.transform(for: .cropBox).inverted()
+            return dispRect.applying(inv).standardized
+        } ?? fallbackRect
     }
 
     private static func normalizedRect(for annotBounds: CGRect, on page: PDFPage) -> PDFNormalizedRect? {
@@ -1249,27 +1449,58 @@ nonisolated enum PDFDigitalSignatureEngine {
         return out
     }
 
+    private final class PDFDateFormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let parseFormatters: [DateFormatter]
+        private let localFormatFormatter: DateFormatter
+
+        init() {
+            let formats = [
+                "yyyyMMddHHmmssZ",
+                "yyyyMMddHHmmss'Z'",
+                "yyyyMMddHHmmss",
+                "yyyyMMddHHmmZ",
+                "yyyyMMddHHmm",
+                "yyyyMMdd",
+            ]
+            self.parseFormatters = formats.map { fmt in
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = TimeZone(secondsFromGMT: 0)
+                df.dateFormat = fmt
+                return df
+            }
+            let local = DateFormatter()
+            local.locale = Locale(identifier: "en_US_POSIX")
+            local.dateFormat = "yyyyMMddHHmmss"
+            self.localFormatFormatter = local
+        }
+
+        func parse(_ s: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            for df in parseFormatters {
+                if let d = df.date(from: s) { return d }
+            }
+            return nil
+        }
+
+        func format(_ date: Date, timeZone: TimeZone) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            localFormatFormatter.timeZone = timeZone
+            return localFormatFormatter.string(from: date)
+        }
+    }
+
+    private static let dateFormatterCache = PDFDateFormatterCache()
+
     private static func parsePDFDate(_ raw: String) -> Date? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
         if s.hasPrefix("D:") { s = String(s.dropFirst(2)) }
         s = s.replacingOccurrences(of: "'", with: "")
-        let fmts = [
-            "yyyyMMddHHmmssZ",
-            "yyyyMMddHHmmss'Z'",
-            "yyyyMMddHHmmss",
-            "yyyyMMddHHmmZ",
-            "yyyyMMddHHmm",
-            "yyyyMMdd",
-        ]
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-        for fmt in fmts {
-            df.dateFormat = fmt
-            if let d = df.date(from: s) { return d }
-        }
-        return nil
+        return dateFormatterCache.parse(s)
     }
 
     private static func formatPDFDate(_ date: Date) -> String {
@@ -1279,12 +1510,8 @@ nonisolated enum PDFDigitalSignatureEngine {
         let absSecs = abs(secs)
         let hh = absSecs / 3600
         let mm = (absSecs % 3600) / 60
-
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = tz
-        df.dateFormat = "yyyyMMddHHmmss"
-        return String(format: "D:%@%@%02d'%02d'", df.string(from: date), sign, hh, mm)
+        let formatted = dateFormatterCache.format(date, timeZone: tz)
+        return String(format: "D:%@%@%02d'%02d'", formatted, sign, hh, mm)
     }
 
     private static func encodePDFString(_ str: String) -> String {
@@ -1344,6 +1571,39 @@ nonisolated enum PDFObjectLocation: Sendable {
 }
 
 nonisolated struct PDFXRefStructure: Sendable {
+    private final class DecodedObjStm: Sendable {
+        let data: Data
+        let firstOffset: Int
+        let nCount: Int
+        let relativeOffsets: [Int]
+
+        init(data: Data, firstOffset: Int, nCount: Int, relativeOffsets: [Int]) {
+            self.data = data
+            self.firstOffset = firstOffset
+            self.nCount = nCount
+            self.relativeOffsets = relativeOffsets
+        }
+    }
+
+    /// Reference-type cache attached to a `PDFXRefStructure` pass so each `/ObjStm` stream
+    /// is scanned, copied, zlib-inflated, and header-parsed at most once.
+    private final class ObjStmCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache: [Int: DecodedObjStm] = [:]
+
+        func get(_ objStmNum: Int) -> DecodedObjStm? {
+            lock.lock()
+            defer { lock.unlock() }
+            return cache[objStmNum]
+        }
+
+        func set(_ decoded: DecodedObjStm, for objStmNum: Int) {
+            lock.lock()
+            cache[objStmNum] = decoded
+            lock.unlock()
+        }
+    }
+
     var lastXRefOffset: Int
     var isXRefStream: Bool
     var trailerSize: Int
@@ -1352,6 +1612,28 @@ nonisolated struct PDFXRefStructure: Sendable {
     var idArrayString: String?
     var objectLocations: [Int: PDFObjectLocation]
     var pageObjectNumbers: [Int]
+    private let objStmCache: ObjStmCache
+
+    init(
+        lastXRefOffset: Int,
+        isXRefStream: Bool,
+        trailerSize: Int,
+        rootObjNum: Int,
+        infoRefString: String?,
+        idArrayString: String?,
+        objectLocations: [Int: PDFObjectLocation],
+        pageObjectNumbers: [Int]
+    ) {
+        self.lastXRefOffset = lastXRefOffset
+        self.isXRefStream = isXRefStream
+        self.trailerSize = trailerSize
+        self.rootObjNum = rootObjNum
+        self.infoRefString = infoRefString
+        self.idArrayString = idArrayString
+        self.objectLocations = objectLocations
+        self.pageObjectNumbers = pageObjectNumbers
+        self.objStmCache = ObjStmCache()
+    }
 
     var maxObjectNumber: Int {
         objectLocations.keys.max() ?? trailerSize
@@ -1422,6 +1704,26 @@ nonisolated struct PDFXRefStructure: Sendable {
     }
 
     private func extractObjectFromObjStm(objStmNum: Int, targetIndex: Int, in pdfData: Data) -> String? {
+        guard targetIndex >= 0 else { return nil }
+        let stm: DecodedObjStm
+        if let cached = objStmCache.get(objStmNum) {
+            stm = cached
+        } else {
+            guard let decoded = decodeObjStm(objStmNum: objStmNum, in: pdfData) else { return nil }
+            objStmCache.set(decoded, for: objStmNum)
+            stm = decoded
+        }
+
+        guard targetIndex < stm.nCount, targetIndex < stm.relativeOffsets.count else { return nil }
+        let relStart = stm.firstOffset + stm.relativeOffsets[targetIndex]
+        let relEnd = (targetIndex + 1 < stm.nCount && targetIndex + 1 < stm.relativeOffsets.count)
+            ? (stm.firstOffset + stm.relativeOffsets[targetIndex + 1])
+            : stm.data.count
+        guard relStart >= stm.firstOffset, relEnd >= relStart, relEnd <= stm.data.count else { return nil }
+        return String(data: stm.data[relStart..<relEnd], encoding: .isoLatin1)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func decodeObjStm(objStmNum: Int, in pdfData: Data) -> DecodedObjStm? {
         guard case .uncompressed(let offset) = objectLocations[objStmNum],
               offset >= 0, offset < pdfData.count else {
             return nil
@@ -1436,7 +1738,7 @@ nonisolated struct PDFXRefStructure: Sendable {
         let headerText = String(data: pdfData[offset..<streamStartMarker.lowerBound], encoding: .isoLatin1) ?? ""
         guard let nCount = PDFXRefParser.extractInt(forKey: "N", in: headerText),
               let firstOffset = PDFXRefParser.extractInt(forKey: "First", in: headerText),
-              targetIndex >= 0, targetIndex < nCount else {
+              nCount > 0 else {
             return nil
         }
 
@@ -1458,14 +1760,15 @@ nonisolated struct PDFXRefStructure: Sendable {
         guard firstOffset <= decoded.count else { return nil }
         guard let headerPart = String(data: decoded[0..<firstOffset], encoding: .isoLatin1) else { return nil }
         let nums = headerPart.split(whereSeparator: { $0.isWhitespace }).compactMap { Int($0) }
-        guard nums.count >= (targetIndex + 1) * 2 else { return nil }
+        let pairCount = min(nCount, nums.count / 2)
+        guard pairCount > 0 else { return nil }
 
-        let relStart = firstOffset + nums[targetIndex * 2 + 1]
-        let relEnd = (targetIndex + 1 < nCount && nums.count >= (targetIndex + 2) * 2)
-            ? (firstOffset + nums[(targetIndex + 1) * 2 + 1])
-            : decoded.count
-        guard relStart >= firstOffset, relEnd >= relStart, relEnd <= decoded.count else { return nil }
-        return String(data: decoded[relStart..<relEnd], encoding: .isoLatin1)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var relOffsets: [Int] = []
+        relOffsets.reserveCapacity(pairCount)
+        for idx in 0..<pairCount {
+            relOffsets.append(nums[idx * 2 + 1])
+        }
+        return DecodedObjStm(data: decoded, firstOffset: firstOffset, nCount: nCount, relativeOffsets: relOffsets)
     }
 }
 

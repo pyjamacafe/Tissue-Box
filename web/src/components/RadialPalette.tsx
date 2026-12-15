@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { drawingStore, shallowEqual, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
   colorToHex,
@@ -373,14 +373,63 @@ interface ScrubReadout {
   color?: string;
 }
 
-export const RadialPalette: React.FC<RadialPaletteProps> = ({
+const CLOSED_RADIAL_SLICE = { open: false as const };
+
+export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
   open,
   anchor,
   flickGesture = false,
   onOpenScenes,
   onClose,
 }) => {
-  const state = useDrawingState();
+  // Subscribe narrowly to store state ONLY while open; while closed, return a static sentinel
+  // so high-frequency drawing/panning/zooming triggers zero RadialPalette re-renders.
+  useDrawingSelector(
+    (s) => {
+      if (!open) return CLOSED_RADIAL_SLICE;
+      return {
+        open: true as const,
+        appSettings: s.appSettings,
+        canRedo: s.canRedo,
+        canUndo: s.canUndo,
+        currentTool: s.currentTool,
+        editingTextSelection: s.editingTextSelection,
+        eraserSettings: s.eraserSettings,
+        fillPresetIndex: s.fillPresetIndex,
+        fillSettings: s.fillSettings,
+        hasClipboardContent: s.hasClipboardContent,
+        highlighterPresetIndex: s.highlighterPresetIndex,
+        highlighterSettings: s.highlighterSettings,
+        hasPDFDocument: s.pdfDocument !== null,
+        penPresetIndex: s.penPresetIndex,
+        penSettings: s.penSettings,
+        pinnedToolbarItems: s.pinnedToolbarItems,
+        scenesCount: s.scenes.length,
+        selectedFillIds: s.selectedFillIds,
+        selectedShapeIds: s.selectedShapeIds,
+        selectedStrokeIds: s.selectedStrokeIds,
+        selectedTextIds: s.selectedTextIds,
+        shapePresetIndex: s.shapePresetIndex,
+        shapeSettings: s.shapeSettings,
+        sharpiePresetIndex: s.sharpiePresetIndex,
+        sharpieSettings: s.sharpieSettings,
+        strokes: s.selectedStrokeIds.length > 0 ? s.strokes : null,
+        textPresetIndex: s.textPresetIndex,
+        textSettings: s.textSettings,
+      };
+    },
+    shallowEqual
+  );
+  const state = drawingStore.getSnapshot();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onOpenScenesRef = useRef(onOpenScenes);
+  onOpenScenesRef.current = onOpenScenes;
+  const stableOpenScenes = useCallback(() => onOpenScenesRef.current?.(), []);
+  const lastSlotsRef = useRef<{ slots: SlotDescriptor[]; pinLastToColorSlot: boolean }>({
+    slots: [],
+    pinLastToColorSlot: false,
+  });
   const popoverId = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
   const colorInputRef = useRef<HTMLInputElement>(null);
@@ -443,12 +492,12 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     setFlickActive(false);
     const el = popoverRef.current;
     if (el && supportsNativePopover(el) && el.matches(':popover-open')) {
-      void closePopoverAnimated(el).then(() => onClose());
+      void closePopoverAnimated(el).then(() => onCloseRef.current());
     } else {
       setFallbackOpen(false);
-      onClose();
+      onCloseRef.current();
     }
-  }, [clearLongPress, closePopoverAnimated, onClose]);
+  }, [clearLongPress, closePopoverAnimated]);
 
   const viewport =
     typeof window !== 'undefined'
@@ -464,6 +513,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
         isSelectionTool(ringMode.returnTo.tool)));
 
   const recolorPalettePresets: CodableColor[] = useMemo(() => {
+    if (!open) return drawingStore.penPresets;
     const hasStrokes = state.selectedStrokeIds.length > 0;
     const hasFills = state.selectedFillIds.length > 0;
     const hasShapes = state.selectedShapeIds.length > 0;
@@ -484,6 +534,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     if (!hasStrokes && !hasFills && !hasShapes && hasTexts) return drawingStore.textPresets;
     return drawingStore.penPresets;
   }, [
+    open,
     state.selectedStrokeIds,
     state.selectedFillIds.length,
     state.selectedShapeIds.length,
@@ -680,11 +731,12 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     }, 950);
   }, []);
 
-  // Build current ring's slots + sector layout
+  // Build current ring's slots + sector layout (short-circuited when closed, keeping last slots for native Popover exit transitions)
   const { slots, pinLastToColorSlot } = useMemo((): {
     slots: SlotDescriptor[];
     pinLastToColorSlot: boolean;
   } => {
+    if (!open) return lastSlotsRef.current;
     const colorSlot = (
       returnTo: Exclude<RingMode, { kind: 'colors' }>,
       tooltip: string
@@ -765,7 +817,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
             active: false,
             onActivate: () => {
               requestDismiss();
-              onOpenScenes?.();
+              stableOpenScenes();
             },
             renderContent: () => <Icon name={meta.icon} size={17} />,
           });
@@ -1439,7 +1491,6 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     activeToolPresets,
     isRecoloringSelection,
     navigateRing,
-    onOpenScenes,
     openColorPickerForSwatch,
     requestDismiss,
     ringMode,
@@ -1479,7 +1530,12 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
     state.sharpieSettings.widthOptions,
     state.textSettings.sizeOptions,
     triggerEyedropperOrPicker,
+    open,
+    stableOpenScenes,
   ]);
+  if (open) {
+    lastSlotsRef.current = { slots, pinLastToColorSlot };
+  }
 
   const sectors = useMemo(
     () => computeRadialSectors(slots.length, pinLastToColorSlot),
@@ -2059,4 +2115,4 @@ export const RadialPalette: React.FC<RadialPaletteProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -100,6 +100,39 @@ enum MarkdownFormatSnippet: String, CaseIterable, Identifiable {
     }
 }
 
+fileprivate struct MarkdownPreviewStyle: Equatable {
+    let isDarkMode: Bool
+    let warmPaper: Bool
+    let fontSize: Double
+    let fontFamily: MarkdownFontFamily
+    let pageWidth: MarkdownPageWidth
+
+    var themeClass: String {
+        if isDarkMode { return "theme-dark" }
+        if warmPaper { return "theme-warm" }
+        return "theme-light"
+    }
+
+    var fontStack: String {
+        switch fontFamily {
+        case .sans:
+            return "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif"
+        case .serif:
+            return "'New York', 'Iowan Old Style', Georgia, 'Times New Roman', serif"
+        case .mono:
+            return "'SF Mono', ui-monospace, Menlo, Monaco, Consolas, monospace"
+        }
+    }
+
+    var clampedFontSize: Double {
+        min(max(fontSize, 12.0), 26.0)
+    }
+
+    var maxWidthCSS: String {
+        pageWidth.maxWidthCSS
+    }
+}
+
 // MARK: - Controllers for WKWebView & Text Editor
 
 @MainActor
@@ -175,6 +208,104 @@ final class MarkdownWebViewController {
             "window.__tbRestoreScroll && window.__tbRestoreScroll(\(yArg), \(ratio), \(maxArg));",
             completionHandler: nil
         )
+    }
+
+    /// Incrementally updates theme class, font family/size, page width, and document title
+    /// inside the persistent `WKWebView` shell without reloading HTML or losing scroll state.
+    fileprivate func applyStyleIncrementally(
+        _ style: MarkdownPreviewStyle,
+        title: String,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard let webView,
+              let themeLit = jsonStringLiteral(style.themeClass),
+              let fontLit = jsonStringLiteral(style.fontStack),
+              let widthLit = jsonStringLiteral(style.maxWidthCSS),
+              let titleLit = jsonStringLiteral(title) else {
+            completion(false)
+            return
+        }
+        let fontSizePx = String(format: "%.1fpx", style.clampedFontSize)
+        guard let sizeLit = jsonStringLiteral(fontSizePx) else {
+            completion(false)
+            return
+        }
+        let js = """
+        (function(themeClass, fontStack, fontSizePx, maxWidth, docTitle) {
+          var root = document.getElementById('md-root');
+          if (!root) return false;
+          document.documentElement.className = themeClass;
+          document.documentElement.style.fontFamily = fontStack;
+          document.body.style.fontFamily = fontStack;
+          document.documentElement.style.fontSize = fontSizePx;
+          document.body.style.fontSize = fontSizePx;
+          root.style.maxWidth = maxWidth;
+          if (docTitle) { document.title = docTitle; }
+          return true;
+        })(\(themeLit), \(fontLit), \(sizeLit), \(widthLit), \(titleLit));
+        """
+        webView.evaluateJavaScript(js) { result, error in
+            let ok = (error == nil) && ((result as? Bool) == true || (result as? NSNumber)?.boolValue == true)
+            Task { @MainActor in
+                completion(ok)
+            }
+        }
+    }
+
+    /// Incrementally updates `#md-root` innerHTML + typography styles inside the persistent `WKWebView` shell,
+    /// preserving scroll position, delegated DOM listeners (Copy/Look Up, task checkboxes, code copy), and active search highlights.
+    fileprivate func applyBodyHTMLIncrementally(
+        _ bodyHTML: String,
+        style: MarkdownPreviewStyle,
+        title: String,
+        activeSearchQuery: String,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard let webView,
+              let bodyLit = jsonStringLiteral(bodyHTML),
+              let themeLit = jsonStringLiteral(style.themeClass),
+              let fontLit = jsonStringLiteral(style.fontStack),
+              let widthLit = jsonStringLiteral(style.maxWidthCSS),
+              let titleLit = jsonStringLiteral(title),
+              let queryLit = jsonStringLiteral(activeSearchQuery) else {
+            completion(false)
+            return
+        }
+        let fontSizePx = String(format: "%.1fpx", style.clampedFontSize)
+        guard let sizeLit = jsonStringLiteral(fontSizePx) else {
+            completion(false)
+            return
+        }
+        let js = """
+        (function(bodyHtml, themeClass, fontStack, fontSizePx, maxWidth, docTitle, searchQuery) {
+          var root = document.getElementById('md-root');
+          if (!root) return false;
+          var prevScrollY = window.scrollY || 0;
+          document.documentElement.className = themeClass;
+          document.documentElement.style.fontFamily = fontStack;
+          document.body.style.fontFamily = fontStack;
+          document.documentElement.style.fontSize = fontSizePx;
+          document.body.style.fontSize = fontSizePx;
+          root.style.maxWidth = maxWidth;
+          if (docTitle) { document.title = docTitle; }
+          root.innerHTML = bodyHtml;
+          var maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          var targetY = Math.min(prevScrollY, maxScroll);
+          if (Math.abs((window.scrollY || 0) - targetY) > 1) {
+            window.scrollTo(0, targetY);
+          }
+          if (searchQuery && window.__tbSearch) {
+            window.__tbSearch(searchQuery);
+          }
+          return true;
+        })(\(bodyLit), \(themeLit), \(fontLit), \(sizeLit), \(widthLit), \(titleLit), \(queryLit));
+        """
+        webView.evaluateJavaScript(js) { result, error in
+            let ok = (error == nil) && ((result as? Bool) == true || (result as? NSNumber)?.boolValue == true)
+            Task { @MainActor in
+                completion(ok)
+            }
+        }
     }
 
     func printCurrentDocument(html: String, baseURL: URL?, title: String) {
@@ -415,8 +546,15 @@ final class MarkdownWebViewController {
     }
 
     private func jsonStringLiteral(_ value: String) -> String? {
-        guard let data = try? JSONEncoder().encode(value) else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard let data = try? JSONEncoder().encode(value),
+              var str = String(data: data, encoding: .utf8) else { return nil }
+        if str.contains("\u{2028}") {
+            str = str.replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+        }
+        if str.contains("\u{2029}") {
+            str = str.replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        }
+        return str
     }
 }
 
@@ -778,8 +916,13 @@ private final class MarkdownDroppableWKWebView: WKWebView {
 }
 
 private struct MarkdownWebPreview: NSViewRepresentable {
-    let html: String
-    let htmlVersion: Int
+    let bodyHTML: String
+    let bodyVersion: Int
+    let shellHTML: String
+    let shellReloadVersion: Int
+    let style: MarkdownPreviewStyle
+    let title: String
+    let activeSearchQuery: String
     let baseURL: URL?
     let controller: MarkdownWebViewController
 
@@ -798,9 +941,23 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         webView.registerForDraggedTypes([.fileURL])
         wireDropCallbacks(on: webView)
         controller.webView = webView
-        context.coordinator.lastLoadedVersion = htmlVersion
-        context.coordinator.lastLoadedHTML = html
-        webView.loadHTMLString(html, baseURL: baseURL)
+        if bodyVersion > 0 {
+            let initialHTML = context.coordinator.fallbackFullHTML(
+                bodyHTML: bodyHTML,
+                style: style,
+                title: title,
+                baseURL: baseURL
+            )
+            context.coordinator.beginShellLoad(
+                webView: webView,
+                html: initialHTML,
+                baseURL: baseURL,
+                shellReloadVersion: shellReloadVersion,
+                bodyVersion: bodyVersion,
+                style: style,
+                title: title
+            )
+        }
         return webView
     }
 
@@ -809,14 +966,17 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         if let droppable = webView as? MarkdownDroppableWKWebView {
             wireDropCallbacks(on: droppable)
         }
-        guard context.coordinator.lastLoadedVersion != htmlVersion else { return }
-        context.coordinator.lastLoadedVersion = htmlVersion
-        guard context.coordinator.lastLoadedHTML != html else { return }
-        context.coordinator.lastLoadedHTML = html
-        controller.captureScrollPosition { savedY in
-            context.coordinator.pendingRestoreScrollY = savedY
-            webView.loadHTMLString(html, baseURL: baseURL)
-        }
+        context.coordinator.sync(
+            webView: webView,
+            bodyHTML: bodyHTML,
+            bodyVersion: bodyVersion,
+            shellHTML: shellHTML,
+            shellReloadVersion: shellReloadVersion,
+            style: style,
+            title: title,
+            activeSearchQuery: activeSearchQuery,
+            baseURL: baseURL
+        )
     }
 
     private func wireDropCallbacks(on webView: MarkdownDroppableWKWebView) {
@@ -840,16 +1000,192 @@ private struct MarkdownWebPreview: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        struct PendingUpdate {
+            let bodyHTML: String
+            let bodyVersion: Int
+            let style: MarkdownPreviewStyle
+            let title: String
+            let activeSearchQuery: String
+            let baseURL: URL?
+        }
+
         let controller: MarkdownWebViewController
-        var lastLoadedVersion: Int = -1
-        var lastLoadedHTML: String = ""
+        var isShellLoaded: Bool = false
+        var hasRequestedShellLoad: Bool = false
+        var lastShellReloadVersion: Int = -1
+        var lastLoadedBaseURL: URL? = nil
+        var lastAppliedBodyVersion: Int = -1
+        var lastAppliedStyle: MarkdownPreviewStyle? = nil
+        var lastAppliedTitle: String = ""
         var pendingRestoreScrollY: Double = 0
+        var pendingUpdate: PendingUpdate? = nil
 
         init(controller: MarkdownWebViewController) {
             self.controller = controller
         }
 
+        func beginShellLoad(
+            webView: WKWebView,
+            html: String,
+            baseURL: URL?,
+            shellReloadVersion: Int,
+            bodyVersion: Int,
+            style: MarkdownPreviewStyle,
+            title: String
+        ) {
+            isShellLoaded = false
+            hasRequestedShellLoad = true
+            lastShellReloadVersion = shellReloadVersion
+            lastLoadedBaseURL = baseURL
+            lastAppliedBodyVersion = bodyVersion
+            lastAppliedStyle = style
+            lastAppliedTitle = title
+            pendingUpdate = nil
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+
+        func fallbackFullHTML(bodyHTML: String, style: MarkdownPreviewStyle, title: String, baseURL: URL?) -> String {
+            let opts = MarkdownRenderOptions(
+                isDarkMode: style.isDarkMode,
+                warmPaper: style.warmPaper,
+                fontSize: style.fontSize,
+                fontFamily: style.fontFamily,
+                pageWidth: style.pageWidth,
+                baseDirectoryURL: baseURL,
+                embeddedAssets: nil,
+                interactive: true,
+                title: title
+            )
+            return MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: bodyHTML, options: opts)
+        }
+
+        func sync(
+            webView: WKWebView,
+            bodyHTML: String,
+            bodyVersion: Int,
+            shellHTML: String,
+            shellReloadVersion: Int,
+            style: MarkdownPreviewStyle,
+            title: String,
+            activeSearchQuery: String,
+            baseURL: URL?
+        ) {
+            guard bodyVersion > 0 else { return }
+
+            let needsFullShellReload = !hasRequestedShellLoad
+                || lastShellReloadVersion != shellReloadVersion
+                || lastLoadedBaseURL != baseURL
+
+            if needsFullShellReload {
+                let htmlToLoad = fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                let shouldPreserveScroll = hasRequestedShellLoad && lastLoadedBaseURL == baseURL && lastShellReloadVersion == shellReloadVersion
+                if shouldPreserveScroll {
+                    controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: htmlToLoad,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                } else {
+                    pendingRestoreScrollY = 0
+                    beginShellLoad(
+                        webView: webView,
+                        html: htmlToLoad,
+                        baseURL: baseURL,
+                        shellReloadVersion: shellReloadVersion,
+                        bodyVersion: bodyVersion,
+                        style: style,
+                        title: title
+                    )
+                }
+                return
+            }
+
+            let bodyChanged = (lastAppliedBodyVersion != bodyVersion)
+            let styleOrTitleChanged = (lastAppliedStyle != style || lastAppliedTitle != title)
+            guard bodyChanged || styleOrTitleChanged else { return }
+
+            if !isShellLoaded {
+                pendingUpdate = PendingUpdate(
+                    bodyHTML: bodyHTML,
+                    bodyVersion: bodyVersion,
+                    style: style,
+                    title: title,
+                    activeSearchQuery: activeSearchQuery,
+                    baseURL: baseURL
+                )
+                return
+            }
+
+            lastAppliedBodyVersion = bodyVersion
+            lastAppliedStyle = style
+            lastAppliedTitle = title
+
+            if bodyChanged {
+                controller.applyBodyHTMLIncrementally(
+                    bodyHTML,
+                    style: style,
+                    title: title,
+                    activeSearchQuery: activeSearchQuery
+                ) { [weak self, weak webView] ok in
+                    guard !ok, let self, let webView else { return }
+                    let full = self.fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                    self.controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: full,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                }
+            } else {
+                controller.applyStyleIncrementally(style, title: title) { [weak self, weak webView] ok in
+                    guard !ok, let self, let webView else { return }
+                    let full = self.fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                    self.controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: full,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                }
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isShellLoaded = true
+            if let pending = pendingUpdate {
+                pendingUpdate = nil
+                lastAppliedBodyVersion = pending.bodyVersion
+                lastAppliedStyle = pending.style
+                lastAppliedTitle = pending.title
+                controller.applyBodyHTMLIncrementally(
+                    pending.bodyHTML,
+                    style: pending.style,
+                    title: pending.title,
+                    activeSearchQuery: pending.activeSearchQuery
+                ) { _ in }
+            }
             if let initial = controller.pendingInitialRestore {
                 controller.pendingInitialRestore = nil
                 pendingRestoreScrollY = 0
@@ -929,8 +1265,13 @@ private struct MarkdownWebPreview: NSViewRepresentable {
 }
 #else
 private struct MarkdownWebPreview: UIViewRepresentable {
-    let html: String
-    let htmlVersion: Int
+    let bodyHTML: String
+    let bodyVersion: Int
+    let shellHTML: String
+    let shellReloadVersion: Int
+    let style: MarkdownPreviewStyle
+    let title: String
+    let activeSearchQuery: String
     let baseURL: URL?
     let controller: MarkdownWebViewController
 
@@ -949,22 +1290,39 @@ private struct MarkdownWebPreview: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.addInteraction(UIDropInteraction(delegate: context.coordinator))
         controller.webView = webView
-        context.coordinator.lastLoadedVersion = htmlVersion
-        context.coordinator.lastLoadedHTML = html
-        webView.loadHTMLString(html, baseURL: baseURL)
+        if bodyVersion > 0 {
+            let initialHTML = context.coordinator.fallbackFullHTML(
+                bodyHTML: bodyHTML,
+                style: style,
+                title: title,
+                baseURL: baseURL
+            )
+            context.coordinator.beginShellLoad(
+                webView: webView,
+                html: initialHTML,
+                baseURL: baseURL,
+                shellReloadVersion: shellReloadVersion,
+                bodyVersion: bodyVersion,
+                style: style,
+                title: title
+            )
+        }
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         controller.webView = webView
-        guard context.coordinator.lastLoadedVersion != htmlVersion else { return }
-        context.coordinator.lastLoadedVersion = htmlVersion
-        guard context.coordinator.lastLoadedHTML != html else { return }
-        context.coordinator.lastLoadedHTML = html
-        controller.captureScrollPosition { savedY in
-            context.coordinator.pendingRestoreScrollY = savedY
-            webView.loadHTMLString(html, baseURL: baseURL)
-        }
+        context.coordinator.sync(
+            webView: webView,
+            bodyHTML: bodyHTML,
+            bodyVersion: bodyVersion,
+            shellHTML: shellHTML,
+            shellReloadVersion: shellReloadVersion,
+            style: style,
+            title: title,
+            activeSearchQuery: activeSearchQuery,
+            baseURL: baseURL
+        )
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
@@ -974,13 +1332,176 @@ private struct MarkdownWebPreview: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIDropInteractionDelegate {
+        struct PendingUpdate {
+            let bodyHTML: String
+            let bodyVersion: Int
+            let style: MarkdownPreviewStyle
+            let title: String
+            let activeSearchQuery: String
+            let baseURL: URL?
+        }
+
         let controller: MarkdownWebViewController
-        var lastLoadedVersion: Int = -1
-        var lastLoadedHTML: String = ""
+        var isShellLoaded: Bool = false
+        var hasRequestedShellLoad: Bool = false
+        var lastShellReloadVersion: Int = -1
+        var lastLoadedBaseURL: URL? = nil
+        var lastAppliedBodyVersion: Int = -1
+        var lastAppliedStyle: MarkdownPreviewStyle? = nil
+        var lastAppliedTitle: String = ""
         var pendingRestoreScrollY: Double = 0
+        var pendingUpdate: PendingUpdate? = nil
 
         init(controller: MarkdownWebViewController) {
             self.controller = controller
+        }
+
+        func beginShellLoad(
+            webView: WKWebView,
+            html: String,
+            baseURL: URL?,
+            shellReloadVersion: Int,
+            bodyVersion: Int,
+            style: MarkdownPreviewStyle,
+            title: String
+        ) {
+            isShellLoaded = false
+            hasRequestedShellLoad = true
+            lastShellReloadVersion = shellReloadVersion
+            lastLoadedBaseURL = baseURL
+            lastAppliedBodyVersion = bodyVersion
+            lastAppliedStyle = style
+            lastAppliedTitle = title
+            pendingUpdate = nil
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+
+        func fallbackFullHTML(bodyHTML: String, style: MarkdownPreviewStyle, title: String, baseURL: URL?) -> String {
+            let opts = MarkdownRenderOptions(
+                isDarkMode: style.isDarkMode,
+                warmPaper: style.warmPaper,
+                fontSize: style.fontSize,
+                fontFamily: style.fontFamily,
+                pageWidth: style.pageWidth,
+                baseDirectoryURL: baseURL,
+                embeddedAssets: nil,
+                interactive: true,
+                title: title
+            )
+            return MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: bodyHTML, options: opts)
+        }
+
+        func sync(
+            webView: WKWebView,
+            bodyHTML: String,
+            bodyVersion: Int,
+            shellHTML: String,
+            shellReloadVersion: Int,
+            style: MarkdownPreviewStyle,
+            title: String,
+            activeSearchQuery: String,
+            baseURL: URL?
+        ) {
+            guard bodyVersion > 0 else { return }
+
+            let needsFullShellReload = !hasRequestedShellLoad
+                || lastShellReloadVersion != shellReloadVersion
+                || lastLoadedBaseURL != baseURL
+
+            if needsFullShellReload {
+                let htmlToLoad = fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                let shouldPreserveScroll = hasRequestedShellLoad && lastLoadedBaseURL == baseURL && lastShellReloadVersion == shellReloadVersion
+                if shouldPreserveScroll {
+                    controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: htmlToLoad,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                } else {
+                    pendingRestoreScrollY = 0
+                    beginShellLoad(
+                        webView: webView,
+                        html: htmlToLoad,
+                        baseURL: baseURL,
+                        shellReloadVersion: shellReloadVersion,
+                        bodyVersion: bodyVersion,
+                        style: style,
+                        title: title
+                    )
+                }
+                return
+            }
+
+            let bodyChanged = (lastAppliedBodyVersion != bodyVersion)
+            let styleOrTitleChanged = (lastAppliedStyle != style || lastAppliedTitle != title)
+            guard bodyChanged || styleOrTitleChanged else { return }
+
+            if !isShellLoaded {
+                pendingUpdate = PendingUpdate(
+                    bodyHTML: bodyHTML,
+                    bodyVersion: bodyVersion,
+                    style: style,
+                    title: title,
+                    activeSearchQuery: activeSearchQuery,
+                    baseURL: baseURL
+                )
+                return
+            }
+
+            lastAppliedBodyVersion = bodyVersion
+            lastAppliedStyle = style
+            lastAppliedTitle = title
+
+            if bodyChanged {
+                controller.applyBodyHTMLIncrementally(
+                    bodyHTML,
+                    style: style,
+                    title: title,
+                    activeSearchQuery: activeSearchQuery
+                ) { [weak self, weak webView] ok in
+                    guard !ok, let self, let webView else { return }
+                    let full = self.fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                    self.controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: full,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                }
+            } else {
+                controller.applyStyleIncrementally(style, title: title) { [weak self, weak webView] ok in
+                    guard !ok, let self, let webView else { return }
+                    let full = self.fallbackFullHTML(bodyHTML: bodyHTML, style: style, title: title, baseURL: baseURL)
+                    self.controller.captureScrollPosition { [weak self, weak webView] savedY in
+                        guard let self, let webView else { return }
+                        self.pendingRestoreScrollY = savedY
+                        self.beginShellLoad(
+                            webView: webView,
+                            html: full,
+                            baseURL: baseURL,
+                            shellReloadVersion: shellReloadVersion,
+                            bodyVersion: bodyVersion,
+                            style: style,
+                            title: title
+                        )
+                    }
+                }
+            }
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
@@ -1012,6 +1533,19 @@ private struct MarkdownWebPreview: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isShellLoaded = true
+            if let pending = pendingUpdate {
+                pendingUpdate = nil
+                lastAppliedBodyVersion = pending.bodyVersion
+                lastAppliedStyle = pending.style
+                lastAppliedTitle = pending.title
+                controller.applyBodyHTMLIncrementally(
+                    pending.bodyHTML,
+                    style: pending.style,
+                    title: pending.title,
+                    activeSearchQuery: pending.activeSearchQuery
+                ) { _ in }
+            }
             if let initial = controller.pendingInitialRestore {
                 controller.pendingInitialRestore = nil
                 pendingRestoreScrollY = 0
@@ -1524,7 +2058,9 @@ struct MarkdownWorkspaceView: View {
     @State private var editorController = MarkdownEditorController()
 
     @State private var renderedHTML: String = ""
-    @State private var renderedHTMLVersion: Int = 0
+    @State private var renderedBodyHTML: String = ""
+    @State private var renderedBodyVersion: Int = 0
+    @State private var shellReloadVersion: Int = 0
     @State private var parseResult: MarkdownParseResult = MarkdownParseResult(
         bodyHTML: "",
         outline: [],
@@ -1736,8 +2272,9 @@ struct MarkdownWorkspaceView: View {
                     renderTask?.cancel()
                     renderTask = nil
                     previewNeedsRebuild = true
+                    renderedHTML = ""
                 } else {
-                    rebuildRenderedHTML(immediate: true)
+                    rebuildRenderedHTML(immediate: true, forceFullShellReload: true)
                 }
             }
         }
@@ -1763,7 +2300,7 @@ struct MarkdownWorkspaceView: View {
                 renderTask?.cancel()
                 renderTask = nil
                 previewSelection = nil
-            } else if oldMode == .edit || previewNeedsRebuild || renderedHTML.isEmpty {
+            } else if oldMode == .edit || previewNeedsRebuild || renderedBodyVersion == 0 {
                 rebuildRenderedHTML(immediate: true)
             }
             if let latest = latestMarkdownLocation {
@@ -1845,8 +2382,19 @@ struct MarkdownWorkspaceView: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 MarkdownWebPreview(
-                    html: renderedHTML,
-                    htmlVersion: renderedHTMLVersion,
+                    bodyHTML: renderedBodyHTML,
+                    bodyVersion: renderedBodyVersion,
+                    shellHTML: renderedHTML,
+                    shellReloadVersion: shellReloadVersion,
+                    style: MarkdownPreviewStyle(
+                        isDarkMode: isDark,
+                        warmPaper: doc.warmPaper,
+                        fontSize: doc.fontSize,
+                        fontFamily: doc.fontFamily,
+                        pageWidth: doc.pageWidth
+                    ),
+                    title: currentBoardName,
+                    activeSearchQuery: model.showMarkdownSearch ? searchQuery : "",
                     baseURL: baseDirectoryURL,
                     controller: webController
                 )
@@ -3072,20 +3620,28 @@ struct MarkdownWorkspaceView: View {
     }
 
     private func commitRenderedResult(
-        _ built: (html: String, parsed: MarkdownParseResult),
+        parsed: MarkdownParseResult,
+        shellHTML: String?,
+        forceFullShellReload: Bool,
         source: String,
         baseURL: URL?,
         embeddedAssets: [String: String]?
     ) {
-        renderedHTML = built.html
-        renderedHTMLVersion &+= 1
-        parseResult = built.parsed
+        if let shellHTML {
+            renderedHTML = shellHTML
+        }
+        if forceFullShellReload || shellReloadVersion == 0 {
+            shellReloadVersion &+= 1
+        }
+        renderedBodyHTML = parsed.bodyHTML
+        renderedBodyVersion &+= 1
+        parseResult = parsed
         lastParsedSource = source
         lastParsedBaseURL = baseURL
         lastParsedEmbeddedAssets = embeddedAssets
         previewNeedsRebuild = false
         if model.markdownActiveHeadingId == nil {
-            model.markdownActiveHeadingId = built.parsed.outline.first?.id
+            model.markdownActiveHeadingId = parsed.outline.first?.id
         }
     }
 
@@ -3096,23 +3652,20 @@ struct MarkdownWorkspaceView: View {
             previewNeedsRebuild = true
             return
         }
+        // When the persistent WKWebView shell is already loaded for the current source,
+        // `MarkdownWebPreview` observes `MarkdownPreviewStyle` directly and updates CSS
+        // theme/font/width variables incrementally via `evaluateJavaScript` — zero re-parse and zero HTML reload.
         if !previewNeedsRebuild,
-           !renderedHTML.isEmpty,
+           renderedBodyVersion > 0,
            lastParsedSource == doc.source,
            lastParsedBaseURL == baseDirectoryURL,
            lastParsedEmbeddedAssets == doc.embeddedAssets {
-            renderTask?.cancel()
-            renderTask = nil
-            renderRevision &+= 1
-            let options = currentRenderOptions()
-            renderedHTML = MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: parseResult.bodyHTML, options: options)
-            renderedHTMLVersion &+= 1
             return
         }
         rebuildRenderedHTML(immediate: true)
     }
 
-    private func rebuildRenderedHTML(immediate: Bool) {
+    private func rebuildRenderedHTML(immediate: Bool, forceFullShellReload: Bool = false) {
         renderTask?.cancel()
         renderTask = nil
         guard doc.viewMode != .edit else {
@@ -3126,11 +3679,20 @@ struct MarkdownWorkspaceView: View {
         let baseURLSnapshot = baseDirectoryURL
         let assetsSnapshot = doc.embeddedAssets
         let options = currentRenderOptions()
+        let needsFullShell = forceFullShellReload || renderedHTML.isEmpty || (lastParsedBaseURL != baseURLSnapshot)
 
         if immediate {
-            let built = MarkdownDocumentEngine.buildHTMLDocument(source: sourceSnapshot, options: options)
+            let parsed = MarkdownDocumentEngine.parse(
+                sourceSnapshot,
+                baseDirectoryURL: options.baseDirectoryURL,
+                embeddedAssets: options.embeddedAssets,
+                interactive: options.interactive
+            )
+            let shell = needsFullShell ? MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: parsed.bodyHTML, options: options) : nil
             commitRenderedResult(
-                built,
+                parsed: parsed,
+                shellHTML: shell,
+                forceFullShellReload: needsFullShell,
                 source: sourceSnapshot,
                 baseURL: baseURLSnapshot,
                 embeddedAssets: assetsSnapshot
@@ -3139,12 +3701,21 @@ struct MarkdownWorkspaceView: View {
             renderTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 220_000_000)
                 guard !Task.isCancelled, renderRevision == targetRevision, doc.viewMode != .edit else { return }
-                let built = await Task.detached(priority: .userInitiated) {
-                    MarkdownDocumentEngine.buildHTMLDocument(source: sourceSnapshot, options: options)
+                let (parsed, shell) = await Task.detached(priority: .userInitiated) {
+                    let p = MarkdownDocumentEngine.parse(
+                        sourceSnapshot,
+                        baseDirectoryURL: options.baseDirectoryURL,
+                        embeddedAssets: options.embeddedAssets,
+                        interactive: options.interactive
+                    )
+                    let s = needsFullShell ? MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: p.bodyHTML, options: options) : nil
+                    return (p, s)
                 }.value
                 guard !Task.isCancelled, renderRevision == targetRevision, doc.viewMode != .edit else { return }
                 commitRenderedResult(
-                    built,
+                    parsed: parsed,
+                    shellHTML: shell,
+                    forceFullShellReload: needsFullShell,
                     source: sourceSnapshot,
                     baseURL: baseURLSnapshot,
                     embeddedAssets: assetsSnapshot

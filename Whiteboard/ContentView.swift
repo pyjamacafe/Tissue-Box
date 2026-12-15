@@ -67,6 +67,8 @@ struct ContentView: View {
     @State private var isCanvasFileDragTargeted = false
     @State private var isMarkdownFileDragTargeted = false
     @State private var selectionCustomColor: Color = .accentColor
+    @State private var boardLoadRequestToken: UInt64 = 0
+    @State private var exportRequestToken: UInt64 = 0
 
     private var isAnyFileDragTargeted: Bool {
         isRootFileDragTargeted || isCanvasFileDragTargeted || isMarkdownFileDragTargeted || model.isExternalFileDragTargeted
@@ -120,9 +122,40 @@ struct ContentView: View {
         model.dismissPencilSqueezePalette()
     }
 
+    private func loadBoardAsyncInTabbedMode(id boardId: String, closeCompactSidebar: Bool) {
+        boardLoadRequestToken &+= 1
+        let requestToken = boardLoadRequestToken
+        resetTransientWorkspaceOverlays()
+        if model.isEditingText { model.commitTextEditing() }
+        model.flushLastLocations()
+        model.flushAutoSave()
+        tabbedLastBoardId = boardId
+        if closeCompactSidebar && isCompactTabbedOverlay {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                model.setTabbedSidebarVisible(false)
+            }
+        }
+        let store = model.store
+        Task { @MainActor in
+            do {
+                let saveData = try await store.loadBoardAsync(id: boardId)
+                guard boardLoadRequestToken == requestToken,
+                      isTabbedMode,
+                      model.selectedTabbedTrashId == nil else { return }
+                store.stashPreloadedBoard(saveData, for: boardId)
+                model.loadBoard(id: boardId)
+                model.showWelcome = false
+            } catch {
+                guard boardLoadRequestToken == requestToken else { return }
+                model.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func selectBoardInTabbedMode(_ board: BoardMeta) {
         model.selectedTabbedTrashId = nil
         if model.currentBoardId == board.id && !model.showWelcome {
+            boardLoadRequestToken &+= 1
             if isCompactTabbedOverlay {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     model.setTabbedSidebarVisible(false)
@@ -130,15 +163,7 @@ struct ContentView: View {
             }
             return
         }
-        resetTransientWorkspaceOverlays()
-        model.loadBoard(id: board.id)
-        model.showWelcome = false
-        tabbedLastBoardId = board.id
-        if isCompactTabbedOverlay {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                model.setTabbedSidebarVisible(false)
-            }
-        }
+        loadBoardAsyncInTabbedMode(id: board.id, closeCompactSidebar: true)
     }
 
     private func openBoardInDedicatedWindow(_ board: BoardMeta) {
@@ -147,7 +172,11 @@ struct ContentView: View {
     }
 
     private func ensureTabbedModeSelection() {
-        model.loadTrash()
+        let store = model.store
+        Task { @MainActor in
+            let entries = await store.cleanTrashAsync()
+            model.trashedBoards = entries
+        }
         guard model.selectedTabbedTrashId == nil else { return }
         if let cur = model.currentBoardId,
            model.boards.contains(where: { $0.id == cur }),
@@ -171,11 +200,9 @@ struct ContentView: View {
             ).first?.id ?? model.boards.sorted(by: { $0.modified > $1.modified }).first?.id
         }()
         if let id = candidateId {
-            resetTransientWorkspaceOverlays()
-            model.loadBoard(id: id)
-            model.showWelcome = false
-            tabbedLastBoardId = id
+            loadBoardAsyncInTabbedMode(id: id, closeCompactSidebar: false)
         } else {
+            boardLoadRequestToken &+= 1
             model.currentBoardId = nil
             model.showWelcome = true
         }
@@ -200,6 +227,7 @@ struct ContentView: View {
                 openBoardInDedicatedWindow(board)
             },
             onCreateTissue: { folderId in
+                boardLoadRequestToken &+= 1
                 model.selectedTabbedTrashId = nil
                 resetTransientWorkspaceOverlays()
                 let newId = model.createQuickBoard(folderId: folderId)
@@ -212,6 +240,7 @@ struct ContentView: View {
                 }
             },
             onCreateMarkdown: { folderId in
+                boardLoadRequestToken &+= 1
                 model.selectedTabbedTrashId = nil
                 resetTransientWorkspaceOverlays()
                 let newId = model.createNewMarkdownBoard(folderId: folderId)
@@ -227,6 +256,7 @@ struct ContentView: View {
                 showImporter = true
             },
             onSelectTrashEntry: { entry in
+                boardLoadRequestToken &+= 1
                 model.flushAutoSave()
                 resetTransientWorkspaceOverlays()
                 model.selectedTabbedTrashId = entry.id
@@ -798,6 +828,7 @@ struct ContentView: View {
                     model.setTabbedSidebarVisible(true)
                     ensureTabbedModeSelection()
                 } else if !model.isDedicatedWindow && !model.isExternalFileSession {
+                    boardLoadRequestToken &+= 1
                     model.flushAutoSave()
                     model.selectedTabbedTrashId = nil
                     model.isSidebarTextInputFocused = false
@@ -4561,9 +4592,46 @@ struct ContentView: View {
         let baseName = model.hasOpenDocument ? model.activeDisplayTitle : "Untitled"
         switch exportFormat {
         case .wb:
-            exportData = model.saveData()
-            exportType = ExportDocument.wbType
-            exportName = baseName.lowercased().hasSuffix(".wb") ? baseName : baseName + ".wb"
+            exportRequestToken &+= 1
+            let token = exportRequestToken
+            if model.isEditingText { model.commitTextEditing() }
+            let snapshot = SaveData(
+                strokes: model.strokes,
+                placedImages: model.placedImages,
+                fills: model.fills,
+                scenes: model.scenes,
+                shapes: model.shapes,
+                textLabels: model.textLabels,
+                pdfDocument: model.pdfDocument,
+                markdownDocument: model.markdownDocument
+            )
+            let targetName = baseName.lowercased().hasSuffix(".wb") ? baseName : baseName + ".wb"
+            Task { @MainActor in
+                let encoded = await Task.detached(priority: .userInitiated) { () -> Data? in
+                    var portable = snapshot
+                    if var pdf = portable.pdfDocument {
+                        if pdf.pdfData.isEmpty, (pdf.linkedBookmarkData != nil || pdf.linkedFilePath != nil) {
+                            if let resolved = BoardStore.readLinkedPDFData(bookmarkData: pdf.linkedBookmarkData, filePath: pdf.linkedFilePath) {
+                                pdf.pdfData = resolved
+                            }
+                        }
+                        pdf.linkedFilePath = nil
+                        pdf.linkedBookmarkData = nil
+                        portable.pdfDocument = pdf
+                    }
+                    return try? WBBinaryCodec.encode(portable)
+                }.value
+                guard exportRequestToken == token else { return }
+                guard let encoded else {
+                    model.lastErrorMessage = "Failed to generate export data."
+                    return
+                }
+                exportData = encoded
+                exportType = ExportDocument.wbType
+                exportName = targetName
+                showingExporter = true
+            }
+            return
         case .png:
             exportData = model.pngData(size: size, offset: offset, scale: 4)
             exportType = .png
@@ -4573,6 +4641,52 @@ struct ContentView: View {
             exportType = .jpeg
             exportName = baseName + ".jpg"
         case .pdf:
+            if let pdf = model.pdfDocument {
+                exportRequestToken &+= 1
+                let token = exportRequestToken
+                let basePDF = StrokeRenderer.annotatedPDFData(
+                    pdfDocument: pdf,
+                    strokes: model.strokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    penPresets: model.penSettings.lightPresets,
+                    sharpiePresets: model.sharpieSettings.lightPresets,
+                    highlighterPresets: model.highlighterSettings.lightPresets,
+                    fillPresets: model.fillSettings.lightPresets,
+                    shapePresets: model.shapeSettings.lightPresets,
+                    textPresets: model.textSettings.lightPresets
+                )
+                guard let basePDF else {
+                    model.lastErrorMessage = "Failed to generate export data."
+                    return
+                }
+                let formFields = pdf.formFields
+                let metadata = pdf.metadata
+                let redactions = pdf.redactions
+                Task { @MainActor in
+                    let data = await PDFExportFilterEngine.exportProcessedPDFAsync(
+                        basePDFData: basePDF,
+                        formFields: formFields,
+                        metadata: metadata,
+                        filter: .none,
+                        redactions: redactions,
+                        bakeRedactions: true,
+                        security: PDFSecurityOptions()
+                    )
+                    guard exportRequestToken == token else { return }
+                    guard let data else {
+                        model.lastErrorMessage = "Failed to generate export data."
+                        return
+                    }
+                    exportData = data
+                    exportType = .pdf
+                    exportName = baseName + ".pdf"
+                    showingExporter = true
+                }
+                return
+            }
             exportData = model.pdfData(size: size, offset: offset)
             exportType = .pdf
             exportName = baseName + ".pdf"
@@ -4720,6 +4834,8 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
     @Binding var exportType: UTType
     @Binding var exportName: String
     @Binding var showingExporter: Bool
+    @State private var isExportingAdvancedPDF = false
+    @State private var advancedExportToken: UInt64 = 0
 
     private var activeDocumentTitle: String {
         model.hasOpenDocument ? model.activeDisplayTitle : "Document"
@@ -4802,7 +4918,6 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $model.showPDFInspector) {
                 if let pdf = model.pdfDocument {
-                    let info = PDFFormAndSecurityEngine.inspectDocument(pdfData: pdf.pdfData, overrideMetadata: pdf.metadata)
                     let counts = PDFInspectorAnnotationCounts(
                         strokes: model.strokes.count,
                         markups: pdf.textMarkups.count,
@@ -4811,9 +4926,11 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
                         redactions: pdf.redactions.count,
                         formFields: pdf.formFields.count
                     )
-                    PDFInspectorSheetView(
+                    PDFInspectorSheetHost(
                         documentName: activeDocumentTitle,
-                        info: info,
+                        pdfData: pdf.pdfData,
+                        pageCount: pdf.pageCount,
+                        overrideMetadata: pdf.metadata,
                         counts: counts,
                         initialTab: model.pdfInspectorInitialTab,
                         signatureReport: model.pdfSignatureReport,
@@ -4883,20 +5000,66 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
                         baseByteCount: pdf.pdfData.count,
                         redactionCount: pdf.redactions.count,
                         redactedPageCount: Set(pdf.redactions.map(\.pageIndex)).count,
+                        isBusy: isExportingAdvancedPDF,
                         onExport: { filter, bakeRedactions, security in
-                            if let data = model.exportAdvancedPDFData(filter: filter, bakeRedactions: bakeRedactions, security: security) {
-                                exportData = data
-                                exportType = .pdf
-                                exportName = docName + ".pdf"
-                                model.showPDFExportOptions = false
-                                showingExporter = true
+                            guard !isExportingAdvancedPDF else { return }
+                            isExportingAdvancedPDF = true
+                            advancedExportToken &+= 1
+                            let token = advancedExportToken
+                            let basePDF = StrokeRenderer.annotatedPDFData(
+                                pdfDocument: pdf,
+                                strokes: model.strokes,
+                                placedImages: model.placedImages,
+                                fills: model.fills,
+                                shapes: model.shapes,
+                                textLabels: model.textLabels,
+                                penPresets: model.penSettings.lightPresets,
+                                sharpiePresets: model.sharpieSettings.lightPresets,
+                                highlighterPresets: model.highlighterSettings.lightPresets,
+                                fillPresets: model.fillSettings.lightPresets,
+                                shapePresets: model.shapeSettings.lightPresets,
+                                textPresets: model.textSettings.lightPresets
+                            )
+                            guard let basePDF else {
+                                isExportingAdvancedPDF = false
+                                model.lastErrorMessage = "Failed to generate export data."
+                                return
+                            }
+                            let formFields = pdf.formFields
+                            let metadata = pdf.metadata
+                            let redactions = pdf.redactions
+                            Task { @MainActor in
+                                let data = await PDFExportFilterEngine.exportProcessedPDFAsync(
+                                    basePDFData: basePDF,
+                                    formFields: formFields,
+                                    metadata: metadata,
+                                    filter: filter,
+                                    redactions: redactions,
+                                    bakeRedactions: bakeRedactions,
+                                    security: security
+                                )
+                                guard advancedExportToken == token else { return }
+                                isExportingAdvancedPDF = false
+                                if let data {
+                                    exportData = data
+                                    exportType = .pdf
+                                    exportName = docName + ".pdf"
+                                    model.showPDFExportOptions = false
+                                    showingExporter = true
+                                } else {
+                                    model.lastErrorMessage = "Failed to generate export data."
+                                }
                             }
                         },
                         onPrint: {
                             model.showPDFExportOptions = false
                             model.printCurrentPDF()
                         },
-                        onClose: { model.showPDFExportOptions = false }
+                        onClose: {
+                            advancedExportToken &+= 1
+                            isExportingAdvancedPDF = false
+                            model.showPDFExportOptions = false
+                        }
                     )
                     .preferredColorScheme(model.appSettings.preferredColorScheme)
                 }
@@ -4913,6 +5076,105 @@ private struct PDFFeatureSheetsModifier: ViewModifier {
                 )
                 .preferredColorScheme(model.appSettings.preferredColorScheme)
             }
+    }
+}
+
+/// Caches `PDFDocumentInfo` across SwiftUI re-renders of the Inspector sheet and parses PDF metadata
+/// asynchronously off `@MainActor`, avoiding repeated synchronous `PDFDocument(data:)` parses on UI updates.
+private struct PDFInspectorSheetHost: View {
+    let documentName: String
+    let pdfData: Data
+    let pageCount: Int
+    let overrideMetadata: PDFDocumentMetadata?
+    let counts: PDFInspectorAnnotationCounts
+    let initialTab: PDFInspectorSheetView.Tab
+    let signatureReport: PDFSignatureVerificationReport
+    let onSaveMetadata: (PDFDocumentMetadata) -> Void
+    let onOpenProtectExport: () -> Void
+    let onReverifySignatures: () -> Void
+    let onTrustCertificate: (Data, String) -> Void
+    let onRemoveTrustedRoot: (String) -> Void
+    let onToggleBuiltInCCA: (Bool) -> Void
+    let onJumpToPage: (Int) -> Void
+    let onOpenDigitalSign: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var info: PDFDocumentInfo
+
+    init(
+        documentName: String,
+        pdfData: Data,
+        pageCount: Int,
+        overrideMetadata: PDFDocumentMetadata?,
+        counts: PDFInspectorAnnotationCounts,
+        initialTab: PDFInspectorSheetView.Tab,
+        signatureReport: PDFSignatureVerificationReport,
+        onSaveMetadata: @escaping (PDFDocumentMetadata) -> Void,
+        onOpenProtectExport: @escaping () -> Void,
+        onReverifySignatures: @escaping () -> Void,
+        onTrustCertificate: @escaping (Data, String) -> Void,
+        onRemoveTrustedRoot: @escaping (String) -> Void,
+        onToggleBuiltInCCA: @escaping (Bool) -> Void,
+        onJumpToPage: @escaping (Int) -> Void,
+        onOpenDigitalSign: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.documentName = documentName
+        self.pdfData = pdfData
+        self.pageCount = pageCount
+        self.overrideMetadata = overrideMetadata
+        self.counts = counts
+        self.initialTab = initialTab
+        self.signatureReport = signatureReport
+        self.onSaveMetadata = onSaveMetadata
+        self.onOpenProtectExport = onOpenProtectExport
+        self.onReverifySignatures = onReverifySignatures
+        self.onTrustCertificate = onTrustCertificate
+        self.onRemoveTrustedRoot = onRemoveTrustedRoot
+        self.onToggleBuiltInCCA = onToggleBuiltInCCA
+        self.onJumpToPage = onJumpToPage
+        self.onOpenDigitalSign = onOpenDigitalSign
+        self.onDismiss = onDismiss
+        _info = State(initialValue: PDFDocumentInfo(
+            metadata: overrideMetadata ?? PDFDocumentMetadata(),
+            pageCount: pageCount,
+            fileSizeBytes: pdfData.count
+        ))
+    }
+
+    private struct InspectionKey: Equatable {
+        let fingerprint: PDFDataFingerprint
+        let overrideMetadata: PDFDocumentMetadata?
+    }
+
+    var body: some View {
+        let key = InspectionKey(fingerprint: PDFDataFingerprint(pdfData), overrideMetadata: overrideMetadata)
+        PDFInspectorSheetView(
+            documentName: documentName,
+            info: info,
+            counts: counts,
+            initialTab: initialTab,
+            signatureReport: signatureReport,
+            onSaveMetadata: onSaveMetadata,
+            onOpenProtectExport: onOpenProtectExport,
+            onReverifySignatures: onReverifySignatures,
+            onTrustCertificate: onTrustCertificate,
+            onRemoveTrustedRoot: onRemoveTrustedRoot,
+            onToggleBuiltInCCA: onToggleBuiltInCCA,
+            onJumpToPage: onJumpToPage,
+            onOpenDigitalSign: onOpenDigitalSign,
+            onDismiss: onDismiss
+        )
+        .task(id: key) {
+            let dataSnapshot = pdfData
+            let metaSnapshot = overrideMetadata
+            let computed = await Task.detached(priority: .userInitiated) {
+                PDFFormAndSecurityEngine.inspectDocument(pdfData: dataSnapshot, overrideMetadata: metaSnapshot)
+            }.value
+            if !Task.isCancelled {
+                info = computed
+            }
+        }
     }
 }
 

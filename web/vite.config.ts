@@ -182,6 +182,28 @@ function desktopNoPwaStubPlugin(): Plugin {
   };
 }
 
+/**
+ * Strips legacy `.woff` and `.ttf` `@font-face` fallbacks from `katex/dist/katex.min.css`
+ * before Vite's CSS asset pipeline runs, keeping modern `.woff2` fonts only (~798 KB saved
+ * across Web/PWA dist and Electron installers).
+ */
+function katexWoff2OnlyPlugin(): Plugin {
+  return {
+    name: 'katex-woff2-only',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?')[0].replace(/\\/g, '/');
+      if (!cleanId.includes('/katex/') || !cleanId.endsWith('.css')) return null;
+      const stripped = code.replace(
+        /,\s*url\((['"]?)fonts\/KaTeX_[^)]+\.(?:woff|ttf)\1\)\s*format\((['"]?)(?:woff|truetype)\2\)/g,
+        ''
+      );
+      if (stripped === code) return null;
+      return { code: stripped, map: null };
+    },
+  };
+}
+
 export default defineConfig({
   base: basePath,
   define: {
@@ -189,6 +211,7 @@ export default defineConfig({
     __IS_DESKTOP__: JSON.stringify(isDesktopBuild),
   },
   plugins: [
+    katexWoff2OnlyPlugin(),
     react(),
     thirdPartyLicensesPlugin(),
     pdfJsAssetsPlugin(),
@@ -272,9 +295,24 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'pdf-lib': ['pdf-lib'],
-          katex: ['katex'],
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('commonjsHelpers')) {
+            return 'cjs-helpers';
+          }
+          if (norm.includes('/node_modules/pdf-lib/') || norm.includes('/node_modules/@pdf-lib/')) {
+            return 'pdf-lib';
+          }
+          if (norm.includes('/node_modules/katex/')) {
+            return 'katex';
+          }
+          if (norm.includes('/node_modules/pdfjs-dist/')) {
+            return 'pdfjs';
+          }
+          if (norm.includes('/node_modules/node-forge/')) {
+            return 'node-forge';
+          }
+          return undefined;
         },
       },
     },

@@ -52,6 +52,13 @@ struct WelcomeView: View {
     @AppStorage(FinderColumnSpec.kindStorageKey) private var kindColWidth: Double = FinderColumnSpec.kindDefault
     @AppStorage(FinderColumnSpec.folderStorageKey) private var folderColWidth: Double = FinderColumnSpec.folderDefault
 
+    // Live column widths buffered in @State during resize drags; committed to @AppStorage on drag end / reset
+    @State private var liveNameColWidth: CGFloat? = nil
+    @State private var liveModifiedColWidth: CGFloat? = nil
+    @State private var liveCreatedColWidth: CGFloat? = nil
+    @State private var liveKindColWidth: CGFloat? = nil
+    @State private var liveFolderColWidth: CGFloat? = nil
+
     enum FinderColumnSpec {
         static let nameStorageKey = "finderListColWidth.name"
         static let modifiedStorageKey = "finderListColWidth.modified"
@@ -251,9 +258,9 @@ struct WelcomeView: View {
     @State private var renameText = ""
     @State private var pendingOpenBoardId: String?
     @State private var pendingOpenTask: DispatchWorkItem?
+    @State private var openBoardRequestToken: UInt64 = 0
+    @State private var exportBoardRequestToken: UInt64 = 0
 
-    @State private var hoveredBoard: String?
-    @State private var hoveredSidebar: SidebarSelection?
     @State private var isHoveringSettings = false
     @State private var isHoveringHelp = false
     @State private var isHoveringAbout = false
@@ -270,7 +277,7 @@ struct WelcomeView: View {
     @State private var welcomeExportType: UTType = .png
     @State private var welcomeExportName = "Tissue.png"
 
-    private enum BoardExportKind { case png, jpeg, pdf, scenesPDF, html, markdown, wb }
+    fileprivate enum BoardExportKind { case png, jpeg, pdf, scenesPDF, html, markdown, wb }
 
     @FocusState private var renameFocused: Bool
     @FocusState private var contentFocused: Bool
@@ -307,13 +314,18 @@ struct WelcomeView: View {
     }
 
     var body: some View {
+        let folderNameMap = makeFolderNameMap()
+        let currentDisplayedBoards: [BoardMeta] = selection == .trash
+            ? []
+            : computeDisplayedBoards(folderNameByBoardId: folderNameMap)
+
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
                 .walkthroughAnchor(.welcomeSidebar)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 260)
         } detail: {
             ZStack(alignment: .bottom) {
-                mainContent
+                mainContent(boards: currentDisplayedBoards, folderNameByBoardId: folderNameMap)
                     .walkthroughAnchor(.welcomeContent)
                     .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
 
@@ -331,7 +343,7 @@ struct WelcomeView: View {
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: undoToast)
             .navigationTitle(sectionTitle)
             #if os(macOS)
-            .navigationSubtitle(headerSubtitle)
+            .navigationSubtitle(headerSubtitle(displayedCount: currentDisplayedBoards.count))
             #endif
             .searchable(text: $searchText, isPresented: $isSearchPresented, placement: .toolbar, prompt: "Search")
             .toolbar {
@@ -347,7 +359,7 @@ struct WelcomeView: View {
         .colorScheme(isDark ? .dark : .light)
         .accentColor(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
         .onAppear {
-            model.loadTrash()
+            refreshTrashAsync()
             syncWelcomeFolderName(for: selection)
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 model.prepareFirstLaunchOnboardingIfNeeded()
@@ -874,51 +886,17 @@ struct WelcomeView: View {
         onDropBoardIds: (([String]) -> Void)? = nil
     ) -> some View {
         let isSelected = selection == target
-        let isHovered = hoveredSidebar == target
         let isDropTarget = dropTargetedFolder == target
 
-        let row = Button(action: { selection = target }) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .foregroundColor(isSelected ? .accentColor : (tint ?? .secondary))
-                    .frame(width: 18)
-                Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    .lineLimit(1)
-                Spacer()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundColor(isSelected ? .accentColor : .secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(
-                        isDropTarget ? Color.accentColor.opacity(0.24) :
-                        isSelected ? Color.accentColor.opacity(0.14) :
-                        isHovered ? Color.primary.opacity(0.06) : Color.clear
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
-            .scaleEffect(isDropTarget ? 1.02 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: isDropTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredSidebar = $0 ? target : nil }
-        .pointingHand()
+        let row = WelcomeSidebarRowButton(
+            icon: icon,
+            title: title,
+            count: count,
+            tint: tint,
+            isSelected: isSelected,
+            isDropTarget: isDropTarget,
+            onSelect: { selection = target }
+        )
 
         if acceptsDrop, let onDropBoardIds {
             let targetFolderId: String? = {
@@ -959,12 +937,12 @@ struct WelcomeView: View {
 
     // MARK: - Main Content
 
-    private var mainContent: some View {
+    private func mainContent(boards: [BoardMeta], folderNameByBoardId: [String: String]) -> some View {
         VStack(spacing: 0) {
             if selection == .trash {
                 trashContent
             } else {
-                boardsContent
+                boardsContent(boards: boards, folderNameByBoardId: folderNameByBoardId)
             }
         }
     }
@@ -1074,13 +1052,12 @@ struct WelcomeView: View {
         }
     }
 
-    private var headerSubtitle: String {
+    private func headerSubtitle(displayedCount: Int) -> String {
         if selection == .trash {
             let n = model.trashedBoards.count
             return n == 0 ? "No deleted tissues" : "\(n) \(n == 1 ? "item" : "items") · Auto-deleted after 30 days"
         }
-        let n = displayedBoards.count
-        let base = "\(n) \(n == 1 ? "tissue" : "tissues")"
+        let base = "\(displayedCount) \(displayedCount == 1 ? "tissue" : "tissues")"
         if viewMode == .list && listSelection.selectedIds.count > 1 {
             return "\(base) · \(listSelection.selectedIds.count) selected"
         }
@@ -1089,211 +1066,100 @@ struct WelcomeView: View {
 
     // MARK: - Boards Grid / List
 
-    private static let cardThumbHeight: CGFloat = 186
-    private static let canvasCardWidth: CGFloat = 186
-    private static let pdfCardWidth: CGFloat = 138
-    private static let cardFooterHeight: CGFloat = 54
-    private static let cardTotalHeight: CGFloat = cardThumbHeight + 1 + cardFooterHeight
+    fileprivate static let cardThumbHeight: CGFloat = 186
+    fileprivate static let canvasCardWidth: CGFloat = 186
+    fileprivate static let pdfCardWidth: CGFloat = 138
+    fileprivate static let cardFooterHeight: CGFloat = 54
+    fileprivate static let cardTotalHeight: CGFloat = cardThumbHeight + 1 + cardFooterHeight
+    private static let gridSpacing: CGFloat = 18
+    private static let gridHorizontalPadding: CGFloat = 24
 
-    private var boardsContent: some View {
+    private struct BoardGridRow: Identifiable {
+        let id: String
+        let boards: [BoardMeta]
+    }
+
+    private static func cardWidth(for board: BoardMeta) -> CGFloat {
+        (board.pdfPageCount != nil || board.isMarkdown) ? pdfCardWidth : canvasCardWidth
+    }
+
+    /// Greedily packs variable-width cards (186pt Canvas + 138pt PDF/Markdown) into rows
+    /// matching `WrappingCardFlowLayout` geometry so `LazyVStack` only materializes visible rows.
+    private static func packBoardRows(
+        _ boards: [BoardMeta],
+        availableWidth: CGFloat,
+        horizontalSpacing: CGFloat = gridSpacing
+    ) -> [BoardGridRow] {
+        guard !boards.isEmpty else { return [] }
+        let usableWidth = max(canvasCardWidth, availableWidth)
+        var rows: [BoardGridRow] = []
+        var current: [BoardMeta] = []
+        var x: CGFloat = 0
+
+        for board in boards {
+            let w = cardWidth(for: board)
+            if !current.isEmpty && x + w > usableWidth + 0.5 {
+                let rowId = current.map(\.id).joined(separator: "|")
+                rows.append(BoardGridRow(id: rowId, boards: current))
+                current = [board]
+                x = w + horizontalSpacing
+            } else {
+                current.append(board)
+                x += w + horizontalSpacing
+            }
+        }
+        if !current.isEmpty {
+            let rowId = current.map(\.id).joined(separator: "|")
+            rows.append(BoardGridRow(id: rowId, boards: current))
+        }
+        return rows
+    }
+
+    private func boardsContent(boards: [BoardMeta], folderNameByBoardId: [String: String]) -> some View {
         Group {
-            if displayedBoards.isEmpty {
+            if boards.isEmpty {
                 ScrollView {
                     emptyState
                 }
             } else if viewMode == .thumbnails {
-                ScrollView {
-                    WrappingCardFlowLayout(horizontalSpacing: 18, verticalSpacing: 18) {
-                        ForEach(displayedBoards) { board in
-                            thumbnailCell(board)
+                let showFolderBadge = (selection == .all || selection == .recents)
+                GeometryReader { geo in
+                    let availableWidth = max(Self.canvasCardWidth, geo.size.width - Self.gridHorizontalPadding * 2)
+                    let rows = Self.packBoardRows(boards, availableWidth: availableWidth)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: Self.gridSpacing) {
+                            ForEach(rows) { row in
+                                HStack(alignment: .top, spacing: Self.gridSpacing) {
+                                    ForEach(row.boards) { board in
+                                        WelcomeBoardCardView(
+                                            model: model,
+                                            board: board,
+                                            folderBadge: showFolderBadge ? folderNameByBoardId[board.id] : nil,
+                                            isDark: isDark,
+                                            isRenaming: renamingId == board.id,
+                                            renameText: $renameText,
+                                            renameFocused: $renameFocused,
+                                            onTap: { handleBoardTap(board) },
+                                            onFinishRename: { finishRename(board.id) },
+                                            onTrash: { trashBoards([board]) },
+                                            contextMenuContent: { boardContextMenu(board) }
+                                        )
+                                    }
+                                }
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Self.gridHorizontalPadding)
+                        .padding(.vertical, 20)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
                 }
             } else {
-                finderListView
+                finderListView(boards: boards)
             }
         }
         .focusable()
         .focused($contentFocused)
         .focusEffectDisabled()
-    }
-
-    // MARK: - Thumbnail Cell
-
-    private func thumbnailCell(_ board: BoardMeta) -> some View {
-        let _ = model.thumbnailRevision
-        let isPDF = board.pdfPageCount != nil
-        let isMD = board.isMarkdown
-        let isPortraitDoc = isPDF || isMD
-        let cardWidth = isPortraitDoc ? Self.pdfCardWidth : Self.canvasCardWidth
-        let thumbHeight = Self.cardThumbHeight
-        let thumbRequestSize = isPortraitDoc ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372)
-        let img = model.thumbnail(for: board.id, size: thumbRequestSize)
-        let isHovered = hoveredBoard == board.id
-        let folderBadge = (selection == .all || selection == .recents) ? model.folderName(forBoardId: board.id) : nil
-
-        return VStack(spacing: 0) {
-            // Canvas cards: exact 1:1 square (186×186); PDF cards: vertical portrait (138×186).
-            // Both card types share the exact same preview height (186) + divider (1) + footer (54) = 241pt.
-            ZStack(alignment: .topTrailing) {
-                Color.clear
-                    .frame(width: cardWidth, height: thumbHeight)
-                    .overlay {
-                        if let img {
-                            #if os(macOS)
-                            Image(nsImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: cardWidth, height: thumbHeight, alignment: .top)
-                                .clipped()
-                            #else
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: cardWidth, height: thumbHeight, alignment: .top)
-                                .clipped()
-                            #endif
-                        } else {
-                            BlankCanvasPreview(
-                                background: model.appSettings.canvasBackground,
-                                isDarkMode: isDark,
-                                isWarmPaper: model.appSettings.isWarmPaper
-                            )
-                        }
-                    }
-                    .clipped()
-
-                if board.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.orange)
-                        .padding(5)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-
-                if let pages = board.pdfPageCount {
-                    pdfBadgePill(pageCount: pages)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                } else if board.isMarkdown {
-                    markdownBadgePill(wordCount: board.markdownWordCount)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                }
-
-                // Clean overflow menu (revealed on hover on macOS, always subtly visible on iOS)
-                #if os(macOS)
-                let showMenuButton = isHovered
-                #else
-                let showMenuButton = true
-                #endif
-
-                if showMenuButton && renamingId != board.id {
-                    Menu {
-                        boardContextMenu(board)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .frame(width: 26, height: 26)
-                            .liquidGlassInteractiveCapsule()
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .padding(8)
-                    .transition(.opacity)
-                }
-            }
-            .frame(width: cardWidth, height: thumbHeight)
-
-            Rectangle()
-                .fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
-                .frame(height: 1)
-
-            // Fixed-height metadata footer so Canvas and PDF cards match heights identically
-            HStack(alignment: .center, spacing: 4) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if renamingId == board.id {
-                        TextField("Name", text: $renameText)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12.5))
-                            .focused($renameFocused)
-                            .onSubmit { finishRename(board.id) }
-                    } else {
-                        Text(board.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        HStack(spacing: 5) {
-                            Text(relativeDate(board.modified))
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-
-                            if let folderBadge {
-                                folderPill(folderBadge)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if renamingId != board.id {
-                    Button {
-                        trashBoards([board])
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
-                            .frame(width: 24, height: 24)
-                            .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Move to Trash")
-                    .pointingHand()
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(width: cardWidth, height: Self.cardFooterHeight)
-        }
-        .frame(width: cardWidth, height: Self.cardTotalHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(isDark ? Color(red: 30/255, green: 30/255, blue: 34/255) : Color.white)
-                .shadow(
-                    color: .black.opacity(isDark ? (isHovered ? 0.45 : 0.22) : (isHovered ? 0.16 : 0.06)),
-                    radius: isHovered ? 12 : 4,
-                    y: isHovered ? 5 : 2
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    isHovered ? Color.primary.opacity(isDark ? 0.24 : 0.18) :
-                    Color.primary.opacity(isDark ? 0.12 : 0.08),
-                    lineWidth: 1
-                )
-        )
-        .animation(.easeOut(duration: 0.15), value: isHovered)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            handleBoardTap(board)
-        }
-        .draggable(board.id)
-        .onHover { hovering in
-            hoveredBoard = hovering ? board.id : nil
-        }
-        .pointingHand()
-        .contextMenu { boardContextMenu(board) }
     }
 
     // MARK: - Finder-Style List View
@@ -1302,28 +1168,49 @@ struct WelcomeView: View {
 
     private func columnWidth(for column: SortMode) -> CGFloat {
         switch column {
-        case .name: return FinderColumnSpec.clamped(nameColWidth, for: .name)
-        case .modified: return FinderColumnSpec.clamped(modifiedColWidth, for: .modified)
-        case .created: return FinderColumnSpec.clamped(createdColWidth, for: .created)
-        case .kind: return FinderColumnSpec.clamped(kindColWidth, for: .kind)
-        case .folder: return FinderColumnSpec.clamped(folderColWidth, for: .folder)
+        case .name: return liveNameColWidth ?? FinderColumnSpec.clamped(nameColWidth, for: .name)
+        case .modified: return liveModifiedColWidth ?? FinderColumnSpec.clamped(modifiedColWidth, for: .modified)
+        case .created: return liveCreatedColWidth ?? FinderColumnSpec.clamped(createdColWidth, for: .created)
+        case .kind: return liveKindColWidth ?? FinderColumnSpec.clamped(kindColWidth, for: .kind)
+        case .folder: return liveFolderColWidth ?? FinderColumnSpec.clamped(folderColWidth, for: .folder)
         }
     }
 
-    private func columnWidthBinding(for column: SortMode) -> Binding<CGFloat> {
+    private func liveColumnWidthBinding(for column: SortMode) -> Binding<CGFloat> {
         Binding(
             get: { columnWidth(for: column) },
             set: { newValue in
-                let clamped = Double(FinderColumnSpec.clamped(Double(newValue), for: column))
+                let clamped = FinderColumnSpec.clamped(Double(newValue), for: column)
                 switch column {
-                case .name: nameColWidth = clamped
-                case .modified: modifiedColWidth = clamped
-                case .created: createdColWidth = clamped
-                case .kind: kindColWidth = clamped
-                case .folder: folderColWidth = clamped
+                case .name: liveNameColWidth = clamped
+                case .modified: liveModifiedColWidth = clamped
+                case .created: liveCreatedColWidth = clamped
+                case .kind: liveKindColWidth = clamped
+                case .folder: liveFolderColWidth = clamped
                 }
             }
         )
+    }
+
+    private func commitColumnWidth(_ newValue: CGFloat, for column: SortMode) {
+        let clamped = Double(FinderColumnSpec.clamped(Double(newValue), for: column))
+        switch column {
+        case .name:
+            nameColWidth = clamped
+            liveNameColWidth = nil
+        case .modified:
+            modifiedColWidth = clamped
+            liveModifiedColWidth = nil
+        case .created:
+            createdColWidth = clamped
+            liveCreatedColWidth = nil
+        case .kind:
+            kindColWidth = clamped
+            liveKindColWidth = nil
+        case .folder:
+            folderColWidth = clamped
+            liveFolderColWidth = nil
+        }
     }
 
     private var finderHeaderBackground: Color {
@@ -1350,8 +1237,23 @@ struct WelcomeView: View {
         }
     }
 
-    private var finderListView: some View {
-        GeometryReader { geo in
+    private func finderListView(boards: [BoardMeta]) -> some View {
+        let groups = Self.groupBoardsByFolder(
+            boards,
+            folders: model.folders,
+            by: sortMode,
+            ascending: sortAscending
+        )
+        let collapsedKeys = collapsedListFolderKeys
+        let visibleIds: [String] = groups.flatMap { group in
+            collapsedKeys.contains(group.id) ? [] : group.boards.map(\.id)
+        }
+        // Precompute multi-select drag payload ONCE per render instead of O(K * N log N) per selected row
+        let multiSelectDragPayload: String? = (listSelection.selectedIds.count > 1)
+            ? listSelection.orderedSelectedIds(in: visibleIds).joined(separator: "\n")
+            : nil
+
+        return GeometryReader { geo in
             let nameW = columnWidth(for: .name)
             let modifiedW = columnWidth(for: .modified)
             let createdW = columnWidth(for: .created)
@@ -1359,8 +1261,6 @@ struct WelcomeView: View {
             // 6 HStack children (4 data cols + Spacer + actions) => 5 gaps of 10pt
             let totalTableWidth = 18 + nameW + modifiedW + createdW + kindW + Self.finderActionsColWidth + 50 + 18
             let contentWidth = max(geo.size.width, totalTableWidth)
-            let groups = groupedDisplayedBoards
-            let collapsedKeys = collapsedListFolderKeys
 
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -1377,13 +1277,42 @@ struct WelcomeView: View {
 
                             if !isCollapsed {
                                 ForEach(Array(group.boards.enumerated()), id: \.element.id) { index, board in
-                                    finderBoardRow(
-                                        board,
+                                    let isSelected = listSelection.selectedIds.contains(board.id)
+                                    let rowDragPayload = (isSelected && multiSelectDragPayload != nil)
+                                        ? (multiSelectDragPayload ?? board.id)
+                                        : board.id
+                                    WelcomeFinderBoardRowView(
+                                        board: board,
                                         rowIndex: index,
+                                        isDark: isDark,
+                                        isSelected: isSelected,
+                                        isRenaming: renamingId == board.id,
+                                        renameText: $renameText,
+                                        renameFocused: $renameFocused,
                                         nameWidth: nameW,
                                         modifiedWidth: modifiedW,
                                         createdWidth: createdW,
-                                        kindWidth: kindW
+                                        kindWidth: kindW,
+                                        actionsWidth: Self.finderActionsColWidth,
+                                        dragPayload: rowDragPayload,
+                                        onDoubleTap: {
+                                            guard renamingId != board.id else { return }
+                                            listSelection.selectSingle(board.id)
+                                            openBoard(board)
+                                        },
+                                        onSingleTap: { isCmd, isShift in
+                                            guard renamingId != board.id else { return }
+                                            listSelection.click(
+                                                id: board.id,
+                                                orderedIds: visibleIds,
+                                                toggleModifier: isCmd,
+                                                rangeModifier: isShift
+                                            )
+                                        },
+                                        onFinishRename: { finishRename(board.id) },
+                                        onCancelRename: { renamingId = nil; renameFocused = false },
+                                        onExport: { kind in exportBoard(board, kind: kind) },
+                                        contextMenuContent: { finderRowContextMenu(board, displayedBoards: boards) }
                                     )
                                     .padding(.horizontal, 10)
                                 }
@@ -1561,11 +1490,14 @@ struct WelcomeView: View {
             .pointingHand()
 
             FinderColumnResizeHandle(
-                width: columnWidthBinding(for: column),
+                width: liveColumnWidthBinding(for: column),
                 minWidth: bounds.lowerBound,
                 maxWidth: bounds.upperBound,
                 defaultWidth: FinderColumnSpec.defaultWidth(for: column),
-                isDark: isDark
+                isDark: isDark,
+                onCommit: { finalWidth in
+                    commitColumnWidth(finalWidth, for: column)
+                }
             )
         }
         .frame(width: width, height: 29, alignment: .leading)
@@ -1578,263 +1510,6 @@ struct WelcomeView: View {
             sortRaw = column.rawValue
             sortAscending = column.defaultAscending
         }
-    }
-
-    private func finderBoardRow(
-        _ board: BoardMeta,
-        rowIndex: Int,
-        nameWidth: CGFloat,
-        modifiedWidth: CGFloat,
-        createdWidth: CGFloat,
-        kindWidth: CGFloat
-    ) -> some View {
-        let isPDF = board.pdfPageCount != nil
-        let isMD = board.isMarkdown
-        let isSelected = listSelection.selectedIds.contains(board.id)
-        let isHovered = hoveredBoard == board.id
-        let kindLabel = Self.boardKindLabel(board)
-        let rowFill: Color = {
-            if isSelected {
-                return Color.accentColor.opacity(isDark ? 0.34 : 0.19)
-            }
-            if isHovered {
-                return Color.accentColor.opacity(isDark ? 0.14 : 0.09)
-            }
-            if rowIndex % 2 == 1 {
-                return isDark ? Color.white.opacity(0.038) : Color.black.opacity(0.034)
-            }
-            return .clear
-        }()
-        let dragPayload: String = {
-            if isSelected && listSelection.selectedIds.count > 1 {
-                return listSelection.orderedSelectedIds(in: visibleListBoardIds).joined(separator: "\n")
-            }
-            return board.id
-        }()
-
-        return HStack(spacing: 10) {
-            // Name column (indented under collapsible folder group)
-            HStack(spacing: 7) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(
-                            isPDF
-                                ? Color.red.opacity(isDark ? 0.22 : 0.12)
-                                : (isMD
-                                    ? Color.indigo.opacity(isDark ? 0.26 : 0.13)
-                                    : Color.accentColor.opacity(isDark ? 0.20 : 0.12))
-                        )
-                        .frame(width: 19, height: 19)
-                    Image(systemName: isPDF ? "doc.richtext" : (isMD ? "doc.text" : "pencil.tip"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(
-                            isPDF
-                                ? (isDark ? Color(red: 1.0, green: 0.45, blue: 0.42) : Color(red: 0.80, green: 0.17, blue: 0.15))
-                                : (isMD
-                                    ? (isDark ? Color(red: 0.62, green: 0.66, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
-                                    : .accentColor)
-                        )
-                }
-
-                if board.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5))
-                        .foregroundColor(.orange)
-                }
-
-                if renamingId == board.id {
-                    TextField("Name", text: $renameText)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                        .focused($renameFocused)
-                        .onSubmit { finishRename(board.id) }
-                    Button("Save") { finishRename(board.id) }
-                        .liquidGlassProminentButton()
-                        .controlSize(.mini)
-                    Button("Cancel") { renamingId = nil; renameFocused = false }
-                        .liquidGlassButton()
-                        .controlSize(.mini)
-                } else {
-                    Text(board.name)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(board.name)
-                }
-            }
-            .padding(.leading, 20)
-            .frame(width: nameWidth, alignment: .leading)
-
-            // Date Modified column
-            Text(relativeDate(board.modified))
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: modifiedWidth, alignment: .leading)
-
-            // Date Created column
-            Text(relativeDate(board.created))
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: createdWidth, alignment: .leading)
-
-            // Kind column
-            Text(kindLabel)
-                .font(.system(size: 11.5, weight: (isPDF || isMD) ? .semibold : .regular).monospacedDigit())
-                .foregroundColor(
-                    isPDF
-                        ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
-                        : (isMD
-                            ? (isDark ? Color(red: 0.65, green: 0.69, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
-                            : .secondary)
-                )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: kindWidth, alignment: .leading)
-
-            Spacer(minLength: 0)
-
-            // Compact icon-only export actions
-            HStack(spacing: 4) {
-                Spacer(minLength: 0)
-                if isMD {
-                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
-                        exportBoard(board, kind: .pdf)
-                    }
-                    FinderExportIconButton(systemName: "globe", tooltip: "Export HTML", isDark: isDark) {
-                        exportBoard(board, kind: .html)
-                    }
-                    FinderExportIconButton(systemName: "doc.text", tooltip: "Export Markdown (.md)", isDark: isDark) {
-                        exportBoard(board, kind: .markdown)
-                    }
-                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
-                        exportBoard(board, kind: .wb)
-                    }
-                } else {
-                    FinderExportIconButton(systemName: "photo", tooltip: "Export PNG", isDark: isDark) {
-                        exportBoard(board, kind: .png)
-                    }
-                    FinderExportIconButton(systemName: "photo.fill", tooltip: "Export JPEG", isDark: isDark) {
-                        exportBoard(board, kind: .jpeg)
-                    }
-                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
-                        exportBoard(board, kind: .pdf)
-                    }
-                    if !isPDF {
-                        FinderExportIconButton(systemName: "rectangle.stack", tooltip: "Export Scenes (PDF)", isDark: isDark) {
-                            exportBoard(board, kind: .scenesPDF)
-                        }
-                    }
-                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
-                        exportBoard(board, kind: .wb)
-                    }
-                }
-            }
-            .frame(width: Self.finderActionsColWidth, alignment: .trailing)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .frame(minHeight: 30)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(rowFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isSelected ? Color.accentColor.opacity(isDark ? 0.65 : 0.45) : Color.clear, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                guard renamingId != board.id else { return }
-                listSelection.selectSingle(board.id)
-                openBoard(board)
-            }
-        )
-        .onTapGesture(count: 1) {
-            guard renamingId != board.id else { return }
-            #if os(macOS)
-            let flags = NSEvent.modifierFlags
-            let isCmd = flags.contains(.command)
-            let isShift = flags.contains(.shift)
-            #else
-            let isCmd = false
-            let isShift = false
-            #endif
-            listSelection.click(
-                id: board.id,
-                orderedIds: visibleListBoardIds,
-                toggleModifier: isCmd,
-                rangeModifier: isShift
-            )
-        }
-        .draggable(dragPayload)
-        .onHover { hovering in
-            hoveredBoard = hovering ? board.id : nil
-        }
-        .pointingHand()
-        .contextMenu { finderRowContextMenu(board) }
-    }
-
-    private func pdfBadgePill(pageCount: Int) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "doc.richtext")
-                .font(.system(size: 9, weight: .semibold))
-            Text(pageCount == 1 ? "PDF · 1p" : "PDF · \(pageCount)p")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .foregroundColor(isDark ? .white : Color(red: 0.75, green: 0.14, blue: 0.14))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2.5)
-        .background(
-            Capsule()
-                .fill(isDark ? Color(red: 0.78, green: 0.22, blue: 0.22).opacity(0.85) : Color.white.opacity(0.92))
-        )
-        .overlay(
-            Capsule()
-                .stroke(Color.red.opacity(isDark ? 0.35 : 0.25), lineWidth: 0.5)
-        )
-    }
-
-    private func markdownBadgePill(wordCount: Int?) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 9, weight: .semibold))
-            Text(wordCount.map { $0 > 0 ? "MD · \($0)w" : "MD" } ?? "MD")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .foregroundColor(isDark ? .white : Color(red: 0.26, green: 0.30, blue: 0.78))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2.5)
-        .background(
-            Capsule()
-                .fill(isDark ? Color(red: 0.34, green: 0.38, blue: 0.86).opacity(0.88) : Color.white.opacity(0.92))
-        )
-        .overlay(
-            Capsule()
-                .stroke(Color.indigo.opacity(isDark ? 0.40 : 0.28), lineWidth: 0.5)
-        )
-    }
-
-    private func folderPill(_ name: String) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 9))
-            Text(name)
-                .font(.system(size: 10, weight: .medium))
-                .lineLimit(1)
-        }
-        .foregroundColor(.secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(0.07))
-        .clipShape(Capsule())
     }
 
     // MARK: - Recently Deleted View
@@ -1879,7 +1554,7 @@ struct WelcomeView: View {
 
                             Button("Restore") {
                                 if model.restoreBoard(id: entry.id) {
-                                    model.loadTrash()
+                                    refreshTrashAsync()
                                 }
                             }
                             .liquidGlassButton()
@@ -1922,11 +1597,11 @@ struct WelcomeView: View {
     // MARK: - Context Menu
 
     @ViewBuilder
-    private func finderRowContextMenu(_ board: BoardMeta) -> some View {
+    private func finderRowContextMenu(_ board: BoardMeta, displayedBoards boards: [BoardMeta]) -> some View {
         let targets: [BoardMeta] = {
             if listSelection.selectedIds.contains(board.id) && listSelection.selectedIds.count > 1 {
                 let ids = listSelection.selectedIds
-                return displayedBoards.filter { ids.contains($0.id) }
+                return boards.filter { ids.contains($0.id) }
             }
             return [board]
         }()
@@ -2062,7 +1737,7 @@ struct WelcomeView: View {
                 for id in toast.trashedIds {
                     model.restoreBoard(id: id)
                 }
-                model.loadTrash()
+                refreshTrashAsync()
                 undoToast = nil
             }
             .buttonStyle(.borderedProminent)
@@ -2220,12 +1895,40 @@ struct WelcomeView: View {
         onStart()
     }
 
+    private func refreshTrashAsync() {
+        let store = model.store
+        Task { @MainActor in
+            let entries = await store.cleanTrashAsync()
+            model.trashedBoards = entries
+        }
+    }
+
     private func openBoard(_ board: BoardMeta) {
         pendingOpenTask?.cancel()
         pendingOpenTask = nil
         pendingOpenBoardId = nil
-        model.loadBoard(id: board.id)
-        onStart()
+
+        openBoardRequestToken &+= 1
+        let requestToken = openBoardRequestToken
+        let boardId = board.id
+
+        if model.isEditingText { model.commitTextEditing() }
+        model.flushLastLocations()
+        model.flushAutoSave()
+
+        let store = model.store
+        Task { @MainActor in
+            do {
+                let saveData = try await store.loadBoardAsync(id: boardId)
+                guard openBoardRequestToken == requestToken else { return }
+                store.stashPreloadedBoard(saveData, for: boardId)
+                model.loadBoard(id: boardId)
+                onStart()
+            } catch {
+                guard openBoardRequestToken == requestToken else { return }
+                model.lastErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func handleBoardTap(_ board: BoardMeta) {
@@ -2261,84 +1964,177 @@ struct WelcomeView: View {
     }
 
     private func exportBoard(_ board: BoardMeta, kind: BoardExportKind) {
+        exportBoardRequestToken &+= 1
+        let requestToken = exportBoardRequestToken
         let safeBase = board.name.replacingOccurrences(of: "/", with: "-")
-        switch kind {
-        case .png:
-            guard let data = model.pngData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
-                return
+        let boardId = board.id
+        let boardName = board.name
+        let isMarkdown = board.isMarkdown
+        let store = model.store
+        let isCurrent = (model.currentBoardId == boardId)
+        let isDarkSetting = model.appSettings.isDarkMode
+
+        Task { @MainActor in
+            // Load board from disk off `@MainActor` on `ioQueue` whenever it isn't already open in memory
+            let preloadedSave: SaveData?
+            if isCurrent {
+                preloadedSave = nil
+            } else {
+                preloadedSave = await store.loadBoardDataAsync(id: boardId)
             }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = .png
-            welcomeExportName = "\(safeBase).png"
-        case .jpeg:
-            guard let data = model.jpegData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = .jpeg
-            welcomeExportName = "\(safeBase).jpg"
-        case .pdf:
-            if board.isMarkdown {
-                guard let (html, baseURL) = model.markdownExportHTMLAndBaseURL(forBoardId: board.id, forPrint: true) else {
-                    model.lastErrorMessage = "Nothing in \"\(board.name)\" to export."
+            guard exportBoardRequestToken == requestToken else { return }
+
+            switch kind {
+            case .png:
+                if let save = preloadedSave { store.stashPreloadedBoard(save, for: boardId) }
+                guard let data = model.pngData(forBoardId: boardId) else {
+                    model.lastErrorMessage = "Nothing on \"\(boardName)\" to export."
                     return
                 }
-                Task { @MainActor in
-                    guard let data = await MarkdownWebViewController.exportHTMLToPaginatedPDF(html: html, baseURL: baseURL),
-                          !data.isEmpty else {
-                        model.lastErrorMessage = "Failed to export \"\(board.name)\" as PDF."
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = .png
+                welcomeExportName = "\(safeBase).png"
+
+            case .jpeg:
+                if let save = preloadedSave { store.stashPreloadedBoard(save, for: boardId) }
+                guard let data = model.jpegData(forBoardId: boardId) else {
+                    model.lastErrorMessage = "Nothing on \"\(boardName)\" to export."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = .jpeg
+                welcomeExportName = "\(safeBase).jpg"
+
+            case .pdf:
+                if isMarkdown {
+                    let mdDoc: MarkdownDocument?
+                    if let save = preloadedSave {
+                        mdDoc = save.markdownDocument
+                    } else {
+                        mdDoc = model.markdownDocument
+                    }
+                    guard let md = mdDoc else {
+                        model.lastErrorMessage = "Nothing in \"\(boardName)\" to export."
                         return
                     }
+                    let baseURL = md.linkedFilePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).deletingLastPathComponent() }
+                    let options = MarkdownRenderOptions(
+                        isDarkMode: false,
+                        warmPaper: false,
+                        fontSize: md.fontSize,
+                        fontFamily: md.fontFamily,
+                        pageWidth: .comfortable,
+                        baseDirectoryURL: baseURL,
+                        embeddedAssets: md.embeddedAssets,
+                        interactive: false,
+                        title: boardName
+                    )
+                    let html = await Task.detached(priority: .userInitiated) {
+                        MarkdownDocumentEngine.buildHTMLDocument(source: md.source, options: options).html
+                    }.value
+                    guard exportBoardRequestToken == requestToken else { return }
+                    guard let data = await MarkdownWebViewController.exportHTMLToPaginatedPDF(html: html, baseURL: baseURL),
+                          !data.isEmpty else {
+                        model.lastErrorMessage = "Failed to export \"\(boardName)\" as PDF."
+                        return
+                    }
+                    guard exportBoardRequestToken == requestToken else { return }
                     welcomeExportDocument = ExportDocument(data: data)
                     welcomeExportType = .pdf
                     welcomeExportName = "\(safeBase).pdf"
                     showingWelcomeExporter = true
+                    return
                 }
-                return
+                if let save = preloadedSave { store.stashPreloadedBoard(save, for: boardId) }
+                guard let data = model.pdfData(forBoardId: boardId) else {
+                    model.lastErrorMessage = "Nothing on \"\(boardName)\" to export."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = .pdf
+                welcomeExportName = "\(safeBase).pdf"
+
+            case .html:
+                let mdDoc: MarkdownDocument? = preloadedSave?.markdownDocument ?? (isCurrent ? model.markdownDocument : nil)
+                guard let md = mdDoc else {
+                    model.lastErrorMessage = "Failed to export \"\(boardName)\" as HTML."
+                    return
+                }
+                let baseURL = md.linkedFilePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).deletingLastPathComponent() }
+                let options = MarkdownRenderOptions(
+                    isDarkMode: isDarkSetting,
+                    warmPaper: md.warmPaper,
+                    fontSize: md.fontSize,
+                    fontFamily: md.fontFamily,
+                    pageWidth: md.pageWidth,
+                    baseDirectoryURL: baseURL,
+                    embeddedAssets: md.embeddedAssets,
+                    interactive: false,
+                    title: boardName
+                )
+                let htmlData = await Task.detached(priority: .userInitiated) {
+                    MarkdownDocumentEngine.buildHTMLDocument(source: md.source, options: options).html.data(using: .utf8)
+                }.value
+                guard exportBoardRequestToken == requestToken else { return }
+                guard let data = htmlData else {
+                    model.lastErrorMessage = "Failed to export \"\(boardName)\" as HTML."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = .html
+                welcomeExportName = "\(safeBase).html"
+
+            case .markdown:
+                let mdDoc: MarkdownDocument? = preloadedSave?.markdownDocument ?? (isCurrent ? model.markdownDocument : nil)
+                guard let md = mdDoc else {
+                    model.lastErrorMessage = "Failed to export \"\(boardName)\" as .md."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: Data(md.source.utf8))
+                welcomeExportType = ExportDocument.markdownType
+                welcomeExportName = safeBase.lowercased().hasSuffix(".md") ? safeBase : "\(safeBase).md"
+
+            case .scenesPDF:
+                if let save = preloadedSave { store.stashPreloadedBoard(save, for: boardId) }
+                guard let data = model.scenesPDFData(forBoardId: boardId) else {
+                    model.lastErrorMessage = "Add at least one scene to \"\(boardName)\" to export scenes as PDF."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = .pdf
+                welcomeExportName = "\(safeBase)-Scenes.pdf"
+
+            case .wb:
+                let encoded: Data?
+                if var save = preloadedSave {
+                    encoded = await Task.detached(priority: .userInitiated) {
+                        if var pdf = save.pdfDocument {
+                            if pdf.pdfData.isEmpty, (pdf.linkedBookmarkData != nil || pdf.linkedFilePath != nil) {
+                                if let resolved = BoardStore.readLinkedPDFData(bookmarkData: pdf.linkedBookmarkData, filePath: pdf.linkedFilePath) {
+                                    pdf.pdfData = resolved
+                                }
+                            }
+                            pdf.linkedFilePath = nil
+                            pdf.linkedBookmarkData = nil
+                            save.pdfDocument = pdf
+                        }
+                        return try? WBBinaryCodec.encode(save)
+                    }.value
+                } else {
+                    encoded = model.wbData(forBoardId: boardId)
+                }
+                guard exportBoardRequestToken == requestToken else { return }
+                guard let data = encoded else {
+                    model.lastErrorMessage = "Failed to export \"\(boardName)\" as .wb."
+                    return
+                }
+                welcomeExportDocument = ExportDocument(data: data)
+                welcomeExportType = ExportDocument.wbType
+                welcomeExportName = "\(safeBase).wb"
             }
-            guard let data = model.pdfData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Nothing on \"\(board.name)\" to export."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = .pdf
-            welcomeExportName = "\(safeBase).pdf"
-        case .html:
-            guard let data = model.markdownHTMLData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Failed to export \"\(board.name)\" as HTML."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = .html
-            welcomeExportName = "\(safeBase).html"
-        case .markdown:
-            guard let data = model.markdownSourceData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Failed to export \"\(board.name)\" as .md."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = ExportDocument.markdownType
-            welcomeExportName = safeBase.lowercased().hasSuffix(".md") ? safeBase : "\(safeBase).md"
-        case .scenesPDF:
-            guard let data = model.scenesPDFData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Add at least one scene to \"\(board.name)\" to export scenes as PDF."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = .pdf
-            welcomeExportName = "\(safeBase)-Scenes.pdf"
-        case .wb:
-            guard let data = model.wbData(forBoardId: board.id) else {
-                model.lastErrorMessage = "Failed to export \"\(board.name)\" as .wb."
-                return
-            }
-            welcomeExportDocument = ExportDocument(data: data)
-            welcomeExportType = ExportDocument.wbType
-            welcomeExportName = "\(safeBase).wb"
+
+            showingWelcomeExporter = true
         }
-        showingWelcomeExporter = true
     }
 
     // MARK: - Computed Data
@@ -2510,7 +2306,18 @@ struct WelcomeView: View {
         return groups
     }
 
-    private var displayedBoards: [BoardMeta] {
+    private func makeFolderNameMap() -> [String: String] {
+        var map: [String: String] = [:]
+        map.reserveCapacity(model.boards.count)
+        for folder in model.folders {
+            for bid in folder.boardIds where map[bid] == nil {
+                map[bid] = folder.name
+            }
+        }
+        return map
+    }
+
+    private func computeDisplayedBoards(folderNameByBoardId: [String: String]) -> [BoardMeta] {
         let base: [BoardMeta]
         switch selection {
         case .all:
@@ -2528,23 +2335,20 @@ struct WelcomeView: View {
         let filtered = q.isEmpty ? base : base.filter { $0.name.localizedCaseInsensitiveContains(q) }
         return Self.sortBoards(
             filtered,
-            folderName: { model.folderName(forBoardId: $0) },
+            folderName: { folderNameByBoardId[$0] },
             by: sortMode,
             ascending: sortAscending
         )
     }
 
+    private var displayedBoards: [BoardMeta] {
+        computeDisplayedBoards(folderNameByBoardId: makeFolderNameMap())
+    }
+
     // MARK: - Helpers
 
     private func relativeDate(_ date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
-            return "Today, " + date.formatted(date: .omitted, time: .shortened)
-        }
-        if cal.isDateInYesterday(date) {
-            return "Yesterday, " + date.formatted(date: .omitted, time: .shortened)
-        }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        WelcomeDateFormatter.format(date)
     }
 
     private func startRename(_ board: BoardMeta) {
@@ -2558,6 +2362,623 @@ struct WelcomeView: View {
         if !name.isEmpty { model.renameBoard(id: id, to: name) }
         renamingId = nil
         renameFocused = false
+    }
+}
+
+// MARK: - Cached Relative Date Formatter
+
+@MainActor
+private enum WelcomeDateFormatter {
+    private static let timeOnlyFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .none
+        df.timeStyle = .short
+        return df
+    }()
+
+    private static let fullDateTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .medium
+        df.timeStyle = .short
+        return df
+    }()
+
+    static func format(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return "Today, " + timeOnlyFormatter.string(from: date)
+        }
+        if cal.isDateInYesterday(date) {
+            return "Yesterday, " + timeOnlyFormatter.string(from: date)
+        }
+        return fullDateTimeFormatter.string(from: date)
+    }
+}
+
+// MARK: - Isolated Welcome Sidebar Row (Scoped Hover)
+
+private struct WelcomeSidebarRowButton: View {
+    let icon: String
+    let title: String
+    let count: Int
+    let tint: Color?
+    let isSelected: Bool
+    let isDropTarget: Bool
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 13))
+                    .foregroundColor(isSelected ? .accentColor : (tint ?? .secondary))
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer()
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundColor(isSelected ? .accentColor : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(
+                        isDropTarget ? Color.accentColor.opacity(0.24) :
+                        isSelected ? Color.accentColor.opacity(0.14) :
+                        isHovered ? Color.primary.opacity(0.06) : Color.clear
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .scaleEffect(isDropTarget ? 1.02 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: isDropTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .pointingHand()
+    }
+}
+
+// MARK: - Scoped Per-Card Thumbnail & Grid Card Views (Eliminates O(N²) thumbnailRevision & Hover Fan-Out)
+
+private struct WelcomeCardThumbnailView: View {
+    let model: DrawingModel
+    let boardId: String
+    let modified: Date
+    let isPortraitDoc: Bool
+    let cardWidth: CGFloat
+    let thumbHeight: CGFloat
+    let isDark: Bool
+    let canvasBackground: CanvasBackground
+    let isWarmPaper: Bool
+
+    @State private var loadedImage: PlatformImage? = nil
+    @State private var loadedKey: String = ""
+
+    private var expectedKey: String {
+        "\(boardId)|\(isDark ? 1 : 0)|\(modified.timeIntervalSinceReferenceDate)"
+    }
+
+    private var thumbRequestSize: CGSize {
+        isPortraitDoc ? CGSize(width: 276, height: 372) : CGSize(width: 372, height: 372)
+    }
+
+    var body: some View {
+        let key = expectedKey
+        Group {
+            if let img = loadedImage, loadedKey == key {
+                renderedThumbnailImage(img)
+            } else {
+                WelcomeCardPendingThumbnailView(
+                    model: model,
+                    boardId: boardId,
+                    thumbRequestSize: thumbRequestSize,
+                    cardWidth: cardWidth,
+                    thumbHeight: thumbHeight,
+                    isDark: isDark,
+                    canvasBackground: canvasBackground,
+                    isWarmPaper: isWarmPaper,
+                    onResolved: { resolved in
+                        loadedImage = resolved
+                        loadedKey = key
+                    }
+                )
+            }
+        }
+        .frame(width: cardWidth, height: thumbHeight)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func renderedThumbnailImage(_ img: PlatformImage) -> some View {
+        #if os(macOS)
+        Image(nsImage: img)
+            .resizable()
+            .scaledToFill()
+            .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+            .clipped()
+        #else
+        Image(uiImage: img)
+            .resizable()
+            .scaledToFill()
+            .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+            .clipped()
+        #endif
+    }
+}
+
+/// Only subscribes to `model.thumbnailRevision` while this individual visible card is still awaiting its thumbnail.
+/// Once resolved, `WelcomeCardThumbnailView` displays `@State loadedImage` directly and stops observing `thumbnailRevision`.
+private struct WelcomeCardPendingThumbnailView: View {
+    let model: DrawingModel
+    let boardId: String
+    let thumbRequestSize: CGSize
+    let cardWidth: CGFloat
+    let thumbHeight: CGFloat
+    let isDark: Bool
+    let canvasBackground: CanvasBackground
+    let isWarmPaper: Bool
+    let onResolved: (PlatformImage) -> Void
+
+    var body: some View {
+        let rev = model.thumbnailRevision
+        let img = model.thumbnail(for: boardId, size: thumbRequestSize)
+        Group {
+            if let img {
+                #if os(macOS)
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+                    .clipped()
+                #else
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: cardWidth, height: thumbHeight, alignment: .top)
+                    .clipped()
+                #endif
+            } else {
+                BlankCanvasPreview(
+                    background: canvasBackground,
+                    isDarkMode: isDark,
+                    isWarmPaper: isWarmPaper
+                )
+            }
+        }
+        .onAppear {
+            if let img { onResolved(img) }
+        }
+        .onChange(of: rev) { _, _ in
+            if let resolved = model.thumbnail(for: boardId, size: thumbRequestSize) {
+                onResolved(resolved)
+            }
+        }
+    }
+}
+
+private struct WelcomeBoardCardView<MenuContent: View>: View {
+    let model: DrawingModel
+    let board: BoardMeta
+    let folderBadge: String?
+    let isDark: Bool
+    let isRenaming: Bool
+    @Binding var renameText: String
+    var renameFocused: FocusState<Bool>.Binding
+    let onTap: () -> Void
+    let onFinishRename: () -> Void
+    let onTrash: () -> Void
+    @ViewBuilder let contextMenuContent: () -> MenuContent
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let isPDF = board.pdfPageCount != nil
+        let isMD = board.isMarkdown
+        let isPortraitDoc = isPDF || isMD
+        let cardWidth = isPortraitDoc ? WelcomeView.pdfCardWidth : WelcomeView.canvasCardWidth
+        let thumbHeight = WelcomeView.cardThumbHeight
+
+        VStack(spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                WelcomeCardThumbnailView(
+                    model: model,
+                    boardId: board.id,
+                    modified: board.modified,
+                    isPortraitDoc: isPortraitDoc,
+                    cardWidth: cardWidth,
+                    thumbHeight: thumbHeight,
+                    isDark: isDark,
+                    canvasBackground: model.appSettings.canvasBackground,
+                    isWarmPaper: model.appSettings.isWarmPaper
+                )
+
+                if board.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.orange)
+                        .padding(5)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+
+                if let pages = board.pdfPageCount {
+                    pdfBadgePill(pageCount: pages)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                } else if board.isMarkdown {
+                    markdownBadgePill(wordCount: board.markdownWordCount)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
+
+                #if os(macOS)
+                let showMenuButton = isHovered
+                #else
+                let showMenuButton = true
+                #endif
+
+                if showMenuButton && !isRenaming {
+                    Menu {
+                        contextMenuContent()
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(width: 26, height: 26)
+                            .liquidGlassInteractiveCapsule()
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .padding(8)
+                    .transition(.opacity)
+                }
+            }
+            .frame(width: cardWidth, height: thumbHeight)
+
+            Rectangle()
+                .fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
+                .frame(height: 1)
+
+            HStack(alignment: .center, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if isRenaming {
+                        TextField("Name", text: $renameText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5))
+                            .focused(renameFocused)
+                            .onSubmit { onFinishRename() }
+                    } else {
+                        Text(board.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        HStack(spacing: 5) {
+                            Text(WelcomeDateFormatter.format(board.modified))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+
+                            if let folderBadge {
+                                folderPill(folderBadge)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !isRenaming {
+                    Button(action: onTrash) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.red.opacity(isHovered ? 0.9 : 0.6))
+                            .frame(width: 24, height: 24)
+                            .background(isHovered ? Color.red.opacity(0.10) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Move to Trash")
+                    .pointingHand()
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(width: cardWidth, height: WelcomeView.cardFooterHeight)
+        }
+        .frame(width: cardWidth, height: WelcomeView.cardTotalHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isDark ? Color(red: 30/255, green: 30/255, blue: 34/255) : Color.white)
+                .shadow(
+                    color: .black.opacity(isDark ? (isHovered ? 0.45 : 0.22) : (isHovered ? 0.16 : 0.06)),
+                    radius: isHovered ? 12 : 4,
+                    y: isHovered ? 5 : 2
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isHovered ? Color.primary.opacity(isDark ? 0.24 : 0.18) :
+                    Color.primary.opacity(isDark ? 0.12 : 0.08),
+                    lineWidth: 1
+                )
+        )
+        .animation(.easeOut(duration: 0.15), value: isHovered)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .draggable(board.id)
+        .onHover { isHovered = $0 }
+        .pointingHand()
+        .contextMenu { contextMenuContent() }
+    }
+
+    private func pdfBadgePill(pageCount: Int) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "doc.richtext")
+                .font(.system(size: 9, weight: .semibold))
+            Text(pageCount == 1 ? "PDF · 1p" : "PDF · \(pageCount)p")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundColor(isDark ? .white : Color(red: 0.75, green: 0.14, blue: 0.14))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(isDark ? Color(red: 0.78, green: 0.22, blue: 0.22).opacity(0.85) : Color.white.opacity(0.92))
+        )
+        .overlay(
+            Capsule()
+                .stroke(Color.red.opacity(isDark ? 0.35 : 0.25), lineWidth: 0.5)
+        )
+    }
+
+    private func markdownBadgePill(wordCount: Int?) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 9, weight: .semibold))
+            Text(wordCount.map { $0 > 0 ? "MD · \($0)w" : "MD" } ?? "MD")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundColor(isDark ? .white : Color(red: 0.26, green: 0.30, blue: 0.78))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(isDark ? Color(red: 0.34, green: 0.38, blue: 0.86).opacity(0.88) : Color.white.opacity(0.92))
+        )
+        .overlay(
+            Capsule()
+                .stroke(Color.indigo.opacity(isDark ? 0.40 : 0.28), lineWidth: 0.5)
+        )
+    }
+
+    private func folderPill(_ name: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 9))
+            Text(name)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(0.07))
+        .clipShape(Capsule())
+    }
+}
+
+// MARK: - Isolated Finder List Row (Scoped Hover + Precomputed Multi-Select Drag Payload)
+
+private struct WelcomeFinderBoardRowView<MenuContent: View>: View {
+    let board: BoardMeta
+    let rowIndex: Int
+    let isDark: Bool
+    let isSelected: Bool
+    let isRenaming: Bool
+    @Binding var renameText: String
+    var renameFocused: FocusState<Bool>.Binding
+    let nameWidth: CGFloat
+    let modifiedWidth: CGFloat
+    let createdWidth: CGFloat
+    let kindWidth: CGFloat
+    let actionsWidth: CGFloat
+    let dragPayload: String
+    let onDoubleTap: () -> Void
+    let onSingleTap: (Bool, Bool) -> Void
+    let onFinishRename: () -> Void
+    let onCancelRename: () -> Void
+    let onExport: (WelcomeView.BoardExportKind) -> Void
+    @ViewBuilder let contextMenuContent: () -> MenuContent
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let isPDF = board.pdfPageCount != nil
+        let isMD = board.isMarkdown
+        let kindLabel = WelcomeView.boardKindLabel(board)
+        let rowFill: Color = {
+            if isSelected {
+                return Color.accentColor.opacity(isDark ? 0.34 : 0.19)
+            }
+            if isHovered {
+                return Color.accentColor.opacity(isDark ? 0.14 : 0.09)
+            }
+            if rowIndex % 2 == 1 {
+                return isDark ? Color.white.opacity(0.038) : Color.black.opacity(0.034)
+            }
+            return .clear
+        }()
+
+        HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(
+                            isPDF
+                                ? Color.red.opacity(isDark ? 0.22 : 0.12)
+                                : (isMD
+                                    ? Color.indigo.opacity(isDark ? 0.26 : 0.13)
+                                    : Color.accentColor.opacity(isDark ? 0.20 : 0.12))
+                        )
+                        .frame(width: 19, height: 19)
+                    Image(systemName: isPDF ? "doc.richtext" : (isMD ? "doc.text" : "pencil.tip"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(
+                            isPDF
+                                ? (isDark ? Color(red: 1.0, green: 0.45, blue: 0.42) : Color(red: 0.80, green: 0.17, blue: 0.15))
+                                : (isMD
+                                    ? (isDark ? Color(red: 0.62, green: 0.66, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
+                                    : .accentColor)
+                        )
+                }
+
+                if board.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.orange)
+                }
+
+                if isRenaming {
+                    TextField("Name", text: $renameText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .focused(renameFocused)
+                        .onSubmit { onFinishRename() }
+                    Button("Save") { onFinishRename() }
+                        .liquidGlassProminentButton()
+                        .controlSize(.mini)
+                    Button("Cancel") { onCancelRename() }
+                        .liquidGlassButton()
+                        .controlSize(.mini)
+                } else {
+                    Text(board.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(board.name)
+                }
+            }
+            .padding(.leading, 20)
+            .frame(width: nameWidth, alignment: .leading)
+
+            Text(WelcomeDateFormatter.format(board.modified))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: modifiedWidth, alignment: .leading)
+
+            Text(WelcomeDateFormatter.format(board.created))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: createdWidth, alignment: .leading)
+
+            Text(kindLabel)
+                .font(.system(size: 11.5, weight: (isPDF || isMD) ? .semibold : .regular).monospacedDigit())
+                .foregroundColor(
+                    isPDF
+                        ? (isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.78, green: 0.18, blue: 0.16))
+                        : (isMD
+                            ? (isDark ? Color(red: 0.65, green: 0.69, blue: 1.0) : Color(red: 0.30, green: 0.34, blue: 0.82))
+                            : .secondary)
+                )
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: kindWidth, alignment: .leading)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 4) {
+                Spacer(minLength: 0)
+                if isMD {
+                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
+                        onExport(.pdf)
+                    }
+                    FinderExportIconButton(systemName: "globe", tooltip: "Export HTML", isDark: isDark) {
+                        onExport(.html)
+                    }
+                    FinderExportIconButton(systemName: "doc.text", tooltip: "Export Markdown (.md)", isDark: isDark) {
+                        onExport(.markdown)
+                    }
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                        onExport(.wb)
+                    }
+                } else {
+                    FinderExportIconButton(systemName: "photo", tooltip: "Export PNG", isDark: isDark) {
+                        onExport(.png)
+                    }
+                    FinderExportIconButton(systemName: "photo.fill", tooltip: "Export JPEG", isDark: isDark) {
+                        onExport(.jpeg)
+                    }
+                    FinderExportIconButton(systemName: "doc.richtext", tooltip: "Export PDF", isDark: isDark) {
+                        onExport(.pdf)
+                    }
+                    if !isPDF {
+                        FinderExportIconButton(systemName: "rectangle.stack", tooltip: "Export Scenes (PDF)", isDark: isDark) {
+                            onExport(.scenesPDF)
+                        }
+                    }
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                        onExport(.wb)
+                    }
+                }
+            }
+            .frame(width: actionsWidth, alignment: .trailing)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(minHeight: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(rowFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isSelected ? Color.accentColor.opacity(isDark ? 0.65 : 0.45) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded { onDoubleTap() }
+        )
+        .onTapGesture(count: 1) {
+            #if os(macOS)
+            let flags = NSEvent.modifierFlags
+            let isCmd = flags.contains(.command)
+            let isShift = flags.contains(.shift)
+            #else
+            let isCmd = false
+            let isShift = false
+            #endif
+            onSingleTap(isCmd, isShift)
+        }
+        .draggable(dragPayload)
+        .onHover { isHovered = $0 }
+        .pointingHand()
+        .contextMenu { contextMenuContent() }
     }
 }
 
@@ -2603,6 +3024,7 @@ private struct FinderColumnResizeHandle: View {
     let maxWidth: CGFloat
     let defaultWidth: CGFloat
     let isDark: Bool
+    let onCommit: (CGFloat) -> Void
 
     @State private var isHovered = false
     @State private var dragStartWidth: CGFloat?
@@ -2628,12 +3050,16 @@ private struct FinderColumnResizeHandle: View {
                     let proposed = base + value.translation.width
                     width = min(maxWidth, max(minWidth, proposed.rounded()))
                 }
-                .onEnded { _ in
+                .onEnded { value in
+                    let base = dragStartWidth ?? width
+                    let finalWidth = min(maxWidth, max(minWidth, (base + value.translation.width).rounded()))
                     dragStartWidth = nil
+                    onCommit(finalWidth)
                 }
         )
         .onTapGesture(count: 2) {
             width = defaultWidth
+            onCommit(defaultWidth)
         }
         .help("Drag to resize column (double-click to reset)")
     }
@@ -2648,16 +3074,20 @@ private struct SidebarNoAutoCollapseAccessor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: HelperNSView, context: Context) {
-        nsView.configureEnclosingSplitView()
+        nsView.configureEnclosingSplitViewIfNeeded()
     }
 
     final class HelperNSView: NSView {
+        private weak var configuredWindow: NSWindow?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            configureEnclosingSplitView()
+            configureEnclosingSplitViewIfNeeded()
         }
 
-        func configureEnclosingSplitView() {
+        func configureEnclosingSplitViewIfNeeded() {
+            guard let window, window !== configuredWindow else { return }
+            configuredWindow = window
             DispatchQueue.main.async { [weak self] in
                 guard let window = self?.window,
                       let rootVC = window.contentViewController,
@@ -2697,82 +3127,6 @@ private struct SidebarNoAutoCollapseAccessor: NSViewRepresentable {
     }
 }
 #endif
-
-// MARK: - Wrapping Variable-Width Card Flow Layout
-
-/// Lays out variable-width icon cards (square Canvas cards + vertical portrait PDF cards of identical height)
-/// left-to-right in wrapping rows with consistent spacing.
-private struct WrappingCardFlowLayout: Layout {
-    var horizontalSpacing: CGFloat = 18
-    var verticalSpacing: CGFloat = 18
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        guard !subviews.isEmpty else {
-            return CGSize(width: proposal.width ?? 0, height: 0)
-        }
-        // Treat proposal.width == 0 (minimum-size query) as 0 so SwiftUI/NSSplitView knows the grid
-        // can narrow to a single card per row instead of reporting all cards on one wide horizontal line.
-        let availableWidth: CGFloat
-        if let proposed = proposal.width, proposed.isFinite, proposed >= 0 {
-            availableWidth = proposed
-        } else {
-            availableWidth = .infinity
-        }
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var maxRowWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > availableWidth + 0.5 {
-                maxRowWidth = max(maxRowWidth, x - horizontalSpacing)
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            x += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        maxRowWidth = max(maxRowWidth, max(0, x - horizontalSpacing))
-        let totalHeight = y + rowHeight
-        let finalWidth = (availableWidth.isFinite && availableWidth > 0) ? availableWidth : maxRowWidth
-        return CGSize(width: finalWidth, height: totalHeight)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard !subviews.isEmpty else { return }
-        let maxX = bounds.maxX
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > maxX + 0.5 {
-                x = bounds.minX
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            subview.place(
-                at: CGPoint(x: x, y: y),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: size.width, height: size.height)
-            )
-            x += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-        }
-    }
-}
 
 // MARK: - Miniature Blank Canvas Preview
 

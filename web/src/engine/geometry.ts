@@ -26,6 +26,7 @@ import {
   measureMarkdownPrefixWidth,
   monospaceCanvasFont,
   parseMarkdown,
+  type MarkdownLine,
 } from './markdown';
 
 export function rectsIntersect(a: Rect, b: Rect): boolean {
@@ -124,7 +125,12 @@ export function imageContainsPoint(img: PlacedImage, point: Point): boolean {
   return Math.abs(lx) <= img.size.width / 2 && Math.abs(ly) <= img.size.height / 2;
 }
 
+const fillBoundsCache = new WeakMap<Point[][], Rect | null>();
+
 export function fillBoundingBox(fill: FillShape): Rect | null {
+  if (fillBoundsCache.has(fill.contours)) {
+    return fillBoundsCache.get(fill.contours) ?? null;
+  }
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -139,8 +145,9 @@ export function fillBoundingBox(fill: FillShape): Rect | null {
       found = true;
     }
   }
-  if (!found) return null;
-  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  const rect = found ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : null;
+  fillBoundsCache.set(fill.contours, rect);
+  return rect;
 }
 
 export function fillContainsPoint(fill: FillShape, point: Point): boolean {
@@ -451,26 +458,49 @@ export function smoothCatmullRom(points: Point[]): Point[] {
   return result;
 }
 
+const strokeBoundsCache = new WeakMap<
+  Point[],
+  { len: number; lineWidth: number; isSharpie: boolean; bounds: Rect | null }
+>();
+
 export function strokeBounds(stroke: Stroke): Rect | null {
-  if (stroke.points.length === 0) return null;
-  let minX = stroke.points[0].x;
+  const pts = stroke.points;
+  const len = pts.length;
+  if (len === 0) return null;
+  const cached = strokeBoundsCache.get(pts);
+  if (
+    cached &&
+    cached.len === len &&
+    cached.lineWidth === stroke.lineWidth &&
+    cached.isSharpie === stroke.isSharpie
+  ) {
+    return cached.bounds;
+  }
+  let minX = pts[0].x;
   let maxX = minX;
-  let minY = stroke.points[0].y;
+  let minY = pts[0].y;
   let maxY = minY;
-  for (let i = 1; i < stroke.points.length; i++) {
-    const p = stroke.points[i];
+  for (let i = 1; i < len; i++) {
+    const p = pts[i];
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
   }
   const margin = (stroke.isSharpie ? stroke.lineWidth + 3 : stroke.lineWidth) / 2 + 2;
-  return {
+  const bounds: Rect = {
     x: minX - margin,
     y: minY - margin,
     width: maxX - minX + margin * 2,
     height: maxY - minY + margin * 2,
   };
+  strokeBoundsCache.set(pts, {
+    len,
+    lineWidth: stroke.lineWidth,
+    isSharpie: stroke.isSharpie,
+    bounds,
+  });
+  return bounds;
 }
 
 export function isLineLikeShape(kind: ShapeKind): boolean {
@@ -905,11 +935,16 @@ export function shapeContainsInteriorPoint(
   return pointInPolygon(localPt, poly);
 }
 
+const shapeBoundsCache = new WeakMap<CanvasShape, Rect>();
+
 export function shapeRotatedBoundingBox(shape: CanvasShape): Rect {
+  const cached = shapeBoundsCache.get(shape);
+  if (cached) return cached;
   const hasCap =
     isLineLikeShape(shape.kind) &&
     (effectiveStartArrowhead(shape) !== 'none' || effectiveEndArrowhead(shape) !== 'none');
   const pad = shape.lineWidth / 2 + (hasCap ? Math.max(12, shape.lineWidth * 4.5) : 2);
+  let rect: Rect;
   if (isLineLikeShape(shape.kind)) {
     const pts = connectorSampledPoints(shape);
     let minX = pts[0].x;
@@ -930,26 +965,29 @@ export function shapeRotatedBoundingBox(shape: CanvasShape): Rect {
       height: Math.max(1, maxY - minY + pad * 2),
     };
     const pill = connectorLabelPillRect(shape);
-    return pill ? rectUnion(baseRect, pill) : baseRect;
+    rect = pill ? rectUnion(baseRect, pill) : baseRect;
+  } else {
+    const corners = shapeRotatedCorners(shape);
+    let minX = corners[0].x;
+    let maxX = corners[0].x;
+    let minY = corners[0].y;
+    let maxY = corners[0].y;
+    for (let i = 1; i < corners.length; i++) {
+      const c = corners[i];
+      if (c.x < minX) minX = c.x;
+      if (c.x > maxX) maxX = c.x;
+      if (c.y < minY) minY = c.y;
+      if (c.y > maxY) maxY = c.y;
+    }
+    rect = {
+      x: minX - pad,
+      y: minY - pad,
+      width: Math.max(1, maxX - minX) + pad * 2,
+      height: Math.max(1, maxY - minY) + pad * 2,
+    };
   }
-  const corners = shapeRotatedCorners(shape);
-  let minX = corners[0].x;
-  let maxX = corners[0].x;
-  let minY = corners[0].y;
-  let maxY = corners[0].y;
-  for (let i = 1; i < corners.length; i++) {
-    const c = corners[i];
-    if (c.x < minX) minX = c.x;
-    if (c.x > maxX) maxX = c.x;
-    if (c.y < minY) minY = c.y;
-    if (c.y > maxY) maxY = c.y;
-  }
-  return {
-    x: minX - pad,
-    y: minY - pad,
-    width: Math.max(1, maxX - minX) + pad * 2,
-    height: Math.max(1, maxY - minY) + pad * 2,
-  };
+  shapeBoundsCache.set(shape, rect);
+  return rect;
 }
 
 export function shapeContainsPoint(shape: CanvasShape, point: Point, tolerance = 10): boolean {
@@ -1074,8 +1112,57 @@ export function resizedFreeRect(
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
+const MAX_PARSED_MARKDOWN_CACHE = 256;
+const parsedMarkdownCache = new Map<string, MarkdownLine[]>();
+
+export function getCachedParsedMarkdown(rawText: string): MarkdownLine[] {
+  const cached = parsedMarkdownCache.get(rawText);
+  if (cached) {
+    parsedMarkdownCache.delete(rawText);
+    parsedMarkdownCache.set(rawText, cached);
+    return cached;
+  }
+  const parsed = parseMarkdown(rawText);
+  if (parsedMarkdownCache.size >= MAX_PARSED_MARKDOWN_CACHE) {
+    const oldest = parsedMarkdownCache.keys().next().value;
+    if (oldest !== undefined) parsedMarkdownCache.delete(oldest);
+  }
+  parsedMarkdownCache.set(rawText, parsed);
+  return parsed;
+}
+
+const MAX_TEXT_LABEL_SIZE_CACHE = 512;
+const textLabelSizeCache = new Map<string, { width: number; height: number }>();
+let fontInvalidationAttached = false;
+
+export function clearTextLabelMeasureCache(): void {
+  textLabelSizeCache.clear();
+}
+
+function attachFontLoadInvalidation(): void {
+  if (fontInvalidationAttached || typeof document === 'undefined' || !document.fonts) return;
+  fontInvalidationAttached = true;
+  document.fonts.ready.then(() => {
+    textLabelSizeCache.clear();
+  }).catch(() => {});
+  if (typeof document.fonts.addEventListener === 'function') {
+    document.fonts.addEventListener('loadingdone', () => {
+      textLabelSizeCache.clear();
+    });
+  }
+}
+
 export function textLabelSize(label: TextLabel): { width: number; height: number } {
-  const parsed = parseMarkdown(label.text);
+  attachFontLoadInvalidation();
+  const cacheKey = `${label.fontSize}|${label.isBold ? 1 : 0}|${label.text}`;
+  const cached = textLabelSizeCache.get(cacheKey);
+  if (cached) {
+    textLabelSizeCache.delete(cacheKey);
+    textLabelSizeCache.set(cacheKey, cached);
+    return { width: cached.width, height: cached.height };
+  }
+
+  const parsed = getCachedParsedMarkdown(label.text);
   let ctx: CanvasRenderingContext2D | null = null;
 
   if (typeof document !== 'undefined') {
@@ -1156,10 +1243,16 @@ export function textLabelSize(label: TextLabel): { width: number; height: number
   }
 
   const minLineH = label.fontSize * MARKDOWN_LINE_HEIGHT_MULT;
-  return {
+  const measured = {
     width: Math.max(24, Math.ceil(maxW) + MARKDOWN_HORIZONTAL_INSET * 2),
     height: Math.max(minLineH, Math.ceil(totalH) + MARKDOWN_VERTICAL_INSET * 2),
   };
+  if (textLabelSizeCache.size >= MAX_TEXT_LABEL_SIZE_CACHE) {
+    const oldest = textLabelSizeCache.keys().next().value;
+    if (oldest !== undefined) textLabelSizeCache.delete(oldest);
+  }
+  textLabelSizeCache.set(cacheKey, measured);
+  return { width: measured.width, height: measured.height };
 }
 
 export function textLabelCenter(label: TextLabel): Point {
@@ -1177,7 +1270,7 @@ export function textLabelRotatedCorners(label: TextLabel): Point[] {
     { x, y: y + s.height },
   ];
   if (!label.rotation) return raw;
-  const c = textLabelCenter(label);
+  const c = { x: x + s.width / 2, y: y + s.height / 2 };
   return raw.map((p) => rotatePoint(p, c, label.rotation));
 }
 
@@ -1199,7 +1292,7 @@ export function textLabelRotatedBoundingBox(label: TextLabel): Rect {
 
 export function textLabelContainsPoint(label: TextLabel, point: Point, padding = 6): boolean {
   const s = textLabelSize(label);
-  const c = textLabelCenter(label);
+  const c = { x: label.position.x + s.width / 2, y: label.position.y + s.height / 2 };
   const localPt = label.rotation ? rotatePoint(point, c, -label.rotation) : point;
   return (
     Math.abs(localPt.x - c.x) <= s.width / 2 + padding &&
@@ -1377,14 +1470,56 @@ export function eraseStrokes(
     return false;
   };
 
-  const eraserSegments: [Point, Point][] =
+  const eraserSegments: { a: Point; b: Point; minX: number; maxX: number; minY: number; maxY: number }[] =
     eraser.points.length >= 2
-      ? eraser.points.slice(0, -1).map((pt, i) => [pt, eraser.points[i + 1]])
-      : [[eraser.points[0], eraser.points[0]]];
+      ? eraser.points.slice(0, -1).map((pt, i) => {
+          const next = eraser.points[i + 1];
+          return {
+            a: pt,
+            b: next,
+            minX: Math.min(pt.x, next.x) - radius,
+            maxX: Math.max(pt.x, next.x) + radius,
+            minY: Math.min(pt.y, next.y) - radius,
+            maxY: Math.max(pt.y, next.y) + radius,
+          };
+        })
+      : [
+          {
+            a: eraser.points[0],
+            b: eraser.points[0],
+            minX: eraser.points[0].x - radius,
+            maxX: eraser.points[0].x + radius,
+            minY: eraser.points[0].y - radius,
+            maxY: eraser.points[0].y + radius,
+          },
+        ];
+
+  const ebMinX = eraserBounds.x;
+  const ebMaxX = eraserBounds.x + eraserBounds.width;
+  const ebMinY = eraserBounds.y;
+  const ebMaxY = eraserBounds.y + eraserBounds.height;
 
   const pointHit = (p: Point): boolean => {
-    for (const [ea, ebPt] of eraserSegments) {
-      if (pointSegmentDistanceSquared(p, ea, ebPt) < radiusSq) return true;
+    if (p.x < ebMinX || p.x > ebMaxX || p.y < ebMinY || p.y > ebMaxY) return false;
+    for (let i = 0; i < eraserSegments.length; i++) {
+      const seg = eraserSegments[i];
+      if (p.x < seg.minX || p.x > seg.maxX || p.y < seg.minY || p.y > seg.maxY) continue;
+      if (pointSegmentDistanceSquared(p, seg.a, seg.b) < radiusSq) return true;
+    }
+    return false;
+  };
+
+  const edgeHit = (pa: Point, pb: Point): boolean => {
+    const sMinX = pa.x < pb.x ? pa.x : pb.x;
+    const sMaxX = pa.x > pb.x ? pa.x : pb.x;
+    if (sMaxX < ebMinX || sMinX > ebMaxX) return false;
+    const sMinY = pa.y < pb.y ? pa.y : pb.y;
+    const sMaxY = pa.y > pb.y ? pa.y : pb.y;
+    if (sMaxY < ebMinY || sMinY > ebMaxY) return false;
+    for (let i = 0; i < eraserSegments.length; i++) {
+      const seg = eraserSegments[i];
+      if (sMaxX < seg.minX || sMinX > seg.maxX || sMaxY < seg.minY || sMinY > seg.maxY) continue;
+      if (segmentSegmentDistanceSquared(pa, pb, seg.a, seg.b) < radiusSq) return true;
     }
     return false;
   };
@@ -1394,11 +1529,7 @@ export function eraseStrokes(
     if (!sb || !rectsIntersect(sb, eraserBounds)) return false;
     if (pen.points.length === 1) return pointHit(pen.points[0]);
     for (let i = 0; i < pen.points.length - 1; i++) {
-      const pa = pen.points[i];
-      const pb = pen.points[i + 1];
-      for (const [ea, ebPt] of eraserSegments) {
-        if (segmentSegmentDistanceSquared(pa, pb, ea, ebPt) < radiusSq) return true;
-      }
+      if (edgeHit(pen.points[i], pen.points[i + 1])) return true;
     }
     return false;
   };
@@ -1435,16 +1566,7 @@ export function eraseStrokes(
     for (let i = 0; i < pen.points.length; i++) {
       const pp = pen.points[i];
       const erasedPoint = pointHit(pp);
-      let erasedEdge = false;
-      if (i > 0 && !erasedPoint && segment.length > 0) {
-        const prev = pen.points[i - 1];
-        for (const [ea, ebPt] of eraserSegments) {
-          if (segmentSegmentDistanceSquared(prev, pp, ea, ebPt) < radiusSq) {
-            erasedEdge = true;
-            break;
-          }
-        }
-      }
+      const erasedEdge = i > 0 && !erasedPoint && segment.length > 0 && edgeHit(pen.points[i - 1], pp);
       if (erasedPoint || erasedEdge) {
         if (segment.length >= 2) {
           result.push({ ...pen, id: generateNewId(), points: segment, isEraser: false });
@@ -1476,9 +1598,20 @@ export function eraseFills(
   return fills.filter((fill) => {
     const fb = fillBoundingBox(fill);
     if (!fb || !rectsIntersect(fb, eraserBounds)) return true;
+    const fMinX = fb.x - radius;
+    const fMaxX = fb.x + fb.width + radius;
+    const fMinY = fb.y - radius;
+    const fMaxY = fb.y + fb.height + radius;
     // Hit if any eraser point falls inside the fill or near any contour edge
     for (const ep of eraser.points) {
-      if (fillContainsPoint(fill, ep)) return false;
+      if (ep.x < fMinX || ep.x > fMaxX || ep.y < fMinY || ep.y > fMaxY) continue;
+      if (rectContainsPoint(fb, ep)) {
+        let inside = false;
+        for (const loop of fill.contours) {
+          if (loop.length >= 3 && pointInPolygon(ep, loop)) inside = !inside;
+        }
+        if (inside) return false;
+      }
       for (const loop of fill.contours) {
         for (let i = 0; i < loop.length; i++) {
           const a = loop[i];

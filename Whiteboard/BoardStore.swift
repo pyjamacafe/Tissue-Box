@@ -2145,6 +2145,34 @@ nonisolated final class BoardStore: @unchecked Sendable {
     private let hashCacheLock = NSLock()
     /// Caches `(byteCount, head64, tail64)` -> `"pdf_<sha256>.pdf"` so auto-saves skip re-hashing large PDFs.
     private var pdfHashCache: [PDFHashKey: String] = [:]
+    /// Tracks image asset IDs confirmed present on disk in `.assets/` during this session to skip redundant `fileExists` syscalls.
+    private var persistedImageAssetIds: Set<UUID> = []
+    /// Single-entry handoff cache allowing async callers to decode a board off-main-thread on `ioQueue`
+    /// and pass it seamlessly into `DrawingModel.loadBoard(id:)` without double disk I/O.
+    private let preloadLock = NSLock()
+    private var preloadedBoard: (id: String, saveData: SaveData)?
+
+    func stashPreloadedBoard(_ saveData: SaveData, for id: String) {
+        preloadLock.lock()
+        preloadedBoard = (id: id, saveData: saveData)
+        preloadLock.unlock()
+    }
+
+    private func consumePreloadedBoard(for id: String) -> SaveData? {
+        preloadLock.lock()
+        defer { preloadLock.unlock() }
+        guard let entry = preloadedBoard, entry.id == id else { return nil }
+        preloadedBoard = nil
+        return entry.saveData
+    }
+
+    private func invalidatePreloadedBoard(for id: String) {
+        preloadLock.lock()
+        if preloadedBoard?.id == id {
+            preloadedBoard = nil
+        }
+        preloadLock.unlock()
+    }
 
     private struct PDFHashKey: Hashable {
         let count: Int
@@ -2401,6 +2429,31 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
     }
 
+    func loadIndexAsync() async throws -> BoardIndex {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    continuation.resume(returning: try self.loadIndex())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func saveIndexAsync(_ index: BoardIndex) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    try self.saveIndex(index)
+                    continuation.resume(returning: ())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     // MARK: - Board Files (Fast Binary Plist + External Assets, Legacy JSON compatible)
 
     private static let binaryPlistMagic = Data("bplist00".utf8)
@@ -2521,10 +2574,19 @@ nonisolated final class BoardStore: @unchecked Sendable {
             ensureDirectoryExists(assetsDirectory)
         }
         for img in saveData.placedImages {
+            hashCacheLock.lock()
+            let alreadyPersisted = persistedImageAssetIds.contains(img.id)
+            hashCacheLock.unlock()
+            if alreadyPersisted { continue }
+
             let url = assetURL(for: img.id)
             if !fileManager.fileExists(atPath: url.path) {
                 try img.imageData.write(to: url, options: .atomic)
             }
+            hashCacheLock.lock()
+            if persistedImageAssetIds.count > 2048 { persistedImageAssetIds.removeAll() }
+            persistedImageAssetIds.insert(img.id)
+            hashCacheLock.unlock()
         }
         var pdfRef: StoredPDFRef? = nil
         if let pdf = saveData.pdfDocument {
@@ -2587,6 +2649,13 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     func loadBoard(id: String) throws -> SaveData {
+        if let preloaded = consumePreloadedBoard(for: id) {
+            return preloaded
+        }
+        return try loadBoardFromDisk(id: id)
+    }
+
+    private func loadBoardFromDisk(id: String) throws -> SaveData {
         let url = boardURL(for: id)
         guard fileManager.fileExists(atPath: url.path) else {
             throw BoardStoreError.boardNotFound(id)
@@ -2603,7 +2672,25 @@ nonisolated final class BoardStore: @unchecked Sendable {
         try? loadBoard(id: id)
     }
 
+    func loadBoardAsync(id: String) async throws -> SaveData {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    let save = try self.loadBoardFromDisk(id: id)
+                    continuation.resume(returning: save)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func loadBoardDataAsync(id: String) async -> SaveData? {
+        try? await loadBoardAsync(id: id)
+    }
+
     func saveBoardSync(id: String, saveData: SaveData) throws {
+        invalidatePreloadedBoard(for: id)
         ensureDirectoryExists(baseDirectory)
         let url = boardURL(for: id)
         do {
@@ -2615,6 +2702,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     func saveBoardAsync(id: String, saveData: SaveData, completion: @escaping (Result<Void, Error>) -> Void) {
+        invalidatePreloadedBoard(for: id)
         ioQueue.async { [weak self] in
             guard let self else { return }
             do {
@@ -2667,6 +2755,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     func trashBoard(id: String, name: String, now: Date = Date()) throws -> [TrashEntry] {
+        invalidatePreloadedBoard(for: id)
         ensureDirectoryExists(trashDirectory)
         let fileName = "\(id)_\(Int64(now.timeIntervalSince1970 * 1000)).wb"
         let src = boardURL(for: id)
@@ -2719,6 +2808,22 @@ nonisolated final class BoardStore: @unchecked Sendable {
             try? saveTrashIndex(remaining)
         }
         return remaining.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    func loadTrashAsync() async -> [TrashEntry] {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: self.loadTrash())
+            }
+        }
+    }
+
+    func cleanTrashAsync(now: Date = Date(), retentionDays: TimeInterval = 30) async -> [TrashEntry] {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: self.cleanTrash(now: now, retentionDays: retentionDays))
+            }
+        }
     }
 
     func restoreBoard(id: String, newBoardId: String) throws -> (name: String, saveData: SaveData, remainingTrash: [TrashEntry]) {

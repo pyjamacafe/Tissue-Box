@@ -4,11 +4,10 @@ import type {
   PDFRedaction,
 } from '../types/model';
 import {
-  acquireSharedPDFTileCache,
-  releaseSharedPDFTileCache,
-  renderPDFPageSnapshot,
+  acquireSharedPDFDocumentFromBytes,
+  renderPDFPageCanvasFromDoc,
 } from './pdfRenderer';
-import { base64ToBytes, bytesToBase64 } from './wbCodec';
+import { base64ToBytes } from './wbCodec';
 import { getDesktopBridge } from '../utils/desktopBridge';
 
 // ============================================================================
@@ -203,11 +202,12 @@ export async function applyExportFiltersAndRedactions(
 
   const srcPages = srcDoc.getPages();
   const totalPages = srcPages.length;
-  const pdfBase64 = bytesToBase64(pdfBytes);
 
-  // Acquire shared tile cache once so `renderPDFPageSnapshot` reuses a single pdf.js document across all pages.
-  acquireSharedPDFTileCache(pdfBase64);
+  // Open a single PDFDocumentProxy directly from raw Uint8Array bytes (zero Base64 round-trip!).
+  const sharedDoc = acquireSharedPDFDocumentFromBytes(pdfBytes);
   try {
+    const docProxy = await sharedDoc.getDocument();
+
     for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
       const pageRedactions = redactionsByPage.get(pageIndex) ?? [];
       const needsRaster = filter !== 'none' || pageRedactions.length > 0;
@@ -248,7 +248,13 @@ export async function applyExportFiltersAndRedactions(
       const effectiveScale = Math.min(desiredScale, maxEdge / longestPt);
       const targetWidth = Math.max(64, Math.round(pageWidth * effectiveScale));
 
-      const renderedCanvas = await renderPDFPageSnapshot(pdfBase64, pageIndex, targetWidth);
+      // Dedicated uncached export canvas (pre-filled with #ffffff and willReadFrequently: true).
+      // Safe to filter & bake redactions in-place — NEVER touches PDFPageTileCache tiles.
+      const renderedCanvas = docProxy
+        ? await renderPDFPageCanvasFromDoc(docProxy, pageIndex, targetWidth, {
+            willReadFrequently: true,
+          })
+        : null;
       if (!renderedCanvas) {
         // Fallback: only copy unmodified page if no redactions needed baking (never leak unredacted text).
         if (!hasRedactions) {
@@ -259,28 +265,19 @@ export async function applyExportFiltersAndRedactions(
         continue;
       }
 
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = renderedCanvas.width;
-      outCanvas.height = renderedCanvas.height;
-      const ctx = outCanvas.getContext('2d', { willReadFrequently: true });
-
       try {
+        const ctx = renderedCanvas.getContext('2d', { willReadFrequently: true });
         if (ctx) {
-          // Composite on opaque white paper before filtering/JPEG encoding.
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-          ctx.drawImage(renderedCanvas, 0, 0);
-
-          // Step 1: Apply requested color filter.
-          applyPixelFilter(ctx, outCanvas.width, outCanvas.height, filter);
+          // Step 1: Apply requested color filter directly in-place on the dedicated export canvas.
+          applyPixelFilter(ctx, renderedCanvas.width, renderedCanvas.height, filter);
 
           // Step 2: Paint permanent `#000000` redaction boxes directly onto pixels.
           if (hasRedactions) {
-            paintBakedRedactions(ctx, outCanvas.width, outCanvas.height, pageRedactions);
+            paintBakedRedactions(ctx, renderedCanvas.width, renderedCanvas.height, pageRedactions);
           }
         }
 
-        const imageBytes = await encodeCanvasToImageBytes(outCanvas, 'image/jpeg', jpegQuality);
+        const imageBytes = await encodeCanvasToImageBytes(renderedCanvas, 'image/jpeg', jpegQuality);
         const embedded = await outDoc.embedJpg(imageBytes);
         const outPage = outDoc.addPage([pageWidth, pageHeight]);
         outPage.drawImage(embedded, {
@@ -292,14 +289,16 @@ export async function applyExportFiltersAndRedactions(
       } finally {
         renderedCanvas.width = 0;
         renderedCanvas.height = 0;
-        outCanvas.width = 0;
-        outCanvas.height = 0;
       }
 
       onProgress?.(pageIndex + 1, totalPages);
+      if (totalPages > 1 && pageIndex + 1 < totalPages) {
+        // Yield briefly between pages so progress UI stays responsive.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
   } finally {
-    releaseSharedPDFTileCache(pdfBase64);
+    sharedDoc.release();
   }
 
   return await outDoc.save({ useObjectStreams: true });
