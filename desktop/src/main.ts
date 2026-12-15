@@ -1,13 +1,17 @@
+import { createHash } from 'node:crypto';
 import {
-  existsSync,
   mkdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from 'node:fs';
+import {
+  mkdir,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
@@ -60,26 +64,97 @@ const LOCAL_ASSET_MIMES: Record<string, string> = {
 };
 const MAX_LOCAL_ASSET_BYTES = 20 * 1024 * 1024;
 const SELF_WRITE_SUPPRESS_MS = 2000;
+const FALLBACK_POLL_INTERVAL_MS = 1500;
+const TRANSIENT_RENAME_RETRY_MS = 350;
+const DESKTOP_META_ARG_PREFIX = '--tissuebox-meta=';
 
 interface MarkdownWatchEntry {
   filePath: string;
   watcher: FSWatcher | null;
-  pollTimer: ReturnType<typeof setInterval>;
+  pollTimer: ReturnType<typeof setInterval> | null;
   debounceTimer: ReturnType<typeof setTimeout> | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
   lastMtimeMs: number;
   lastSize: number;
   lastContent: string;
+  checking: boolean;
+  recheckRequested: boolean;
+  disposed: boolean;
+}
+
+interface SelfWriteRecord {
+  hash: string;
+  length: number;
+  at: number;
 }
 
 const markdownWatchersByWindow = new WeakMap<BrowserWindow, Map<string, MarkdownWatchEntry>>();
-const recentSelfWrites = new Map<string, { content: string; at: number }>();
+const recentSelfWrites = new Map<string, SelfWriteRecord>();
+let recentSelfWritesPruneTimer: ReturnType<typeof setTimeout> | null = null;
+
+function hashMarkdownContent(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function bufferToStandaloneUint8Array(buf: Buffer): Uint8Array {
+  // Large Node Buffers own a dedicated ArrayBuffer (offset === 0 && length === buffer.byteLength).
+  // Wrapping directly avoids copying multi-MB files/PDFs; small pooled Buffers are safely sliced.
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+    return new Uint8Array(buf.buffer, 0, buf.byteLength);
+  }
+  return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+}
+
+function pruneRecentSelfWrites(now = Date.now()): void {
+  let nextExpiryMs = Number.POSITIVE_INFINITY;
+  for (const [pathKey, rec] of recentSelfWrites) {
+    const age = now - rec.at;
+    if (age >= SELF_WRITE_SUPPRESS_MS) {
+      recentSelfWrites.delete(pathKey);
+    } else {
+      const remaining = SELF_WRITE_SUPPRESS_MS - age;
+      if (remaining < nextExpiryMs) nextExpiryMs = remaining;
+    }
+  }
+  if (recentSelfWritesPruneTimer !== null) {
+    clearTimeout(recentSelfWritesPruneTimer);
+    recentSelfWritesPruneTimer = null;
+  }
+  if (recentSelfWrites.size > 0 && Number.isFinite(nextExpiryMs)) {
+    recentSelfWritesPruneTimer = setTimeout(() => {
+      recentSelfWritesPruneTimer = null;
+      pruneRecentSelfWrites();
+    }, nextExpiryMs + 25);
+    recentSelfWritesPruneTimer.unref?.();
+  }
+}
+
+function recordSelfWrite(absPath: string, content: string, precomputedHash?: string): string {
+  const now = Date.now();
+  const hash = precomputedHash ?? hashMarkdownContent(content);
+  recentSelfWrites.set(absPath, {
+    hash,
+    length: content.length,
+    at: now,
+  });
+  pruneRecentSelfWrites(now);
+  return hash;
+}
 
 function disposeMarkdownWatchEntry(entry: MarkdownWatchEntry): void {
+  entry.disposed = true;
   if (entry.debounceTimer !== null) {
     clearTimeout(entry.debounceTimer);
     entry.debounceTimer = null;
   }
-  clearInterval(entry.pollTimer);
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+  if (entry.pollTimer !== null) {
+    clearInterval(entry.pollTimer);
+    entry.pollTimer = null;
+  }
   try {
     entry.watcher?.close();
   } catch {
@@ -106,7 +181,7 @@ function unwatchMarkdownForWindow(win: BrowserWindow, filePath?: string): void {
   map.clear();
 }
 
-function startWatchingMarkdownForWindow(win: BrowserWindow, rawPath: string): boolean {
+async function startWatchingMarkdownForWindow(win: BrowserWindow, rawPath: string): Promise<boolean> {
   const absPath = resolve(rawPath);
   const ext = extname(absPath).toLowerCase();
   if (!MARKDOWN_EXTENSIONS.has(ext)) return false;
@@ -124,35 +199,67 @@ function startWatchingMarkdownForWindow(win: BrowserWindow, rawPath: string): bo
   let initialSize = 0;
   let initialContent = '';
   try {
-    const st = statSync(absPath);
+    const st = await stat(absPath);
     if (!st.isFile()) return false;
     initialMtime = st.mtimeMs;
     initialSize = st.size;
-    initialContent = readFileSync(absPath, 'utf8');
+    initialContent = await readFile(absPath, 'utf8');
   } catch {
     return false;
   }
 
-  const checkDiskChange = () => {
-    if (win.isDestroyed()) {
+  if (win.isDestroyed()) return false;
+  // Re-check after async I/O in case a concurrent watch request already registered this file
+  if (map.has(absPath)) return true;
+
+  const entry: MarkdownWatchEntry = {
+    filePath: absPath,
+    watcher: null,
+    pollTimer: null,
+    debounceTimer: null,
+    retryTimer: null,
+    lastMtimeMs: initialMtime,
+    lastSize: initialSize,
+    lastContent: initialContent,
+    checking: false,
+    recheckRequested: false,
+    disposed: false,
+  };
+
+  const checkDiskChange = async (): Promise<void> => {
+    if (entry.disposed || win.isDestroyed()) {
       unwatchMarkdownForWindow(win, absPath);
       return;
     }
+    if (entry.checking) {
+      entry.recheckRequested = true;
+      return;
+    }
+    entry.checking = true;
     try {
-      if (!existsSync(absPath)) return;
-      const st = statSync(absPath);
+      const st = await stat(absPath);
+      if (entry.disposed || win.isDestroyed()) return;
       if (!st.isFile()) return;
       if (st.mtimeMs === entry.lastMtimeMs && st.size === entry.lastSize) {
         return;
       }
-      const nextContent = readFileSync(absPath, 'utf8');
+      const nextContent = await readFile(absPath, 'utf8');
+      if (entry.disposed || win.isDestroyed()) return;
       entry.lastMtimeMs = st.mtimeMs;
       entry.lastSize = st.size;
 
+      const now = Date.now();
       const selfWrite = recentSelfWrites.get(absPath);
-      if (selfWrite && Date.now() - selfWrite.at < SELF_WRITE_SUPPRESS_MS && selfWrite.content === nextContent) {
-        entry.lastContent = nextContent;
-        return;
+      if (selfWrite) {
+        if (now - selfWrite.at >= SELF_WRITE_SUPPRESS_MS) {
+          recentSelfWrites.delete(absPath);
+        } else if (
+          selfWrite.length === nextContent.length &&
+          selfWrite.hash === hashMarkdownContent(nextContent)
+        ) {
+          entry.lastContent = nextContent;
+          return;
+        }
       }
       if (nextContent === entry.lastContent) {
         return;
@@ -165,45 +272,72 @@ function startWatchingMarkdownForWindow(win: BrowserWindow, rawPath: string): bo
       };
       win.webContents.send('desktop:markdown-file-changed', payload);
     } catch {
-      // Transient atomic-save window (file temporarily absent during rename)
+      // Transient atomic-save window (file temporarily absent during rename):
+      // schedule a single short retry so atomic rename-saves are detected without unconditional polling.
+      if (!entry.disposed && !win.isDestroyed() && entry.retryTimer === null && entry.pollTimer === null) {
+        entry.retryTimer = setTimeout(() => {
+          entry.retryTimer = null;
+          void checkDiskChange();
+        }, TRANSIENT_RENAME_RETRY_MS);
+      }
+    } finally {
+      entry.checking = false;
+      if (entry.recheckRequested && !entry.disposed && !win.isDestroyed()) {
+        entry.recheckRequested = false;
+        void checkDiskChange();
+      }
     }
   };
 
   const scheduleCheck = () => {
+    if (entry.disposed) return;
     if (entry.debounceTimer !== null) clearTimeout(entry.debounceTimer);
     entry.debounceTimer = setTimeout(() => {
       entry.debounceTimer = null;
-      checkDiskChange();
+      void checkDiskChange();
     }, 180);
+  };
+
+  const enableFallbackPolling = () => {
+    if (entry.disposed || entry.pollTimer !== null) return;
+    entry.pollTimer = setInterval(() => {
+      void checkDiskChange();
+    }, FALLBACK_POLL_INTERVAL_MS);
   };
 
   const targetName = basename(absPath);
   const parentDir = dirname(absPath);
-  let watcher: FSWatcher | null = null;
   try {
-    // Watch parent directory so atomic editors (VSCode, vim, Sublime) that replace files via rename keep triggering!
-    watcher = watch(parentDir, (_eventType, changedName) => {
+    // Watch parent directory so atomic editors (VSCode, vim, Sublime) that replace files via rename keep triggering.
+    // While fs.watch is healthy, do NOT run unconditional polling.
+    const watcher = watch(parentDir, (_eventType, changedName) => {
       if (!changedName || changedName === targetName) {
         scheduleCheck();
       }
     });
     watcher.on('error', () => {
-      // Polling fallback stays active
+      if (entry.watcher === watcher) {
+        try {
+          watcher.close();
+        } catch {
+          // ignore
+        }
+        entry.watcher = null;
+      }
+      enableFallbackPolling();
     });
+    watcher.on('close', () => {
+      if (!entry.disposed && entry.watcher === watcher) {
+        entry.watcher = null;
+        enableFallbackPolling();
+      }
+    });
+    entry.watcher = watcher;
   } catch {
-    watcher = null;
+    entry.watcher = null;
+    enableFallbackPolling();
   }
 
-  const pollTimer = setInterval(checkDiskChange, 1500);
-  const entry: MarkdownWatchEntry = {
-    filePath: absPath,
-    watcher,
-    pollTimer,
-    debounceTimer: null,
-    lastMtimeMs: initialMtime,
-    lastSize: initialSize,
-    lastContent: initialContent,
-  };
   map.set(absPath, entry);
   return true;
 }
@@ -242,8 +376,36 @@ let appIsReady = false;
 const diagnosticsController = new DesktopDiagnosticsController();
 const updaterController = new DesktopUpdaterController();
 
+let cachedPackageType: string | null = null;
+let cachedDesktopMetaArg: string | null = null;
+let cachedAppIcon: Electron.NativeImage | undefined;
+let cachedWindowState: WindowState | null = null;
+let windowStateDirty = false;
+let windowStateWriteQueue: Promise<void> = Promise.resolve();
+
+function getCachedPackageType(): string {
+  if (cachedPackageType === null) {
+    cachedPackageType = detectPackageType();
+  }
+  return cachedPackageType;
+}
+
+function getDesktopMetaAdditionalArg(): string {
+  if (cachedDesktopMetaArg === null) {
+    const meta: DesktopMeta = {
+      isDesktop: true,
+      platform: process.platform,
+      arch: process.arch,
+      version: app.getVersion(),
+      packageType: getCachedPackageType(),
+    };
+    cachedDesktopMetaArg = `${DESKTOP_META_ARG_PREFIX}${encodeURIComponent(JSON.stringify(meta))}`;
+  }
+  return cachedDesktopMetaArg;
+}
+
 process.on('uncaughtException', (err) => {
-  diagnosticsController.log(
+  diagnosticsController.logSync(
     'error',
     'main:uncaughtException',
     err.message || String(err),
@@ -253,7 +415,7 @@ process.on('uncaughtException', (err) => {
 
 process.on('unhandledRejection', (reason) => {
   const err = reason instanceof Error ? reason : null;
-  diagnosticsController.log(
+  diagnosticsController.logSync(
     'error',
     'main:unhandledRejection',
     err ? err.message : String(reason),
@@ -265,23 +427,25 @@ function getWindowStatePath(): string {
   return join(app.getPath('userData'), 'window-state.json');
 }
 
-function loadWindowState(): WindowState {
+async function loadWindowStateOnce(): Promise<WindowState> {
+  if (cachedWindowState !== null) return cachedWindowState;
   try {
     const statePath = getWindowStatePath();
-    if (existsSync(statePath)) {
-      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<WindowState>;
-      return {
-        width: Math.max(MIN_WIDTH, Number(parsed.width) || DEFAULT_WIDTH),
-        height: Math.max(MIN_HEIGHT, Number(parsed.height) || DEFAULT_HEIGHT),
-        x: typeof parsed.x === 'number' ? parsed.x : undefined,
-        y: typeof parsed.y === 'number' ? parsed.y : undefined,
-        isMaximized: Boolean(parsed.isMaximized),
-      };
-    }
+    const raw = await readFile(statePath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<WindowState>;
+    cachedWindowState = {
+      width: Math.max(MIN_WIDTH, Number(parsed.width) || DEFAULT_WIDTH),
+      height: Math.max(MIN_HEIGHT, Number(parsed.height) || DEFAULT_HEIGHT),
+      x: typeof parsed.x === 'number' ? parsed.x : undefined,
+      y: typeof parsed.y === 'number' ? parsed.y : undefined,
+      isMaximized: Boolean(parsed.isMaximized),
+    };
+    return cachedWindowState;
   } catch {
-    // ignore malformed state
+    // ignore missing or malformed state
   }
-  return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+  cachedWindowState = { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+  return cachedWindowState;
 }
 
 function saveWindowState(win: BrowserWindow): void {
@@ -289,30 +453,54 @@ function saveWindowState(win: BrowserWindow): void {
   try {
     const isMaximized = win.isMaximized();
     const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const nextState: WindowState = {
+      width: Math.max(MIN_WIDTH, bounds.width),
+      height: Math.max(MIN_HEIGHT, bounds.height),
+      x: bounds.x,
+      y: bounds.y,
+      isMaximized,
+    };
+    cachedWindowState = nextState;
+    windowStateDirty = true;
     const statePath = getWindowStatePath();
-    mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(
-      statePath,
-      JSON.stringify(
-        {
-          width: Math.max(MIN_WIDTH, bounds.width),
-          height: Math.max(MIN_HEIGHT, bounds.height),
-          x: bounds.x,
-          y: bounds.y,
-          isMaximized,
-        },
-        null,
-        2
-      ),
-      'utf8'
-    );
+    const serialized = JSON.stringify(nextState, null, 2);
+    windowStateWriteQueue = windowStateWriteQueue
+      .then(async () => {
+        await mkdir(dirname(statePath), { recursive: true });
+        await writeFile(statePath, serialized, 'utf8');
+        if (cachedWindowState === nextState) {
+          windowStateDirty = false;
+        }
+      })
+      .catch(() => {
+        // non-fatal
+      });
   } catch {
     // non-fatal
   }
 }
 
-function extractSupportedFilesFromArgv(argv: string[], workingDirectory?: string): string[] {
-  const results: string[] = [];
+/**
+ * Synchronous flush reserved strictly for `before-quit` if an async window-state write
+ * has not yet completed before process exit.
+ */
+function flushWindowStateSync(): void {
+  if (!windowStateDirty || !cachedWindowState) return;
+  try {
+    const statePath = getWindowStatePath();
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(statePath, JSON.stringify(cachedWindowState, null, 2), 'utf8');
+    windowStateDirty = false;
+  } catch {
+    // non-fatal
+  }
+}
+
+async function extractSupportedFilesFromArgv(
+  argv: string[],
+  workingDirectory?: string
+): Promise<string[]> {
+  const candidates: string[] = [];
   // Skip electron binary (and script path when unpackaged)
   const startIndex = app.isPackaged ? 1 : 2;
   for (let i = startIndex; i < argv.length; i++) {
@@ -335,8 +523,13 @@ function extractSupportedFilesFromArgv(argv: string[], workingDirectory?: string
     const ext = extname(arg).toLowerCase();
     if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
     const abs = workingDirectory ? resolve(workingDirectory, arg) : resolve(arg);
+    candidates.push(abs);
+  }
+  const results: string[] = [];
+  for (const abs of candidates) {
     try {
-      if (existsSync(abs) && statSync(abs).isFile()) {
+      const st = await stat(abs);
+      if (st.isFile()) {
         results.push(abs);
       }
     } catch {
@@ -346,15 +539,15 @@ function extractSupportedFilesFromArgv(argv: string[], workingDirectory?: string
   return results;
 }
 
-function readOpenFilePayload(
+async function readOpenFilePayload(
   filePath: string,
   isExternalLaunch = false
-): DesktopOpenFilePayload | null {
+): Promise<DesktopOpenFilePayload | null> {
   try {
-    if (!existsSync(filePath) || !statSync(filePath).isFile()) return null;
-    const buf = readFileSync(filePath);
-    // Standalone slice avoids sharing Node's internal Buffer slab across IPC structured clone
-    const bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+    const st = await stat(filePath);
+    if (!st.isFile()) return null;
+    const buf = await readFile(filePath);
+    const bytes = bufferToStandaloneUint8Array(buf);
     return {
       name: basename(filePath),
       filePath,
@@ -407,12 +600,13 @@ function dispatchOrQueueFile(filePath: string): void {
       windowHasAssignedFile.add(onlyWin);
       standaloneExternalWindows.add(onlyWin);
       if (readyWindows.has(onlyWin)) {
-        const payload = readOpenFilePayload(filePath, true);
-        if (payload) {
-          onlyWin.webContents.send('desktop:open-file', payload);
-        }
         if (onlyWin.isMinimized()) onlyWin.restore();
         onlyWin.focus();
+        void readOpenFilePayload(filePath, true).then((payload) => {
+          if (payload && !onlyWin.isDestroyed()) {
+            onlyWin.webContents.send('desktop:open-file', payload);
+          }
+        });
       } else {
         pendingFilesByWindow.set(onlyWin, [filePath]);
       }
@@ -451,33 +645,28 @@ function buildSaveFilters(defaultName: string, mimeType?: string): Electron.File
   return [{ name: 'All Files', extensions: ['*'] }];
 }
 
-function resolveAppIcon(): Electron.NativeImage | undefined {
+async function preloadAppIcon(): Promise<void> {
+  if (cachedAppIcon !== undefined) return;
   const candidates = [
     join(__dirname, '..', 'build', 'icon.png'),
     join(__dirname, '..', 'web-dist', 'icons', 'icon-512.png'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      const img = nativeImage.createFromPath(candidate);
-      if (!img.isEmpty()) return img;
+    try {
+      const buf = await readFile(candidate);
+      const img = nativeImage.createFromBuffer(buf);
+      if (!img.isEmpty()) {
+        cachedAppIcon = img;
+        return;
+      }
+    } catch {
+      // try next candidate
     }
   }
-  return undefined;
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.on('desktop:get-meta', (event) => {
-    const meta: DesktopMeta = {
-      isDesktop: true,
-      platform: process.platform,
-      arch: process.arch,
-      version: app.getVersion(),
-      packageType: detectPackageType(),
-    };
-    event.returnValue = meta;
-  });
-
-  ipcMain.handle('desktop:consume-pending-files', (event): DesktopOpenFilePayload[] => {
+  ipcMain.handle('desktop:consume-pending-files', async (event): Promise<DesktopOpenFilePayload[]> => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return [];
     readyWindows.add(win);
@@ -487,7 +676,7 @@ function registerIpcHandlers(): void {
     const isExternal = standaloneExternalWindows.has(win);
     const payloads: DesktopOpenFilePayload[] = [];
     for (const filePath of files) {
-      const payload = readOpenFilePayload(filePath, isExternal);
+      const payload = await readOpenFilePayload(filePath, isExternal);
       if (payload) payloads.push(payload);
     }
     return payloads;
@@ -519,7 +708,7 @@ function registerIpcHandlers(): void {
       }
       const payloads: DesktopOpenFilePayload[] = [];
       for (const filePath of result.filePaths) {
-        const payload = readOpenFilePayload(filePath);
+        const payload = await readOpenFilePayload(filePath);
         if (payload) {
           payloads.push(payload);
           diagnosticsController.log(
@@ -566,7 +755,7 @@ function registerIpcHandlers(): void {
       const bytes = ArrayBuffer.isView(req.bytes)
         ? new Uint8Array(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
         : new Uint8Array(req.bytes);
-      writeFileSync(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      await writeFile(result.filePath, bytes);
       return { saved: true, filePath: result.filePath };
     } catch (err) {
       diagnosticsController.log(
@@ -592,7 +781,7 @@ function registerIpcHandlers(): void {
 
       const tmpName = `tissue-box-print-${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`;
       const tmpPath = join(app.getPath('temp'), tmpName);
-      writeFileSync(tmpPath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      await writeFile(tmpPath, bytes);
 
       const printWin = new BrowserWindow({
         show: false,
@@ -609,11 +798,9 @@ function registerIpcHandlers(): void {
         if (!printWin.isDestroyed()) {
           printWin.destroy();
         }
-        try {
-          if (existsSync(tmpPath)) unlinkSync(tmpPath);
-        } catch {
+        void unlink(tmpPath).catch(() => {
           // ignore cleanup failure
-        }
+        });
       };
 
       try {
@@ -755,7 +942,7 @@ function registerIpcHandlers(): void {
   );
 
   // Markdown Live Reload, Disk Write, Local Asset Resolution, & HTML Print/PDF
-  ipcMain.handle('desktop:watch-markdown', (event, filePath: string): boolean => {
+  ipcMain.handle('desktop:watch-markdown', async (event, filePath: string): Promise<boolean> => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed() || typeof filePath !== 'string' || !filePath.trim()) {
       return false;
@@ -771,7 +958,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:write-markdown',
-    (event, req: { filePath: string; content: string }): DesktopMarkdownWriteResult => {
+    async (event, req: { filePath: string; content: string }): Promise<DesktopMarkdownWriteResult> => {
       try {
         if (!req || typeof req.filePath !== 'string' || typeof req.content !== 'string') {
           return { ok: false, error: 'Invalid write request.' };
@@ -780,9 +967,11 @@ function registerIpcHandlers(): void {
         if (!isAbsolute(absPath) || !MARKDOWN_EXTENSIONS.has(extname(absPath).toLowerCase())) {
           return { ok: false, error: 'Only .md and .markdown files can be written directly.' };
         }
-        recentSelfWrites.set(absPath, { content: req.content, at: Date.now() });
-        writeFileSync(absPath, req.content, 'utf8');
-        const st = statSync(absPath);
+        const contentHash = recordSelfWrite(absPath, req.content);
+        await writeFile(absPath, req.content, 'utf8');
+        const st = await stat(absPath);
+        // Refresh self-write timestamp after disk write completes so suppression window covers post-write fs.watch events
+        recordSelfWrite(absPath, req.content, contentHash);
         const win = BrowserWindow.fromWebContents(event.sender);
         const map = win ? markdownWatchersByWindow.get(win) : undefined;
         const entry = map?.get(absPath);
@@ -803,7 +992,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:resolve-local-asset',
-    (_event, req: { markdownFilePath: string; relativeSrc: string }): string | null => {
+    async (_event, req: { markdownFilePath: string; relativeSrc: string }): Promise<string | null> => {
       try {
         if (!req || typeof req.markdownFilePath !== 'string' || typeof req.relativeSrc !== 'string') {
           return null;
@@ -814,10 +1003,11 @@ function registerIpcHandlers(): void {
         const candidate = resolve(baseDir, cleanSrc);
         const ext = extname(candidate).toLowerCase();
         const mime = LOCAL_ASSET_MIMES[ext];
-        if (!mime || !existsSync(candidate)) return null;
-        const st = statSync(candidate);
+        if (!mime) return null;
+        const st = await stat(candidate);
         if (!st.isFile() || st.size > MAX_LOCAL_ASSET_BYTES) return null;
-        const buf = readFileSync(candidate);
+        const buf = await readFile(candidate);
+        // Keep inline data: URIs so standalone HTML export and file:// print-html-to-pdf remain self-contained
         return `data:${mime};base64,${buf.toString('base64')}`;
       } catch {
         return null;
@@ -831,7 +1021,7 @@ function registerIpcHandlers(): void {
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return null;
       const tmpName = `tissue-box-md-pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
       const tmpPath = join(app.getPath('temp'), tmpName);
-      writeFileSync(tmpPath, req.html, 'utf8');
+      await writeFile(tmpPath, req.html, 'utf8');
 
       const printWin = new BrowserWindow({
         show: false,
@@ -845,11 +1035,9 @@ function registerIpcHandlers(): void {
 
       const cleanup = () => {
         if (!printWin.isDestroyed()) printWin.destroy();
-        try {
-          if (existsSync(tmpPath)) unlinkSync(tmpPath);
-        } catch {
+        void unlink(tmpPath).catch(() => {
           // ignore cleanup errors
-        }
+        });
       };
 
       try {
@@ -860,9 +1048,7 @@ function registerIpcHandlers(): void {
           pageSize: 'Letter',
           margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 },
         });
-        const out = new Uint8Array(
-          pdfBuf.buffer.slice(pdfBuf.byteOffset, pdfBuf.byteOffset + pdfBuf.byteLength)
-        );
+        const out = bufferToStandaloneUint8Array(pdfBuf);
         cleanup();
         return out;
       } catch {
@@ -878,7 +1064,7 @@ function registerIpcHandlers(): void {
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return false;
       const tmpName = `tissue-box-md-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
       const tmpPath = join(app.getPath('temp'), tmpName);
-      writeFileSync(tmpPath, req.html, 'utf8');
+      await writeFile(tmpPath, req.html, 'utf8');
 
       const printWin = new BrowserWindow({
         show: false,
@@ -892,11 +1078,9 @@ function registerIpcHandlers(): void {
 
       const cleanup = () => {
         if (!printWin.isDestroyed()) printWin.destroy();
-        try {
-          if (existsSync(tmpPath)) unlinkSync(tmpPath);
-        } catch {
+        void unlink(tmpPath).catch(() => {
           // ignore cleanup errors
-        }
+        });
       };
 
       try {
@@ -975,14 +1159,13 @@ function createMainWindow(
   cascadeFrom?: BrowserWindow | null,
   options?: { boardId?: string; dedicated?: boolean }
 ): BrowserWindow {
-  const saved = loadWindowState();
   const isDev = Boolean(process.env.TISSUEBOX_DEV_URL);
 
-  let width = saved.width;
-  let height = saved.height;
-  let x = saved.x;
-  let y = saved.y;
-  let shouldMaximize = Boolean(saved.isMaximized);
+  let width: number;
+  let height: number;
+  let x: number | undefined;
+  let y: number | undefined;
+  let shouldMaximize: boolean;
 
   if (cascadeFrom && !cascadeFrom.isDestroyed()) {
     const baseBounds = cascadeFrom.isMaximized()
@@ -1000,6 +1183,13 @@ function createMainWindow(
     x = nextX;
     y = nextY;
     shouldMaximize = false;
+  } else {
+    const saved = cachedWindowState ?? { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+    width = saved.width;
+    height = saved.height;
+    x = saved.x;
+    y = saved.y;
+    shouldMaximize = Boolean(saved.isMaximized);
   }
 
   const win = new BrowserWindow({
@@ -1010,12 +1200,13 @@ function createMainWindow(
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     title: 'Tissue Box',
-    icon: resolveAppIcon(),
+    icon: cachedAppIcon,
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',
     show: false,
     webPreferences: {
       preload: join(__dirname, 'preload.js'),
+      additionalArguments: [getDesktopMetaAdditionalArg()],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -1143,67 +1334,87 @@ function createMainWindow(
   return win;
 }
 
-for (const filePath of extractSupportedFilesFromArgv(process.argv)) {
-  dispatchOrQueueFile(filePath);
-}
-
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
   dispatchOrQueueFile(filePath);
 });
 
 app.on('second-instance', (_event, commandLine, workingDirectory) => {
-  const incomingFiles = extractSupportedFilesFromArgv(commandLine, workingDirectory);
-  if (incomingFiles.length > 0) {
-    for (const filePath of incomingFiles) {
-      dispatchOrQueueFile(filePath);
+  void (async () => {
+    const incomingFiles = await extractSupportedFilesFromArgv(commandLine, workingDirectory);
+    if (incomingFiles.length > 0) {
+      for (const filePath of incomingFiles) {
+        dispatchOrQueueFile(filePath);
+      }
+      return;
     }
-    return;
-  }
-  const existing = getAnchorWindow();
-  if (existing) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
-  } else if (appIsReady) {
-    createMainWindow();
-  }
+    const existing = getAnchorWindow();
+    if (existing) {
+      if (existing.isMinimized()) existing.restore();
+      existing.focus();
+    } else if (appIsReady) {
+      createMainWindow();
+    }
+  })();
 });
 
 if (gotSingleInstanceLock) {
-  app.whenReady().then(() => {
-    const isDev = Boolean(process.env.TISSUEBOX_DEV_URL);
-    const webDistDir = resolve(__dirname, '..', 'web-dist');
+  app
+    .whenReady()
+    .then(async () => {
+      const isDev = Boolean(process.env.TISSUEBOX_DEV_URL);
+      const webDistDir = resolve(__dirname, '..', 'web-dist');
 
-    // Keep Windows & Linux clean without a menu bar hijacking canvas shortcuts (Ctrl+Z/C/V/O/N/S)
-    if (process.platform !== 'darwin') {
-      Menu.setApplicationMenu(null);
-    }
-
-    diagnosticsController.initialize();
-    registerAppProtocolHandler(webDistDir, (msg, details) => {
-      diagnosticsController.log('error', 'protocol', msg, details);
-    });
-    installRendererOfflineFirewall(isDev);
-    registerIpcHandlers();
-
-    appIsReady = true;
-    const initialFiles = startupFilePaths.splice(0, startupFilePaths.length);
-    if (initialFiles.length === 0) {
-      createMainWindow();
-    } else {
-      let prevWin: BrowserWindow | null = null;
-      for (const filePath of initialFiles) {
-        prevWin = createMainWindow([filePath], prevWin);
+      // Keep Windows & Linux clean without a menu bar hijacking canvas shortcuts (Ctrl+Z/C/V/O/N/S)
+      if (process.platform !== 'darwin') {
+        Menu.setApplicationMenu(null);
       }
-    }
-    updaterController.initialize();
 
-    app.on('activate', () => {
-      if (openWindows.size === 0) {
+      const packageType = getCachedPackageType();
+      const [argvFiles] = await Promise.all([
+        extractSupportedFilesFromArgv(process.argv),
+        diagnosticsController.initialize(packageType),
+        preloadAppIcon(),
+        loadWindowStateOnce(),
+      ]);
+      for (const filePath of argvFiles) {
+        if (!startupFilePaths.includes(filePath)) {
+          startupFilePaths.push(filePath);
+        }
+      }
+
+      registerAppProtocolHandler(webDistDir, (msg, details) => {
+        diagnosticsController.log('error', 'protocol', msg, details);
+      });
+      installRendererOfflineFirewall(isDev);
+      registerIpcHandlers();
+
+      appIsReady = true;
+      const initialFiles = startupFilePaths.splice(0, startupFilePaths.length);
+      if (initialFiles.length === 0) {
         createMainWindow();
+      } else {
+        let prevWin: BrowserWindow | null = null;
+        for (const filePath of initialFiles) {
+          prevWin = createMainWindow([filePath], prevWin);
+        }
       }
+      updaterController.initialize();
+
+      app.on('activate', () => {
+        if (openWindows.size === 0) {
+          createMainWindow();
+        }
+      });
+    })
+    .catch((err) => {
+      diagnosticsController.logSync(
+        'error',
+        'main:whenReady',
+        err instanceof Error ? err.message : String(err),
+        err instanceof Error ? err.stack : undefined
+      );
     });
-  });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
@@ -1215,6 +1426,12 @@ if (gotSingleInstanceLock) {
     for (const win of openWindows) {
       unwatchMarkdownForWindow(win);
     }
+    if (recentSelfWritesPruneTimer !== null) {
+      clearTimeout(recentSelfWritesPruneTimer);
+      recentSelfWritesPruneTimer = null;
+    }
     updaterController.dispose();
+    flushWindowStateSync();
+    diagnosticsController.flushSync();
   });
 }

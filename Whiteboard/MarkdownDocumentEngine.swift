@@ -51,9 +51,81 @@ nonisolated struct MarkdownRenderOptions: Equatable, Sendable {
     var title: String = "Markdown Document"
 }
 
+// MARK: - Thread-Safe Bounded Render Caches
+
+private nonisolated final class MarkdownBoundedStringCache: @unchecked Sendable {
+    private let cache = NSCache<NSString, NSString>()
+
+    init(countLimit: Int, totalCostLimit: Int) {
+        cache.countLimit = countLimit
+        cache.totalCostLimit = totalCostLimit
+    }
+
+    func value(forKey key: String) -> String? {
+        cache.object(forKey: key as NSString) as String?
+    }
+
+    func setValue(_ value: String, forKey key: String) {
+        cache.setObject(value as NSString, forKey: key as NSString, cost: max(1, value.utf8.count))
+    }
+}
+
 // MARK: - Pure-Swift CommonMark + GFM Parser & HTML Document Builder
 
 nonisolated enum MarkdownDocumentEngine {
+
+    // Bounded, thread-safe caches for expensive preview/render artifacts:
+    // - Local image disk read + base64 data URI (keyed by canonical path + size + mtime)
+    // - Compiled LaTeX -> MathML output (keyed by display mode + source expression)
+    // - Rendered Mermaid -> SVG HTML output (keyed by diagram source)
+    private static let localImageDataURICache = MarkdownBoundedStringCache(
+        countLimit: 48,
+        totalCostLimit: 64 * 1024 * 1024
+    )
+    private static let mathMLCache = MarkdownBoundedStringCache(
+        countLimit: 512,
+        totalCostLimit: 8 * 1024 * 1024
+    )
+    private static let mermaidSVGCache = MarkdownBoundedStringCache(
+        countLimit: 128,
+        totalCostLimit: 16 * 1024 * 1024
+    )
+
+    private static func cachedRenderMathML(_ latex: String, display: Bool) -> String {
+        let key = "\(display ? "D" : "I"):\(latex)"
+        if let hit = mathMLCache.value(forKey: key) {
+            return hit
+        }
+        let rendered = LaTeXMathMLConverter.render(latex, display: display)
+        mathMLCache.setValue(rendered, forKey: key)
+        return rendered
+    }
+
+    private static func cachedRenderMermaid(_ source: String) -> String {
+        if let hit = mermaidSVGCache.value(forKey: source) {
+            return hit
+        }
+        let rendered = MermaidSVGRenderer.render(source)
+        mermaidSVGCache.setValue(rendered, forKey: source)
+        return rendered
+    }
+
+    // Hoisted constant inline delimiter tokens & sanitizer tag sets (avoids per-char heap allocations)
+    private static let tokCloseLatexParen: [Character] = ["\\", ")"]
+    private static let tokDoubleDollar: [Character] = ["$", "$"]
+    private static let tokCloseBracket: [Character] = ["]"]
+    private static let tokCommentOpen: [Character] = ["<", "!", "-", "-"]
+    private static let tokCommentClose: [Character] = ["-", "-", ">"]
+    private static let tokTripleStar: [Character] = ["*", "*", "*"]
+    private static let tokTripleUnderscore: [Character] = ["_", "_", "_"]
+    private static let tokDoubleStar: [Character] = ["*", "*"]
+    private static let tokDoubleUnderscore: [Character] = ["_", "_"]
+    private static let tokDoubleTilde: [Character] = ["~", "~"]
+    private static let tokDoubleEquals: [Character] = ["=", "="]
+    private static let tokHTTPSPrefix: [Character] = Array("https://")
+    private static let tokHTTPPrefix: [Character] = Array("http://")
+    private static let stripWithBodyTags: Set<String> = ["script", "iframe", "style", "object", "embed", "applet", "noscript"]
+    private static let safeInlineHTMLTags: Set<String> = ["u", "sup", "sub", "kbd", "mark", "del", "s", "em", "strong", "b", "i"]
 
     // MARK: - Starter Template
 
@@ -500,10 +572,10 @@ nonisolated enum MarkdownDocumentEngine {
                 let lang = infoString.split(whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
                 let rawCode = codeLines.joined(separator: "\n")
                 if lang == "math" || lang == "latex" || lang == "tex" {
-                    let mathML = LaTeXMathMLConverter.render(rawCode, display: true)
+                    let mathML = cachedRenderMathML(rawCode, display: true)
                     html += "<div class=\"md-math-display\" data-line=\"\(startLine)\">\(mathML)</div>\n"
                 } else if lang == "mermaid" {
-                    html += MermaidSVGRenderer.render(rawCode) + "\n"
+                    html += cachedRenderMermaid(rawCode) + "\n"
                 } else {
                     html += renderCodeBlockHTML(lines: codeLines, rawCode: rawCode, language: lang.isEmpty ? nil : lang, startLine: startLine, context: &context)
                 }
@@ -516,7 +588,7 @@ nonisolated enum MarkdownDocumentEngine {
                 let afterOpen = String(trimmed.dropFirst(2))
                 if let closeRange = afterOpen.range(of: "$$"), !afterOpen.trimmingCharacters(in: .whitespaces).isEmpty {
                     let expr = String(afterOpen[..<closeRange.lowerBound])
-                    let mathML = LaTeXMathMLConverter.render(expr, display: true)
+                    let mathML = cachedRenderMathML(expr, display: true)
                     html += "<div class=\"md-math-display\" data-line=\"\(startLine)\">\(mathML)</div>\n"
                     i += 1
                     continue
@@ -541,7 +613,7 @@ nonisolated enum MarkdownDocumentEngine {
                         i += 1
                     }
                     let expr = mathLines.joined(separator: "\n")
-                    let mathML = LaTeXMathMLConverter.render(expr, display: true)
+                    let mathML = cachedRenderMathML(expr, display: true)
                     html += "<div class=\"md-math-display\" data-line=\"\(startLine)\">\(mathML)</div>\n"
                     continue
                 }
@@ -1169,15 +1241,15 @@ nonisolated enum MarkdownDocumentEngine {
                 let next = chars[i + 1]
                 // Inline LaTeX \(...\)
                 if next == "(" {
-                    if let closeIdx = findClosing(["\\", ")"], from: i + 2) {
+                    if let closeIdx = findClosing(tokCloseLatexParen, from: i + 2) {
                         let expr = String(chars[(i + 2)..<closeIdx])
-                        out += LaTeXMathMLConverter.render(expr, display: false)
+                        out += cachedRenderMathML(expr, display: false)
                         i = closeIdx + 2
                         continue
                     }
                 }
                 if "\\`*_{}[]()#+-.!$|~<>".contains(next) {
-                    out += escapeHTML(String(next))
+                    appendEscapedChar(next, to: &out)
                     i += 2
                     continue
                 }
@@ -1211,9 +1283,9 @@ nonisolated enum MarkdownDocumentEngine {
             // 3. Inline LaTeX math ($...$ and inline $$...$$)
             if ch == "$" {
                 if i + 1 < n && chars[i + 1] == "$" {
-                    if let closeIdx = findClosing(["$", "$"], from: i + 2), closeIdx > i + 2 {
+                    if let closeIdx = findClosing(tokDoubleDollar, from: i + 2), closeIdx > i + 2 {
                         let expr = String(chars[(i + 2)..<closeIdx])
-                        out += LaTeXMathMLConverter.render(expr, display: true)
+                        out += cachedRenderMathML(expr, display: true)
                         i = closeIdx + 2
                         continue
                     }
@@ -1232,7 +1304,7 @@ nonisolated enum MarkdownDocumentEngine {
                     if let closeIdx, closeIdx > i + 1 {
                         let expr = String(chars[(i + 1)..<closeIdx])
                         if LaTeXMathMLConverter.isLikelyInlineMath(expr) {
-                            out += LaTeXMathMLConverter.render(expr, display: false)
+                            out += cachedRenderMathML(expr, display: false)
                             i = closeIdx + 1
                             continue
                         }
@@ -1251,7 +1323,7 @@ nonisolated enum MarkdownDocumentEngine {
 
             // 5. Footnote reference: [^id]
             if ch == "[", i + 1 < n, chars[i + 1] == "^" {
-                if let closeIdx = findClosing(["]"], from: i + 2), closeIdx > i + 2 {
+                if let closeIdx = findClosing(tokCloseBracket, from: i + 2), closeIdx > i + 2 {
                     let key = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
                     if !key.isEmpty && !key.contains(" ") && context.footnoteDefs[key] != nil {
                         let num = context.registerFootnote(key)
@@ -1275,8 +1347,8 @@ nonisolated enum MarkdownDocumentEngine {
             // 7. Safe inline HTML tags, autolinks (<https://...>), and strict XSS tag stripping
             if ch == "<" {
                 // HTML comment <!-- ... --> -> strip cleanly
-                if matches(["<", "!", "-", "-"], at: i),
-                   let closeComment = findClosing(["-", "-", ">"], from: i + 4) {
+                if matches(tokCommentOpen, at: i),
+                   let closeComment = findClosing(tokCommentClose, from: i + 4) {
                     i = closeComment + 3
                     continue
                 }
@@ -1308,7 +1380,6 @@ nonisolated enum MarkdownDocumentEngine {
                         let tagName = String(afterSlash.prefix(while: { $0.isLetter || $0.isNumber })).lowercased()
 
                         // Strip dangerous container elements + their entire inner payload
-                        let stripWithBodyTags: Set<String> = ["script", "iframe", "style", "object", "embed", "applet", "noscript"]
                         if !isClosing && stripWithBodyTags.contains(tagName) {
                             let closeToken = Array("</\(tagName)>")
                             if let closePos = findClosing(closeToken, from: gt + 1, caseInsensitive: true) {
@@ -1320,8 +1391,7 @@ nonisolated enum MarkdownDocumentEngine {
                         }
 
                         // Allowed safe inline tags (strip ALL attributes including any on*= handlers!)
-                        let safeTags: Set<String> = ["u", "sup", "sub", "kbd", "mark", "del", "s", "em", "strong", "b", "i"]
-                        if !isClosing && safeTags.contains(tagName) {
+                        if !isClosing && safeInlineHTMLTags.contains(tagName) {
                             let closeSeq = Array("</\(tagName)>")
                             if let closeIdx = findClosing(closeSeq, from: gt + 1, caseInsensitive: true) {
                                 let inner = String(chars[(gt + 1)..<closeIdx])
@@ -1347,17 +1417,17 @@ nonisolated enum MarkdownDocumentEngine {
             }
 
             // 8. Bold + Italic: ***...*** or ___...___
-            if matches(["*", "*", "*"], at: i),
-               let closeIdx = findClosing(["*", "*", "*"], from: i + 3),
+            if ch == "*", matches(tokTripleStar, at: i),
+               let closeIdx = findClosing(tokTripleStar, from: i + 3),
                closeIdx > i + 3 {
                 let inner = String(chars[(i + 3)..<closeIdx])
                 out += "<strong><em>\(parseInline(inner, context: &context))</em></strong>"
                 i = closeIdx + 3
                 continue
             }
-            if matches(["_", "_", "_"], at: i),
+            if ch == "_", matches(tokTripleUnderscore, at: i),
                (i == 0 || !isWordChar(chars[i - 1])),
-               let closeIdx = findClosing(["_", "_", "_"], from: i + 3),
+               let closeIdx = findClosing(tokTripleUnderscore, from: i + 3),
                closeIdx > i + 3 {
                 let inner = String(chars[(i + 3)..<closeIdx])
                 out += "<strong><em>\(parseInline(inner, context: &context))</em></strong>"
@@ -1366,17 +1436,17 @@ nonisolated enum MarkdownDocumentEngine {
             }
 
             // 9. Bold: **...** or __...__
-            if matches(["*", "*"], at: i),
-               let closeIdx = findClosing(["*", "*"], from: i + 2),
+            if ch == "*", matches(tokDoubleStar, at: i),
+               let closeIdx = findClosing(tokDoubleStar, from: i + 2),
                closeIdx > i + 2 {
                 let inner = String(chars[(i + 2)..<closeIdx])
                 out += "<strong>\(parseInline(inner, context: &context))</strong>"
                 i = closeIdx + 2
                 continue
             }
-            if matches(["_", "_"], at: i),
+            if ch == "_", matches(tokDoubleUnderscore, at: i),
                (i == 0 || !isWordChar(chars[i - 1])),
-               let closeIdx = findClosing(["_", "_"], from: i + 2),
+               let closeIdx = findClosing(tokDoubleUnderscore, from: i + 2),
                closeIdx > i + 2,
                (closeIdx + 2 >= n || !isWordChar(chars[closeIdx + 2])) {
                 let inner = String(chars[(i + 2)..<closeIdx])
@@ -1386,8 +1456,8 @@ nonisolated enum MarkdownDocumentEngine {
             }
 
             // 10. Strikethrough: ~~...~~
-            if matches(["~", "~"], at: i),
-               let closeIdx = findClosing(["~", "~"], from: i + 2),
+            if ch == "~", matches(tokDoubleTilde, at: i),
+               let closeIdx = findClosing(tokDoubleTilde, from: i + 2),
                closeIdx > i + 2 {
                 let inner = String(chars[(i + 2)..<closeIdx])
                 out += "<del>\(parseInline(inner, context: &context))</del>"
@@ -1396,8 +1466,8 @@ nonisolated enum MarkdownDocumentEngine {
             }
 
             // 11. Highlight: ==...==
-            if matches(["=", "="], at: i),
-               let closeIdx = findClosing(["=", "="], from: i + 2),
+            if ch == "=", matches(tokDoubleEquals, at: i),
+               let closeIdx = findClosing(tokDoubleEquals, from: i + 2),
                closeIdx > i + 2 {
                 let inner = String(chars[(i + 2)..<closeIdx])
                 out += "<mark>\(parseInline(inner, context: &context))</mark>"
@@ -1453,7 +1523,7 @@ nonisolated enum MarkdownDocumentEngine {
             }
 
             // 14. Bare URL autolink: https://... or http://...
-            if (matches(Array("https://"), at: i) || matches(Array("http://"), at: i)) && (i == 0 || !isWordChar(chars[i - 1])) {
+            if ch == "h", (matches(tokHTTPSPrefix, at: i) || matches(tokHTTPPrefix, at: i)) && (i == 0 || !isWordChar(chars[i - 1])) {
                 var j = i
                 while j < n && !chars[j].isWhitespace && !"<>\"".contains(chars[j]) {
                     j += 1
@@ -1476,10 +1546,22 @@ nonisolated enum MarkdownDocumentEngine {
                 }
             }
 
-            out += escapeHTML(String(ch))
+            appendEscapedChar(ch, to: &out)
             i += 1
         }
         return out
+    }
+
+    @inline(__always)
+    private static func appendEscapedChar(_ ch: Character, to out: inout String) {
+        switch ch {
+        case "&": out += "&amp;"
+        case "<": out += "&lt;"
+        case ">": out += "&gt;"
+        case "\"": out += "&quot;"
+        case "'": out += "&#39;"
+        default: out.append(ch)
+        }
     }
 
     private static func isWordChar(_ ch: Character) -> Bool {
@@ -1671,17 +1753,24 @@ nonisolated enum MarkdownDocumentEngine {
             if let hit = assets[cleanKey] { return hit }
         }
 
-        // Resolve local relative image asset against linked file's directory -> inline base64 data URI
+        // Resolve local relative image asset against linked file's directory -> inline base64 data URI (cached by path + size + mtime)
         if let baseDir = context.baseDirectoryURL, !lower.contains(":") {
             let decodedPath = trimmed.removingPercentEncoding ?? trimmed
             let candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
-            if FileManager.default.fileExists(atPath: candidate.path),
-               let mime = safeImageMimeType(forExtension: candidate.pathExtension.lowercased()),
+            if let mime = safeImageMimeType(forExtension: candidate.pathExtension.lowercased()),
                let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
                let size = attrs[.size] as? NSNumber,
-               size.intValue <= 15 * 1024 * 1024,
-               let data = try? Data(contentsOf: candidate) {
-                return "data:\(mime);base64,\(data.base64EncodedString())"
+               size.intValue <= 15 * 1024 * 1024 {
+                let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+                let cacheKey = "\(candidate.path)|\(size.intValue)|\(mtime)"
+                if let cached = localImageDataURICache.value(forKey: cacheKey) {
+                    return cached
+                }
+                if let data = try? Data(contentsOf: candidate) {
+                    let dataURI = "data:\(mime);base64,\(data.base64EncodedString())"
+                    localImageDataURICache.setValue(dataURI, forKey: cacheKey)
+                    return dataURI
+                }
             }
         }
 
@@ -2390,16 +2479,23 @@ nonisolated enum MarkdownDocumentEngine {
       // - Double-clicking empty space in Read mode switches directly into Edit view when enabled in Settings.
       var isPointerSelecting = false;
       var selectionSyncTimer = null;
+      var hasActiveSelection = false;
 
       function emitTextSelection(clearIfEmpty) {
         var sel = window.getSelection && window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-          if (clearIfEmpty) post({ type: 'clearSelection' });
+          if (clearIfEmpty && hasActiveSelection) {
+            hasActiveSelection = false;
+            post({ type: 'clearSelection' });
+          }
           return false;
         }
         var text = sel.toString().trim();
         if (!text) {
-          if (clearIfEmpty) post({ type: 'clearSelection' });
+          if (clearIfEmpty && hasActiveSelection) {
+            hasActiveSelection = false;
+            post({ type: 'clearSelection' });
+          }
           return false;
         }
         var range = sel.getRangeAt(0);
@@ -2409,9 +2505,13 @@ nonisolated enum MarkdownDocumentEngine {
           if (rects && rects.length > 0) rect = rects[0];
         }
         if (!rect || (rect.width < 1 && rect.height < 1)) {
-          if (clearIfEmpty) post({ type: 'clearSelection' });
+          if (clearIfEmpty && hasActiveSelection) {
+            hasActiveSelection = false;
+            post({ type: 'clearSelection' });
+          }
           return false;
         }
+        hasActiveSelection = true;
         post({
           type: 'textSelection',
           text: text,
@@ -2478,7 +2578,10 @@ nonisolated enum MarkdownDocumentEngine {
       }
 
       window.addEventListener('scroll', function() {
-        post({ type: 'clearSelection' });
+        if (hasActiveSelection) {
+          hasActiveSelection = false;
+          post({ type: 'clearSelection' });
+        }
         if (scrollTimer) return;
         scrollTimer = setTimeout(function() {
           scrollTimer = null;

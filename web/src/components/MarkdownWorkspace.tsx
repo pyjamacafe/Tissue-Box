@@ -8,6 +8,7 @@ import type {
   MarkdownViewMode,
 } from '../types/model';
 import {
+  extractMarkdownMetadata,
   renderMarkdownDocument,
   toggleTaskListItemInSource,
   type MarkdownHeading,
@@ -466,16 +467,52 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [showTypography, showExportMenu]);
 
-  // Render Markdown -> HTML, frontmatter, TOC headings, stats
-  const rendered = useMemo(
-    () =>
-      renderMarkdownDocument(mdDoc.source, {
-        theme: effectiveTheme,
-        embeddedAssets: mdDoc.embeddedAssets,
-        resolveAssetUrl: (src) => resolvedLocalAssets[src],
-      }),
-    [mdDoc.source, effectiveTheme, mdDoc.embeddedAssets, resolvedLocalAssets]
-  );
+  // Debounce live preview rendering during typing in Split/Edit modes (~200ms),
+  // while flushing immediately on Read mode, board switches, or exiting Edit mode.
+  const [debouncedSource, setDebouncedSource] = useState<string>(mdDoc.source);
+  const prevViewModeForRenderRef = useRef<MarkdownViewMode>(viewMode);
+  const prevBoardIdForRenderRef = useRef<string>(boardId);
+
+  const isEnteringPreviewFromEdit =
+    prevViewModeForRenderRef.current === 'edit' && viewMode !== 'edit';
+  const isBoardChangedForRender = prevBoardIdForRenderRef.current !== boardId;
+  const effectiveRenderSource =
+    viewMode === 'read' || isEnteringPreviewFromEdit || isBoardChangedForRender
+      ? mdDoc.source
+      : debouncedSource;
+
+  useEffect(() => {
+    prevViewModeForRenderRef.current = viewMode;
+    prevBoardIdForRenderRef.current = boardId;
+  });
+
+  useEffect(() => {
+    if (viewMode === 'read' || isEnteringPreviewFromEdit || isBoardChangedForRender) {
+      setDebouncedSource(mdDoc.source);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSource(mdDoc.source);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [mdDoc.source, viewMode, boardId, isEnteringPreviewFromEdit, isBoardChangedForRender]);
+
+  // Render Markdown -> HTML, frontmatter, TOC headings, stats.
+  // Skip preview HTML / KaTeX / Mermaid rendering completely while in Edit-only mode.
+  const rendered = useMemo(() => {
+    if (viewMode === 'edit') {
+      const meta = extractMarkdownMetadata(effectiveRenderSource);
+      return {
+        html: '',
+        ...meta,
+      };
+    }
+    return renderMarkdownDocument(effectiveRenderSource, {
+      theme: effectiveTheme,
+      embeddedAssets: mdDoc.embeddedAssets,
+      resolveAssetUrl: (src) => resolvedLocalAssets[src],
+    });
+  }, [viewMode, effectiveRenderSource, effectiveTheme, mdDoc.embeddedAssets, resolvedLocalAssets]);
 
   // Resolve any local relative <img data-md-local-src="..."> on Desktop
   useEffect(() => {
@@ -847,6 +884,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         if (lineNum > 0) {
           const nextSrc = toggleTaskListItemInSource(mdDoc.source, lineNum);
           if (nextSrc !== mdDoc.source) {
+            setDebouncedSource(nextSrc);
             drawingStore.updateMarkdownSource(nextSrc);
           }
         }
@@ -898,6 +936,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   );
 
   // In-document search highlighting (Preview & Editor)
+  const searchTriggerSource = viewMode === 'edit' ? mdDoc.source : rendered.html;
   useEffect(() => {
     if (!showSearch || !searchQuery.trim()) {
       if (previewArticleRef.current) clearSearchMarks(previewArticleRef.current);
@@ -910,7 +949,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
     if (viewMode === 'edit') {
       const needle = searchQuery.toLowerCase();
-      const haystack = mdDoc.source.toLowerCase();
+      const haystack = searchTriggerSource.toLowerCase();
       const offsets: number[] = [];
       let idx = haystack.indexOf(needle);
       while (idx >= 0) {
@@ -933,7 +972,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       hits[0].classList.add('is-active');
       hits[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [showSearch, searchQuery, rendered.html, viewMode, mdDoc.source]);
+  }, [showSearch, searchQuery, searchTriggerSource, viewMode]);
 
   const focusSearchMatch = useCallback(
     (nextIndex: number) => {

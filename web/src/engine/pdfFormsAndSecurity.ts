@@ -87,9 +87,8 @@ function parsePDFHeaderVersion(bytes: Uint8Array): string {
 
 /**
  * Checks whether `bytes` is a password-protected PDF and optionally unlocks it using `password`.
- * Uses `pdfjs-dist` to distinguish `NEED_PASSWORD` vs `INCORRECT_PASSWORD`.
- * When unlocked with a password, verifies structure with `pdf-lib` and preserves clean bytes
- * (along with the session `password` if the PDF stream remains encrypted for `pdf.js`).
+ * Uses `pdfjs-dist` to distinguish `NEED_PASSWORD` vs `INCORRECT_PASSWORD`, preserving the original
+ * PDF bytes along with the verified session `password` for `pdf.js` rendering.
  */
 export async function checkAndUnlockPDF(
   bytes: Uint8Array,
@@ -113,20 +112,9 @@ export async function checkAndUnlockPDF(
     docProxy = await loadingTask.promise;
     const pageCount = docProxy.numPages;
 
-    // Check whether pdf-lib sees unencrypted bytes or an encrypted stream.
-    let outputBytes = bytes;
-    try {
-      const libDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      if (!libDoc.isEncrypted) {
-        outputBytes = bytes;
-      }
-    } catch {
-      // Keep original bytes; pdf.js can still render using the verified session password.
-    }
-
     return {
       status: 'ok',
-      bytes: outputBytes,
+      bytes,
       pageCount,
       ...(password !== undefined ? { password } : {}),
     };

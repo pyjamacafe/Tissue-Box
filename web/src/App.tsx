@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasStage } from './components/CanvasStage';
 import { Icon } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
@@ -698,24 +698,66 @@ export const App: React.FC = () => {
     })();
   }, []);
 
-  // Load/generate thumbnails whenever welcome screen or theme changes
+  // Stable signature of thumbnail-relevant board metadata so unrelated edits
+  // (pin/unpin, folder moves, lastOpened updates, canvas/PDF renames) don't re-trigger thumbnail loading.
+  const thumbnailBoardsKey = useMemo(
+    () => boards.map((b) => `${b.id}:${b.modified}:${b.isMarkdown ? b.name : ''}`).join('|'),
+    [boards]
+  );
+  const loadedThumbCacheRef = useRef<{
+    themeKey: string;
+    entries: Map<string, { sig: string; url: string }>;
+  }>({ themeKey: '', entries: new Map() });
+
+  // Load/generate thumbnails ONLY when Welcome Grid (thumbnails) view is active
   useEffect(() => {
-    if (!showWelcome || boards.length === 0) return;
+    if (!showWelcome || viewMode !== 'thumbnails') return;
+    const currentBoards = boardsRef.current;
+    if (currentBoards.length === 0) {
+      loadedThumbCacheRef.current.entries.clear();
+      setThumbnails((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+
+    const isDark = state.appSettings.isDarkMode;
+    const isWarm = state.appSettings.isWarmPaper;
+    const themeKey = `${isDark ? '1' : '0'}:${isWarm ? '1' : '0'}`;
+    if (loadedThumbCacheRef.current.themeKey !== themeKey) {
+      loadedThumbCacheRef.current = { themeKey, entries: new Map() };
+    }
+
     let cancelled = false;
     (async () => {
+      const cache = loadedThumbCacheRef.current.entries;
       const next: Record<string, string> = {};
-      for (const b of boards) {
-        const cached = await boardStore.loadThumbnail(b.id, state.appSettings.isDarkMode);
+      const activeIds = new Set<string>();
+
+      for (const b of currentBoards) {
+        if (cancelled) return;
+        activeIds.add(b.id);
+        const sig = `${b.modified}:${b.isMarkdown ? b.name : ''}`;
+        const memHit = cache.get(b.id);
+        if (memHit && memHit.sig === sig) {
+          next[b.id] = memHit.url;
+          continue;
+        }
+
+        const cached = await boardStore.loadThumbnail(b.id, isDark);
+        if (cancelled) return;
         if (cached) {
+          cache.set(b.id, { sig, url: cached });
           next[b.id] = cached;
           continue;
         }
+
         const data = await boardStore.loadBoard(b.id);
+        if (cancelled) return;
         if (!data) continue;
+
         const url = data.markdownDocument
           ? renderMarkdownThumbnailDataUrl(data.markdownDocument.source, b.name, {
-              isDarkMode: state.appSettings.isDarkMode,
-              isWarmPaper: data.markdownDocument.warmPaper ?? state.appSettings.isWarmPaper,
+              isDarkMode: isDark,
+              isWarmPaper: data.markdownDocument.warmPaper ?? isWarm,
             })
           : await renderBoardThumbnailDataUrl({
               strokes: data.strokes,
@@ -730,20 +772,28 @@ export const App: React.FC = () => {
               fillPresets: drawingStore.fillPresets,
               shapePresets: drawingStore.shapePresets,
               textPresets: drawingStore.textPresets,
-              isDarkMode: state.appSettings.isDarkMode,
-              isWarmPaper: state.appSettings.isWarmPaper,
+              isDarkMode: isDark,
+              isWarmPaper: isWarm,
             });
+        if (cancelled) return;
         if (url) {
-          await boardStore.saveThumbnail(b.id, state.appSettings.isDarkMode, url);
+          await boardStore.saveThumbnail(b.id, isDark, url);
+          if (cancelled) return;
+          cache.set(b.id, { sig, url });
           next[b.id] = url;
         }
       }
-      if (!cancelled) setThumbnails(next);
+
+      if (cancelled) return;
+      for (const key of Array.from(cache.keys())) {
+        if (!activeIds.has(key)) cache.delete(key);
+      }
+      setThumbnails(next);
     })();
     return () => {
       cancelled = true;
     };
-  }, [showWelcome, boards, state.appSettings.isDarkMode, state.appSettings.isWarmPaper]);
+  }, [showWelcome, viewMode, thumbnailBoardsKey, state.appSettings.isDarkMode, state.appSettings.isWarmPaper]);
 
   // Broadcast index / board content changes across Electron windows / browser tabs
   const broadcastIndexSync = useCallback(() => {

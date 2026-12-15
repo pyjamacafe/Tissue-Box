@@ -403,22 +403,104 @@ export function toggleTaskListItemInSource(source: string, oneBasedLine: number)
 }
 
 // ============================================================================
+// Bounded LRU Caches (KaTeX Math & Mermaid Diagrams)
+// ============================================================================
+
+class BoundedLRUCache<V> {
+  private readonly map = new Map<string, V>();
+  hits = 0;
+  misses = 0;
+
+  constructor(private readonly maxEntries: number) {}
+
+  get(key: string): V | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) {
+      this.misses++;
+      return undefined;
+    }
+    this.hits++;
+    // Refresh recency
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: string, value: V): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey);
+      }
+    }
+    this.map.set(key, value);
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+
+  clear(): void {
+    this.map.clear();
+    this.hits = 0;
+    this.misses = 0;
+  }
+}
+
+const KATEX_LRU_CACHE = new BoundedLRUCache<string>(256);
+const MERMAID_LRU_CACHE = new BoundedLRUCache<string>(128);
+
+export interface MarkdownRenderCacheStats {
+  katexSize: number;
+  katexHits: number;
+  katexMisses: number;
+  mermaidSize: number;
+  mermaidHits: number;
+  mermaidMisses: number;
+}
+
+export function getMarkdownRenderCacheStats(): MarkdownRenderCacheStats {
+  return {
+    katexSize: KATEX_LRU_CACHE.size,
+    katexHits: KATEX_LRU_CACHE.hits,
+    katexMisses: KATEX_LRU_CACHE.misses,
+    mermaidSize: MERMAID_LRU_CACHE.size,
+    mermaidHits: MERMAID_LRU_CACHE.hits,
+    mermaidMisses: MERMAID_LRU_CACHE.misses,
+  };
+}
+
+export function clearMarkdownRenderCaches(): void {
+  KATEX_LRU_CACHE.clear();
+  MERMAID_LRU_CACHE.clear();
+}
+
+// ============================================================================
 // LaTeX Math Rendering via KaTeX
 // ============================================================================
 
 function renderKatex(tex: string, displayMode: boolean): string {
+  const cacheKey = `${displayMode ? '1' : '0'}:${tex}`;
+  const cached = KATEX_LRU_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let html: string;
   try {
-    return katex.renderToString(tex.trim(), {
+    html = katex.renderToString(tex.trim(), {
       displayMode,
       throwOnError: false,
       strict: false,
       trust: false,
     });
   } catch {
-    return displayMode
+    html = displayMode
       ? `<pre class="md-math-fallback"><code>${escapeHtml(tex)}</code></pre>`
       : `<code class="md-math-fallback">${escapeHtml(tex)}</code>`;
   }
+  KATEX_LRU_CACHE.set(cacheKey, html);
+  return html;
 }
 
 /**
@@ -1355,19 +1437,23 @@ function parseBlocks(
       if (lowLang === 'math' || lowLang === 'latex' || lowLang === 'tex') {
         parts.push(`<div class="md-math-block">${renderKatex(codeLines.join('\n'), true)}</div>`);
       } else if (lowLang === 'mermaid') {
-        const rendered = renderMermaidToSVG(codeLines.join('\n'), { theme: ctx.theme });
-        if (rendered.isFallback) {
-          parts.push(
-            `<div class="md-mermaid-fallback">` +
+        const mermaidSource = codeLines.join('\n');
+        const mermaidCacheKey = `${ctx.theme}\0${mermaidSource}`;
+        let mermaidHtml = MERMAID_LRU_CACHE.get(mermaidCacheKey);
+        if (mermaidHtml === undefined) {
+          const rendered = renderMermaidToSVG(mermaidSource, { theme: ctx.theme });
+          if (rendered.isFallback) {
+            mermaidHtml =
+              `<div class="md-mermaid-fallback">` +
               `<div class="md-mermaid-fallback-banner">Mermaid diagram preview unavailable — showing source</div>` +
               renderCodeBlockHtml(codeLines, 'mermaid') +
-              `</div>`
-          );
-        } else {
-          parts.push(
-            `<div class="md-mermaid-block" data-diagram-type="${escapeHtml(rendered.diagramType)}">${rendered.svg}</div>`
-          );
+              `</div>`;
+          } else {
+            mermaidHtml = `<div class="md-mermaid-block" data-diagram-type="${escapeHtml(rendered.diagramType)}">${rendered.svg}</div>`;
+          }
+          MERMAID_LRU_CACHE.set(mermaidCacheKey, mermaidHtml);
         }
+        parts.push(mermaidHtml);
       } else {
         parts.push(renderCodeBlockHtml(codeLines, lang));
       }
@@ -1684,6 +1770,159 @@ function parseListBlock(
 // Main Render Entry Point
 // ============================================================================
 
+function computeWordAndLineStats(
+  normalized: string,
+  bodyLines: string[],
+  lineOffset: number
+): Pick<MarkdownStats, 'words' | 'characters' | 'lines' | 'readingTimeMinutes'> {
+  const totalLines = normalized.length === 0 ? 0 : lineOffset + bodyLines.length;
+  let inFence: string | null = null;
+  const wordParts: string[] = [];
+
+  for (let i = 0; i < bodyLines.length; i++) {
+    const line = bodyLines[i];
+    const trimmed = line.trim();
+
+    if (inFence) {
+      if (trimmed.startsWith(inFence) && trimmed.replace(new RegExp(`^${inFence[0]}+`), '').trim() === '') {
+        inFence = null;
+      }
+      continue;
+    }
+
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      inFence = fenceMatch[1];
+      continue;
+    }
+
+    wordParts.push(line);
+  }
+
+  const plainForWords = wordParts
+    .join(' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~#>|[\](){}]/g, ' ')
+    .trim();
+  const words = plainForWords ? plainForWords.split(/\s+/).filter(Boolean).length : 0;
+  const readingTimeMinutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 200));
+
+  return {
+    words,
+    characters: normalized.length,
+    lines: totalLines,
+    readingTimeMinutes,
+  };
+}
+
+/**
+ * Lightweight metadata-only pass (frontmatter, outline headings, and document stats)
+ * without inline HTML parsing, KaTeX math, Mermaid SVGs, syntax highlighting, or sanitization.
+ * Used while the Markdown workspace is in Edit-only mode.
+ */
+export function extractMarkdownMetadata(
+  source: string
+): Omit<MarkdownRenderResult, 'html'> {
+  const normalized = source.replace(/\r\n?/g, '\n');
+  const { frontmatter, bodyLines, lineOffset } = parseFrontmatter(normalized);
+  const totalLines = normalized.length === 0 ? 0 : lineOffset + bodyLines.length;
+
+  const headings: MarkdownHeading[] = [];
+  const slugCounts = new Map<string, number>();
+  let codeBlocks = 0;
+  let tables = 0;
+  let taskTotal = 0;
+  let taskCompleted = 0;
+  let inFence: string | null = null;
+  const wordParts: string[] = [];
+
+  for (let i = 0; i < bodyLines.length; i++) {
+    const line = bodyLines[i];
+    const trimmed = line.trim();
+
+    if (inFence) {
+      if (trimmed.startsWith(inFence) && trimmed.replace(new RegExp(`^${inFence[0]}+`), '').trim() === '') {
+        inFence = null;
+      }
+      continue;
+    }
+
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      inFence = fenceMatch[1];
+      codeBlocks++;
+      continue;
+    }
+
+    const oneBasedLine = i + lineOffset + 1;
+
+    // ATX Heading
+    const atxM = /^(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(trimmed);
+    if (atxM) {
+      const level = atxM[1].length;
+      const plainTitle = stripInlineMarkdownForPlainText(atxM[2].trim());
+      const id = allocateHeadingSlug(plainTitle, slugCounts);
+      headings.push({ id, level, text: plainTitle, line: oneBasedLine });
+    } else if (
+      trimmed.length > 0 &&
+      !trimmed.startsWith('>') &&
+      !isHorizontalRule(trimmed) &&
+      matchListMarker(line) === null &&
+      i + 1 < bodyLines.length
+    ) {
+      const nextTrim = bodyLines[i + 1].trim();
+      if (/^={3,}$/.test(nextTrim) || /^-{3,}$/.test(nextTrim)) {
+        const level = nextTrim.startsWith('=') ? 1 : 2;
+        const plainTitle = stripInlineMarkdownForPlainText(trimmed);
+        const id = allocateHeadingSlug(plainTitle, slugCounts);
+        headings.push({ id, level, text: plainTitle, line: oneBasedLine });
+      }
+    }
+
+    const taskMatch = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+/.exec(line);
+    if (taskMatch) {
+      taskTotal++;
+      if (taskMatch[1].toLowerCase() === 'x') taskCompleted++;
+    }
+
+    if (
+      line.includes('|') &&
+      i + 1 < bodyLines.length &&
+      isTableSeparatorLine(bodyLines[i + 1])
+    ) {
+      tables++;
+    }
+
+    wordParts.push(line);
+  }
+
+  const plainForWords = wordParts
+    .join(' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~#>|[\](){}]/g, ' ')
+    .trim();
+  const words = plainForWords ? plainForWords.split(/\s+/).filter(Boolean).length : 0;
+  const readingTimeMinutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 200));
+
+  return {
+    frontmatter,
+    headings,
+    stats: {
+      words,
+      characters: normalized.length,
+      lines: totalLines,
+      readingTimeMinutes,
+      headings: headings.length,
+      codeBlocks,
+      tables,
+      taskTotal,
+      taskCompleted,
+    },
+  };
+}
+
 export function renderMarkdownDocument(
   source: string,
   options: MarkdownRenderOptions = {}
@@ -1727,9 +1966,9 @@ export function renderMarkdownDocument(
 
   const sanitizedHtml = sanitizeHtml(html);
 
-  const baseStats = computeMarkdownStats(normalized);
+  const wordAndLineStats = computeWordAndLineStats(normalized, bodyLines, lineOffset);
   const stats: MarkdownStats = {
-    ...baseStats,
+    ...wordAndLineStats,
     headings: ctx.headings.length,
     codeBlocks: ctx.codeBlockCount,
     tables: ctx.tableCount,

@@ -55,7 +55,7 @@ export class CanvasHistory {
   }
 
   record(snapshot: CanvasSnapshot): void {
-    this.undoStack.push(cloneSnapshot(snapshot));
+    this.undoStack.push(shallowCopySnapshot(snapshot));
     if (this.undoStack.length > this.maxSnapshots) {
       this.undoStack.splice(0, this.undoStack.length - this.maxSnapshots);
     }
@@ -65,26 +65,26 @@ export class CanvasHistory {
   undo(current: CanvasSnapshot): CanvasSnapshot | null {
     const prev = this.undoStack.pop();
     if (!prev) return null;
-    this.redoStack.push(cloneSnapshot(current));
+    this.redoStack.push(shallowCopySnapshot(current));
     if (this.redoStack.length > this.maxSnapshots) {
       this.redoStack.splice(0, this.redoStack.length - this.maxSnapshots);
     }
-    return cloneSnapshot(prev);
+    return prev;
   }
 
   redo(current: CanvasSnapshot): CanvasSnapshot | null {
     const next = this.redoStack.pop();
     if (!next) return null;
-    this.undoStack.push(cloneSnapshot(current));
+    this.undoStack.push(shallowCopySnapshot(current));
     if (this.undoStack.length > this.maxSnapshots) {
       this.undoStack.splice(0, this.undoStack.length - this.maxSnapshots);
     }
-    return cloneSnapshot(next);
+    return next;
   }
 
   mapSnapshots(transform: (snapshot: CanvasSnapshot) => CanvasSnapshot): void {
-    this.undoStack = this.undoStack.map(transform);
-    this.redoStack = this.redoStack.map(transform);
+    this.undoStack = this.undoStack.map((snap) => shallowCopySnapshot(transform(snap)));
+    this.redoStack = this.redoStack.map((snap) => shallowCopySnapshot(transform(snap)));
   }
 
   clear(): void {
@@ -93,47 +93,27 @@ export class CanvasHistory {
   }
 }
 
-function cloneSnapshot(s: CanvasSnapshot): CanvasSnapshot {
+/**
+ * Creates a structurally-shared snapshot copy: top-level collection arrays are shallow-copied
+ * to isolate stack entries from array mutations while sharing immutable committed entity objects
+ * (strokes, fills, placed images, shapes, text labels, and PDF overlays) by reference.
+ */
+function shallowCopySnapshot(s: CanvasSnapshot): CanvasSnapshot {
   return {
-    strokes: s.strokes.map((st) => ({
-      ...st,
-      color: { ...st.color },
-      points: st.points.map((p) => ({ x: p.x, y: p.y })),
-    })),
-    placedImages: s.placedImages.map((img) => ({
-      ...img,
-      position: { ...img.position },
-      size: { ...img.size },
-    })),
-    fills: s.fills.map((f) => ({
-      ...f,
-      color: { ...f.color },
-      contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x, y: p.y }))),
-    })),
-    shapes: (s.shapes ?? []).map((sh) => ({
-      ...sh,
-      start: { ...sh.start },
-      end: { ...sh.end },
-      color: { ...sh.color },
-    })),
-    textLabels: (s.textLabels ?? []).map((t) => ({
-      ...t,
-      position: { ...t.position },
-      color: { ...t.color },
-    })),
+    strokes: [...s.strokes],
+    placedImages: [...s.placedImages],
+    fills: [...s.fills],
+    shapes: [...(s.shapes ?? [])],
+    textLabels: [...(s.textLabels ?? [])],
     selectedStrokeIds: [...s.selectedStrokeIds],
     selectedImageIds: [...s.selectedImageIds],
     selectedFillIds: [...s.selectedFillIds],
     selectedShapeIds: [...(s.selectedShapeIds ?? [])],
     selectedTextIds: [...(s.selectedTextIds ?? [])],
-    selectionBoundary: s.selectionBoundary.map((p) => ({ x: p.x, y: p.y })),
-    pdfTextMarkups: s.pdfTextMarkups?.map((m) => ({
-      ...m,
-      color: { ...m.color },
-      rects: m.rects.map((r) => ({ ...r })),
-    })),
-    pdfStickyNotes: s.pdfStickyNotes?.map((n) => ({ ...n, color: { ...n.color } })),
-    pdfRedactions: s.pdfRedactions?.map((r) => ({ ...r, rect: { ...r.rect } })),
-    pdfLoupes: s.pdfLoupes?.map((l) => ({ ...l })),
+    selectionBoundary: [...s.selectionBoundary],
+    pdfTextMarkups: s.pdfTextMarkups !== undefined ? [...s.pdfTextMarkups] : undefined,
+    pdfStickyNotes: s.pdfStickyNotes !== undefined ? [...s.pdfStickyNotes] : undefined,
+    pdfRedactions: s.pdfRedactions !== undefined ? [...s.pdfRedactions] : undefined,
+    pdfLoupes: s.pdfLoupes !== undefined ? [...s.pdfLoupes] : undefined,
   };
 }

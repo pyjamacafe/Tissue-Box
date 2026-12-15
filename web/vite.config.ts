@@ -198,12 +198,7 @@ export default defineConfig({
       : [
           VitePWA({
             registerType: 'autoUpdate',
-            includeAssets: [
-              'logo.png',
-              'icons/icon-128.png',
-              'icons/icon-256.png',
-              'icons/icon-512.png',
-            ],
+            includeManifestIcons: false,
             manifest: {
               name: 'Tissue Box',
               short_name: 'Tissue Box',
@@ -247,8 +242,27 @@ export default defineConfig({
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest,wasm,txt,woff2}'],
+              // Exclude `webmanifest` here because vite-plugin-pwa injects `manifest.webmanifest`
+              // via `additionalManifestEntries`; exclude `*_nowasm_fallback.js` (~461 KB) from eager precache.
+              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,wasm,txt,woff2}'],
+              globIgnores: ['**/pdfjs/wasm/*_nowasm_fallback.js'],
               maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+              runtimeCaching: [
+                {
+                  urlPattern: /\/pdfjs\/(?:cmaps|standard_fonts|iccs)\//,
+                  handler: 'CacheFirst',
+                  options: {
+                    cacheName: 'pdfjs-runtime-assets',
+                    expiration: {
+                      maxEntries: 256,
+                      maxAgeSeconds: 365 * 24 * 60 * 60,
+                    },
+                    cacheableResponse: {
+                      statuses: [0, 200],
+                    },
+                  },
+                },
+              ],
             },
           }),
         ]),

@@ -95,6 +95,13 @@ nonisolated enum PDFFormAndSecurityEngine {
         private let lock = NSLock()
         private var passwordsByHash: [String: String] = [:]
 
+        var isEmpty: Bool {
+            lock.lock()
+            let empty = passwordsByHash.isEmpty
+            lock.unlock()
+            return empty
+        }
+
         func set(_ password: String, forHash hash: String) {
             lock.lock()
             passwordsByHash[hash] = password
@@ -107,11 +114,43 @@ nonisolated enum PDFFormAndSecurityEngine {
             lock.unlock()
             return pw
         }
+
+        func clear() {
+            lock.lock()
+            passwordsByHash.removeAll()
+            lock.unlock()
+        }
+    }
+
+    private final class ContentHashCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count: Int = 0
+
+        func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+
+        var value: Int {
+            lock.lock()
+            let v = count
+            lock.unlock()
+            return v
+        }
     }
 
     private static let sessionPasswordStore = SessionPasswordStore()
+    private static let hashCounter = ContentHashCounter()
+
+    static var contentHashEvaluationCount: Int { hashCounter.value }
+
+    static func clearSessionPasswords() {
+        sessionPasswordStore.clear()
+    }
 
     private static func pdfContentHash(_ data: Data) -> String {
+        hashCounter.increment()
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -122,7 +161,7 @@ nonisolated enum PDFFormAndSecurityEngine {
     }
 
     static func sessionPassword(for pdfData: Data) -> String? {
-        guard !pdfData.isEmpty else { return nil }
+        guard !pdfData.isEmpty, !sessionPasswordStore.isEmpty else { return nil }
         return sessionPasswordStore.get(forHash: pdfContentHash(pdfData))
     }
 

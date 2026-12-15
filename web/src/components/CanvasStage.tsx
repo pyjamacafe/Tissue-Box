@@ -376,6 +376,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   boardIdRef.current = boardId;
   const canRecordLocationRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const containerRectRef = useRef<DOMRect | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -750,8 +751,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const updateRect = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        containerRectRef.current = el.getBoundingClientRect();
+      }
+    };
     const update = () => {
       if (el.clientWidth > 0 && el.clientHeight > 0) {
+        containerRectRef.current = el.getBoundingClientRect();
         const nextSize = { width: el.clientWidth, height: el.clientHeight };
         canvasSizeRef.current = nextSize;
         setCanvasSize(nextSize);
@@ -783,7 +790,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    return () => ro.disconnect();
+    window.addEventListener('resize', updateRect, { passive: true });
+    window.addEventListener('scroll', updateRect, { passive: true });
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateRect);
+      window.removeEventListener('scroll', updateRect);
+    };
   }, []);
 
   // Spacebar panning support
@@ -1280,11 +1293,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.round(canvasSize.width * dpr));
-    canvas.height = Math.max(1, Math.round(canvasSize.height * dpr));
+    const w = Math.max(1, Math.round(canvasSize.width * dpr));
+    const h = Math.max(1, Math.round(canvasSize.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvasSize.width, canvasSize.height);
     if (state.pdfDocument) {
       drawPDFDeskBackdrop(ctx, canvasSize.width, canvasSize.height, state.appSettings.isDarkMode);
     } else {
@@ -1314,8 +1332,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.round(canvasSize.width * dpr));
-    canvas.height = Math.max(1, Math.round(canvasSize.height * dpr));
+    const w = Math.max(1, Math.round(canvasSize.width * dpr));
+    const h = Math.max(1, Math.round(canvasSize.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -2095,10 +2117,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
       if (e.ctrlKey || e.metaKey) {
+        let rect = containerRectRef.current;
+        if (!rect) {
+          rect = el.getBoundingClientRect();
+          containerRectRef.current = rect;
+        }
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
         stopScrollInertia();
         if (pdfZoomLockedRef.current) return;
         if (pdfDocRef.current) {
@@ -2190,7 +2216,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   }, []);
 
   const toCanvas = (clientX: number, clientY: number): Point => {
-    const rect = containerRef.current!.getBoundingClientRect();
+    let rect = containerRectRef.current;
+    if (!rect) {
+      const el = containerRef.current;
+      if (!el) return { x: 0, y: 0 };
+      rect = el.getBoundingClientRect();
+      containerRectRef.current = rect;
+    }
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
     const v = viewportRef.current;
@@ -2376,6 +2408,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
     if (!el) return;
+    containerRectRef.current = el.getBoundingClientRect();
 
     const nowMs = performance.now();
     const stylusModeActive = state.appSettings.pencilOnly || state.sessionStylusMode;
@@ -2915,7 +2948,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     }
 
-    const rect = containerRef.current?.getBoundingClientRect();
+    let rect = containerRectRef.current;
+    if (!rect && containerRef.current) {
+      rect = containerRef.current.getBoundingClientRect();
+      containerRectRef.current = rect;
+    }
 
     if (e.pointerType === 'touch' && touchPoints.current.has(e.pointerId)) {
       touchPoints.current.set(e.pointerId, { x: e.clientX, y: e.clientY });

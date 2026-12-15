@@ -88,23 +88,58 @@ interface WelcomeScreenProps {
   onShowSettings: () => void;
 }
 
+const shortDateFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+const shortTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: 'numeric',
+  minute: '2-digit',
+});
+const fullDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+let cachedDayBounds: { startToday: number; startYesterday: number; expiresAt: number } | null = null;
+function getDayBoundaries(nowMs: number): { startToday: number; startYesterday: number } {
+  if (cachedDayBounds && nowMs >= cachedDayBounds.startToday && nowMs < cachedDayBounds.expiresAt) {
+    return cachedDayBounds;
+  }
+  const now = new Date(nowMs);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startYesterday = startToday - 86_400_000;
+  cachedDayBounds = {
+    startToday,
+    startYesterday,
+    expiresAt: startToday + 86_400_000,
+  };
+  return cachedDayBounds;
+}
+
 function formatRelativeDate(ts: number): string {
   const diff = Date.now() - ts;
   if (diff < 60_000) return 'Just now';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return shortDateFormatter.format(ts);
 }
 
 function formatFinderDate(ts: number): string {
-  const d = new Date(ts);
-  const now = new Date();
-  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startYesterday = startToday - 86_400_000;
-  const timeStr = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const { startToday, startYesterday } = getDayBoundaries(Date.now());
+  const timeStr = shortTimeFormatter.format(ts);
   if (ts >= startToday) return `Today, ${timeStr}`;
   if (ts >= startYesterday) return `Yesterday, ${timeStr}`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + `, ${timeStr}`;
+  return `${shortDateFormatter.format(ts)}, ${timeStr}`;
+}
+
+function formatFullDateTime(ts: number): string {
+  return fullDateTimeFormatter.format(ts);
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
@@ -249,8 +284,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   };
 
   useEffect(() => {
+    if (resizingColumn !== null) return;
     saveFinderColumnWidths(columnWidths);
-  }, [columnWidths]);
+  }, [columnWidths, resizingColumn]);
 
   useEffect(() => {
     try {
@@ -376,7 +412,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     return map;
   }, [props.folders]);
 
-  const filteredBoards = useMemo(() => {
+  const filteredUnsortedBoards = useMemo(() => {
     let list = uniqueBoards;
     if (section.kind === 'recents') {
       list = recentBoards;
@@ -390,35 +426,40 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     if (q) {
       list = list.filter((b) => b.name.toLowerCase().includes(q));
     }
+    return list;
+  }, [uniqueBoards, props.folders, recentBoards, section, searchText]);
 
+  // Skip flat sorting in List view (which sorts per folder group below) to avoid double-sorting.
+  const filteredBoards = useMemo(() => {
+    if (viewMode === 'list') return filteredUnsortedBoards;
     return sortBoardsForLibrary(
-      list,
+      filteredUnsortedBoards,
       folderNameByBoardId,
       sortColumn,
       sortDirection,
       section.kind === 'recents'
     );
   }, [
-    uniqueBoards,
-    props.folders,
+    viewMode,
+    filteredUnsortedBoards,
     folderNameByBoardId,
-    recentBoards,
-    section,
-    searchText,
     sortColumn,
     sortDirection,
+    section.kind,
   ]);
 
   const groupedListBoards = useMemo(
     () =>
-      groupBoardsByFolderForListView(
-        filteredBoards,
-        props.folders,
-        sortColumn,
-        sortDirection,
-        section.kind === 'recents'
-      ),
-    [filteredBoards, props.folders, sortColumn, sortDirection, section.kind]
+      viewMode === 'list'
+        ? groupBoardsByFolderForListView(
+            filteredUnsortedBoards,
+            props.folders,
+            sortColumn,
+            sortDirection,
+            section.kind === 'recents'
+          )
+        : [],
+    [viewMode, filteredUnsortedBoards, props.folders, sortColumn, sortDirection, section.kind]
   );
 
   const visibleListBoards = useMemo(() => {
@@ -1586,7 +1627,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                               <div
                                 className="finder-cell col-modified"
                                 role="cell"
-                                title={new Date(board.modified).toLocaleString()}
+                                title={formatFullDateTime(board.modified)}
                               >
                                 {formatFinderDate(board.modified)}
                               </div>
@@ -1594,7 +1635,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                               <div
                                 className="finder-cell col-created"
                                 role="cell"
-                                title={new Date(board.created).toLocaleString()}
+                                title={formatFullDateTime(board.created)}
                               >
                                 {formatFinderDate(board.created)}
                               </div>

@@ -2,6 +2,8 @@ import type {
   CanvasShape,
   FillShape,
   PDFCanvasDocument,
+  PDFPageSize,
+  PDFScrollMode,
   PDFZoomMode,
   PlacedImage,
   Point,
@@ -20,6 +22,218 @@ export function clampPDFPageIndex(doc: PDFCanvasDocument, index: number): number
   return Math.max(0, Math.min(Math.floor(index), doc.pageSizes.length - 1));
 }
 
+interface PDFLayoutIndex {
+  readonly count: number;
+  readonly scrollMode: PDFScrollMode;
+  readonly pageGap: number;
+  readonly rects: readonly Rect[];
+  readonly totalBounds: Rect;
+  readonly rowCount: number;
+  readonly rowStarts: Float64Array;
+  readonly rowEnds: Float64Array;
+  readonly rowCenters: Float64Array;
+  readonly isMonotonic: boolean;
+}
+
+const pdfLayoutIndexCache = new WeakMap<PDFPageSize[], Map<string, PDFLayoutIndex>>();
+
+/** Returns the smallest index `r` in `[0, values.length]` with `values[r] >= target`. */
+function lowerBound(values: Float64Array, target: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (values[mid] < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function buildPDFLayoutIndex(
+  pageSizes: PDFPageSize[],
+  scrollMode: PDFScrollMode,
+  pageGap: number
+): PDFLayoutIndex {
+  const count = pageSizes.length;
+  if (count === 0) {
+    const empty = new Float64Array(0);
+    return {
+      count: 0,
+      scrollMode,
+      pageGap,
+      rects: [],
+      totalBounds: { x: 0, y: 0, width: 0, height: 0 },
+      rowCount: 0,
+      rowStarts: empty,
+      rowEnds: empty,
+      rowCenters: empty,
+      isMonotonic: true,
+    };
+  }
+
+  if (scrollMode === 'continuousHorizontal') {
+    const rects = new Array<Rect>(count);
+    const rowStarts = new Float64Array(count);
+    const rowEnds = new Float64Array(count);
+    const rowCenters = new Float64Array(count);
+    let x = 0;
+    let totalW = 0;
+    let maxH = 0;
+    let isMonotonic = true;
+    for (let i = 0; i < count; i++) {
+      const sz = pageSizes[i];
+      const start = x;
+      const end = x + sz.width;
+      rects[i] = { x: start, y: -sz.height / 2, width: sz.width, height: sz.height };
+      rowStarts[i] = start;
+      rowEnds[i] = end;
+      rowCenters[i] = start + sz.width / 2;
+      if (sz.width < 0 || (i > 0 && start < rowEnds[i - 1])) {
+        isMonotonic = false;
+      }
+      x += sz.width + pageGap;
+      totalW += sz.width;
+      if (sz.height > maxH) maxH = sz.height;
+      if (i < count - 1) totalW += pageGap;
+    }
+    return {
+      count,
+      scrollMode,
+      pageGap,
+      rects,
+      totalBounds: { x: 0, y: -maxH / 2, width: totalW, height: maxH },
+      rowCount: count,
+      rowStarts,
+      rowEnds,
+      rowCenters,
+      isMonotonic,
+    };
+  }
+
+  if (scrollMode === 'twoPage') {
+    const spreadGap = Math.min(pageGap, 16);
+    const rowCount = Math.ceil(count / 2);
+    const rects = new Array<Rect>(count);
+    const rowStarts = new Float64Array(rowCount);
+    const rowEnds = new Float64Array(rowCount);
+    const rowCenters = new Float64Array(rowCount);
+    let rowY = 0;
+    let maxW = 0;
+    let totalH = 0;
+    let isMonotonic = true;
+    for (let r = 0; r < rowCount; r++) {
+      const leftIdx = r * 2;
+      const rightIdx = leftIdx + 1;
+      const leftSz = pageSizes[leftIdx];
+      const hasRight = rightIdx < count;
+      const rightSz = hasRight ? pageSizes[rightIdx] : { width: 0, height: 0 };
+      const rowW = hasRight ? leftSz.width + spreadGap + rightSz.width : leftSz.width;
+      const rowH = Math.max(leftSz.height, rightSz.height);
+      const start = rowY;
+      const end = rowY + rowH;
+      rowStarts[r] = start;
+      rowEnds[r] = end;
+      rowCenters[r] = start + rowH / 2;
+      if (leftSz.height < 0 || rightSz.height < 0 || rowH < 0 || (r > 0 && start < rowEnds[r - 1])) {
+        isMonotonic = false;
+      }
+      rects[leftIdx] = {
+        x: -rowW / 2,
+        y: rowY + (rowH - leftSz.height) / 2,
+        width: leftSz.width,
+        height: leftSz.height,
+      };
+      if (hasRight) {
+        rects[rightIdx] = {
+          x: -rowW / 2 + leftSz.width + spreadGap,
+          y: rowY + (rowH - rightSz.height) / 2,
+          width: rightSz.width,
+          height: rightSz.height,
+        };
+      }
+      rowY += rowH + pageGap;
+      if (rowW > maxW) maxW = rowW;
+      totalH += rowH;
+      if (r < rowCount - 1) totalH += pageGap;
+    }
+    return {
+      count,
+      scrollMode,
+      pageGap,
+      rects,
+      totalBounds: { x: -maxW / 2, y: 0, width: maxW, height: totalH },
+      rowCount,
+      rowStarts,
+      rowEnds,
+      rowCenters,
+      isMonotonic,
+    };
+  }
+
+  const rects = new Array<Rect>(count);
+  const rowStarts = new Float64Array(count);
+  const rowEnds = new Float64Array(count);
+  const rowCenters = new Float64Array(count);
+  let y = 0;
+  let maxW = 0;
+  let totalH = 0;
+  let isMonotonic = true;
+  for (let i = 0; i < count; i++) {
+    const sz = pageSizes[i];
+    const start = y;
+    const end = y + sz.height;
+    rects[i] = { x: -sz.width / 2, y: start, width: sz.width, height: sz.height };
+    rowStarts[i] = start;
+    rowEnds[i] = end;
+    rowCenters[i] = start + sz.height / 2;
+    if (sz.height < 0 || (i > 0 && start < rowEnds[i - 1])) {
+      isMonotonic = false;
+    }
+    y += sz.height + pageGap;
+    if (sz.width > maxW) maxW = sz.width;
+    totalH += sz.height;
+    if (i < count - 1) totalH += pageGap;
+  }
+  return {
+    count,
+    scrollMode,
+    pageGap,
+    rects,
+    totalBounds: { x: -maxW / 2, y: 0, width: maxW, height: totalH },
+    rowCount: count,
+    rowStarts,
+    rowEnds,
+    rowCenters,
+    isMonotonic,
+  };
+}
+
+function getPDFLayoutIndex(doc: PDFCanvasDocument): PDFLayoutIndex {
+  const { pageSizes, scrollMode, pageGap } = doc;
+  const count = pageSizes.length;
+  // 'singlePage' and 'continuous' share identical page rects, row intervals, and totalBounds.
+  const geometryMode: PDFScrollMode = scrollMode === 'singlePage' ? 'continuous' : scrollMode;
+  const key = `${geometryMode}:${pageGap}`;
+
+  let modeMap = pdfLayoutIndexCache.get(pageSizes);
+  if (modeMap) {
+    const cached = modeMap.get(key);
+    if (cached && cached.count === count) {
+      return cached;
+    }
+  } else {
+    modeMap = new Map();
+    pdfLayoutIndexCache.set(pageSizes, modeMap);
+  }
+
+  const built = buildPDFLayoutIndex(pageSizes, geometryMode, pageGap);
+  modeMap.set(key, built);
+  return built;
+}
+
 /**
  * Computes the canvas-space rectangle of PDF page `index`.
  * Matches Native contract byte-for-byte:
@@ -31,53 +245,8 @@ export function pdfPageRect(doc: PDFCanvasDocument, index: number): Rect {
   if (index < 0 || index >= doc.pageSizes.length) {
     return { x: 0, y: 0, width: 0, height: 0 };
   }
-  if (doc.scrollMode === 'continuousHorizontal') {
-    let x = 0;
-    for (let k = 0; k < index; k++) {
-      x += doc.pageSizes[k].width + doc.pageGap;
-    }
-    const sz = doc.pageSizes[index];
-    return {
-      x,
-      y: -sz.height / 2,
-      width: sz.width,
-      height: sz.height,
-    };
-  }
-  if (doc.scrollMode === 'twoPage') {
-    const spreadGap = Math.min(doc.pageGap, 16);
-    const row = Math.floor(index / 2);
-    let rowY = 0;
-    for (let r = 0; r < row; r++) {
-      const l = r * 2;
-      const rt = l + 1;
-      const lh = doc.pageSizes[l].height;
-      const rh = rt < doc.pageSizes.length ? doc.pageSizes[rt].height : 0;
-      rowY += Math.max(lh, rh) + doc.pageGap;
-    }
-    const leftIdx = row * 2;
-    const rightIdx = leftIdx + 1;
-    const leftSz = doc.pageSizes[leftIdx];
-    const hasRight = rightIdx < doc.pageSizes.length;
-    const rightSz = hasRight ? doc.pageSizes[rightIdx] : { width: 0, height: 0 };
-    const rowW = hasRight ? leftSz.width + spreadGap + rightSz.width : leftSz.width;
-    const rowH = Math.max(leftSz.height, rightSz.height);
-    const sz = doc.pageSizes[index];
-    const x = index === leftIdx ? -rowW / 2 : -rowW / 2 + leftSz.width + spreadGap;
-    const y = rowY + (rowH - sz.height) / 2;
-    return { x, y, width: sz.width, height: sz.height };
-  }
-  let y = 0;
-  for (let k = 0; k < index; k++) {
-    y += doc.pageSizes[k].height + doc.pageGap;
-  }
-  const sz = doc.pageSizes[index];
-  return {
-    x: -sz.width / 2,
-    y,
-    width: sz.width,
-    height: sz.height,
-  };
+  const r = getPDFLayoutIndex(doc).rects[index];
+  return { x: r.x, y: r.y, width: r.width, height: r.height };
 }
 
 /**
@@ -85,12 +254,19 @@ export function pdfPageRect(doc: PDFCanvasDocument, index: number): Rect {
  */
 export function pdfSpreadRect(doc: PDFCanvasDocument, index: number): Rect {
   const idx = clampPDFPageIndex(doc, index);
-  if (doc.scrollMode !== 'twoPage') return pdfPageRect(doc, idx);
+  if (doc.pageSizes.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  const rects = getPDFLayoutIndex(doc).rects;
+  if (doc.scrollMode !== 'twoPage') {
+    const r = rects[idx];
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }
   const leftIdx = Math.floor(idx / 2) * 2;
   const rightIdx = leftIdx + 1;
-  const left = pdfPageRect(doc, leftIdx);
-  if (rightIdx >= doc.pageSizes.length) return left;
-  const right = pdfPageRect(doc, rightIdx);
+  const left = rects[leftIdx];
+  if (rightIdx >= doc.pageSizes.length) {
+    return { x: left.x, y: left.y, width: left.width, height: left.height };
+  }
+  const right = rects[rightIdx];
   const minX = Math.min(left.x, right.x);
   const minY = Math.min(left.y, right.y);
   const maxX = Math.max(left.x + left.width, right.x + right.width);
@@ -102,57 +278,9 @@ export function pdfSpreadRect(doc: PDFCanvasDocument, index: number): Rect {
  * Computes the union bounding box of all PDF pages (single-column or two-page spreads).
  */
 export function pdfTotalBounds(doc: PDFCanvasDocument): Rect {
-  const count = doc.pageSizes.length;
-  if (count === 0) return { x: 0, y: 0, width: 0, height: 0 };
-  if (doc.scrollMode === 'continuousHorizontal') {
-    let totalW = 0;
-    let maxH = 0;
-    for (let i = 0; i < count; i++) {
-      const sz = doc.pageSizes[i];
-      totalW += sz.width;
-      if (sz.height > maxH) maxH = sz.height;
-      if (i < count - 1) totalW += doc.pageGap;
-    }
-    return {
-      x: 0,
-      y: -maxH / 2,
-      width: totalW,
-      height: maxH,
-    };
-  }
-  if (doc.scrollMode === 'twoPage') {
-    const spreadGap = Math.min(doc.pageGap, 16);
-    const rowCount = Math.ceil(count / 2);
-    let maxW = 0;
-    let totalH = 0;
-    for (let r = 0; r < rowCount; r++) {
-      const l = r * 2;
-      const rt = l + 1;
-      const leftSz = doc.pageSizes[l];
-      const hasRight = rt < count;
-      const rightSz = hasRight ? doc.pageSizes[rt] : { width: 0, height: 0 };
-      const rowW = hasRight ? leftSz.width + spreadGap + rightSz.width : leftSz.width;
-      const rowH = Math.max(leftSz.height, rightSz.height);
-      if (rowW > maxW) maxW = rowW;
-      totalH += rowH;
-      if (r < rowCount - 1) totalH += doc.pageGap;
-    }
-    return { x: -maxW / 2, y: 0, width: maxW, height: totalH };
-  }
-  let maxW = 0;
-  let totalH = 0;
-  for (let i = 0; i < count; i++) {
-    const sz = doc.pageSizes[i];
-    if (sz.width > maxW) maxW = sz.width;
-    totalH += sz.height;
-    if (i < count - 1) totalH += doc.pageGap;
-  }
-  return {
-    x: -maxW / 2,
-    y: 0,
-    width: maxW,
-    height: totalH,
-  };
+  if (doc.pageSizes.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  const tb = getPDFLayoutIndex(doc).totalBounds;
+  return { x: tb.x, y: tb.y, width: tb.width, height: tb.height };
 }
 
 /**
@@ -164,14 +292,33 @@ export function pdfPageIndexAtPoint(
   pt: Point,
   activeSinglePage: number
 ): number | null {
-  if (doc.pageSizes.length === 0) return null;
+  const count = doc.pageSizes.length;
+  if (count === 0) return null;
+  const layout = getPDFLayoutIndex(doc);
   if (doc.scrollMode === 'singlePage') {
     const idx = clampPDFPageIndex(doc, activeSinglePage);
-    return rectContainsPoint(pdfPageRect(doc, idx), pt) ? idx : null;
+    return rectContainsPoint(layout.rects[idx], pt) ? idx : null;
   }
-  for (let i = 0; i < doc.pageSizes.length; i++) {
-    if (rectContainsPoint(pdfPageRect(doc, i), pt)) {
-      return i;
+  if (!layout.isMonotonic) {
+    for (let i = 0; i < count; i++) {
+      if (rectContainsPoint(layout.rects[i], pt)) {
+        return i;
+      }
+    }
+    return null;
+  }
+  const isHorizontal = doc.scrollMode === 'continuousHorizontal';
+  const isTwoPage = doc.scrollMode === 'twoPage';
+  const axis = isHorizontal ? pt.x : pt.y;
+  const startRow = lowerBound(layout.rowEnds, axis);
+  for (let r = startRow; r < layout.rowCount && layout.rowStarts[r] <= axis; r++) {
+    if (isTwoPage) {
+      const left = r * 2;
+      if (rectContainsPoint(layout.rects[left], pt)) return left;
+      const right = left + 1;
+      if (right < count && rectContainsPoint(layout.rects[right], pt)) return right;
+    } else if (rectContainsPoint(layout.rects[r], pt)) {
+      return r;
     }
   }
   return null;
@@ -186,14 +333,34 @@ export function pdfVisiblePageIndices(
   viewRect: Rect,
   activeSinglePage: number
 ): number[] {
-  if (doc.pageSizes.length === 0) return [];
+  const count = doc.pageSizes.length;
+  if (count === 0) return [];
   if (doc.scrollMode === 'singlePage') {
     return [clampPDFPageIndex(doc, activeSinglePage)];
   }
+  const layout = getPDFLayoutIndex(doc);
   const indices: number[] = [];
-  for (let i = 0; i < doc.pageSizes.length; i++) {
-    if (rectsIntersect(pdfPageRect(doc, i), viewRect)) {
-      indices.push(i);
+  if (!layout.isMonotonic) {
+    for (let i = 0; i < count; i++) {
+      if (rectsIntersect(layout.rects[i], viewRect)) {
+        indices.push(i);
+      }
+    }
+    return indices;
+  }
+  const isHorizontal = doc.scrollMode === 'continuousHorizontal';
+  const isTwoPage = doc.scrollMode === 'twoPage';
+  const axisMin = isHorizontal ? viewRect.x : viewRect.y;
+  const axisMax = isHorizontal ? viewRect.x + viewRect.width : viewRect.y + viewRect.height;
+  const startRow = lowerBound(layout.rowEnds, axisMin);
+  for (let r = startRow; r < layout.rowCount && layout.rowStarts[r] <= axisMax; r++) {
+    if (isTwoPage) {
+      const left = r * 2;
+      if (rectsIntersect(layout.rects[left], viewRect)) indices.push(left);
+      const right = left + 1;
+      if (right < count && rectsIntersect(layout.rects[right], viewRect)) indices.push(right);
+    } else if (rectsIntersect(layout.rects[r], viewRect)) {
+      indices.push(r);
     }
   }
   return indices;
@@ -215,15 +382,9 @@ export function pdfClosestPageIndex(
   const count = doc.pageSizes.length;
   if (count === 0) return 0;
 
-  const isHorizontal = doc.scrollMode === 'continuousHorizontal';
+  const layout = getPDFLayoutIndex(doc);
   const isTwoPage = doc.scrollMode === 'twoPage';
-  const rowCount = isTwoPage ? Math.ceil(count / 2) : count;
-
-  let bestRow = 0;
-  let bestOverlap = -1;
-  let bestContainsCenter = false;
-  let bestEdgeDist = Infinity;
-  let bestCenterDist = Infinity;
+  const rowCount = layout.rowCount;
 
   const hasRange =
     visibleRange !== undefined &&
@@ -231,19 +392,54 @@ export function pdfClosestPageIndex(
     Number.isFinite(visibleRange.bottom) &&
     visibleRange.bottom > visibleRange.top;
 
-  let cursor = 0;
+  if (hasRange && layout.isMonotonic) {
+    let bestRow = 0;
+    let bestOverlap = -1;
+    let bestContainsCenter = false;
+    let bestCenterDist = Infinity;
+
+    const startRow = lowerBound(layout.rowEnds, visibleRange.top);
+    for (let r = startRow; r < rowCount && layout.rowStarts[r] < visibleRange.bottom; r++) {
+      const rowStart = layout.rowStarts[r];
+      const rowEnd = layout.rowEnds[r];
+      const overlap = Math.max(
+        0,
+        Math.min(rowEnd, visibleRange.bottom) - Math.max(rowStart, visibleRange.top)
+      );
+      if (overlap > 0 || bestOverlap > 0) {
+        const centerPos = layout.rowCenters[r];
+        const containsCenter = canvasAxisPos >= rowStart && canvasAxisPos <= rowEnd;
+        const centerDist = Math.abs(canvasAxisPos - centerPos);
+        const significantlyMoreVisible = overlap > bestOverlap + 1;
+        const tiedVisible = Math.abs(overlap - bestOverlap) <= 1;
+        if (
+          significantlyMoreVisible ||
+          (tiedVisible &&
+            ((containsCenter && !bestContainsCenter) ||
+              (containsCenter === bestContainsCenter && centerDist < bestCenterDist)))
+        ) {
+          bestOverlap = overlap;
+          bestContainsCenter = containsCenter;
+          bestCenterDist = centerDist;
+          bestRow = r;
+        }
+      }
+    }
+    if (bestOverlap > 1) {
+      return isTwoPage ? bestRow * 2 : bestRow;
+    }
+  }
+
+  let bestRow = 0;
+  let bestOverlap = -1;
+  let bestContainsCenter = false;
+  let bestEdgeDist = Infinity;
+  let bestCenterDist = Infinity;
+
   for (let r = 0; r < rowCount; r++) {
-    const span = isHorizontal
-      ? doc.pageSizes[r].width
-      : isTwoPage
-        ? Math.max(
-            doc.pageSizes[r * 2].height,
-            r * 2 + 1 < count ? doc.pageSizes[r * 2 + 1].height : 0
-          )
-        : doc.pageSizes[r].height;
-    const rowStart = cursor;
-    const rowEnd = cursor + span;
-    const centerPos = cursor + span / 2;
+    const rowStart = layout.rowStarts[r];
+    const rowEnd = layout.rowEnds[r];
+    const centerPos = layout.rowCenters[r];
     const containsCenter = canvasAxisPos >= rowStart && canvasAxisPos <= rowEnd;
     const edgeDist =
       canvasAxisPos < rowStart
@@ -273,7 +469,6 @@ export function pdfClosestPageIndex(
           bestCenterDist = centerDist;
           bestRow = r;
         }
-        cursor += span + doc.pageGap;
         continue;
       }
     }
@@ -287,8 +482,6 @@ export function pdfClosestPageIndex(
       bestContainsCenter = containsCenter;
       bestRow = r;
     }
-
-    cursor += span + doc.pageGap;
   }
 
   return isTwoPage ? bestRow * 2 : bestRow;
@@ -491,38 +684,119 @@ export function clampPDFViewport(
 export function pdfOwningPageIndex(doc: PDFCanvasDocument, bounds: Rect): number | null {
   const count = doc.pageSizes.length;
   if (count === 0) return null;
+  const layout = getPDFLayoutIndex(doc);
   const cx = bounds.x + bounds.width / 2;
   const cy = bounds.y + bounds.height / 2;
-  let bestOverlapIdx: number | null = null;
-  let bestOverlapArea = 0;
-  let nearestIdx = 0;
-  let nearestDistSq = Infinity;
 
-  for (let i = 0; i < count; i++) {
-    const r = pdfPageRect(doc, i);
-    if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
-      return i;
-    }
-    const ix0 = Math.max(r.x, bounds.x);
-    const iy0 = Math.max(r.y, bounds.y);
-    const ix1 = Math.min(r.x + r.width, bounds.x + bounds.width);
-    const iy1 = Math.min(r.y + r.height, bounds.y + bounds.height);
-    if (ix1 > ix0 && iy1 > iy0) {
-      const area = (ix1 - ix0) * (iy1 - iy0);
-      if (area > bestOverlapArea) {
-        bestOverlapArea = area;
-        bestOverlapIdx = i;
+  if (!layout.isMonotonic) {
+    let bestOverlapIdx: number | null = null;
+    let bestOverlapArea = 0;
+    let nearestIdx = 0;
+    let nearestDistSq = Infinity;
+
+    for (let i = 0; i < count; i++) {
+      const r = layout.rects[i];
+      if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+        return i;
+      }
+      const ix0 = Math.max(r.x, bounds.x);
+      const iy0 = Math.max(r.y, bounds.y);
+      const ix1 = Math.min(r.x + r.width, bounds.x + bounds.width);
+      const iy1 = Math.min(r.y + r.height, bounds.y + bounds.height);
+      if (ix1 > ix0 && iy1 > iy0) {
+        const area = (ix1 - ix0) * (iy1 - iy0);
+        if (area > bestOverlapArea) {
+          bestOverlapArea = area;
+          bestOverlapIdx = i;
+        }
+      }
+      const dx = cx - (r.x + r.width / 2);
+      const dy = cy - (r.y + r.height / 2);
+      const distSq = dx * dx + dy * dy;
+      if (distSq < nearestDistSq) {
+        nearestDistSq = distSq;
+        nearestIdx = i;
       }
     }
-    const dx = cx - (r.x + r.width / 2);
-    const dy = cy - (r.y + r.height / 2);
-    const distSq = dx * dx + dy * dy;
-    if (distSq < nearestDistSq) {
-      nearestDistSq = distSq;
-      nearestIdx = i;
+    return bestOverlapIdx ?? nearestIdx;
+  }
+
+  const isHorizontal = doc.scrollMode === 'continuousHorizontal';
+  const isTwoPage = doc.scrollMode === 'twoPage';
+  const centerAxis = isHorizontal ? cx : cy;
+
+  // 1. Exact center containment (O(log N), lowest-index tie-breaking)
+  const cRow = lowerBound(layout.rowEnds, centerAxis);
+  for (let r = cRow; r < layout.rowCount && layout.rowStarts[r] <= centerAxis; r++) {
+    const startIdx = isTwoPage ? r * 2 : r;
+    const endIdx = isTwoPage ? Math.min(startIdx + 2, count) : startIdx + 1;
+    for (let i = startIdx; i < endIdx; i++) {
+      const pr = layout.rects[i];
+      if (cx >= pr.x && cx <= pr.x + pr.width && cy >= pr.y && cy <= pr.y + pr.height) {
+        return i;
+      }
     }
   }
-  return bestOverlapIdx ?? nearestIdx;
+
+  // 2. Largest positive overlap area (O(log N + K), lowest-index tie-breaking)
+  const bMin = isHorizontal ? bounds.x : bounds.y;
+  const bMax = isHorizontal ? bounds.x + bounds.width : bounds.y + bounds.height;
+  if (bMax > bMin) {
+    let bestOverlapIdx: number | null = null;
+    let bestOverlapArea = 0;
+    const oRow = lowerBound(layout.rowEnds, bMin);
+    for (let r = oRow; r < layout.rowCount && layout.rowStarts[r] < bMax; r++) {
+      const startIdx = isTwoPage ? r * 2 : r;
+      const endIdx = isTwoPage ? Math.min(startIdx + 2, count) : startIdx + 1;
+      for (let i = startIdx; i < endIdx; i++) {
+        const pr = layout.rects[i];
+        const ix0 = Math.max(pr.x, bounds.x);
+        const iy0 = Math.max(pr.y, bounds.y);
+        const ix1 = Math.min(pr.x + pr.width, bounds.x + bounds.width);
+        const iy1 = Math.min(pr.y + pr.height, bounds.y + bounds.height);
+        if (ix1 > ix0 && iy1 > iy0) {
+          const area = (ix1 - ix0) * (iy1 - iy0);
+          if (area > bestOverlapArea) {
+            bestOverlapArea = area;
+            bestOverlapIdx = i;
+          }
+        }
+      }
+    }
+    if (bestOverlapIdx !== null) return bestOverlapIdx;
+  }
+
+  // 3. Nearest page center fallback (O(log N) outward expansion along monotonic row centers)
+  let nearestIdx = 0;
+  let nearestDistSq = Infinity;
+  const pivot = Math.min(lowerBound(layout.rowCenters, centerAxis), layout.rowCount - 1);
+
+  const considerRow = (r: number) => {
+    const startIdx = isTwoPage ? r * 2 : r;
+    const endIdx = isTwoPage ? Math.min(startIdx + 2, count) : startIdx + 1;
+    for (let i = startIdx; i < endIdx; i++) {
+      const pr = layout.rects[i];
+      const dx = cx - (pr.x + pr.width / 2);
+      const dy = cy - (pr.y + pr.height / 2);
+      const distSq = dx * dx + dy * dy;
+      if (distSq < nearestDistSq || (distSq === nearestDistSq && i < nearestIdx)) {
+        nearestDistSq = distSq;
+        nearestIdx = i;
+      }
+    }
+  };
+
+  for (let r = pivot; r < layout.rowCount; r++) {
+    const dAxis = layout.rowCenters[r] - centerAxis;
+    if (dAxis > 1e-6 && (dAxis - 1e-6) * (dAxis - 1e-6) > nearestDistSq) break;
+    considerRow(r);
+  }
+  for (let r = pivot - 1; r >= 0; r--) {
+    const dAxis = centerAxis - layout.rowCenters[r];
+    if (dAxis > 1e-6 && (dAxis - 1e-6) * (dAxis - 1e-6) > nearestDistSq) break;
+    considerRow(r);
+  }
+  return nearestIdx;
 }
 
 /**
@@ -533,11 +807,14 @@ export function pdfPageTranslationDeltas(
   newDoc: PDFCanvasDocument
 ): Array<{ dx: number; dy: number }> {
   const count = Math.min(oldDoc.pageSizes.length, newDoc.pageSizes.length);
-  const deltas: Array<{ dx: number; dy: number }> = [];
+  if (count === 0) return [];
+  const oldRects = getPDFLayoutIndex(oldDoc).rects;
+  const newRects = getPDFLayoutIndex(newDoc).rects;
+  const deltas: Array<{ dx: number; dy: number }> = new Array(count);
   for (let i = 0; i < count; i++) {
-    const oldR = pdfPageRect(oldDoc, i);
-    const newR = pdfPageRect(newDoc, i);
-    deltas.push({ dx: newR.x - oldR.x, dy: newR.y - oldR.y });
+    const oldR = oldRects[i];
+    const newR = newRects[i];
+    deltas[i] = { dx: newR.x - oldR.x, dy: newR.y - oldR.y };
   }
   return deltas;
 }
@@ -563,6 +840,27 @@ function pointsBounds(points: Point[]): Rect | null {
     if (p.x > maxX) maxX = p.x;
     if (p.y > maxY) maxY = p.y;
   }
+  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+function contoursBounds(contours: Point[][]): Rect | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let hasAny = false;
+  for (let c = 0; c < contours.length; c++) {
+    const loop = contours[c];
+    for (let i = 0; i < loop.length; i++) {
+      const p = loop[i];
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+      hasAny = true;
+    }
+  }
+  if (!hasAny) return null;
   return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
 }
 
@@ -598,8 +896,7 @@ export function computePDFAnnotatedPages(
   }
 
   for (const f of canvasItems.fills) {
-    const pts = f.contours.flat();
-    const b = pointsBounds(pts);
+    const b = contoursBounds(f.contours);
     if (!b) continue;
     const owner = pdfOwningPageIndex(doc, b);
     if (owner !== null && owner >= 0 && owner < count) drawings[owner]++;

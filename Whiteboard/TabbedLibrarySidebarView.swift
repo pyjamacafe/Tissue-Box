@@ -1503,15 +1503,19 @@ struct TabbedLibrarySidebarView: View {
         return "Tissue"
     }
 
+    private static let mediumDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .medium
+        df.timeStyle = .none
+        return df
+    }()
+
     private static func compactRelativeDate(_ date: Date) -> String {
         let diff = Date().timeIntervalSince(date)
         if diff < 60 { return "Just now" }
         if diff < 3600 { return "\(Int(diff / 60))m ago" }
         if diff < 86400 { return "\(Int(diff / 3600))h ago" }
-        let df = DateFormatter()
-        df.dateStyle = .medium
-        df.timeStyle = .none
-        return df.string(from: date)
+        return mediumDateFormatter.string(from: date)
     }
 }
 

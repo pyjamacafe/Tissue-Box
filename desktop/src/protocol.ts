@@ -1,11 +1,13 @@
-import { existsSync, statSync } from 'node:fs';
-import { open as fsOpen, readFile } from 'node:fs/promises';
-import { extname, normalize, resolve, sep } from 'node:path';
+import { open as fsOpen, readFile, stat as fsStat } from 'node:fs/promises';
+import { extname, normalize, relative, resolve, sep } from 'node:path';
 import { protocol, session } from 'electron';
 
 export const APP_SCHEME = 'app';
 export const APP_HOST = 'tissuebox';
 export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
+
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const NO_CACHE_CONTROL = 'no-cache';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -31,6 +33,13 @@ const MIME_TYPES: Record<string, string> = {
   '.ttf': 'font/ttf',
 };
 
+interface CachedDistEntry {
+  filePath: string;
+  size: number;
+  mimeType: string;
+  cacheControl: string;
+}
+
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
     {
@@ -50,7 +59,36 @@ function getMimeType(filePath: string): string {
   return MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 
-function resolveDistFile(webDistDir: string, requestUrl: string): string | null {
+function getCacheControl(rootResolved: string, filePath: string): string {
+  const rel = relative(rootResolved, filePath).replace(/\\/g, '/');
+  const lower = rel.toLowerCase();
+  if (
+    lower.startsWith('assets/') &&
+    lower !== 'index.html' &&
+    lower !== 'sw.js' &&
+    !lower.endsWith('/index.html') &&
+    !lower.endsWith('/sw.js')
+  ) {
+    return IMMUTABLE_CACHE_CONTROL;
+  }
+  return NO_CACHE_CONTROL;
+}
+
+async function statFileSize(filePath: string): Promise<number | null> {
+  try {
+    const st = await fsStat(filePath);
+    return st.isFile() ? st.size : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDistFile(
+  rootResolved: string,
+  indexFallbackPath: string,
+  requestUrl: string,
+  cache: Map<string, CachedDistEntry>
+): Promise<CachedDistEntry | null> {
   let pathname: string;
   try {
     const parsed = new URL(requestUrl);
@@ -65,21 +103,44 @@ function resolveDistFile(webDistDir: string, requestUrl: string): string | null 
     relPath = 'index.html';
   }
 
-  const rootResolved = resolve(webDistDir);
   const candidate = resolve(rootResolved, normalize(relPath));
   if (candidate !== rootResolved && !candidate.startsWith(rootResolved + sep)) {
     return null;
   }
 
-  if (existsSync(candidate) && statSync(candidate).isFile()) {
-    return candidate;
+  const cached = cache.get(candidate);
+  if (cached) {
+    return cached;
+  }
+
+  const candidateSize = await statFileSize(candidate);
+  if (candidateSize !== null) {
+    const entry: CachedDistEntry = {
+      filePath: candidate,
+      size: candidateSize,
+      mimeType: getMimeType(candidate),
+      cacheControl: getCacheControl(rootResolved, candidate),
+    };
+    cache.set(candidate, entry);
+    return entry;
   }
 
   // SPA fallback only for extensionless navigation routes
   if (!extname(relPath)) {
-    const fallback = resolve(rootResolved, 'index.html');
-    if (existsSync(fallback) && statSync(fallback).isFile()) {
-      return fallback;
+    const cachedFallback = cache.get(indexFallbackPath);
+    if (cachedFallback) {
+      return cachedFallback;
+    }
+    const fallbackSize = await statFileSize(indexFallbackPath);
+    if (fallbackSize !== null) {
+      const entry: CachedDistEntry = {
+        filePath: indexFallbackPath,
+        size: fallbackSize,
+        mimeType: getMimeType(indexFallbackPath),
+        cacheControl: NO_CACHE_CONTROL,
+      };
+      cache.set(indexFallbackPath, entry);
+      return entry;
     }
   }
 
@@ -90,11 +151,15 @@ export function registerAppProtocolHandler(
   webDistDir: string,
   onError?: (message: string, details?: string) => void
 ): void {
+  const rootResolved = resolve(webDistDir);
+  const indexFallbackPath = resolve(rootResolved, 'index.html');
+  const distCache = new Map<string, CachedDistEntry>();
+
   protocol.handle(APP_SCHEME, async (request) => {
     const baseHeaders: Record<string, string> = {
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'same-origin',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': NO_CACHE_CONTROL,
     };
 
     if (request.method === 'OPTIONS') {
@@ -108,23 +173,27 @@ export function registerAppProtocolHandler(
       });
     }
 
-    const filePath = resolveDistFile(webDistDir, request.url);
-    if (!filePath) {
+    const entry = await resolveDistFile(rootResolved, indexFallbackPath, request.url, distCache);
+    if (!entry) {
       onError?.(`Protocol 404 for ${request.url}`);
       return new Response('Not Found', { status: 404, headers: baseHeaders });
     }
 
+    const responseHeaders: Record<string, string> = {
+      ...baseHeaders,
+      'Cache-Control': entry.cacheControl,
+    };
+
     try {
-      const stat = statSync(filePath);
-      const mimeType = getMimeType(filePath);
+      const { filePath, size, mimeType } = entry;
 
       if (request.method === 'HEAD') {
         return new Response(null, {
           status: 200,
           headers: {
-            ...baseHeaders,
+            ...responseHeaders,
             'Content-Type': mimeType,
-            'Content-Length': String(stat.size),
+            'Content-Length': String(size),
             'Accept-Ranges': 'bytes',
           },
         });
@@ -135,16 +204,16 @@ export function registerAppProtocolHandler(
         const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
         if (match) {
           let start = match[1] ? Number.parseInt(match[1], 10) : 0;
-          let end = match[2] ? Math.min(Number.parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
+          let end = match[2] ? Math.min(Number.parseInt(match[2], 10), size - 1) : size - 1;
           // Handle suffix range `bytes=-N`
           if (!match[1] && match[2]) {
             const suffix = Number.parseInt(match[2], 10);
             if (!Number.isNaN(suffix) && suffix > 0) {
-              start = Math.max(0, stat.size - suffix);
-              end = stat.size - 1;
+              start = Math.max(0, size - suffix);
+              end = size - 1;
             }
           }
-          if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < stat.size) {
+          if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < size) {
             const chunkSize = end - start + 1;
             let slice: Uint8Array;
             try {
@@ -165,10 +234,10 @@ export function registerAppProtocolHandler(
             return new Response(slice, {
               status: 206,
               headers: {
-                ...baseHeaders,
+                ...responseHeaders,
                 'Content-Type': mimeType,
                 'Content-Length': String(slice.byteLength),
-                'Content-Range': `bytes ${start}-${start + slice.byteLength - 1}/${stat.size}`,
+                'Content-Range': `bytes ${start}-${start + slice.byteLength - 1}/${size}`,
                 'Accept-Ranges': 'bytes',
               },
             });
@@ -182,13 +251,14 @@ export function registerAppProtocolHandler(
       return new Response(body, {
         status: 200,
         headers: {
-          ...baseHeaders,
+          ...responseHeaders,
           'Content-Type': mimeType,
           'Content-Length': String(body.byteLength),
           'Accept-Ranges': 'bytes',
         },
       });
     } catch (err) {
+      distCache.delete(entry.filePath);
       console.error('[protocol] Failed to serve', request.url, err);
       onError?.(
         `Protocol error serving ${request.url}`,

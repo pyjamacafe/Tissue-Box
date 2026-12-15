@@ -2568,8 +2568,78 @@ final class DrawingModel {
             && selectedShapeIds.isEmpty
             && selectedTextIds.isEmpty
     }
+    final class BoundedImageCache {
+        private let cache: NSCache<NSUUID, PlatformImage>
+        private var trackedKeys: Set<UUID> = []
+
+        init(totalCostLimit: Int, countLimit: Int) {
+            let c = NSCache<NSUUID, PlatformImage>()
+            c.totalCostLimit = totalCostLimit
+            c.countLimit = countLimit
+            self.cache = c
+        }
+
+        var totalCostLimit: Int { cache.totalCostLimit }
+        var countLimit: Int { cache.countLimit }
+
+        subscript(_ id: UUID) -> PlatformImage? {
+            get {
+                cache.object(forKey: id as NSUUID)
+            }
+            set {
+                let key = id as NSUUID
+                if let image = newValue {
+                    cache.setObject(image, forKey: key, cost: Self.estimatedByteCost(of: image))
+                    trackedKeys.insert(id)
+                } else {
+                    cache.removeObject(forKey: key)
+                    trackedKeys.remove(id)
+                }
+            }
+        }
+
+        func removeValue(forKey id: UUID) {
+            cache.removeObject(forKey: id as NSUUID)
+            trackedKeys.remove(id)
+        }
+
+        func removeAll() {
+            cache.removeAllObjects()
+            trackedKeys.removeAll()
+        }
+
+        func prune(keeping activeIds: Set<UUID>) {
+            for id in trackedKeys where !activeIds.contains(id) {
+                cache.removeObject(forKey: id as NSUUID)
+            }
+            trackedKeys.formIntersection(activeIds)
+        }
+
+        static func estimatedByteCost(of image: PlatformImage) -> Int {
+            #if os(iOS)
+            if let cg = image.cgImage {
+                return max(1, cg.bytesPerRow * cg.height)
+            }
+            let w = max(1, Int((image.size.width * image.scale).rounded()))
+            let h = max(1, Int((image.size.height * image.scale).rounded()))
+            return max(1, w * h * 4)
+            #else
+            if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+                return max(1, rep.pixelsWide * rep.pixelsHigh * 4)
+            }
+            let w = max(1, Int(image.size.width.rounded()))
+            let h = max(1, Int(image.size.height.rounded()))
+            return max(1, w * h * 4)
+            #endif
+        }
+    }
+
     @ObservationIgnored var needsDefaultSceneCapture: Bool = false
-    @ObservationIgnored var imageCache: [UUID: PlatformImage] = [:]
+    #if os(iOS)
+    @ObservationIgnored let imageCache = BoundedImageCache(totalCostLimit: 96 * 1024 * 1024, countLimit: 64)
+    #else
+    @ObservationIgnored let imageCache = BoundedImageCache(totalCostLimit: 192 * 1024 * 1024, countLimit: 128)
+    #endif
     @ObservationIgnored let spatialGrid = SpatialHashGrid(cellSize: 256)
 
     @ObservationIgnored var openFileURL: URL? {
@@ -2597,7 +2667,15 @@ final class DrawingModel {
     @ObservationIgnored private var settingsSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var pendingAutoSaveBoardId: String?
+    @ObservationIgnored private var markdownMetadataSyncWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var pendingMarkdownMetadataBoardId: String?
+    @ObservationIgnored private var pendingMarkdownMetadataUpdateModified: Bool = false
     @ObservationIgnored private var crossWindowObservers: [NSObjectProtocol] = []
+
+    /// Exposed for unit testing to verify whether an autosave is currently scheduled.
+    var hasPendingAutoSave: Bool {
+        saveWorkItem != nil || pendingAutoSaveBoardId != nil
+    }
     #if os(macOS)
     @ObservationIgnored private var systemThemeObserver: NSObjectProtocol?
     #endif
@@ -2655,6 +2733,15 @@ final class DrawingModel {
             ? .shared
             : FileLocationStore(userDefaults: userDefaults)
         thumbnailCache.countLimit = 128
+        #if os(iOS)
+        thumbnailCache.totalCostLimit = 32 * 1024 * 1024
+        sceneThumbnailCache.countLimit = 48
+        sceneThumbnailCache.totalCostLimit = 24 * 1024 * 1024
+        #else
+        thumbnailCache.totalCostLimit = 64 * 1024 * 1024
+        sceneThumbnailCache.countLimit = 48
+        sceneThumbnailCache.totalCostLimit = 48 * 1024 * 1024
+        #endif
 
         loadDefaults()
         loadToolbarLayout()
@@ -4039,6 +4126,7 @@ final class DrawingModel {
         saveWorkItem?.cancel()
         saveWorkItem = nil
         pendingAutoSaveBoardId = nil
+        cancelPendingMarkdownMetadataSync()
     }
 
     private func scheduleAutoSave(isContentModification: Bool = true) {
@@ -4142,6 +4230,7 @@ final class DrawingModel {
         guard currentBoardId == boardId else { return }
         saveWorkItem = nil
         pendingAutoSaveBoardId = nil
+        cancelPendingMarkdownMetadataSync()
 
         let snapshot = SaveData(
             strokes: strokes,
@@ -4185,6 +4274,7 @@ final class DrawingModel {
         pendingAutoSaveBoardId = nil
 
         if let boardId, currentBoardId == boardId {
+            cancelPendingMarkdownMetadataSync()
             let snapshot = SaveData(
                 strokes: strokes,
                 placedImages: placedImages,
@@ -4213,6 +4303,8 @@ final class DrawingModel {
             } catch {
                 reportError(error.localizedDescription)
             }
+        } else {
+            flushPendingMarkdownMetadataSync()
         }
         if drainBackgroundQueue {
             store.drainPendingWrites()
@@ -4817,8 +4909,6 @@ final class DrawingModel {
     private func saveState() {
         history.push(makeSnapshot())
         updateUndoRedo()
-        // Pre-mutation undo snapshot only; the subsequent post-mutation scheduleAutoSave() commits & promotes.
-        scheduleAutoSave(isContentModification: false)
     }
 
     private func updateUndoRedo() {
@@ -4893,7 +4983,10 @@ final class DrawingModel {
         currentViewportCenter = .zero
         currentViewportScale = 1.0
         needsDefaultSceneCapture = false
+        cancelPendingMarkdownMetadataSync()
         imageCache.removeAll()
+        sceneThumbnailCache.removeAllObjects()
+        inFlightSceneThumbnails.removeAll()
         spatialGrid.invalidate()
         currentStroke = nil
         currentShape = nil
@@ -8276,7 +8369,7 @@ final class DrawingModel {
 
     private func pruneImageCache() {
         let activeIds = Set(placedImages.map(\.id))
-        imageCache = imageCache.filter { activeIds.contains($0.key) }
+        imageCache.prune(keeping: activeIds)
     }
 
     func clear() {
@@ -8832,7 +8925,11 @@ final class DrawingModel {
                 selectedFillIds: snap.selectedFillIds,
                 selectedShapeIds: snap.selectedShapeIds,
                 selectedTextIds: snap.selectedTextIds,
-                selectionBoundary: translateBoundary(snap.selectionBoundary)
+                selectionBoundary: translateBoundary(snap.selectionBoundary),
+                pdfTextMarkups: snap.pdfTextMarkups,
+                pdfStickyNotes: snap.pdfStickyNotes,
+                pdfRedactions: snap.pdfRedactions,
+                pdfLoupes: snap.pdfLoupes
             )
         }
 
@@ -9853,27 +9950,81 @@ final class DrawingModel {
         return true
     }
 
+    private func cancelPendingMarkdownMetadataSync() {
+        markdownMetadataSyncWorkItem?.cancel()
+        markdownMetadataSyncWorkItem = nil
+        pendingMarkdownMetadataBoardId = nil
+        pendingMarkdownMetadataUpdateModified = false
+    }
+
+    private func syncMarkdownBoardMetadataNow(for boardId: String, updateModified: Bool) {
+        guard currentBoardId == boardId,
+              let doc = markdownDocument,
+              let idx = boards.firstIndex(where: { $0.id == boardId }) else { return }
+        boards[idx].isMarkdown = true
+        boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(doc.source)
+        boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(doc.source)
+        boards[idx].linkedMarkdownPath = doc.linkedFilePath
+        if updateModified {
+            boards[idx].modified = Date()
+        }
+    }
+
+    private func scheduleMarkdownMetadataSync(for boardId: String, updateModified: Bool) {
+        markdownMetadataSyncWorkItem?.cancel()
+        pendingMarkdownMetadataBoardId = boardId
+        pendingMarkdownMetadataUpdateModified = pendingMarkdownMetadataUpdateModified || updateModified
+        let shouldUpdateModified = pendingMarkdownMetadataUpdateModified
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.markdownMetadataSyncWorkItem = nil
+            self.pendingMarkdownMetadataBoardId = nil
+            self.pendingMarkdownMetadataUpdateModified = false
+            self.syncMarkdownBoardMetadataNow(for: boardId, updateModified: shouldUpdateModified)
+        }
+        markdownMetadataSyncWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    func flushPendingMarkdownMetadataSync() {
+        guard let boardId = pendingMarkdownMetadataBoardId else { return }
+        let updateModified = pendingMarkdownMetadataUpdateModified
+        cancelPendingMarkdownMetadataSync()
+        syncMarkdownBoardMetadataNow(for: boardId, updateModified: updateModified)
+    }
+
     func updateMarkdownDocument(
         _ transform: (inout MarkdownDocument) -> Void,
         markDiskDirty: Bool = false,
         isContentModification: Bool = true
     ) {
         guard var doc = markdownDocument else { return }
+        let previousViewMode = doc.viewMode
+        let previousSource = doc.source
+        let previousLinkedPath = doc.linkedFilePath
+        let previousBoardId = currentBoardId
+
         transform(&doc)
         markdownDocument = doc
-        if markDiskDirty && doc.isLinkedToDisk {
+
+        if markDiskDirty && doc.isLinkedToDisk && !markdownHasUnsavedDiskEdits {
             markdownHasUnsavedDiskEdits = true
         }
-        if let id = currentBoardId, let idx = boards.firstIndex(where: { $0.id == id }) {
-            boards[idx].isMarkdown = true
-            boards[idx].markdownWordCount = MarkdownDocumentEngine.quickWordCount(doc.source)
-            boards[idx].sourceMarkdownHash = MarkdownFileWatcher.contentHash(doc.source)
-            boards[idx].linkedMarkdownPath = doc.linkedFilePath
-            if isContentModification {
-                boards[idx].modified = Date()
-            }
-        }
+
         scheduleAutoSave(isContentModification: isContentModification)
+
+        let justPromoted = previousBoardId == nil && currentBoardId != nil
+        let metadataChanged = isContentModification || doc.linkedFilePath != previousLinkedPath || doc.source != previousSource
+        if doc.viewMode != previousViewMode {
+            if !justPromoted, let id = currentBoardId, metadataChanged {
+                cancelPendingMarkdownMetadataSync()
+                syncMarkdownBoardMetadataNow(for: id, updateModified: isContentModification)
+            } else {
+                flushPendingMarkdownMetadataSync()
+            }
+        } else if !justPromoted, let id = currentBoardId, metadataChanged {
+            scheduleMarkdownMetadataSync(for: id, updateModified: isContentModification)
+        }
     }
 
     func startMarkdownFileWatcherIfLinked() {
@@ -9932,6 +10083,7 @@ final class DrawingModel {
             markdownWatcher.recordSelfWrite(content: doc.source)
             markdownHasUnsavedDiskEdits = false
             markdownDiskConflictContent = nil
+            flushPendingMarkdownMetadataSync()
             flushAutoSave()
             showMarkdownToast("Saved to disk")
             return true
@@ -11160,7 +11312,11 @@ final class DrawingModel {
                 guard let self else { return }
                 self.inFlightSceneThumbnails.remove(key)
                 if let rendered {
-                    self.sceneThumbnailCache.setObject(rendered, forKey: key as NSString)
+                    self.sceneThumbnailCache.setObject(
+                        rendered,
+                        forKey: key as NSString,
+                        cost: BoundedImageCache.estimatedByteCost(of: rendered)
+                    )
                     self.sceneThumbnailRevision &+= 1
                 }
             }

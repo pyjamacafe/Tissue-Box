@@ -1,13 +1,18 @@
 import {
   appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs';
+import {
+  appendFile,
+  mkdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, release as osRelease } from 'node:os';
 import { dirname, join } from 'node:path';
 import { app, shell } from 'electron';
@@ -31,8 +36,13 @@ function sanitizeLine(input: string, maxLen = MAX_MESSAGE_CHARS): string {
 export class DesktopDiagnosticsController {
   private enabled = false;
   private initialized = false;
+  private packageType: string | null = null;
   private readonly logPath: string;
   private readonly rotatedLogPath: string;
+  private pendingLines: string[] = [];
+  private approxLogSizeBytes: number | null = null;
+  private flushScheduled = false;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor() {
     this.logPath = join(homedir(), DIAGNOSTIC_LOG_FILENAME);
@@ -43,12 +53,22 @@ export class DesktopDiagnosticsController {
     return join(app.getPath('userData'), 'diagnostics-settings.json');
   }
 
-  initialize(): void {
+  private getPackageType(): string {
+    if (this.packageType === null) {
+      this.packageType = detectPackageType();
+    }
+    return this.packageType;
+  }
+
+  async initialize(packageType?: string): Promise<void> {
+    if (packageType) {
+      this.packageType = packageType;
+    }
     if (this.initialized) return;
     this.initialized = true;
-    this.enabled = this.loadPersistedEnabled();
+    this.enabled = await this.loadPersistedEnabled();
     if (this.enabled) {
-      this.writeSessionHeader('App launch (diagnostic logging was previously enabled)');
+      this.enqueueRawLine(this.buildSessionHeader('App launch (diagnostic logging was previously enabled)'));
     }
   }
 
@@ -60,19 +80,19 @@ export class DesktopDiagnosticsController {
     return this.logPath;
   }
 
-  getStatus(): DesktopDiagnosticsStatus {
+  async getStatus(): Promise<DesktopDiagnosticsStatus> {
+    await this.writeQueue;
     let exists = false;
     let sizeBytes = 0;
     try {
-      if (existsSync(this.logPath)) {
-        const st = statSync(this.logPath);
-        if (st.isFile()) {
-          exists = true;
-          sizeBytes = st.size;
-        }
+      const st = await stat(this.logPath);
+      if (st.isFile()) {
+        exists = true;
+        sizeBytes = st.size;
+        this.approxLogSizeBytes = st.size;
       }
     } catch {
-      // ignore stat errors
+      this.approxLogSizeBytes = 0;
     }
     return {
       enabled: this.enabled,
@@ -82,25 +102,34 @@ export class DesktopDiagnosticsController {
     };
   }
 
-  setEnabled(nextEnabled: boolean): DesktopDiagnosticsStatus {
+  async setEnabled(nextEnabled: boolean): Promise<DesktopDiagnosticsStatus> {
     const normalized = Boolean(nextEnabled);
     if (this.enabled === normalized) {
-      this.persistEnabled(normalized);
+      await this.persistEnabled(normalized);
       return this.getStatus();
     }
 
     if (normalized) {
       this.enabled = true;
-      this.persistEnabled(true);
-      this.writeSessionHeader('Diagnostic logging enabled in Settings');
+      await this.persistEnabled(true);
+      this.enqueueRawLine(this.buildSessionHeader('Diagnostic logging enabled in Settings'));
+      await this.writeQueue;
     } else {
-      if (existsSync(this.logPath)) {
-        this.appendRawLine(
+      let logExists = false;
+      try {
+        const st = await stat(this.logPath);
+        logExists = st.isFile();
+      } catch {
+        logExists = false;
+      }
+      if (logExists) {
+        this.enqueueRawLine(
           `[${new Date().toISOString()}] [INFO] [diagnostics] Diagnostic logging disabled by user.\n`
         );
       }
       this.enabled = false;
-      this.persistEnabled(false);
+      await this.persistEnabled(false);
+      await this.writeQueue;
     }
 
     return this.getStatus();
@@ -108,6 +137,76 @@ export class DesktopDiagnosticsController {
 
   log(level: DiagnosticLogLevel, scope: string, message: string, details?: string): void {
     if (!this.enabled) return;
+    this.enqueueRawLine(this.formatLogLine(level, scope, message, details));
+  }
+
+  /**
+   * Synchronous crash-safe logging for uncaughtException / unhandledRejection handlers.
+   * Flushes any queued async lines along with this crash entry immediately to disk.
+   */
+  logSync(level: DiagnosticLogLevel, scope: string, message: string, details?: string): void {
+    if (!this.enabled) return;
+    this.pendingLines.push(this.formatLogLine(level, scope, message, details));
+    this.flushSync();
+  }
+
+  /**
+   * Synchronously drains any buffered diagnostic lines to disk.
+   * Reserved strictly for crash handlers and `before-quit` so logs are never truncated on exit.
+   */
+  flushSync(): void {
+    if (this.pendingLines.length === 0) return;
+    const batch = this.pendingLines.splice(0, this.pendingLines.length).join('');
+    try {
+      this.rotateIfNeededSync();
+      appendFileSync(this.logPath, batch, 'utf8');
+      this.approxLogSizeBytes = (this.approxLogSizeBytes ?? 0) + Buffer.byteLength(batch, 'utf8');
+    } catch {
+      // Never crash the app if home directory is temporarily unwritable
+    }
+  }
+
+  async clearLog(): Promise<DesktopDiagnosticsStatus> {
+    await this.writeQueue;
+    this.pendingLines.length = 0;
+    this.approxLogSizeBytes = 0;
+    try {
+      await unlink(this.logPath);
+    } catch {
+      // ignore ENOENT or permission errors
+    }
+    try {
+      await unlink(this.rotatedLogPath);
+    } catch {
+      // ignore
+    }
+    if (this.enabled) {
+      this.enqueueRawLine(this.buildSessionHeader('Diagnostic log cleared by user'));
+      await this.writeQueue;
+    }
+    return this.getStatus();
+  }
+
+  async revealLogFile(): Promise<boolean> {
+    try {
+      const st = await stat(this.logPath).catch(() => null);
+      if (st?.isFile()) {
+        shell.showItemInFolder(this.logPath);
+        return true;
+      }
+      const err = await shell.openPath(homedir());
+      return err.length === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private formatLogLine(
+    level: DiagnosticLogLevel,
+    scope: string,
+    message: string,
+    details?: string
+  ): string {
     const safeScope = (scope || 'app').replace(/[^\w.:/-]/g, '_').slice(0, 64);
     const safeLevel = (level || 'info').toUpperCase();
     const safeMsg = sanitizeLine(String(message ?? ''));
@@ -119,94 +218,111 @@ export class DesktopDiagnosticsController {
         .join('\n');
       line += `${safeDetails}\n`;
     }
-    this.appendRawLine(line);
+    return line;
   }
 
-  clearLog(): DesktopDiagnosticsStatus {
-    try {
-      if (existsSync(this.logPath)) unlinkSync(this.logPath);
-    } catch {
-      // ignore
-    }
-    try {
-      if (existsSync(this.rotatedLogPath)) unlinkSync(this.rotatedLogPath);
-    } catch {
-      // ignore
-    }
-    if (this.enabled) {
-      this.writeSessionHeader('Diagnostic log cleared by user');
-    }
-    return this.getStatus();
-  }
-
-  async revealLogFile(): Promise<boolean> {
-    try {
-      if (existsSync(this.logPath)) {
-        shell.showItemInFolder(this.logPath);
-        return true;
-      }
-      const err = await shell.openPath(homedir());
-      return err.length === 0;
-    } catch {
-      return false;
-    }
-  }
-
-  private writeSessionHeader(reason: string): void {
-    const header = [
+  private buildSessionHeader(reason: string): string {
+    return [
       '',
       '========================================================================',
       `Tissue Box Diagnostic Log — ${new Date().toISOString()}`,
       `Reason:   ${reason}`,
-      `Version:  ${app.getVersion()} (${detectPackageType()})`,
+      `Version:  ${app.getVersion()} (${this.getPackageType()})`,
       `Platform: ${process.platform} ${process.arch} (OS ${osRelease()})`,
       `Runtime:  Electron ${process.versions.electron ?? 'unknown'} · Chromium ${process.versions.chrome ?? 'unknown'} · Node ${process.versions.node ?? 'unknown'}`,
       `Log File: ${this.logPath}`,
       '========================================================================',
       '',
     ].join('\n');
-    this.appendRawLine(header);
   }
 
-  private appendRawLine(text: string): void {
-    try {
-      this.rotateIfNeeded();
-      appendFileSync(this.logPath, text, 'utf8');
-    } catch {
-      // Never crash the app if home directory is temporarily unwritable
+  private enqueueRawLine(text: string): void {
+    this.pendingLines.push(text);
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    this.writeQueue = this.writeQueue
+      .then(() => this.drainQueueAsync())
+      .catch(() => {
+        // Never allow an unhandled rejection to break the write chain
+      });
+  }
+
+  private async drainQueueAsync(): Promise<void> {
+    this.flushScheduled = false;
+    while (this.pendingLines.length > 0) {
+      const batch = this.pendingLines.splice(0, this.pendingLines.length).join('');
+      try {
+        await this.rotateIfNeededAsync();
+        await appendFile(this.logPath, batch, 'utf8');
+        this.approxLogSizeBytes = (this.approxLogSizeBytes ?? 0) + Buffer.byteLength(batch, 'utf8');
+      } catch {
+        // Never crash the app if home directory is temporarily unwritable
+      }
     }
   }
 
-  private rotateIfNeeded(): void {
+  private async rotateIfNeededAsync(): Promise<void> {
     try {
-      if (!existsSync(this.logPath)) return;
-      const st = statSync(this.logPath);
-      if (st.size < MAX_LOG_SIZE_BYTES) return;
-      if (existsSync(this.rotatedLogPath)) {
-        unlinkSync(this.rotatedLogPath);
+      if (this.approxLogSizeBytes === null) {
+        try {
+          const st = await stat(this.logPath);
+          this.approxLogSizeBytes = st.size;
+        } catch {
+          this.approxLogSizeBytes = 0;
+          return;
+        }
       }
-      renameSync(this.logPath, this.rotatedLogPath);
+      if (this.approxLogSizeBytes < MAX_LOG_SIZE_BYTES) return;
+      // Confirm actual file size on disk before rotating
+      const st = await stat(this.logPath);
+      if (st.size < MAX_LOG_SIZE_BYTES) {
+        this.approxLogSizeBytes = st.size;
+        return;
+      }
+      await unlink(this.rotatedLogPath).catch(() => {});
+      await rename(this.logPath, this.rotatedLogPath);
+      this.approxLogSizeBytes = 0;
     } catch {
       // ignore rotation errors
     }
   }
 
-  private loadPersistedEnabled(): boolean {
+  private rotateIfNeededSync(): void {
+    try {
+      if (this.approxLogSizeBytes !== null && this.approxLogSizeBytes < MAX_LOG_SIZE_BYTES) {
+        return;
+      }
+      const st = statSync(this.logPath);
+      this.approxLogSizeBytes = st.size;
+      if (st.size < MAX_LOG_SIZE_BYTES) return;
+      try {
+        unlinkSync(this.rotatedLogPath);
+      } catch {
+        // ignore if rotated file does not exist
+      }
+      renameSync(this.logPath, this.rotatedLogPath);
+      this.approxLogSizeBytes = 0;
+    } catch {
+      // ignore rotation errors (e.g. ENOENT when log doesn't exist yet)
+    }
+  }
+
+  private async loadPersistedEnabled(): Promise<boolean> {
     try {
       const cfgPath = this.getConfigPath();
-      if (!existsSync(cfgPath)) return false;
-      const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as PersistedDiagnosticsConfig;
+      const raw = await readFile(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as PersistedDiagnosticsConfig;
       return parsed.enabled === true;
     } catch {
       return false;
     }
   }
 
-  private persistEnabled(enabled: boolean): void {
+  private async persistEnabled(enabled: boolean): Promise<void> {
     try {
       const cfgPath = this.getConfigPath();
-      mkdirSync(dirname(cfgPath), { recursive: true });
-      writeFileSync(cfgPath, JSON.stringify({ enabled }, null, 2), 'utf8');
+      await mkdir(dirname(cfgPath), { recursive: true });
+      await writeFile(cfgPath, JSON.stringify({ enabled }, null, 2), 'utf8');
     } catch {
       // non-fatal
     }

@@ -4808,4 +4808,400 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(repasted.rotatedBoundingBox().minX, 420, accuracy: 0.5)
         XCTAssertEqual(repasted.rotatedBoundingBox().minY, 260, accuracy: 0.5)
     }
+
+    // MARK: - P0 Performance & Correctness Regression Tests
+
+    func testPDFPageLayoutIndexParityAcrossAllFourScrollModes() throws {
+        // Mixed portrait, landscape, square, and odd-count pages (7 pages) with non-trivial pageGap (24 -> spreadGap 16)
+        let pageSizes: [CodablePoint] = [
+            CodablePoint(CGPoint(x: 612, y: 792)),
+            CodablePoint(CGPoint(x: 792, y: 612)),
+            CodablePoint(CGPoint(x: 500, y: 700)),
+            CodablePoint(CGPoint(x: 840, y: 595)),
+            CodablePoint(CGPoint(x: 612, y: 792)),
+            CodablePoint(CGPoint(x: 420, y: 880)),
+            CodablePoint(CGPoint(x: 650, y: 650)),
+        ]
+        let pageGap: Double = 24.0
+        let spreadGap: Double = min(pageGap, 16.0)
+
+        func oraclePageRect(at index: Int, mode: PDFScrollMode) -> CGRect {
+            switch mode {
+            case .continuousHorizontal:
+                var minX: Double = 0
+                for k in 0..<index { minX += pageSizes[k].x + pageGap }
+                let w = pageSizes[index].x
+                let h = pageSizes[index].y
+                return CGRect(x: minX, y: -h / 2.0, width: w, height: h)
+            case .twoPage:
+                let row = index / 2
+                var rowY: Double = 0
+                for r in 0..<row {
+                    let l = r * 2
+                    let rt = l + 1
+                    rowY += max(pageSizes[l].y, rt < pageSizes.count ? pageSizes[rt].y : 0) + pageGap
+                }
+                let leftIdx = row * 2
+                let rightIdx = leftIdx + 1
+                let leftSz = pageSizes[leftIdx]
+                let hasRight = rightIdx < pageSizes.count
+                let rightSz = hasRight ? pageSizes[rightIdx] : CodablePoint(CGPoint.zero)
+                let rowW = hasRight ? (leftSz.x + spreadGap + rightSz.x) : leftSz.x
+                let rowH = max(leftSz.y, rightSz.y)
+                let sz = pageSizes[index]
+                let x = (index == leftIdx) ? (-rowW / 2.0) : (-rowW / 2.0 + leftSz.x + spreadGap)
+                let y = rowY + (rowH - sz.y) / 2.0
+                return CGRect(x: x, y: y, width: sz.x, height: sz.y)
+            case .continuous, .singlePage:
+                var minY: Double = 0
+                for k in 0..<index { minY += pageSizes[k].y + pageGap }
+                let w = pageSizes[index].x
+                let h = pageSizes[index].y
+                return CGRect(x: -w / 2.0, y: minY, width: w, height: h)
+            }
+        }
+
+        func oracleOwningPage(for bounds: CGRect, mode: PDFScrollMode) -> Int? {
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            var bestOverlapIdx: Int?
+            var bestOverlapArea: CGFloat = 0
+            var nearestIdx = 0
+            var nearestDistSq = CGFloat.greatestFiniteMagnitude
+            for i in 0..<pageSizes.count {
+                let r = oraclePageRect(at: i, mode: mode)
+                if r.contains(center) { return i }
+                let inter = r.intersection(bounds)
+                if !inter.isNull && !inter.isEmpty {
+                    let area = inter.width * inter.height
+                    if area > bestOverlapArea {
+                        bestOverlapArea = area
+                        bestOverlapIdx = i
+                    }
+                }
+                let dx = center.x - r.midX
+                let dy = center.y - r.midY
+                let distSq = dx * dx + dy * dy
+                if distSq < nearestDistSq {
+                    nearestDistSq = distSq
+                    nearestIdx = i
+                }
+            }
+            return bestOverlapIdx ?? nearestIdx
+        }
+
+        for mode in PDFScrollMode.allCases {
+            var doc = PDFCanvasDocument(
+                pdfData: Data(),
+                pageSizes: pageSizes,
+                pageGap: pageGap,
+                scrollMode: mode
+            )
+
+            // 1. O(1) pageRect parity
+            let oracleRects = (0..<pageSizes.count).map { oraclePageRect(at: $0, mode: mode) }
+            for i in 0..<pageSizes.count {
+                let actual = doc.pageRect(at: i)
+                let expected = oracleRects[i]
+                XCTAssertEqual(actual.minX, expected.minX, accuracy: 1e-9, "mode=\(mode) page=\(i) minX")
+                XCTAssertEqual(actual.minY, expected.minY, accuracy: 1e-9, "mode=\(mode) page=\(i) minY")
+                XCTAssertEqual(actual.width, expected.width, accuracy: 1e-9, "mode=\(mode) page=\(i) width")
+                XCTAssertEqual(actual.height, expected.height, accuracy: 1e-9, "mode=\(mode) page=\(i) height")
+            }
+
+            // 2. pageIndex(at:) parity for interior points, gutters, corners, and desk backdrop
+            var samplePoints: [CGPoint] = [
+                CGPoint(x: -5000, y: -5000),
+                CGPoint(x: 5000, y: 5000),
+            ]
+            for r in oracleRects {
+                samplePoints.append(CGPoint(x: r.midX, y: r.midY))
+                samplePoints.append(CGPoint(x: r.minX, y: r.minY))
+                samplePoints.append(CGPoint(x: r.maxX, y: r.maxY))
+                samplePoints.append(CGPoint(x: r.midX, y: r.maxY + 12)) // vertical gutter
+                samplePoints.append(CGPoint(x: r.maxX + 8, y: r.midY)) // horizontal / spread gutter
+            }
+            for pt in samplePoints {
+                let expected: Int?
+                if mode == .singlePage {
+                    expected = oracleRects[2].contains(pt) ? 2 : nil
+                } else {
+                    expected = oracleRects.firstIndex(where: { $0.contains(pt) })
+                }
+                XCTAssertEqual(
+                    doc.pageIndex(at: pt, activeSinglePage: 2),
+                    expected,
+                    "mode=\(mode) pageIndex(at: \(pt))"
+                )
+            }
+
+            // 3. visiblePageIndices(in:) parity across varied viewports
+            let probeRects: [CGRect] = [
+                CGRect(x: -2000, y: -2000, width: 4000, height: 4000),
+                CGRect(x: -300, y: 500, width: 600, height: 900),
+                CGRect(x: 700, y: -400, width: 1400, height: 800),
+                CGRect(x: -100, y: 2100, width: 300, height: 1500),
+                CGRect(x: 10000, y: 10000, width: 100, height: 100),
+            ]
+            for rect in probeRects {
+                let expected: [Int]
+                if mode == .singlePage {
+                    expected = oracleRects[3].intersects(rect) ? [3] : []
+                } else {
+                    expected = oracleRects.enumerated().compactMap { $0.element.intersects(rect) ? $0.offset : nil }
+                }
+                XCTAssertEqual(
+                    doc.visiblePageIndices(in: rect, activeSinglePage: 3),
+                    expected,
+                    "mode=\(mode) visiblePageIndices(in: \(rect))"
+                )
+            }
+
+            // 4. owningPageIndex(for:) parity (containment, overlap tie-break, far-away Euclidean nearest)
+            var owningProbes: [CGRect] = [
+                CGRect(x: 2000, y: 1200, width: 40, height: 40),
+                CGRect(x: -2000, y: 1200, width: 40, height: 40),
+                CGRect(x: 0, y: -500, width: 10, height: 10),
+                CGRect(x: 0, y: 9000, width: 10, height: 10),
+                CGRect(x: 9000, y: 0, width: 10, height: 10),
+            ]
+            for r in oracleRects {
+                owningProbes.append(CGRect(x: r.midX - 5, y: r.midY - 5, width: 10, height: 10))
+                // Straddling gutter with unequal overlap
+                owningProbes.append(CGRect(x: r.midX - 20, y: r.maxY - 5, width: 40, height: 45))
+                owningProbes.append(CGRect(x: r.maxX - 5, y: r.midY - 20, width: 45, height: 40))
+            }
+            for b in owningProbes {
+                XCTAssertEqual(
+                    doc.owningPageIndex(for: b),
+                    oracleOwningPage(for: b, mode: mode),
+                    "mode=\(mode) owningPageIndex(for: \(b))"
+                )
+            }
+
+            // 5. Mutation refreshes transient layoutIndex and Codable omits layoutIndex
+            let encoded = try JSONEncoder().encode(doc)
+            let jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertNil(jsonObj["layoutIndex"], "Transient layoutIndex must never be serialized")
+            let decoded = try JSONDecoder().decode(PDFCanvasDocument.self, from: encoded)
+            XCTAssertEqual(decoded, doc)
+            XCTAssertEqual(decoded.pageRect(at: 6), doc.pageRect(at: 6))
+
+            doc.scrollMode = (mode == .twoPage) ? .continuousHorizontal : .twoPage
+            let mutatedExpected = oraclePageRect(at: 5, mode: doc.scrollMode)
+            XCTAssertEqual(doc.pageRect(at: 5), mutatedExpected)
+        }
+
+        // 6. pageTranslationDeltas parity between modes
+        let docContinuous = PDFCanvasDocument(pdfData: Data(), pageSizes: pageSizes, pageGap: pageGap, scrollMode: .continuous)
+        let docTwoPage = PDFCanvasDocument(pdfData: Data(), pageSizes: pageSizes, pageGap: pageGap, scrollMode: .twoPage)
+        let deltas = docContinuous.pageTranslationDeltas(to: docTwoPage)
+        XCTAssertEqual(deltas.count, pageSizes.count)
+        for i in 0..<pageSizes.count {
+            let oldR = oraclePageRect(at: i, mode: .continuous)
+            let newR = oraclePageRect(at: i, mode: .twoPage)
+            XCTAssertEqual(deltas[i].width, newR.minX - oldR.minX, accuracy: 1e-9)
+            XCTAssertEqual(deltas[i].height, newR.minY - oldR.minY, accuracy: 1e-9)
+        }
+    }
+
+    private nonisolated static func runConcurrentFeatherStress(source: CGImage, iterations: Int) -> Bool {
+        final class AtomicFailureFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var failed = false
+            func markFailed() {
+                lock.lock()
+                failed = true
+                lock.unlock()
+            }
+            var hasFailed: Bool {
+                lock.lock()
+                let v = failed
+                lock.unlock()
+                return v
+            }
+        }
+        let flag = AtomicFailureFlag()
+        DispatchQueue.concurrentPerform(iterations: iterations) { idx in
+            // Mix overlapping keys (hot cache hits/races) and unique keys (cache inserts/evictions)
+            let key = (idx % 3 == 0) ? "shared-key-\(idx % 4)" : "unique-key-\(idx)"
+            let out = StrokeRenderer.featheredCGImage(from: source, cacheKey: key)
+            if out.width != source.width || out.height != source.height {
+                flag.markFailed()
+            }
+        }
+        return !flag.hasFailed
+    }
+
+    func testFeatheredImageCacheConcurrentThreadSafety() throws {
+        StrokeRenderer.clearFeatheredImageCache()
+        defer { StrokeRenderer.clearFeatheredImageCache() }
+
+        let width = 64
+        let height = 48
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            XCTFail("Failed to allocate test CGContext")
+            return
+        }
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let source = try XCTUnwrap(ctx.makeImage())
+
+        let succeeded = Self.runConcurrentFeatherStress(source: source, iterations: 96)
+        XCTAssertTrue(succeeded, "Concurrent featheredCGImage calls must remain thread-safe and valid")
+    }
+
+    func testPureSelectionTapDoesNotTriggerAutosaveAndMapSnapshotsPreservesPDFOverlays() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.createBoard(name: "Selection No-Autosave")
+        let boardId = try XCTUnwrap(model.currentBoardId)
+
+        // Draw one stroke and flush autosave so the board starts clean
+        model.beginStroke(at: CGPoint(x: 50, y: 50), isEraser: false)
+        model.addPoint(CGPoint(x: 150, y: 50))
+        model.endStroke()
+        XCTAssertTrue(model.hasPendingAutoSave, "Real content edit must schedule autosave")
+        model.flushAutoSave(drainBackgroundQueue: true)
+        XCTAssertFalse(model.hasPendingAutoSave, "Flush must clear pending autosave")
+
+        let modifiedBeforeSelection = try XCTUnwrap(model.boards.first(where: { $0.id == boardId })).modified
+
+        // Pure selection via selectElement must NOT schedule autosave
+        model.selectTool(.pointer)
+        XCTAssertTrue(model.selectElement(at: CGPoint(x: 100, y: 50), scale: 1.0))
+        XCTAssertEqual(model.selectedStrokeIds.count, 1)
+        XCTAssertFalse(model.hasPendingAutoSave, "Pure selection tap must not schedule a full-board autosave")
+        XCTAssertEqual(model.boards.first(where: { $0.id == boardId })?.modified, modifiedBeforeSelection)
+
+        // Pure selection via endLasso must NOT schedule autosave
+        model.clearSelection()
+        model.beginLasso(at: CGPoint(x: 30, y: 30))
+        model.addLassoPoint(CGPoint(x: 170, y: 30))
+        model.addLassoPoint(CGPoint(x: 170, y: 70))
+        model.addLassoPoint(CGPoint(x: 30, y: 70))
+        model.endLasso(scale: 1.0)
+        XCTAssertEqual(model.selectedStrokeIds.count, 1)
+        XCTAssertFalse(model.hasPendingAutoSave, "Pure lasso selection must not schedule a full-board autosave")
+
+        // Pure selection via endMarqueeSelection must NOT schedule autosave
+        model.clearSelection()
+        model.beginMarqueeSelection(at: CGPoint(x: 30, y: 30))
+        model.updateMarqueeSelection(from: CGPoint(x: 30, y: 30), to: CGPoint(x: 170, y: 70))
+        model.endMarqueeSelection(scale: 1.0)
+        XCTAssertEqual(model.selectedStrokeIds.count, 1)
+        XCTAssertFalse(model.hasPendingAutoSave, "Pure marquee selection must not schedule a full-board autosave")
+
+        // Verify mapSnapshots preserves PDF overlays across scroll mode switches
+        let pdfSizes = [CodablePoint(CGPoint(x: 612, y: 792)), CodablePoint(CGPoint(x: 612, y: 792))]
+        model.pdfDocument = PDFCanvasDocument(pdfData: Data(), pageSizes: pdfSizes, scrollMode: .continuous)
+        model.addPDFTextMarkup(
+            pageIndex: 0,
+            kind: .highlight,
+            rects: [PDFNormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.05)],
+            color: CodableColor(r: 1, g: 0.9, b: 0.2, a: 0.5)
+        )
+        model.addPDFStickyNote(pageIndex: 0, normalizedX: 0.4, normalizedY: 0.4)
+        model.addPDFRedaction(pageIndex: 0, rect: PDFNormalizedRect(x: 0.2, y: 0.5, width: 0.2, height: 0.1))
+        model.addPDFLoupe(pageIndex: 0, centerX: 0.6, centerY: 0.6)
+        // Push one more stroke so the latest undo snapshot contains all 4 PDF overlays
+        model.selectTool(.pen)
+        model.beginStroke(at: CGPoint(x: 0, y: 100), isEraser: false)
+        model.addPoint(CGPoint(x: 40, y: 100))
+        model.endStroke()
+
+        // Switching scroll mode invokes translatePDFAnnotations -> history.mapSnapshots
+        model.setPDFScrollMode(.twoPage)
+        // Undo the stroke and confirm the snapshot retained all 4 PDF overlay types
+        model.undo()
+        let restoredPDF = try XCTUnwrap(model.pdfDocument)
+        XCTAssertEqual(restoredPDF.textMarkups.count, 1)
+        XCTAssertEqual(restoredPDF.stickyNotes.count, 1)
+        XCTAssertEqual(restoredPDF.redactions.count, 1)
+        XCTAssertEqual(restoredPDF.loupes.count, 1)
+    }
+
+    func testSessionPasswordEarlyExitsBeforeHashingWhenEmpty() {
+        PDFFormAndSecurityEngine.clearSessionPasswords()
+        defer { PDFFormAndSecurityEngine.clearSessionPasswords() }
+
+        let payload = Data(repeating: 0xAB, count: 65_536)
+        let hashesBefore = PDFFormAndSecurityEngine.contentHashEvaluationCount
+
+        // With empty session password store, lookup must return nil WITHOUT computing SHA-256
+        XCTAssertNil(PDFFormAndSecurityEngine.sessionPassword(for: payload))
+        XCTAssertEqual(
+            PDFFormAndSecurityEngine.contentHashEvaluationCount,
+            hashesBefore,
+            "sessionPassword(for:) must early-exit before hashing when no session passwords are stored"
+        )
+
+        // Once a password is recorded, lookup computes hash and returns the stored password
+        PDFFormAndSecurityEngine.recordSessionPassword("open-sesame", for: payload)
+        XCTAssertEqual(PDFFormAndSecurityEngine.sessionPassword(for: payload), "open-sesame")
+        XCTAssertGreaterThan(PDFFormAndSecurityEngine.contentHashEvaluationCount, hashesBefore)
+    }
+
+    func testStrokePathCachePruneIfNeededOnlyPrunesOnCountDrop() {
+        let cache = StrokePathCache()
+        let s1 = Stroke(points: [CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 40)], color: .black, lineWidth: 2, isEraser: false, isCatmullRom: true)
+        let s2 = Stroke(points: [CGPoint(x: 10, y: 0), CGPoint(x: 50, y: 40)], color: .black, lineWidth: 2, isEraser: false, isCatmullRom: true)
+        let s3 = Stroke(points: [CGPoint(x: 20, y: 0), CGPoint(x: 60, y: 40)], color: .black, lineWidth: 2, isEraser: false, isCatmullRom: true)
+
+        _ = cache.entry(for: s1)
+        _ = cache.entry(for: s2)
+        _ = cache.entry(for: s3)
+        cache.pruneIfNeeded(strokes: [s1, s2, s3])
+        XCTAssertEqual(cache.cachedEntryCount, 3)
+
+        // Same count keeps entries intact
+        cache.pruneIfNeeded(strokes: [s1, s2, s3])
+        XCTAssertEqual(cache.cachedEntryCount, 3)
+
+        // Count drop prunes removed stroke immediately
+        cache.pruneIfNeeded(strokes: [s1, s3])
+        XCTAssertEqual(cache.cachedEntryCount, 2)
+
+        // Dropping to zero clears all entries without building a Set
+        cache.pruneIfNeeded(strokes: [])
+        XCTAssertEqual(cache.cachedEntryCount, 0)
+    }
+
+    func testUpdateMarkdownDocumentDefersMetadataSyncUntilFlushOrModeSwitch() throws {
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        let mdURL = tempDir.appendingPathComponent("deferred-sync.md")
+        try "Initial one two".write(to: mdURL, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.importMarkdownFile(url: mdURL))
+        let boardId = try XCTUnwrap(model.currentBoardId)
+        let initialWordCount = try XCTUnwrap(model.boards.first(where: { $0.id == boardId })?.markdownWordCount)
+        XCTAssertEqual(initialWordCount, 3)
+        XCTAssertFalse(model.markdownHasUnsavedDiskEdits)
+
+        // Keystroke edit flips markdownHasUnsavedDiskEdits immediately, while deferring boards[idx] sync
+        model.updateMarkdownDocument({ $0.source = "One two three four five six seven" }, markDiskDirty: true)
+        XCTAssertTrue(model.markdownHasUnsavedDiskEdits, "Unsaved disk edit indicator must flip immediately on first edit")
+        XCTAssertEqual(
+            model.boards.first(where: { $0.id == boardId })?.markdownWordCount,
+            initialWordCount,
+            "Per-keystroke edit must defer boards[idx] word count / hash recomputation off the keystroke"
+        )
+
+        // Switching viewMode immediately flushes deferred metadata sync
+        let nextMode: MarkdownViewMode = (model.markdownDocument?.viewMode == .edit) ? .read : .edit
+        model.updateMarkdownDocument({ $0.viewMode = nextMode }, isContentModification: false)
+        XCTAssertEqual(model.boards.first(where: { $0.id == boardId })?.markdownWordCount, 7)
+
+        // Another edit flushed via flushAutoSave updates metadata cleanly
+        model.updateMarkdownDocument({ $0.source = "SingleWord" }, markDiskDirty: true)
+        XCTAssertEqual(model.boards.first(where: { $0.id == boardId })?.markdownWordCount, 7)
+        model.flushAutoSave(drainBackgroundQueue: true)
+        XCTAssertEqual(model.boards.first(where: { $0.id == boardId })?.markdownWordCount, 1)
+    }
 }

@@ -19,6 +19,11 @@ interface StoredBoardRecord extends SaveData {
   pdfBlobKey?: string;
 }
 
+interface StoredTrashEntry extends TrashEntry {
+  data?: StoredBoardRecord;
+  pdfBlobKey?: string;
+}
+
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -221,6 +226,41 @@ export class BoardStore {
     });
   }
 
+  private async idbGetAll<T>(storeName: string): Promise<T[]> {
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve((req.result as T[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private async idbGetAllKeys(storeName: string): Promise<string[]> {
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAllKeys();
+      req.onsuccess = () =>
+        resolve(((req.result as IDBValidKey[]) ?? []).filter((k): k is string => typeof k === 'string'));
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private async idbDeleteMany(storeName: string, keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      for (const key of keys) {
+        store.delete(key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
   // MARK: - Index
 
   async loadIndex(): Promise<BoardIndex> {
@@ -362,27 +402,71 @@ export class BoardStore {
     }
   }
 
-  async loadBoard(id: string): Promise<SaveData | null> {
-    const raw = this.useMemory
-      ? this.memoryBoards.get(id)
-      : await this.idbGet<StoredBoardRecord>(STORE_BOARDS, id);
-    if (!raw) return null;
+  private async ensurePDFBlobStored(pdfDataBase64: string): Promise<string> {
+    const blobKey = computePDFBlobKey(pdfDataBase64);
+    if (!this.persistedPDFKeys.has(blobKey)) {
+      if (this.useMemory) {
+        this.memoryPDFBlobs.set(blobKey, pdfDataBase64);
+      } else {
+        const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
+        if (!existing) {
+          await this.idbPut(STORE_PDF_BLOBS, blobKey, pdfDataBase64);
+        }
+      }
+      this.persistedPDFKeys.add(blobKey);
+    }
+    return blobKey;
+  }
 
+  private async externalizeBoardRecord(
+    data: SaveData | StoredBoardRecord
+  ): Promise<StoredBoardRecord> {
+    if (!data.pdfDocument) {
+      const copy: StoredBoardRecord = { ...data };
+      delete copy.pdfBlobKey;
+      return copy;
+    }
+    const sanitizedPdf = { ...data.pdfDocument };
+    delete sanitizedPdf.isUnimported;
+    if (sanitizedPdf.pdfDataBase64) {
+      const blobKey = await this.ensurePDFBlobStored(sanitizedPdf.pdfDataBase64);
+      return {
+        ...data,
+        pdfDocument: {
+          ...sanitizedPdf,
+          pdfDataBase64: '',
+        },
+        pdfBlobKey: blobKey,
+      };
+    }
+    const existingBlobKey = (data as StoredBoardRecord).pdfBlobKey;
+    return {
+      ...data,
+      pdfDocument: sanitizedPdf,
+      ...(existingBlobKey ? { pdfBlobKey: existingBlobKey } : {}),
+    };
+  }
+
+  private async hydrateBoardRecord(
+    raw: StoredBoardRecord,
+    options: { legacyHandleBoardId?: string; fallbackBlobKey?: string } = {}
+  ): Promise<{ data: SaveData; migratedFromLegacyHandle: boolean }> {
     const copy: StoredBoardRecord = this.useMemory ? structuredClone(raw) : { ...raw };
     if (copy.pdfDocument) {
       let pdfBase64 = copy.pdfDocument.pdfDataBase64;
       let migratedFromLegacyHandle = false;
-      if (!pdfBase64 && copy.pdfBlobKey) {
+      const blobKey = copy.pdfBlobKey ?? options.fallbackBlobKey;
+      if (!pdfBase64 && blobKey) {
         const blob = this.useMemory
-          ? this.memoryPDFBlobs.get(copy.pdfBlobKey)
-          : await this.idbGet<string>(STORE_PDF_BLOBS, copy.pdfBlobKey);
+          ? this.memoryPDFBlobs.get(blobKey)
+          : await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
         if (blob) {
           pdfBase64 = blob;
-          this.persistedPDFKeys.add(copy.pdfBlobKey);
+          this.persistedPDFKeys.add(blobKey);
         }
       }
-      if (!pdfBase64) {
-        const fromHandle = await this.readLegacyPDFBase64FromHandle(id);
+      if (!pdfBase64 && options.legacyHandleBoardId) {
+        const fromHandle = await this.readLegacyPDFBase64FromHandle(options.legacyHandleBoardId);
         if (fromHandle) {
           pdfBase64 = fromHandle;
           migratedFromLegacyHandle = true;
@@ -392,51 +476,31 @@ export class BoardStore {
       delete nextPdf.isUnimported;
       copy.pdfDocument = nextPdf;
       delete copy.pdfBlobKey;
-      if (migratedFromLegacyHandle) {
-        // Persist recovered legacy PDF directly into IndexedDB as a normal local Tissue
-        await this.saveBoard(id, copy);
-        await this.deletePDFHandle(id);
-      }
-      return copy;
+      return { data: copy, migratedFromLegacyHandle };
     }
     delete copy.pdfBlobKey;
-    return copy;
+    return { data: copy, migratedFromLegacyHandle: false };
+  }
+
+  async loadBoard(id: string): Promise<SaveData | null> {
+    const raw = this.useMemory
+      ? this.memoryBoards.get(id)
+      : await this.idbGet<StoredBoardRecord>(STORE_BOARDS, id);
+    if (!raw) return null;
+
+    const { data, migratedFromLegacyHandle } = await this.hydrateBoardRecord(raw, {
+      legacyHandleBoardId: id,
+    });
+    if (migratedFromLegacyHandle) {
+      // Persist recovered legacy PDF directly into IndexedDB as a normal local Tissue
+      await this.saveBoard(id, data);
+      await this.deletePDFHandle(id);
+    }
+    return data;
   }
 
   async saveBoard(id: string, data: SaveData): Promise<void> {
-    let record: StoredBoardRecord = data;
-    if (data.pdfDocument) {
-      const sanitizedPdf = { ...data.pdfDocument };
-      delete sanitizedPdf.isUnimported;
-      if (sanitizedPdf.pdfDataBase64) {
-        const blobKey = computePDFBlobKey(sanitizedPdf.pdfDataBase64);
-        if (!this.persistedPDFKeys.has(blobKey)) {
-          if (this.useMemory) {
-            this.memoryPDFBlobs.set(blobKey, sanitizedPdf.pdfDataBase64);
-          } else {
-            const existing = await this.idbGet<string>(STORE_PDF_BLOBS, blobKey);
-            if (!existing) {
-              await this.idbPut(STORE_PDF_BLOBS, blobKey, sanitizedPdf.pdfDataBase64);
-            }
-          }
-          this.persistedPDFKeys.add(blobKey);
-        }
-        record = {
-          ...data,
-          pdfDocument: {
-            ...sanitizedPdf,
-            pdfDataBase64: '',
-          },
-          pdfBlobKey: blobKey,
-        };
-      } else {
-        record = {
-          ...data,
-          pdfDocument: sanitizedPdf,
-        };
-      }
-    }
-
+    const record = await this.externalizeBoardRecord(data);
     if (this.useMemory) {
       this.memoryBoards.set(id, structuredClone(record));
       return;
@@ -444,13 +508,69 @@ export class BoardStore {
     await this.idbPut(STORE_BOARDS, id, record);
   }
 
-  async deleteBoardData(id: string): Promise<void> {
+  private async deleteBoardDataInternal(id: string): Promise<void> {
     if (this.useMemory) {
       this.memoryBoards.delete(id);
       return;
     }
     await this.idbDelete(STORE_BOARDS, id);
     await this.deletePDFHandle(id);
+  }
+
+  async deleteBoardData(id: string): Promise<void> {
+    await this.deleteBoardDataInternal(id);
+    await this.gcUnreferencedPDFBlobs();
+  }
+
+  async listPDFBlobKeys(): Promise<string[]> {
+    if (this.useMemory) {
+      return Array.from(this.memoryPDFBlobs.keys());
+    }
+    return this.idbGetAllKeys(STORE_PDF_BLOBS);
+  }
+
+  /**
+   * Garbage-collects any PDF blobs in `STORE_PDF_BLOBS` that are no longer referenced
+   * by any active board in `STORE_BOARDS` or any retained entry in `STORE_META['trash']`.
+   */
+  async gcUnreferencedPDFBlobs(): Promise<number> {
+    const referenced = new Set<string>();
+
+    const allBoards: StoredBoardRecord[] = this.useMemory
+      ? Array.from(this.memoryBoards.values())
+      : await this.idbGetAll<StoredBoardRecord>(STORE_BOARDS);
+    for (const board of allBoards) {
+      if (board?.pdfBlobKey) {
+        referenced.add(board.pdfBlobKey);
+      }
+    }
+
+    const rawTrash = this.useMemory
+      ? (this.memoryMeta.get('trash') as StoredTrashEntry[] | undefined)
+      : await this.idbGet<StoredTrashEntry[]>(STORE_META, 'trash');
+    for (const entry of rawTrash ?? []) {
+      const key = entry?.pdfBlobKey ?? entry?.data?.pdfBlobKey;
+      if (key) {
+        referenced.add(key);
+      }
+    }
+
+    const allBlobKeys = await this.listPDFBlobKeys();
+    const unreferenced = allBlobKeys.filter((key) => !referenced.has(key));
+    if (unreferenced.length === 0) return 0;
+
+    if (this.useMemory) {
+      for (const key of unreferenced) {
+        this.memoryPDFBlobs.delete(key);
+        this.persistedPDFKeys.delete(key);
+      }
+    } else {
+      await this.idbDeleteMany(STORE_PDF_BLOBS, unreferenced);
+      for (const key of unreferenced) {
+        this.persistedPDFKeys.delete(key);
+      }
+    }
+    return unreferenced.length;
   }
 
   // MARK: - Thumbnails
@@ -486,18 +606,19 @@ export class BoardStore {
 
   async loadTrash(now = Date.now()): Promise<TrashEntry[]> {
     const raw = this.useMemory
-      ? (this.memoryMeta.get('trash') as TrashEntry[] | undefined)
-      : await this.idbGet<TrashEntry[]>(STORE_META, 'trash');
+      ? (this.memoryMeta.get('trash') as StoredTrashEntry[] | undefined)
+      : await this.idbGet<StoredTrashEntry[]>(STORE_META, 'trash');
     const entries = raw ?? [];
     const cutoff = now - RETENTION_MS;
     const valid = entries.filter((e) => e.deletedAt > cutoff).sort((a, b) => b.deletedAt - a.deletedAt);
     if (valid.length !== entries.length) {
       await this.saveTrash(valid);
+      await this.gcUnreferencedPDFBlobs();
     }
     return valid;
   }
 
-  private async saveTrash(entries: TrashEntry[]): Promise<void> {
+  private async saveTrash(entries: StoredTrashEntry[]): Promise<void> {
     if (this.useMemory) {
       this.memoryMeta.set('trash', structuredClone(entries));
       return;
@@ -506,12 +627,43 @@ export class BoardStore {
   }
 
   async trashBoard(id: string, name: string, now = Date.now()): Promise<TrashEntry[]> {
-    const data = (await this.loadBoard(id)) ?? { strokes: [], placedImages: [], fills: [], scenes: [] };
-    await this.deleteBoardData(id);
-    await this.invalidateThumbnails(id);
-    const entries = await this.loadTrash(now);
-    const updated: TrashEntry[] = [{ id, name, deletedAt: now, data }, ...entries];
+    const rawRecord = this.useMemory
+      ? this.memoryBoards.get(id)
+      : await this.idbGet<StoredBoardRecord>(STORE_BOARDS, id);
+
+    let externalizedData: StoredBoardRecord;
+    if (!rawRecord) {
+      externalizedData = { strokes: [], placedImages: [], fills: [], scenes: [] };
+    } else if (
+      rawRecord.pdfDocument &&
+      !rawRecord.pdfDocument.pdfDataBase64 &&
+      !rawRecord.pdfBlobKey
+    ) {
+      // Legacy board backed by a FileSystemHandle: hydrate first so we don't lose PDF bytes before deleting the handle
+      const hydrated = (await this.loadBoard(id)) ?? {
+        strokes: [],
+        placedImages: [],
+        fills: [],
+        scenes: [],
+      };
+      externalizedData = await this.externalizeBoardRecord(hydrated);
+    } else {
+      // Keep PDF externalized in STORE_PDF_BLOBS (avoid inlining multi-MB Base64 into STORE_META['trash'])
+      externalizedData = await this.externalizeBoardRecord(rawRecord);
+    }
+
+    const entries = (await this.loadTrash(now)) as StoredTrashEntry[];
+    const newEntry: StoredTrashEntry = {
+      id,
+      name,
+      deletedAt: now,
+      data: externalizedData,
+      ...(externalizedData.pdfBlobKey ? { pdfBlobKey: externalizedData.pdfBlobKey } : {}),
+    };
+    const updated: StoredTrashEntry[] = [newEntry, ...entries];
     await this.saveTrash(updated);
+    await this.deleteBoardDataInternal(id);
+    await this.invalidateThumbnails(id);
     return updated;
   }
 
@@ -519,10 +671,20 @@ export class BoardStore {
     trashId: string,
     newBoardId: string
   ): Promise<{ name: string; data: SaveData; remaining: TrashEntry[] } | null> {
-    const entries = await this.loadTrash();
+    const entries = (await this.loadTrash()) as StoredTrashEntry[];
     const target = entries.find((e) => e.id === trashId);
     if (!target) return null;
-    const data: SaveData = target.data ?? { strokes: [], placedImages: [], fills: [], scenes: [] };
+
+    const rawData: StoredBoardRecord = target.data ?? {
+      strokes: [],
+      placedImages: [],
+      fills: [],
+      scenes: [],
+    };
+    // Hydrates both externalized pdfBlobKey entries and legacy inline entry.data.pdfDocument.pdfDataBase64
+    const { data } = await this.hydrateBoardRecord(rawData, {
+      fallbackBlobKey: target.pdfBlobKey,
+    });
     await this.saveBoard(newBoardId, data);
     const remaining = entries.filter((e) => e.id !== trashId);
     await this.saveTrash(remaining);
@@ -530,14 +692,16 @@ export class BoardStore {
   }
 
   async permanentlyDeleteTrash(id: string): Promise<TrashEntry[]> {
-    const entries = await this.loadTrash();
+    const entries = (await this.loadTrash()) as StoredTrashEntry[];
     const remaining = entries.filter((e) => e.id !== id);
     await this.saveTrash(remaining);
+    await this.gcUnreferencedPDFBlobs();
     return remaining;
   }
 
   async emptyTrash(): Promise<TrashEntry[]> {
     await this.saveTrash([]);
+    await this.gcUnreferencedPDFBlobs();
     return [];
   }
 }

@@ -18,6 +18,9 @@ final class StrokePathCache {
     }
 
     private var entries: [UUID: Entry] = [:]
+    private var lastObservedStrokeCount: Int = 0
+
+    var cachedEntryCount: Int { entries.count }
 
     func entry(for stroke: Stroke) -> Entry? {
         guard let first = stroke.points.first, let last = stroke.points.last, stroke.points.count >= 2 else {
@@ -46,6 +49,23 @@ final class StrokePathCache {
         if entries.count > activeIds.count + 64 {
             entries = entries.filter { activeIds.contains($0.key) }
         }
+    }
+
+    /// Prunes stale entries only when `strokes.count` drops (or the cache has accumulated well
+    /// beyond the active stroke count after a board switch), avoiding per-frame `Set<UUID>` allocations.
+    func pruneIfNeeded(strokes: [Stroke]) {
+        let count = strokes.count
+        let dropped = count < lastObservedStrokeCount
+        lastObservedStrokeCount = count
+        if count == 0 {
+            if !entries.isEmpty { entries.removeAll(keepingCapacity: true) }
+            return
+        }
+        guard (dropped && entries.count > count) || entries.count > count + 64 else { return }
+        var activeIds = Set<UUID>()
+        activeIds.reserveCapacity(count)
+        for s in strokes { activeIds.insert(s.id) }
+        entries = entries.filter { activeIds.contains($0.key) }
     }
 }
 
@@ -308,7 +328,7 @@ class CommittedLayerView: UIView {
             eraserWidthOverride: eraserWidth,
             extraLiveHighlighterStroke: liveHighlighter
         )
-        pathCache.prune(activeIds: Set(model.strokes.map(\.id)))
+        pathCache.pruneIfNeeded(strokes: model.strokes)
 
         ctx.restoreGState()
     }
@@ -3039,7 +3059,7 @@ private struct CommittedStrokesCanvas: View {
                     extraLiveHighlighterStroke: liveHighlighter
                 )
             }
-            pathCache.prune(activeIds: Set(model.strokes.map(\.id)))
+            pathCache.pruneIfNeeded(strokes: model.strokes)
         }
     }
 }

@@ -22,7 +22,39 @@ import type {
   DesktopWindowsSignResult,
 } from './types';
 
-const meta = ipcRenderer.sendSync('desktop:get-meta') as DesktopMeta;
+const DESKTOP_META_ARG_PREFIX = '--tissuebox-meta=';
+
+function readStartupMeta(): DesktopMeta {
+  for (const arg of process.argv) {
+    if (arg.startsWith(DESKTOP_META_ARG_PREFIX)) {
+      try {
+        const parsed = JSON.parse(
+          decodeURIComponent(arg.slice(DESKTOP_META_ARG_PREFIX.length))
+        ) as Partial<DesktopMeta>;
+        if (parsed && parsed.isDesktop === true) {
+          return {
+            isDesktop: true,
+            platform: (parsed.platform ?? process.platform) as NodeJS.Platform,
+            arch: typeof parsed.arch === 'string' ? parsed.arch : process.arch,
+            version: typeof parsed.version === 'string' ? parsed.version : '',
+            packageType: typeof parsed.packageType === 'string' ? parsed.packageType : 'unknown',
+          };
+        }
+      } catch {
+        // Fall through to safe defaults
+      }
+    }
+  }
+  return {
+    isDesktop: true,
+    platform: process.platform,
+    arch: process.arch,
+    version: '',
+    packageType: 'unknown',
+  };
+}
+
+const meta = readStartupMeta();
 
 const desktopApi = {
   isDesktop: true as const,

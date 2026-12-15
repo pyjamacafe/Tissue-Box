@@ -947,6 +947,6 @@ enum PDFCanvasRenderer {
             )
         }
 
-        pathCache.prune(activeIds: Set(model.strokes.map(\.id)))
+        pathCache.pruneIfNeeded(strokes: model.strokes)
     }
 }

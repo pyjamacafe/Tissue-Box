@@ -34,8 +34,13 @@ function boardRecency(b: BoardMeta): number {
   return Math.max(b.modified, b.lastOpened ?? 0);
 }
 
+const naturalCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
 function naturalCompare(a: string, b: string): number {
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  return naturalCollator.compare(a, b);
 }
 
 export interface FolderBoardGroup {

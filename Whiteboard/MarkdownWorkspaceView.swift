@@ -779,6 +779,7 @@ private final class MarkdownDroppableWKWebView: WKWebView {
 
 private struct MarkdownWebPreview: NSViewRepresentable {
     let html: String
+    let htmlVersion: Int
     let baseURL: URL?
     let controller: MarkdownWebViewController
 
@@ -797,6 +798,7 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         webView.registerForDraggedTypes([.fileURL])
         wireDropCallbacks(on: webView)
         controller.webView = webView
+        context.coordinator.lastLoadedVersion = htmlVersion
         context.coordinator.lastLoadedHTML = html
         webView.loadHTMLString(html, baseURL: baseURL)
         return webView
@@ -807,6 +809,8 @@ private struct MarkdownWebPreview: NSViewRepresentable {
         if let droppable = webView as? MarkdownDroppableWKWebView {
             wireDropCallbacks(on: droppable)
         }
+        guard context.coordinator.lastLoadedVersion != htmlVersion else { return }
+        context.coordinator.lastLoadedVersion = htmlVersion
         guard context.coordinator.lastLoadedHTML != html else { return }
         context.coordinator.lastLoadedHTML = html
         controller.captureScrollPosition { savedY in
@@ -837,6 +841,7 @@ private struct MarkdownWebPreview: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let controller: MarkdownWebViewController
+        var lastLoadedVersion: Int = -1
         var lastLoadedHTML: String = ""
         var pendingRestoreScrollY: Double = 0
 
@@ -925,6 +930,7 @@ private struct MarkdownWebPreview: NSViewRepresentable {
 #else
 private struct MarkdownWebPreview: UIViewRepresentable {
     let html: String
+    let htmlVersion: Int
     let baseURL: URL?
     let controller: MarkdownWebViewController
 
@@ -943,6 +949,7 @@ private struct MarkdownWebPreview: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.addInteraction(UIDropInteraction(delegate: context.coordinator))
         controller.webView = webView
+        context.coordinator.lastLoadedVersion = htmlVersion
         context.coordinator.lastLoadedHTML = html
         webView.loadHTMLString(html, baseURL: baseURL)
         return webView
@@ -950,6 +957,8 @@ private struct MarkdownWebPreview: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         controller.webView = webView
+        guard context.coordinator.lastLoadedVersion != htmlVersion else { return }
+        context.coordinator.lastLoadedVersion = htmlVersion
         guard context.coordinator.lastLoadedHTML != html else { return }
         context.coordinator.lastLoadedHTML = html
         controller.captureScrollPosition { savedY in
@@ -966,6 +975,7 @@ private struct MarkdownWebPreview: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIDropInteractionDelegate {
         let controller: MarkdownWebViewController
+        var lastLoadedVersion: Int = -1
         var lastLoadedHTML: String = ""
         var pendingRestoreScrollY: Double = 0
 
@@ -1072,6 +1082,12 @@ private struct MarkdownWebPreview: UIViewRepresentable {
 #endif
 
 // MARK: - Cross-Platform Monospace Markdown Code Editor
+
+private struct EditorThemeSignature: Equatable {
+    let isDarkMode: Bool
+    let warmPaper: Bool
+    let fontSize: Double
+}
 
 #if os(macOS)
 private final class MarkdownNSTextView: NSTextView {
@@ -1202,9 +1218,12 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.delegate = context.coordinator
         textView.string = text
+        context.coordinator.lastSyncedText = text
 
         scrollView.documentView = textView
+        let theme = EditorThemeSignature(isDarkMode: isDarkMode, warmPaper: warmPaper, fontSize: fontSize)
         applyTheme(to: textView, scrollView: scrollView)
+        context.coordinator.lastAppliedTheme = theme
 
         controller.textView = textView
         controller.scrollView = scrollView
@@ -1238,12 +1257,21 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
         controller.textView = textView
         controller.scrollView = scrollView
         controller.consumePendingFocusIfNeeded()
-        applyTheme(to: textView, scrollView: scrollView)
-        if textView.string != text && !context.coordinator.isUpdatingFromTextView {
-            let sel = textView.selectedRange()
-            textView.string = text
-            let maxLoc = (text as NSString).length
-            textView.setSelectedRange(NSRange(location: min(sel.location, maxLoc), length: 0))
+
+        let theme = EditorThemeSignature(isDarkMode: isDarkMode, warmPaper: warmPaper, fontSize: fontSize)
+        if context.coordinator.lastAppliedTheme != theme {
+            applyTheme(to: textView, scrollView: scrollView)
+            context.coordinator.lastAppliedTheme = theme
+        }
+
+        if !context.coordinator.isUpdatingFromTextView && text != context.coordinator.lastSyncedText {
+            context.coordinator.lastSyncedText = text
+            if textView.string != text {
+                let sel = textView.selectedRange()
+                textView.string = text
+                let maxLoc = (text as NSString).length
+                textView.setSelectedRange(NSRange(location: min(sel.location, maxLoc), length: 0))
+            }
         }
     }
 
@@ -1276,15 +1304,20 @@ private struct MarkdownCodeEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownCodeEditor
         var isUpdatingFromTextView = false
+        var lastSyncedText: String
+        var lastAppliedTheme: EditorThemeSignature? = nil
 
         init(parent: MarkdownCodeEditor) {
             self.parent = parent
+            self.lastSyncedText = parent.text
         }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
+            let updated = tv.string
+            lastSyncedText = updated
             isUpdatingFromTextView = true
-            parent.text = tv.string
+            parent.text = updated
             isUpdatingFromTextView = false
         }
 
@@ -1350,7 +1383,10 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
         tv.textDropDelegate = context.coordinator
         tv.addInteraction(UIDropInteraction(delegate: context.coordinator))
         tv.text = text
+        context.coordinator.lastSyncedText = text
+        let theme = EditorThemeSignature(isDarkMode: isDarkMode, warmPaper: warmPaper, fontSize: fontSize)
         applyTheme(to: tv)
+        context.coordinator.lastAppliedTheme = theme
         controller.textView = tv
         controller.consumePendingFocusIfNeeded()
         return tv
@@ -1363,12 +1399,21 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
         }
         controller.textView = tv
         controller.consumePendingFocusIfNeeded()
-        applyTheme(to: tv)
-        if tv.text != text && !context.coordinator.isUpdatingFromTextView {
-            let sel = tv.selectedRange
-            tv.text = text
-            let maxLoc = (text as NSString).length
-            tv.selectedRange = NSRange(location: min(sel.location, maxLoc), length: 0)
+
+        let theme = EditorThemeSignature(isDarkMode: isDarkMode, warmPaper: warmPaper, fontSize: fontSize)
+        if context.coordinator.lastAppliedTheme != theme {
+            applyTheme(to: tv)
+            context.coordinator.lastAppliedTheme = theme
+        }
+
+        if !context.coordinator.isUpdatingFromTextView && text != context.coordinator.lastSyncedText {
+            context.coordinator.lastSyncedText = text
+            if tv.text != text {
+                let sel = tv.selectedRange
+                tv.text = text
+                let maxLoc = (text as NSString).length
+                tv.selectedRange = NSRange(location: min(sel.location, maxLoc), length: 0)
+            }
         }
     }
 
@@ -1391,9 +1436,12 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIDropInteractionDelegate {
         var parent: MarkdownCodeEditor
         var isUpdatingFromTextView = false
+        var lastSyncedText: String
+        var lastAppliedTheme: EditorThemeSignature? = nil
 
         init(parent: MarkdownCodeEditor) {
             self.parent = parent
+            self.lastSyncedText = parent.text
         }
 
         func textDroppableView(_ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: any UITextDropRequest) -> UITextDropProposal {
@@ -1436,8 +1484,10 @@ private struct MarkdownCodeEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            let updated = textView.text ?? ""
+            lastSyncedText = updated
             isUpdatingFromTextView = true
-            parent.text = textView.text ?? ""
+            parent.text = updated
             isUpdatingFromTextView = false
         }
 
@@ -1474,6 +1524,7 @@ struct MarkdownWorkspaceView: View {
     @State private var editorController = MarkdownEditorController()
 
     @State private var renderedHTML: String = ""
+    @State private var renderedHTMLVersion: Int = 0
     @State private var parseResult: MarkdownParseResult = MarkdownParseResult(
         bodyHTML: "",
         outline: [],
@@ -1481,7 +1532,13 @@ struct MarkdownWorkspaceView: View {
         stats: MarkdownStats(wordCount: 0, characterCount: 0, lineCount: 0, readingTimeMinutes: 0, headingCount: 0, codeBlockCount: 0, tableCount: 0),
         codeBlocks: []
     )
-    @State private var renderDebounceWork: DispatchWorkItem?
+    @State private var renderTask: Task<Void, Never>?
+    @State private var renderRevision: Int = 0
+    @State private var previewNeedsRebuild: Bool = false
+    @State private var lastParsedSource: String? = nil
+    @State private var lastParsedBaseURL: URL? = nil
+    @State private var lastParsedEmbeddedAssets: [String: String]? = nil
+    @State private var searchDebounceTask: Task<Void, Never>?
     @State private var sidebarTab: SidebarTab = .outline
     @State private var outlineFilter: String = ""
     @State private var mountedBoardId: String? = nil
@@ -1660,19 +1717,35 @@ struct MarkdownWorkspaceView: View {
                     }
                 }
             }
-            rebuildRenderedHTML(immediate: true)
+            if doc.viewMode == .edit {
+                previewNeedsRebuild = true
+            } else {
+                rebuildRenderedHTML(immediate: true)
+            }
             model.startMarkdownFileWatcherIfLinked()
         }
-        .onChange(of: model.currentBoardId) { _, newId in
+        .onChange(of: model.currentBoardId) { oldId, newId in
             if let newId, !newId.isEmpty {
                 mountedBoardId = newId
                 if let loc = latestMarkdownLocation {
                     model.fileLocationStore.save(loc, for: newId)
                 }
             }
+            if oldId != nil && newId != oldId {
+                if doc.viewMode == .edit {
+                    renderTask?.cancel()
+                    renderTask = nil
+                    previewNeedsRebuild = true
+                } else {
+                    rebuildRenderedHTML(immediate: true)
+                }
+            }
         }
         .onDisappear {
-            renderDebounceWork?.cancel()
+            renderTask?.cancel()
+            renderTask = nil
+            searchDebounceTask?.cancel()
+            searchDebounceTask = nil
             if let loc = latestMarkdownLocation, let id = model.activeLocationBoardId ?? mountedBoardId {
                 model.fileLocationStore.save(loc, for: id)
             }
@@ -1685,9 +1758,13 @@ struct MarkdownWorkspaceView: View {
         .onChange(of: doc.source) { _, _ in
             rebuildRenderedHTML(immediate: false)
         }
-        .onChange(of: doc.viewMode) { _, newMode in
+        .onChange(of: doc.viewMode) { oldMode, newMode in
             if newMode == .edit {
+                renderTask?.cancel()
+                renderTask = nil
                 previewSelection = nil
+            } else if oldMode == .edit || previewNeedsRebuild || renderedHTML.isEmpty {
+                rebuildRenderedHTML(immediate: true)
             }
             if let latest = latestMarkdownLocation {
                 if newMode == .read || newMode == .split {
@@ -1702,11 +1779,11 @@ struct MarkdownWorkspaceView: View {
                 }
             }
         }
-        .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTML(immediate: true) }
-        .onChange(of: doc.fontFamily) { _, _ in rebuildRenderedHTML(immediate: true) }
-        .onChange(of: doc.pageWidth) { _, _ in rebuildRenderedHTML(immediate: true) }
-        .onChange(of: doc.warmPaper) { _, _ in rebuildRenderedHTML(immediate: true) }
-        .onChange(of: model.appSettings.isDarkMode) { _, _ in rebuildRenderedHTML(immediate: true) }
+        .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTMLForStyleChange() }
+        .onChange(of: doc.fontFamily) { _, _ in rebuildRenderedHTMLForStyleChange() }
+        .onChange(of: doc.pageWidth) { _, _ in rebuildRenderedHTMLForStyleChange() }
+        .onChange(of: doc.warmPaper) { _, _ in rebuildRenderedHTMLForStyleChange() }
+        .onChange(of: model.appSettings.isDarkMode) { _, _ in rebuildRenderedHTMLForStyleChange() }
         .onChange(of: model.markdownSearchFocusTrigger) { _, _ in
             isSearchFieldFocused = true
         }
@@ -1769,6 +1846,7 @@ struct MarkdownWorkspaceView: View {
             ZStack(alignment: .topLeading) {
                 MarkdownWebPreview(
                     html: renderedHTML,
+                    htmlVersion: renderedHTMLVersion,
                     baseURL: baseDirectoryURL,
                     controller: webController
                 )
@@ -2347,10 +2425,27 @@ struct MarkdownWorkspaceView: View {
                 .frame(width: 190)
                 .focused($isSearchFieldFocused)
                 .onChange(of: searchQuery) { _, newVal in
-                    webController.search(newVal)
+                    searchDebounceTask?.cancel()
+                    if newVal.isEmpty {
+                        searchDebounceTask = nil
+                        webController.clearSearch()
+                    } else {
+                        searchDebounceTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 120_000_000)
+                            guard !Task.isCancelled else { return }
+                            searchDebounceTask = nil
+                            webController.search(newVal)
+                        }
+                    }
                 }
                 .onSubmit {
-                    webController.searchNext()
+                    if let pending = searchDebounceTask {
+                        pending.cancel()
+                        searchDebounceTask = nil
+                        webController.search(searchQuery)
+                    } else {
+                        webController.searchNext()
+                    }
                 }
 
             if !searchQuery.isEmpty {
@@ -2962,33 +3057,99 @@ struct MarkdownWorkspaceView: View {
         return false
     }
 
-    private func rebuildRenderedHTML(immediate: Bool) {
-        renderDebounceWork?.cancel()
-        let execute = {
-            let options = MarkdownRenderOptions(
-                isDarkMode: isDark,
-                warmPaper: doc.warmPaper,
-                fontSize: doc.fontSize,
-                fontFamily: doc.fontFamily,
-                pageWidth: doc.pageWidth,
-                baseDirectoryURL: baseDirectoryURL,
-                embeddedAssets: doc.embeddedAssets,
-                interactive: true,
-                title: currentBoardName
-            )
-            let built = MarkdownDocumentEngine.buildHTMLDocument(source: doc.source, options: options)
-            renderedHTML = built.html
-            parseResult = built.parsed
-            if model.markdownActiveHeadingId == nil {
-                model.markdownActiveHeadingId = built.parsed.outline.first?.id
-            }
+    private func currentRenderOptions() -> MarkdownRenderOptions {
+        MarkdownRenderOptions(
+            isDarkMode: isDark,
+            warmPaper: doc.warmPaper,
+            fontSize: doc.fontSize,
+            fontFamily: doc.fontFamily,
+            pageWidth: doc.pageWidth,
+            baseDirectoryURL: baseDirectoryURL,
+            embeddedAssets: doc.embeddedAssets,
+            interactive: true,
+            title: currentBoardName
+        )
+    }
+
+    private func commitRenderedResult(
+        _ built: (html: String, parsed: MarkdownParseResult),
+        source: String,
+        baseURL: URL?,
+        embeddedAssets: [String: String]?
+    ) {
+        renderedHTML = built.html
+        renderedHTMLVersion &+= 1
+        parseResult = built.parsed
+        lastParsedSource = source
+        lastParsedBaseURL = baseURL
+        lastParsedEmbeddedAssets = embeddedAssets
+        previewNeedsRebuild = false
+        if model.markdownActiveHeadingId == nil {
+            model.markdownActiveHeadingId = built.parsed.outline.first?.id
         }
+    }
+
+    private func rebuildRenderedHTMLForStyleChange() {
+        guard doc.viewMode != .edit else {
+            renderTask?.cancel()
+            renderTask = nil
+            previewNeedsRebuild = true
+            return
+        }
+        if !previewNeedsRebuild,
+           !renderedHTML.isEmpty,
+           lastParsedSource == doc.source,
+           lastParsedBaseURL == baseDirectoryURL,
+           lastParsedEmbeddedAssets == doc.embeddedAssets {
+            renderTask?.cancel()
+            renderTask = nil
+            renderRevision &+= 1
+            let options = currentRenderOptions()
+            renderedHTML = MarkdownDocumentEngine.wrapInHTMLDocument(bodyHTML: parseResult.bodyHTML, options: options)
+            renderedHTMLVersion &+= 1
+            return
+        }
+        rebuildRenderedHTML(immediate: true)
+    }
+
+    private func rebuildRenderedHTML(immediate: Bool) {
+        renderTask?.cancel()
+        renderTask = nil
+        guard doc.viewMode != .edit else {
+            previewNeedsRebuild = true
+            return
+        }
+
+        renderRevision &+= 1
+        let targetRevision = renderRevision
+        let sourceSnapshot = doc.source
+        let baseURLSnapshot = baseDirectoryURL
+        let assetsSnapshot = doc.embeddedAssets
+        let options = currentRenderOptions()
+
         if immediate {
-            execute()
+            let built = MarkdownDocumentEngine.buildHTMLDocument(source: sourceSnapshot, options: options)
+            commitRenderedResult(
+                built,
+                source: sourceSnapshot,
+                baseURL: baseURLSnapshot,
+                embeddedAssets: assetsSnapshot
+            )
         } else {
-            let work = DispatchWorkItem(block: execute)
-            renderDebounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+            renderTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                guard !Task.isCancelled, renderRevision == targetRevision, doc.viewMode != .edit else { return }
+                let built = await Task.detached(priority: .userInitiated) {
+                    MarkdownDocumentEngine.buildHTMLDocument(source: sourceSnapshot, options: options)
+                }.value
+                guard !Task.isCancelled, renderRevision == targetRevision, doc.viewMode != .edit else { return }
+                commitRenderedResult(
+                    built,
+                    source: sourceSnapshot,
+                    baseURL: baseURLSnapshot,
+                    embeddedAssets: assetsSnapshot
+                )
+            }
         }
     }
 
@@ -3056,6 +3217,8 @@ struct MarkdownWorkspaceView: View {
     }
 
     private func closeSearchBar() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         model.showMarkdownSearch = false
         searchQuery = ""
         searchCurrent = 0

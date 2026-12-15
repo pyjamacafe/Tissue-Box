@@ -525,11 +525,41 @@ enum StrokeRenderer {
         ctx.restoreGState()
     }
 
-    private static var featheredImageCache: [String: CGImage] = [:]
+    private nonisolated final class FeatheredCGImageBox: @unchecked Sendable {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+
+    private nonisolated final class FeatheredImageCacheStore: @unchecked Sendable {
+        private let cache: NSCache<NSString, FeatheredCGImageBox> = {
+            let c = NSCache<NSString, FeatheredCGImageBox>()
+            c.totalCostLimit = 64 * 1024 * 1024 // 64 MB cap
+            c.countLimit = 64
+            return c
+        }()
+
+        func object(forKey key: String) -> CGImage? {
+            cache.object(forKey: key as NSString)?.image
+        }
+
+        func setObject(_ image: CGImage, forKey key: String, cost: Int) {
+            cache.setObject(FeatheredCGImageBox(image), forKey: key as NSString, cost: cost)
+        }
+
+        func removeAll() {
+            cache.removeAllObjects()
+        }
+    }
+
+    private nonisolated static let featheredImageCache = FeatheredImageCacheStore()
+
+    nonisolated static func clearFeatheredImageCache() {
+        featheredImageCache.removeAll()
+    }
 
     /// Produces a soft 4-sided alpha-feathered `CGImage` so the image blends smoothly into any canvas background.
-    static func featheredCGImage(from source: CGImage, cacheKey: String) -> CGImage {
-        if let cached = featheredImageCache[cacheKey] {
+    nonisolated static func featheredCGImage(from source: CGImage, cacheKey: String) -> CGImage {
+        if let cached = featheredImageCache.object(forKey: cacheKey) {
             return cached
         }
         let maxDim = 1200
@@ -583,10 +613,8 @@ enum StrokeRenderer {
         }
 
         guard let out = ctx.makeImage() else { return source }
-        if featheredImageCache.count > 48 {
-            featheredImageCache.removeAll()
-        }
-        featheredImageCache[cacheKey] = out
+        let byteCost = max(1, out.bytesPerRow * out.height)
+        featheredImageCache.setObject(out, forKey: cacheKey, cost: byteCost)
         return out
     }
 
