@@ -23,31 +23,32 @@ struct HelpView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        Link(destination: AboutView.reportIssueURL()) {
-                            Label("Report Issue", systemImage: "ladybug")
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .liquidGlassInteractiveCapsule()
-                        }
-                        .pointingHand()
-                        if let onStartWalkthrough {
-                            Button {
-                                dismiss()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                    onStartWalkthrough()
+                        LiquidGlassContainer(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Link(destination: AboutView.reportIssueURL()) {
+                                    Label("Report Issue", systemImage: "ladybug")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .liquidGlassInteractiveCapsule()
                                 }
-                            } label: {
-                                Label("Visual Tour", systemImage: "sparkles")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(Color.accentColor)
-                                    .clipShape(Capsule())
+                                .pointingHand()
+                                if let onStartWalkthrough {
+                                    Button {
+                                        dismiss()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                            onStartWalkthrough()
+                                        }
+                                    } label: {
+                                        Label("Visual Tour", systemImage: "sparkles")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                    }
+                                    .liquidGlassProminentButton()
+                                    .pointingHand()
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .pointingHand()
                         }
                     }
                     .padding(.bottom, 2)
@@ -146,8 +147,7 @@ struct HelpView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(Color.accentColor)
-                                    .clipShape(Capsule())
+                                    .liquidGlassInteractiveCapsule(tint: .accentColor)
                             }
                             .pointingHand()
                         }
@@ -177,6 +177,7 @@ struct HelpView: View {
                 }
                 .padding(22)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
             .navigationTitle("Help")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

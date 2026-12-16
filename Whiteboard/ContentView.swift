@@ -460,7 +460,6 @@ struct ContentView: View {
                                         .onTapGesture { showSettingsSidebar = false }
                                     settingsSidebarContent
                                         .frame(width: 300)
-                                        .clipShape(RoundedRectangle(cornerRadius: 20))
                                         .liquidGlassSurface(cornerRadius: 20)
                                         .padding(12)
                                 }
@@ -727,7 +726,6 @@ struct ContentView: View {
                         .padding(.horizontal, 22)
                         .padding(.vertical, 14)
                         .liquidGlassSurface(cornerRadius: 16)
-                        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
                     }
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -1515,39 +1513,47 @@ struct ContentView: View {
 
         switch edge {
         case .top:
-            VStack(spacing: 6) {
-                if model.isToolbarVisible { toolbar }
-                secondaryPanel
-                Spacer()
+            LiquidGlassContainer(spacing: 8) {
+                VStack(spacing: 6) {
+                    if model.isToolbarVisible { toolbar }
+                    secondaryPanel
+                    Spacer()
+                }
             }
             .padding(.top, 12)
         case .bottom:
-            VStack(spacing: 6) {
-                Spacer()
-                secondaryPanel
-                if model.isToolbarVisible { toolbar }
+            LiquidGlassContainer(spacing: 8) {
+                VStack(spacing: 6) {
+                    Spacer()
+                    secondaryPanel
+                    if model.isToolbarVisible { toolbar }
+                }
             }
             .padding(.bottom, 14)
         case .left:
-            HStack(alignment: .center, spacing: 8) {
-                if model.isToolbarVisible { toolbar }
-                VStack {
-                    secondaryPanel
+            LiquidGlassContainer(spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    if model.isToolbarVisible { toolbar }
+                    VStack {
+                        secondaryPanel
+                        Spacer()
+                    }
+                    .padding(.top, 12)
                     Spacer()
                 }
-                .padding(.top, 12)
-                Spacer()
             }
             .padding(.leading, 12)
         case .right:
-            HStack(alignment: .center, spacing: 8) {
-                Spacer()
-                VStack {
-                    secondaryPanel
+            LiquidGlassContainer(spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Spacer()
+                    VStack {
+                        secondaryPanel
+                        Spacer()
+                    }
+                    .padding(.top, 12)
+                    if model.isToolbarVisible { toolbar }
                 }
-                .padding(.top, 12)
-                if model.isToolbarVisible { toolbar }
             }
             .padding(.trailing, 12)
         }
@@ -3205,6 +3211,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxHeight: min(220, max(120, windowHeight - 220)))
+                .liquidGlassSoftScrollEdges(.vertical)
             }
         }
         .padding(14)
@@ -4293,30 +4300,32 @@ struct ContentView: View {
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
 
         if effectiveTab == .config {
-            switch edge {
-            case .top:
-                VStack(spacing: 8) {
-                    tabCapsule
-                    configGlassCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-                }
-            case .bottom:
-                VStack(spacing: 8) {
-                    configGlassCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-                    tabCapsule
-                }
-            case .left:
-                HStack(alignment: .top, spacing: 8) {
-                    tabCapsule
-                    configGlassCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
-                }
-            case .right:
-                HStack(alignment: .top, spacing: 8) {
-                    configGlassCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
-                    tabCapsule
+            LiquidGlassContainer(spacing: 8) {
+                switch edge {
+                case .top:
+                    VStack(spacing: 8) {
+                        tabCapsule
+                        configGlassCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                    }
+                case .bottom:
+                    VStack(spacing: 8) {
+                        configGlassCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                        tabCapsule
+                    }
+                case .left:
+                    HStack(alignment: .top, spacing: 8) {
+                        tabCapsule
+                        configGlassCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                    }
+                case .right:
+                    HStack(alignment: .top, spacing: 8) {
+                        configGlassCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
+                        tabCapsule
+                    }
                 }
             }
         } else {
@@ -5132,95 +5141,6 @@ extension View {
         #endif
     }
 
-    /// Applies native Apple Liquid Glass on macOS 26+ / iOS 26+, with a refined
-    /// translucent material fallback on earlier OS versions and toolchains.
-    @ViewBuilder
-    func liquidGlassSurface(cornerRadius: CGFloat = 14) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            self
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
-                )
-                .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
-        }
-        #else
-        self
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
-        #endif
-    }
-
-    @ViewBuilder
-    func liquidGlassCapsule() -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            self.glassEffect(.regular, in: .capsule)
-        } else {
-            self
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-        }
-        #else
-        self
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-        #endif
-    }
-
-    @ViewBuilder
-    func liquidGlassInteractiveCapsule() -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: .capsule)
-        } else {
-            self
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
-        }
-        #else
-        self
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
-        #endif
-    }
-
-    @ViewBuilder
-    func liquidGlassProminentButton() -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            self.buttonStyle(.glassProminent)
-        } else {
-            self.buttonStyle(.borderedProminent)
-        }
-        #else
-        self.buttonStyle(.borderedProminent)
-        #endif
-    }
-
-    @ViewBuilder
-    func liquidGlassButton() -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            self.buttonStyle(.glass)
-        } else {
-            self.buttonStyle(.bordered)
-        }
-        #else
-        self.buttonStyle(.bordered)
-        #endif
-    }
-
     @ViewBuilder
     func defaultPointerOnContainer() -> some View {
         #if os(macOS)
@@ -5333,14 +5253,9 @@ private struct FastTooltipPillView: View {
             }
         }
         .fixedSize()
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Color.primary.opacity(0.14), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .liquidGlassSurface(cornerRadius: 9)
         .padding(8)
     }
 }

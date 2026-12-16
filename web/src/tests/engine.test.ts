@@ -108,6 +108,7 @@ import {
   estimateFilteredPDFBytes,
 } from '../engine/pdfExportFiltersAndOCR';
 import { parsePDFPageQuery } from '../components/PDFNavigation';
+import { drawSmoothPolygon } from '../components/CanvasStage';
 import { signatureToCanvasStrokes } from '../engine/signatureStore';
 import { createStarterTissueSaveData } from '../engine/starterTissue';
 import { BoardStore, computePDFContentHash } from '../store/boardStore';
@@ -3838,5 +3839,162 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     store.selectPenPreset(8);
     expect(store.getSnapshot().penPresetIndex).toBe(8);
     expect(store.activePenColor.g).toBeCloseTo(0.8, 3);
+  });
+
+  it('fills full shape interiors cleanly without diagonal cutoffs on flood-fill, fill-swipe, or smooth polygon preview', () => {
+    const black = { r: 0, g: 0, b: 0, a: 1 };
+    const fillColor = { r: 0.2, g: 0.5, b: 0.9, a: 1 };
+    const rotateAround = (pt: Point, center: Point, rad: number): Point => {
+      const dx = pt.x - center.x;
+      const dy = pt.y - center.y;
+      return {
+        x: center.x + dx * Math.cos(rad) - dy * Math.sin(rad),
+        y: center.y + dx * Math.sin(rad) + dy * Math.cos(rad),
+      };
+    };
+
+    // 1. All closed shape kinds (including rotated shapes) flood-fill every interior quadrant
+    const cases: Array<{ kind: CanvasShape['kind']; seed: Point; samples: Point[] }> = [
+      {
+        kind: 'rectangle',
+        seed: { x: 200, y: 200 },
+        samples: [
+          { x: 120, y: 120 },
+          { x: 280, y: 120 },
+          { x: 280, y: 280 },
+          { x: 120, y: 280 },
+        ],
+      },
+      {
+        kind: 'ellipse',
+        seed: { x: 200, y: 200 },
+        samples: [
+          { x: 150, y: 150 },
+          { x: 250, y: 150 },
+          { x: 250, y: 250 },
+          { x: 150, y: 250 },
+        ],
+      },
+      {
+        kind: 'triangle',
+        seed: { x: 200, y: 220 },
+        samples: [
+          { x: 200, y: 145 },
+          { x: 140, y: 280 },
+          { x: 260, y: 280 },
+        ],
+      },
+      {
+        kind: 'diamond',
+        seed: { x: 200, y: 200 },
+        samples: [
+          { x: 200, y: 130 },
+          { x: 270, y: 200 },
+          { x: 200, y: 270 },
+          { x: 130, y: 200 },
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const sh: CanvasShape = {
+        id: `sh-${c.kind}`,
+        kind: c.kind,
+        start: { x: 100, y: 100 },
+        end: { x: 300, y: 300 },
+        color: black,
+        presetIndex: 0,
+        lineWidth: 3,
+        isFilled: false,
+        rotation: 0.35,
+      };
+      const contours = computeFillContours(c.seed, [], 2.5, [sh]);
+      expect(contours).not.toBeNull();
+      const fill: FillShape = {
+        id: `f-${c.kind}`,
+        contours: contours!,
+        color: fillColor,
+        opacity: 1,
+        presetIndex: 0,
+      };
+      for (const sample of c.samples) {
+        const rotatedSample = rotateAround(sample, { x: 200, y: 200 }, 0.35);
+        expect(fillContainsPoint(fill, rotatedSample)).toBe(true);
+      }
+    }
+
+    // 2. DrawingStore.endFillDraw: slight pointer drift (~9px) or diagonal open swipe inside an enclosed shape
+    // must flood-fill the entire shape rather than creating a diagonal wedge + outline.
+    const store = new DrawingStore(false);
+    store.selectTool('shape');
+    store.setShapeKind('rectangle');
+    store.setShapeSettings({ isFilled: false });
+    store.beginShape({ x: 100, y: 100 });
+    store.updateShape({ x: 300, y: 300 });
+    store.endShape();
+    expect(store.getSnapshot().shapes).toHaveLength(1);
+
+    // Slight click-drag (~9px) inside rectangle
+    store.selectTool('fill');
+    store.beginFillDraw({ x: 150, y: 150 });
+    store.addFillDrawPoint({ x: 155, y: 154 });
+    store.addFillDrawPoint({ x: 158, y: 156 });
+    expect(store.endFillDraw(1)).toBe(true);
+    expect(store.getSnapshot().fills).toHaveLength(1);
+    expect(store.getSnapshot().strokes).toHaveLength(0);
+    expect(fillContainsPoint(store.getSnapshot().fills[0], { x: 270, y: 270 })).toBe(true);
+    expect(fillContainsPoint(store.getSnapshot().fills[0], { x: 130, y: 270 })).toBe(true);
+
+    // Diagonal open swipe across rectangle interior
+    store.undo();
+    expect(store.getSnapshot().fills).toHaveLength(0);
+    store.beginFillDraw({ x: 140, y: 140 });
+    store.addFillDrawPoint({ x: 200, y: 200 });
+    store.addFillDrawPoint({ x: 260, y: 260 });
+    expect(store.endFillDraw(1)).toBe(true);
+    expect(store.getSnapshot().fills).toHaveLength(1);
+    expect(store.getSnapshot().strokes).toHaveLength(0);
+    expect(fillContainsPoint(store.getSnapshot().fills[0], { x: 270, y: 130 })).toBe(true);
+    expect(fillContainsPoint(store.getSnapshot().fills[0], { x: 130, y: 270 })).toBe(true);
+
+    // Intentional 2D polygon on open canvas still draws a fill + outline
+    store.undo();
+    store.beginFillDraw({ x: 500, y: 100 });
+    store.addFillDrawPoint({ x: 620, y: 100 });
+    store.addFillDrawPoint({ x: 620, y: 220 });
+    expect(store.endFillDraw(1)).toBe(true);
+    expect(store.getSnapshot().fills).toHaveLength(1);
+    expect(store.getSnapshot().strokes).toHaveLength(1);
+
+    // 3. drawSmoothPolygon(ctx, pts, true) must visit every vertex/corner symmetrically
+    // instead of stopping at mid(last-1, last) and closing diagonally to pts[0].
+    const ops: Array<{ op: string; args: number[] }> = [];
+    const mockCtx = {
+      beginPath: () => ops.push({ op: 'begin', args: [] }),
+      moveTo: (x: number, y: number) => ops.push({ op: 'M', args: [x, y] }),
+      lineTo: (x: number, y: number) => ops.push({ op: 'L', args: [x, y] }),
+      quadraticCurveTo: (cx: number, cy: number, x: number, y: number) =>
+        ops.push({ op: 'Q', args: [cx, cy, x, y] }),
+      closePath: () => ops.push({ op: 'Z', args: [] }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const tri: Point[] = [
+      { x: 100, y: 0 },
+      { x: 200, y: 200 },
+      { x: 0, y: 200 },
+    ];
+    drawSmoothPolygon(mockCtx, tri, true);
+    const quadControls = ops.filter((o) => o.op === 'Q').map((o) => ({ x: o.args[0], y: o.args[1] }));
+    // Every triangle vertex (including the last vertex {0, 200}) must be used as a curve control point.
+    expect(quadControls).toEqual([
+      { x: 200, y: 200 },
+      { x: 0, y: 200 },
+      { x: 100, y: 0 },
+    ]);
+
+    ops.length = 0;
+    drawSmoothPolygon(mockCtx, tri, false);
+    const lastOp = ops[ops.length - 1];
+    expect(lastOp).toEqual({ op: 'L', args: [0, 200] });
   });
 });

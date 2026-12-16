@@ -677,6 +677,7 @@ struct WelcomeView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 16)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
 
             #if os(macOS)
             if let update = updater.availableUpdate {
@@ -1152,6 +1153,7 @@ struct WelcomeView: View {
                         .padding(.horizontal, Self.gridHorizontalPadding)
                         .padding(.vertical, 20)
                     }
+                    .liquidGlassSoftScrollEdges(.vertical)
                 }
             } else {
                 finderListView(boards: boards)
@@ -1348,6 +1350,7 @@ struct WelcomeView: View {
                 }
                 .frame(width: contentWidth, alignment: .leading)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
         }
     }
 
@@ -1588,6 +1591,7 @@ struct WelcomeView: View {
                 .padding(.vertical, 18)
             }
         }
+        .liquidGlassSoftScrollEdges(.vertical)
     }
 
     private func daysRemainingText(since deletedAt: Date) -> String {
@@ -1742,7 +1746,7 @@ struct WelcomeView: View {
                 refreshTrashAsync()
                 undoToast = nil
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .controlSize(.small)
             .pointingHand()
         }
@@ -1818,63 +1822,65 @@ struct WelcomeView: View {
                     .frame(maxWidth: 340)
             }
 
-            HStack(spacing: 10) {
-                if !searchText.isEmpty {
-                    Button(action: { searchText = "" }) {
-                        Label("Clear Search", systemImage: "xmark.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                    }
-                    .liquidGlassProminentButton()
-                    .pointingHand()
-
-                    if selection != .all {
-                        Button(action: { selection = .all }) {
-                            Text("Search All Tissues")
+            LiquidGlassContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if !searchText.isEmpty {
+                        Button(action: { searchText = "" }) {
+                            Label("Clear Search", systemImage: "xmark.circle")
                                 .font(.system(size: 13, weight: .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                         }
-                        .liquidGlassButton()
+                        .liquidGlassProminentButton()
                         .pointingHand()
-                    }
-                } else {
-                    Menu {
-                        Button(action: createNewBoard) {
-                            Label("Tissue", systemImage: "scribble.variable")
-                        }
-                        Button(action: createNewMarkdownBoard) {
-                            Label("Markdown", systemImage: "doc.text")
-                        }
-                    } label: {
-                        Label("New", systemImage: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                    }
-                    .menuStyle(.button)
-                    .liquidGlassProminentButton()
-                    .pointingHand()
 
-                    if selection == .all || (selection == .recents && model.boards.isEmpty) {
-                        Button(action: { model.pendingAction = .open }) {
-                            Label("Open File…", systemImage: "folder")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
+                        if selection != .all {
+                            Button(action: { selection = .all }) {
+                                Text("Search All Tissues")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
                         }
-                        .liquidGlassButton()
-                        .pointingHand()
                     } else {
-                        Button(action: { selection = .all }) {
-                            Label("Browse All Tissues", systemImage: "square.grid.2x2")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 10)
+                        Menu {
+                            Button(action: createNewBoard) {
+                                Label("Tissue", systemImage: "scribble.variable")
+                            }
+                            Button(action: createNewMarkdownBoard) {
+                                Label("Markdown", systemImage: "doc.text")
+                            }
+                        } label: {
+                            Label("New", systemImage: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 12)
                                 .padding(.vertical, 5)
                         }
-                        .liquidGlassButton()
+                        .menuStyle(.button)
+                        .liquidGlassProminentButton()
                         .pointingHand()
+
+                        if selection == .all || (selection == .recents && model.boards.isEmpty) {
+                            Button(action: { model.pendingAction = .open }) {
+                                Label("Open File…", systemImage: "folder")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
+                        } else {
+                            Button(action: { selection = .all }) {
+                                Label("Browse All Tissues", systemImage: "square.grid.2x2")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
+                        }
                     }
                 }
             }
@@ -2615,7 +2621,7 @@ private struct WelcomeBoardCardView<MenuContent: View>: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.orange)
                         .padding(5)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle()
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }

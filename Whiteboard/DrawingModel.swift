@@ -4885,7 +4885,7 @@ final class DrawingModel {
         activeDrawingPDFPageIndex = nil
         guard let first = pts.first else { return false }
 
-        let tapThreshold = 7.0 / max(scale, 0.25)
+        let tapThreshold = 10.0 / max(scale, 0.25)
         var maxDistSq: CGFloat = 0
         for p in pts {
             let dx = p.x - first.x
@@ -4894,12 +4894,36 @@ final class DrawingModel {
             if d2 > maxDistSq { maxDistSq = d2 }
         }
 
-        if pts.count < 3 || maxDistSq < tapThreshold * tapThreshold {
+        if pts.count < 3 || maxDistSq <= tapThreshold * tapThreshold {
             return floodFill(at: first)
         }
 
         guard let last = pts.last else { return false }
         let endDist = hypot(last.x - first.x, last.y - first.y)
+
+        // If the user swiped a nearly linear open stroke across/inside an existing enclosed shape
+        // (rather than drawing a 2D closed polygon/loop), prefer flood-filling that shape instead
+        // of auto-closing the swipe diagonally into a thin wedge.
+        var pathLen: CGFloat = 0
+        var signedArea2: CGFloat = 0
+        for i in 0..<pts.count {
+            let a = pts[i]
+            let b = pts[(i + 1) % pts.count]
+            if i + 1 < pts.count {
+                pathLen += hypot(b.x - a.x, b.y - a.y)
+            }
+            signedArea2 += a.x * b.y - b.x * a.y
+        }
+        let polyArea = abs(signedArea2) * 0.5
+        let isLinearOpenSwipe = endDist >= max(tapThreshold, pathLen * 0.55)
+            && polyArea < max(24.0, pathLen * (4.0 / max(scale, 0.25)))
+        if isLinearOpenSwipe {
+            let mid = pts[pts.count / 2]
+            if floodFill(at: mid) || floodFill(at: first) {
+                return true
+            }
+        }
+
         if !fillSettings.autoCloseDrawnShape {
             let closeThreshold = fillLoopCloseThreshold(scale: scale)
             if endDist > closeThreshold {

@@ -2165,25 +2165,27 @@ struct MarkdownWorkspaceView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     // Floating Glass Capsule Toolbar + Floating Sub-Toolbars (Typography / Search / Conflict)
-                    VStack(spacing: 8) {
-                        floatingToolbar
+                    LiquidGlassContainer(spacing: 8) {
+                        VStack(spacing: 8) {
+                            floatingToolbar
 
-                        if showTypographyPopover {
-                            floatingTypographySubToolbar
-                                .transition(.move(edge: .top).combined(with: .opacity))
+                            if showTypographyPopover {
+                                floatingTypographySubToolbar
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+
+                            if model.showMarkdownSearch {
+                                floatingSearchCapsule
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+
+                            if model.markdownDiskConflictContent != nil {
+                                diskConflictBanner
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+
+                            Spacer(minLength: 0)
                         }
-
-                        if model.showMarkdownSearch {
-                            floatingSearchCapsule
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-
-                        if model.markdownDiskConflictContent != nil {
-                            diskConflictBanner
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-
-                        Spacer(minLength: 0)
                     }
                     .padding(.top, 12)
                     .padding(.horizontal, 14)
@@ -3188,19 +3190,7 @@ struct MarkdownWorkspaceView: View {
         }
         .frame(width: 248)
         .frame(maxHeight: .infinity)
-        .background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                #if os(macOS)
-                Color(nsColor: .windowBackgroundColor)
-                    .opacity(isDark ? 0.52 : 0.64)
-                #else
-                Color(uiColor: .secondarySystemBackground)
-                    .opacity(isDark ? 0.62 : 0.72)
-                #endif
-            }
-            .ignoresSafeArea()
-        }
+        .liquidGlassSidebarSurface(isDark: isDark)
     }
 
     private var outlineTabBody: some View {
@@ -3278,6 +3268,7 @@ struct MarkdownWorkspaceView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 16)
                 }
+                .liquidGlassSoftScrollEdges(.vertical)
             }
         }
     }
@@ -3372,6 +3363,7 @@ struct MarkdownWorkspaceView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 16)
                 }
+                .liquidGlassSoftScrollEdges(.vertical)
             }
         }
     }
@@ -3479,6 +3471,7 @@ struct MarkdownWorkspaceView: View {
             }
             .padding(12)
         }
+        .liquidGlassSoftScrollEdges(.vertical)
     }
 
     private func statCard(label: String, value: String) -> some View {
@@ -4008,9 +4001,7 @@ private struct MarkdownSelectionPopoverView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .clipShape(Capsule())
-        .liquidGlassSurface(cornerRadius: 22)
-        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
+        .liquidGlassCapsule()
     }
 
     private func copySelectionToPasteboard() {

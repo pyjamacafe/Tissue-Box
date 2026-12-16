@@ -47,14 +47,14 @@ struct PDFDigitalSignatureBannerView: View {
             Button("Signatures (\(report.signatures.count))") {
                 onInspectSignatures()
             }
-            .buttonStyle(.bordered)
+            .liquidGlassButton()
             .controlSize(.mini)
             .pointingHand()
 
             Button("Co-Sign…") {
                 onSignPDF()
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .controlSize(.mini)
             .tint(tintColor == .red ? .accentColor : tintColor)
             .pointingHand()
@@ -72,13 +72,7 @@ struct PDFDigitalSignatureBannerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .frame(maxWidth: 680)
-        .background(tintColor.opacity(0.10))
-        .liquidGlassCapsule()
-        .overlay(
-            Capsule()
-                .stroke(tintColor.opacity(0.35), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+        .liquidGlassCapsule(tint: tintColor.opacity(0.22))
     }
 }
 
@@ -115,7 +109,7 @@ struct PDFDigitalSignaturesSectionView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .pointingHand()
 
                 Button(action: {
@@ -125,7 +119,7 @@ struct PDFDigitalSignaturesSectionView: View {
                     Label("Re-verify", systemImage: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium))
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.regular)
                 .pointingHand()
             }
@@ -230,7 +224,7 @@ struct PDFDigitalSignaturesSectionView: View {
                             Label("Import .cer / .pem…", systemImage: "plus.circle")
                                 .font(.system(size: 11.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
+                        .liquidGlassButton()
                         .controlSize(.small)
                         .pointingHand()
                     }
@@ -395,7 +389,7 @@ struct PDFDigitalSignaturesSectionView: View {
                     if isExpanded { expandedSignatureIds.remove(sig.id) }
                     else { expandedSignatureIds.insert(sig.id) }
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.small)
                 .pointingHand()
 
@@ -403,7 +397,7 @@ struct PDFDigitalSignaturesSectionView: View {
                     Button("Page \(pageIdx + 1)") {
                         onJumpToPage(pageIdx)
                     }
-                    .buttonStyle(.bordered)
+                    .liquidGlassButton()
                     .controlSize(.small)
                     .pointingHand()
                 }
@@ -418,7 +412,7 @@ struct PDFDigitalSignaturesSectionView: View {
                     } label: {
                         Label("Trust Certificate", systemImage: "checkmark.shield")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassProminentButton()
                     .controlSize(.small)
                     .pointingHand()
                 }
@@ -761,7 +755,7 @@ struct PDFDigitalSignSheetView: View {
             }
             Spacer()
             Button("Cancel") { onDismiss() }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.small)
                 .disabled(isSigning)
                 .pointingHand()
@@ -783,14 +777,14 @@ struct PDFDigitalSignSheetView: View {
             Button("Sign & Export PDF…") {
                 submitSign(exportToFile: true)
             }
-            .buttonStyle(.bordered)
+            .liquidGlassButton()
             .disabled(!canSubmitSign)
             .pointingHand()
 
             Button("Sign Document") {
                 submitSign(exportToFile: false)
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .disabled(!canSubmitSign)
             .pointingHand()
         }
@@ -842,7 +836,7 @@ struct PDFDigitalSignSheetView: View {
                         keychainIdentities = PDFDSCKeyProviders.discoverKeychainIdentities()
                         autoSelectFirstSigningIdentity()
                     }
-                    .buttonStyle(.bordered)
+                    .liquidGlassButton()
                     .controlSize(.small)
                     .pointingHand()
                 }
@@ -867,7 +861,7 @@ struct PDFDigitalSignSheetView: View {
                 Button(isScanningToken ? "Scanning…" : "Scan Token") {
                     scanPKCS11Tokens()
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .controlSize(.small)
                 .disabled(isScanningToken)
                 .pointingHand()
@@ -886,7 +880,7 @@ struct PDFDigitalSignSheetView: View {
                 Button("Custom .dylib…") {
                     pickCustomPKCS11DriverMacOS()
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.small)
                 .pointingHand()
                 #endif
@@ -918,7 +912,7 @@ struct PDFDigitalSignSheetView: View {
                     Label(pfxFileName.isEmpty ? "Choose .pfx / .p12 File…" : pfxFileName, systemImage: "doc.badge.gearshape")
                         .font(.system(size: 12, weight: .medium))
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.small)
                 .pointingHand()
 
@@ -932,7 +926,7 @@ struct PDFDigitalSignSheetView: View {
                     .onSubmit { unlockPFX() }
 
                 Button("Unlock") { unlockPFX() }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassProminentButton()
                     .controlSize(.small)
                     .disabled(pfxData == nil)
                     .pointingHand()

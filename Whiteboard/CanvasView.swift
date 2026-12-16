@@ -4431,6 +4431,23 @@ private struct LiveInteractionCanvas: View {
     private func smoothPolygonPath(_ pts: [CGPoint], close: Bool, transform tf: CGAffineTransform) -> Path {
         var path = Path()
         guard !pts.isEmpty else { return path }
+        if pts.count == 1 {
+            path.move(to: pts[0].applying(tf))
+            return path
+        }
+        if close && pts.count >= 3 {
+            let firstMid = CGPoint(x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2)
+            path.move(to: firstMid.applying(tf))
+            for i in 1..<pts.count {
+                let pt = pts[i]
+                let next = pts[(i + 1) % pts.count]
+                let mid = CGPoint(x: (pt.x + next.x) / 2, y: (pt.y + next.y) / 2)
+                path.addQuadCurve(to: mid.applying(tf), control: pt.applying(tf))
+            }
+            path.addQuadCurve(to: firstMid.applying(tf), control: pts[0].applying(tf))
+            path.closeSubpath()
+            return path
+        }
         path.move(to: pts[0].applying(tf))
         var prev = pts[0]
         for i in 1..<pts.count {
@@ -4439,6 +4456,7 @@ private struct LiveInteractionCanvas: View {
             path.addQuadCurve(to: mid.applying(tf), control: prev.applying(tf))
             prev = pt
         }
+        path.addLine(to: prev.applying(tf))
         if close { path.closeSubpath() }
         return path
     }

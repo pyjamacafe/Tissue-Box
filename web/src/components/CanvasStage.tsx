@@ -362,13 +362,30 @@ function resizeCssCursor(corner: number, rotation: number): string {
   return 'nesw-resize';
 }
 
-function drawSmoothPolygon(
+export function drawSmoothPolygon(
   ctx: CanvasRenderingContext2D,
   pts: Point[],
   close: boolean
 ): void {
   if (pts.length === 0) return;
   ctx.beginPath();
+  if (pts.length === 1) {
+    ctx.moveTo(pts[0].x, pts[0].y);
+    return;
+  }
+  if (close && pts.length >= 3) {
+    const firstMidX = (pts[0].x + pts[1].x) / 2;
+    const firstMidY = (pts[0].y + pts[1].y) / 2;
+    ctx.moveTo(firstMidX, firstMidY);
+    for (let i = 1; i < pts.length; i++) {
+      const pt = pts[i];
+      const next = pts[(i + 1) % pts.length];
+      ctx.quadraticCurveTo(pt.x, pt.y, (pt.x + next.x) / 2, (pt.y + next.y) / 2);
+    }
+    ctx.quadraticCurveTo(pts[0].x, pts[0].y, firstMidX, firstMidY);
+    ctx.closePath();
+    return;
+  }
   ctx.moveTo(pts[0].x, pts[0].y);
   let prev = pts[0];
   for (let i = 1; i < pts.length; i++) {
@@ -376,6 +393,7 @@ function drawSmoothPolygon(
     ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + pt.x) / 2, (prev.y + pt.y) / 2);
     prev = pt;
   }
+  ctx.lineTo(prev.x, prev.y);
   if (close) ctx.closePath();
 }
 

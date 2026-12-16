@@ -850,9 +850,7 @@ struct PDFStickyNotePopoverView: View {
             .padding(.vertical, 7)
         }
         .frame(width: 288)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .liquidGlassSurface(cornerRadius: 16)
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
         .onChange(of: note.id) { _, _ in
             draftText = note.text
             draftStyle = note.style
@@ -1128,9 +1126,7 @@ struct PDFSignatureDrawerView: View {
             }
         }
         .frame(minWidth: 420, idealWidth: 500, maxWidth: 560, minHeight: 420, idealHeight: 540, maxHeight: 640)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .liquidGlassSurface(cornerRadius: 20)
-        .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
         .onKeyPress(.escape) {
             onDismiss()
             return .handled
@@ -1200,8 +1196,7 @@ struct PDFSignatureDrawerView: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundColor(.red.opacity(0.85))
                     .frame(width: 22, height: 22)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
+                    .liquidGlassCircle(interactive: true)
             }
             .buttonStyle(.plain)
             .padding(6)
@@ -1382,9 +1377,8 @@ struct PDFContactSheetView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(bookmarksOnly ? Color.yellow.opacity(0.24) : Color.primary.opacity(0.07))
                     .foregroundColor(bookmarksOnly ? .orange : .primary)
-                    .clipShape(Capsule())
+                    .liquidGlassInteractiveCapsule(tint: bookmarksOnly ? Color.yellow.opacity(0.26) : nil)
                 }
                 .buttonStyle(.plain)
                 .pointingHand()
@@ -1392,73 +1386,74 @@ struct PDFContactSheetView: View {
 
             Spacer()
 
-            // Thumbnail size slider
-            HStack(spacing: 7) {
-                Image(systemName: "square.grid.3x3")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
-                Slider(value: $thumbnailWidth, in: 110...270)
-                    .frame(width: 120)
-                    .controlSize(.small)
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(Capsule())
-
-            if let onOrganizePages {
-                Button(action: {
-                    if isSelecting && !selectedPages.isEmpty {
-                        onOrganizePages(selectedPages.sorted())
-                        onDismiss()
-                    } else {
-                        isSelecting.toggle()
-                        if !isSelecting { selectedPages.removeAll() }
+            LiquidGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    // Thumbnail size slider
+                    HStack(spacing: 7) {
+                        Image(systemName: "square.grid.3x3")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                        Slider(value: $thumbnailWidth, in: 110...270)
+                            .frame(width: 120)
+                            .controlSize(.small)
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.secondary)
                     }
-                }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: isSelecting ? "rectangle.stack" : "checkmark.circle")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(
-                            isSelecting
-                                ? (selectedPages.isEmpty ? "Done Selecting" : "Organize Pages (\(selectedPages.count))")
-                                : "Select"
-                        )
-                        .font(.system(size: 12, weight: .semibold))
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(isSelecting ? Color.accentColor : Color.primary.opacity(0.08))
-                    .foregroundColor(isSelecting ? .white : .primary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .pointingHand()
-            }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .liquidGlassCapsule()
 
-            Button(action: onDismiss) {
-                HStack(spacing: 4) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("Close")
-                        .font(.system(size: 12, weight: .semibold))
+                    if let onOrganizePages {
+                        Button(action: {
+                            if isSelecting && !selectedPages.isEmpty {
+                                onOrganizePages(selectedPages.sorted())
+                                onDismiss()
+                            } else {
+                                isSelecting.toggle()
+                                if !isSelecting { selectedPages.removeAll() }
+                            }
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: isSelecting ? "rectangle.stack" : "checkmark.circle")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(
+                                    isSelecting
+                                        ? (selectedPages.isEmpty ? "Done Selecting" : "Organize Pages (\(selectedPages.count))")
+                                        : "Select"
+                                )
+                                .font(.system(size: 12, weight: .semibold))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .foregroundColor(isSelecting ? .white : .primary)
+                            .liquidGlassInteractiveCapsule(tint: isSelecting ? Color.accentColor : nil)
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+                    }
+
+                    Button(action: onDismiss) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Close")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .foregroundColor(.primary)
+                        .liquidGlassInteractiveCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Contact Sheet (Esc)")
+                    .pointingHand()
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.09))
-                .foregroundColor(.primary)
-                .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .help("Close Contact Sheet (Esc)")
-            .pointingHand()
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
+        .background(.regularMaterial)
     }
 
     private var gridContent: some View {
@@ -1494,6 +1489,7 @@ struct PDFContactSheetView: View {
                         }
                         .padding(24)
                     }
+                    .liquidGlassSoftScrollEdges(.vertical)
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                             proxy.scrollTo(currentPageIndex, anchor: .center)
@@ -1875,15 +1871,8 @@ struct PDFSlideshowView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(
-            Capsule()
-                .fill(Color(red: 0.11, green: 0.11, blue: 0.13).opacity(0.86))
-                .overlay(
-                    Capsule()
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                )
-        )
-        .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
+        .liquidGlassCapsule(tint: Color.black.opacity(0.45))
+        .colorScheme(.dark)
     }
 
     private func goToPreviousPage() {

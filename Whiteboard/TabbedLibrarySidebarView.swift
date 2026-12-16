@@ -221,7 +221,9 @@ struct TabbedLibrarySidebarView: View {
     )
     @State private var searchText: String = ""
     @State private var dropTargetedGroupKey: String? = nil
-    @State private var openSwipeRowKey: String? = nil
+    @State private var activeSwipeRowKey: String? = nil
+    @State private var swipeResetToken: Int = 0
+    @State private var moveFolderPopoverRowKey: String? = nil
 
     @State private var showNewFolderAlert: Bool = false
     @State private var newFolderName: String = ""
@@ -295,10 +297,16 @@ struct TabbedLibrarySidebarView: View {
         return sorted.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
     }
 
-    private var sidebarBackground: Color {
+    private var swipeRowMaskBackground: Color {
         isDark
             ? Color(red: 0.095, green: 0.098, blue: 0.11)
             : Color(red: 0.955, green: 0.957, blue: 0.968)
+    }
+
+    private func resetAllSwipes() {
+        activeSwipeRowKey = nil
+        moveFolderPopoverRowKey = nil
+        swipeResetToken &+= 1
     }
 
     private var groupTintColor: Color {
@@ -412,12 +420,13 @@ struct TabbedLibrarySidebarView: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.hidden)
+            .liquidGlassSoftScrollEdges(.vertical)
 
             Divider().opacity(isDark ? 0.28 : 0.45)
 
             footerBar
         }
-        .background(sidebarBackground)
+        .liquidGlassSidebarSurface(isDark: isDark)
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08))
@@ -450,11 +459,26 @@ struct TabbedLibrarySidebarView: View {
             model.isSidebarTextInputFocused = focused
         }
         .onChange(of: model.currentBoardId) { _, _ in
-            openSwipeRowKey = nil
+            resetAllSwipes()
+        }
+        .onChange(of: model.selectedTabbedTrashId) { _, _ in
+            resetAllSwipes()
+        }
+        .onChange(of: model.showWelcome) { _, _ in
+            resetAllSwipes()
+        }
+        .onChange(of: searchText) { _, _ in
+            resetAllSwipes()
+        }
+        .onChange(of: sortRaw) { _, _ in
+            resetAllSwipes()
+        }
+        .onChange(of: sortAscending) { _, _ in
+            resetAllSwipes()
         }
         .onDisappear {
             model.isSidebarTextInputFocused = false
-            openSwipeRowKey = nil
+            resetAllSwipes()
         }
         .alert("New Folder", isPresented: $showNewFolderAlert) {
             TextField("Folder name", text: $newFolderName)
@@ -889,72 +913,119 @@ struct TabbedLibrarySidebarView: View {
     }
 
     @ViewBuilder
-    private func boardSwipeActionButton(
-        action: TabbedSwipeAction,
+    private func swipeActionTray(
+        actions: [TabbedSwipeAction],
+        side: TabbedSwipeSide,
         board: BoardMeta,
-        currentFolderId: String?,
-        close: @escaping () -> Void
+        armedStage: TabbedSwipeSpringStage?
     ) -> some View {
-        let label = action.label(isPinned: board.isPinned)
-        let icon = action.systemImage(isPinned: board.isPinned)
-        if action == .moveToFolder {
-            Menu {
-                ForEach(model.folders) { folder in
-                    Button {
-                        close()
-                        model.moveBoard(boardId: board.id, toFolder: folder.id)
-                    } label: {
-                        HStack {
-                            Text(folder.name)
-                            if currentFolderId == folder.id {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-                if currentFolderId != nil {
-                    if !model.folders.isEmpty { Divider() }
-                    Button {
-                        close()
-                        model.moveBoard(boardId: board.id, toFolder: nil)
-                    } label: {
-                        Label("Remove from Folder", systemImage: "tray")
-                    }
-                }
-                if model.folders.isEmpty {
-                    Button("New Folder…") {
-                        close()
-                        newFolderName = ""
-                        showNewFolderAlert = true
-                    }
-                }
-            } label: {
-                TabbedSwipeActionTileLabel(title: label, systemImage: icon, tint: action.tintColor)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("\(label) \(board.name)")
-            .help("Move \(board.name) to folder")
-            .pointingHand()
+        if actions.count == 1, let action = actions.first {
+            TabbedSwipeActionTileLabel(
+                title: action.label(isPinned: board.isPinned),
+                systemImage: action.systemImage(isPinned: board.isPinned),
+                tint: action.tintColor,
+                isArmed: armedStage == .primary,
+                isDimmed: false,
+                expandsToFill: true
+            )
         } else {
-            Button(role: action == .trash ? .destructive : nil) {
-                close()
-                performBoardSwipeAction(action, on: board)
-            } label: {
-                TabbedSwipeActionTileLabel(title: label, systemImage: icon, tint: action.tintColor)
+            let outerTint = (side == .leading ? actions.last : actions.first)?.tintColor ?? .clear
+            HStack(spacing: 0) {
+                ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                    let tileStage: TabbedSwipeSpringStage = side == .leading
+                        ? (index == 0 ? .primary : .secondary)
+                        : (index == actions.count - 1 ? .primary : .secondary)
+                    let isArmed = armedStage == tileStage
+                    let isDimmed = armedStage != nil && !isArmed
+                    TabbedSwipeActionTileLabel(
+                        title: action.label(isPinned: board.isPinned),
+                        systemImage: action.systemImage(isPinned: board.isPinned),
+                        tint: action.tintColor,
+                        isArmed: isArmed,
+                        isDimmed: isDimmed,
+                        expandsToFill: false
+                    )
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(label) \(board.name)")
-            .help(label)
-            .pointingHand()
+            .background(outerTint.opacity(armedStage == .secondary ? 1.0 : 0.88))
         }
     }
 
-    private func performBoardSwipeAction(_ action: TabbedSwipeAction, on board: BoardMeta) {
+    @ViewBuilder
+    private func moveToFolderPopover(for board: BoardMeta, currentFolderId: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Move \"\(board.name)\"")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+
+            Divider()
+
+            ForEach(model.folders) { folder in
+                Button {
+                    moveFolderPopoverRowKey = nil
+                    model.moveBoard(boardId: board.id, toFolder: folder.id)
+                } label: {
+                    HStack {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.accentColor)
+                        Text(folder.name)
+                            .lineLimit(1)
+                        Spacer(minLength: 12)
+                        if currentFolderId == folder.id {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if currentFolderId != nil {
+                if !model.folders.isEmpty { Divider() }
+                Button {
+                    moveFolderPopoverRowKey = nil
+                    model.moveBoard(boardId: board.id, toFolder: nil)
+                } label: {
+                    Label("Remove from Folder", systemImage: "tray")
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if model.folders.isEmpty {
+                Button {
+                    moveFolderPopoverRowKey = nil
+                    newFolderName = ""
+                    showNewFolderAlert = true
+                } label: {
+                    Label("New Folder…", systemImage: "folder.badge.plus")
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .frame(minWidth: 190, maxWidth: 250)
+    }
+
+    private func performBoardSwipeAction(_ action: TabbedSwipeAction, on board: BoardMeta, rowKey: String) {
         switch action {
-        case .none, .moveToFolder:
+        case .none:
             break
+        case .moveToFolder:
+            moveFolderPopoverRowKey = rowKey
         case .trash:
             let trashedId = board.id
             model.trashBoard(id: board.id, name: board.name)
@@ -998,24 +1069,37 @@ struct TabbedLibrarySidebarView: View {
 
         return TabbedSwipeRow(
             rowKey: rowKey,
-            leadingWidth: CGFloat(leadingActions.count) * TabbedSwipeSpec.actionButtonWidth,
-            trailingWidth: CGFloat(trailingActions.count) * TabbedSwipeSpec.actionButtonWidth,
+            leadingActionCount: leadingActions.count,
+            trailingActionCount: trailingActions.count,
             cornerRadius: 7,
-            maskBackground: sidebarBackground,
-            openRowKey: $openSwipeRowKey,
-            leadingTray: { close in
-                HStack(spacing: 0) {
-                    ForEach(leadingActions) { action in
-                        boardSwipeActionButton(action: action, board: board, currentFolderId: currentFolderId, close: close)
-                    }
+            maskBackground: swipeRowMaskBackground,
+            activeRowKey: $activeSwipeRowKey,
+            resetToken: swipeResetToken,
+            onTriggerLeading: { stage in
+                let trigger = TabbedSwipeSpringTrigger(side: .leading, stage: stage)
+                if let action = TabbedSwipeSpec.triggeredAction(
+                    for: trigger,
+                    leadingActions: leadingActions,
+                    trailingActions: trailingActions
+                ) {
+                    performBoardSwipeAction(action, on: board, rowKey: rowKey)
                 }
             },
-            trailingTray: { close in
-                HStack(spacing: 0) {
-                    ForEach(trailingActions) { action in
-                        boardSwipeActionButton(action: action, board: board, currentFolderId: currentFolderId, close: close)
-                    }
+            onTriggerTrailing: { stage in
+                let trigger = TabbedSwipeSpringTrigger(side: .trailing, stage: stage)
+                if let action = TabbedSwipeSpec.triggeredAction(
+                    for: trigger,
+                    leadingActions: leadingActions,
+                    trailingActions: trailingActions
+                ) {
+                    performBoardSwipeAction(action, on: board, rowKey: rowKey)
                 }
+            },
+            leadingTray: { armedStage in
+                swipeActionTray(actions: leadingActions, side: .leading, board: board, armedStage: armedStage)
+            },
+            trailingTray: { armedStage in
+                swipeActionTray(actions: trailingActions, side: .trailing, board: board, armedStage: armedStage)
             }
         ) {
             SidebarHoverTracker { isHovered in
@@ -1054,8 +1138,9 @@ struct TabbedLibrarySidebarView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if isHovered && openSwipeRowKey != rowKey {
+                    if isHovered && activeSwipeRowKey != rowKey {
                         Button {
+                            resetAllSwipes()
                             onOpenInDedicatedWindow(board)
                         } label: {
                             Image(systemName: "arrow.up.right.square")
@@ -1075,7 +1160,7 @@ struct TabbedLibrarySidebarView: View {
                 .padding(.trailing, 8)
                 .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 7)
+                    RoundedRectangle(cornerRadius: activeSwipeRowKey == rowKey ? 0 : 7)
                         .fill(
                             isSelected
                                 ? Color.accentColor
@@ -1084,18 +1169,28 @@ struct TabbedLibrarySidebarView: View {
                 )
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
-                    openSwipeRowKey = nil
+                    resetAllSwipes()
                     onOpenInDedicatedWindow(board)
                 }
                 .simultaneousGesture(
                     TapGesture(count: 1).onEnded {
-                        openSwipeRowKey = nil
+                        resetAllSwipes()
                         onSelectBoard(board)
                     }
                 )
                 .draggable(board.id)
                 .help("\(board.name) — Click to open · Double-click for dedicated window")
             }
+        }
+        .id(rowKey)
+        .popover(
+            isPresented: Binding(
+                get: { moveFolderPopoverRowKey == rowKey },
+                set: { if !$0 && moveFolderPopoverRowKey == rowKey { moveFolderPopoverRowKey = nil } }
+            ),
+            arrowEdge: .trailing
+        ) {
+            moveToFolderPopover(for: board, currentFolderId: currentFolderId)
         }
         .contextMenu {
             Button {
@@ -1238,50 +1333,45 @@ struct TabbedLibrarySidebarView: View {
                     let rowKey = "trash::\(entry.id)"
                     TabbedSwipeRow(
                         rowKey: rowKey,
-                        leadingWidth: TabbedSwipeSpec.actionButtonWidth,
-                        trailingWidth: TabbedSwipeSpec.actionButtonWidth,
+                        leadingActionCount: 1,
+                        trailingActionCount: 1,
                         cornerRadius: 6.5,
-                        maskBackground: sidebarBackground,
-                        openRowKey: $openSwipeRowKey,
-                        leadingTray: { close in
-                            Button {
-                                close()
-                                if model.restoreBoard(id: entry.id) {
-                                    model.selectedTabbedTrashId = nil
-                                    if let restored = model.boards.first {
-                                        onSelectBoard(restored)
-                                    }
+                        maskBackground: swipeRowMaskBackground,
+                        activeRowKey: $activeSwipeRowKey,
+                        resetToken: swipeResetToken,
+                        onTriggerLeading: { _ in
+                            if model.restoreBoard(id: entry.id) {
+                                model.selectedTabbedTrashId = nil
+                                if let restored = model.boards.first {
+                                    onSelectBoard(restored)
                                 }
-                            } label: {
-                                TabbedSwipeActionTileLabel(
-                                    title: "Restore",
-                                    systemImage: "arrow.uturn.backward",
-                                    tint: Color(red: 0.14, green: 0.54, blue: 0.24)
-                                )
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Restore \(entry.name)")
-                            .pointingHand()
                         },
-                        trailingTray: { close in
-                            Button(role: .destructive) {
-                                close()
-                                permanentDeleteTarget = entry
-                            } label: {
-                                TabbedSwipeActionTileLabel(
-                                    title: "Delete",
-                                    systemImage: "trash",
-                                    tint: TabbedSwipeAction.trash.tintColor
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Delete \(entry.name) permanently")
-                            .pointingHand()
+                        onTriggerTrailing: { _ in
+                            permanentDeleteTarget = entry
+                        },
+                        leadingTray: { armedStage in
+                            TabbedSwipeActionTileLabel(
+                                title: "Restore",
+                                systemImage: "arrow.uturn.backward",
+                                tint: Color(red: 0.14, green: 0.54, blue: 0.24),
+                                isArmed: armedStage == .primary,
+                                expandsToFill: true
+                            )
+                        },
+                        trailingTray: { armedStage in
+                            TabbedSwipeActionTileLabel(
+                                title: "Delete",
+                                systemImage: "trash",
+                                tint: TabbedSwipeAction.trash.tintColor,
+                                isArmed: armedStage == .primary,
+                                expandsToFill: true
+                            )
                         }
                     ) {
                         SidebarHoverTracker { rowHovered in
                             Button {
-                                openSwipeRowKey = nil
+                                resetAllSwipes()
                                 onSelectTrashEntry(entry)
                             } label: {
                                 HStack(spacing: 8) {
@@ -1305,7 +1395,7 @@ struct TabbedLibrarySidebarView: View {
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: openSwipeRowKey == rowKey ? 0 : 6.5)
+                                    RoundedRectangle(cornerRadius: activeSwipeRowKey == rowKey ? 0 : 6.5)
                                         .fill(
                                             isSelected
                                                 ? Color.accentColor
@@ -1317,6 +1407,7 @@ struct TabbedLibrarySidebarView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    .id(rowKey)
                     .contextMenu {
                         Button {
                             if model.restoreBoard(id: entry.id) {
@@ -1695,41 +1786,13 @@ struct TabbedSidebarDividerToggleButton: View {
     let action: () -> Void
     @State private var isHovering: Bool = false
 
-    private var fillColor: Color {
-        if isDark {
-            return isHovering
-                ? Color(red: 0.21, green: 0.215, blue: 0.24)
-                : Color(red: 0.145, green: 0.15, blue: 0.17)
-        } else {
-            return isHovering
-                ? Color.white
-                : Color(red: 0.975, green: 0.977, blue: 0.984)
-        }
-    }
-
-    private var borderColor: Color {
-        if isDark {
-            return Color.white.opacity(isHovering ? 0.24 : 0.13)
-        } else {
-            return Color.black.opacity(isHovering ? 0.18 : 0.1)
-        }
-    }
-
     var body: some View {
         Button(action: action) {
             Image(systemName: isExpanded ? "chevron.left" : "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(isHovering ? .primary : .secondary)
                 .frame(width: 18, height: 42)
-                .background(
-                    Capsule()
-                        .fill(fillColor)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(borderColor, lineWidth: 0.75)
-                )
-                .shadow(color: .black.opacity(isDark ? 0.34 : (isHovering ? 0.14 : 0.08)), radius: isHovering ? 5 : 3, y: 1)
+                .liquidGlassInteractiveCapsule()
                 .scaleEffect(isHovering ? 1.04 : 1.0)
                 .contentShape(Capsule())
         }
@@ -1860,40 +1923,13 @@ struct TabbedCollapsedSidebarTogglePill: View {
         )
     }
 
-    private var fillColor: Color {
-        if isDark {
-            return isHovering
-                ? Color(red: 0.21, green: 0.215, blue: 0.24)
-                : Color(red: 0.145, green: 0.15, blue: 0.17).opacity(0.94)
-        } else {
-            return isHovering
-                ? Color.white
-                : Color(red: 0.975, green: 0.977, blue: 0.984).opacity(0.95)
-        }
-    }
-
-    private var borderColor: Color {
-        if isDark {
-            return Color.white.opacity(isHovering ? 0.24 : 0.13)
-        } else {
-            return Color.black.opacity(isHovering ? 0.18 : 0.1)
-        }
-    }
-
     var body: some View {
         Button(action: onShowSidebar) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(isHovering ? .primary : .secondary)
                 .frame(width: isHovering ? 20 : 18, height: 46)
-                .background(tabShape.fill(fillColor))
-                .overlay(
-                    tabShape
-                        .strokeBorder(borderColor, lineWidth: 0.75)
-                        .padding(.leading, -1)
-                        .clipped()
-                )
-                .shadow(color: .black.opacity(isDark ? 0.34 : (isHovering ? 0.14 : 0.08)), radius: isHovering ? 5 : 3, x: 1, y: 1)
+                .liquidGlassShape(tabShape, interactive: true)
                 .contentShape(tabShape)
         }
         .buttonStyle(.plain)
@@ -1937,33 +1973,35 @@ struct TabbedEmptyDetailView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)
 
-                HStack(spacing: 10) {
-                    Button(action: onCreateTissue) {
-                        Label("New Tissue", systemImage: "scribble.variable")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
-                    .liquidGlassProminentButton()
-                    .pointingHand()
+                LiquidGlassContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button(action: onCreateTissue) {
+                            Label("New Tissue", systemImage: "scribble.variable")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                        }
+                        .liquidGlassProminentButton()
+                        .pointingHand()
 
-                    Button(action: onCreateMarkdown) {
-                        Label("New Markdown", systemImage: "doc.text")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
-                    .liquidGlassButton()
-                    .pointingHand()
+                        Button(action: onCreateMarkdown) {
+                            Label("New Markdown", systemImage: "doc.text")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
 
-                    Button(action: onOpenFile) {
-                        Label("Open…", systemImage: "folder")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                        Button(action: onOpenFile) {
+                            Label("Open…", systemImage: "folder")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
                     }
-                    .liquidGlassButton()
-                    .pointingHand()
                 }
                 .padding(.top, 4)
             }
@@ -2006,27 +2044,29 @@ struct TabbedTrashDetailView: View {
                     .font(.system(size: 12.5))
                     .foregroundColor(.secondary.opacity(0.85))
 
-                HStack(spacing: 10) {
-                    Button(action: onRestore) {
-                        Label("Restore", systemImage: "arrow.uturn.backward")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                    }
-                    .liquidGlassProminentButton()
-                    .pointingHand()
+                LiquidGlassContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button(action: onRestore) {
+                            Label("Restore", systemImage: "arrow.uturn.backward")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                        }
+                        .liquidGlassProminentButton()
+                        .pointingHand()
 
-                    Button(role: .destructive) {
-                        confirmDelete = true
-                    } label: {
-                        Label("Delete Permanently", systemImage: "trash.slash")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.red)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("Delete Permanently", systemImage: "trash.slash")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.red)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                        }
+                        .liquidGlassButton()
+                        .pointingHand()
                     }
-                    .liquidGlassButton()
-                    .pointingHand()
                 }
                 .padding(.top, 4)
             }

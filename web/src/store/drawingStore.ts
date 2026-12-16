@@ -4818,19 +4818,44 @@ export class DrawingStore {
     this.emit({ fillDrawPoints: [], activeDrawingPDFPageIndex: null });
 
     const first = pts[0];
-    const tapThreshold = 7 / Math.max(scale, 0.25);
+    const tapThreshold = 10 / Math.max(scale, 0.25);
     let maxDistSq = 0;
     for (const p of pts) {
       const d2 = distanceSquared(first, p);
       if (d2 > maxDistSq) maxDistSq = d2;
     }
 
-    if (pts.length < 3 || maxDistSq < tapThreshold * tapThreshold) {
+    if (pts.length < 3 || maxDistSq <= tapThreshold * tapThreshold) {
       return this.floodFill(first);
     }
 
     const last = pts[pts.length - 1];
     const endDist = Math.hypot(last.x - first.x, last.y - first.y);
+
+    // If the user swiped a nearly linear open stroke across/inside an existing enclosed shape
+    // (rather than drawing a 2D closed polygon/loop), prefer flood-filling that shape instead
+    // of auto-closing the swipe diagonally into a thin wedge.
+    let pathLen = 0;
+    let signedArea2 = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (i + 1 < pts.length) {
+        pathLen += Math.hypot(b.x - a.x, b.y - a.y);
+      }
+      signedArea2 += a.x * b.y - b.x * a.y;
+    }
+    const polyArea = Math.abs(signedArea2) * 0.5;
+    const isLinearOpenSwipe =
+      endDist >= Math.max(tapThreshold, pathLen * 0.55) &&
+      polyArea < Math.max(24, pathLen * (4 / Math.max(scale, 0.25)));
+    if (isLinearOpenSwipe) {
+      const mid = pts[Math.floor(pts.length / 2)];
+      if (this.floodFill(mid) || this.floodFill(first)) {
+        return true;
+      }
+    }
+
     const autoClose = this.state.fillSettings.autoCloseDrawnShape !== false;
     if (!autoClose && endDist > this.fillLoopCloseThreshold(scale)) {
       return false;

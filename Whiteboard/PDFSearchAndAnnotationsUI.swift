@@ -153,9 +153,7 @@ struct PDFSearchBarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .liquidGlassSurface(cornerRadius: 14)
-        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 isInputFocused = true
@@ -310,9 +308,7 @@ struct PDFTextSelectionPopoverView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .clipShape(Capsule())
-        .liquidGlassSurface(cornerRadius: 22)
-        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
+        .liquidGlassCapsule()
     }
 
     private func copySelectionToPasteboard() {
@@ -810,6 +806,7 @@ struct PDFAnnotationsListView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 14)
                 }
+                .liquidGlassSoftScrollEdges(.vertical)
             }
         }
     }
@@ -1015,6 +1012,7 @@ struct PDFSearchResultsListView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 14)
                 }
+                .liquidGlassSoftScrollEdges(.vertical)
             }
         }
     }

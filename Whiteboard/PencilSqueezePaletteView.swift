@@ -82,6 +82,20 @@ struct SatelliteArcShape: Shape {
     }
 }
 
+/// Filled curved wing shape for native Liquid Glass Undo / Redo satellite arcs.
+struct SatelliteWingShape: Shape {
+    let radius: CGFloat
+    let startDegrees: Double
+    let endDegrees: Double
+    let lineWidth: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        SatelliteArcShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees)
+            .path(in: rect)
+            .strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+    }
+}
+
 /// Subtle cross-platform haptics for sector boundary crossings and radial selections.
 enum RadialHaptics {
     static func tick() {
@@ -1716,136 +1730,138 @@ struct PencilSqueezePaletteView: View {
         let sectors = Self.cachedSectors(count: slots.count, pinLastToColorSlot: spec.pinLastToColorSlot)
         let activeHighlightIdx = hoveredSlotIndex
 
-        ZStack {
-            // Isolated drag observer so 1px right-click flick deltas never re-evaluate this body
-            RadialDragObserver(
-                model: model,
-                sectors: sectors,
-                onSectorChanged: { idx in
-                    if idx != hoveredSlotIndex {
-                        hoveredSlotIndex = idx
-                        if idx != nil { RadialHaptics.tick() }
-                    }
-                },
-                onCommitOffset: { off in
-                    if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
-                       slots.indices.contains(idx),
-                       slots[idx].isEnabled {
-                        slots[idx].onActivate()
-                    }
-                }
-            )
-
-            // Integrated Curved Satellite Undo & Redo Wings
-            satelliteWings
-
-            // Main Liquid Glass Donut Ring
+        LiquidGlassContainer(spacing: 12) {
             ZStack {
-                RadialDonutBackdropView(
-                    isDark: model.appSettings.isDarkMode,
-                    ringDiameter: Self.ringDiameter
+                // Isolated drag observer so 1px right-click flick deltas never re-evaluate this body
+                RadialDragObserver(
+                    model: model,
+                    sectors: sectors,
+                    onSectorChanged: { idx in
+                        if idx != hoveredSlotIndex {
+                            hoveredSlotIndex = idx
+                            if idx != nil { RadialHaptics.tick() }
+                        }
+                    },
+                    onCommitOffset: { off in
+                        if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
+                           slots.indices.contains(idx),
+                           slots[idx].isEnabled {
+                            slots[idx].onActivate()
+                        }
+                    }
                 )
-                .equatable()
 
-                // Pie-Wedge Hit Targets + Sector Highlights + Icons
+                // Integrated Curved Satellite Undo & Redo Wings
+                satelliteWings
+
+                // Main Liquid Glass Donut Ring
                 ZStack {
-                    ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
-                        if idx < sectors.count {
-                            let sec = sectors[idx]
-                            let isHighlighted = activeHighlightIdx == idx
-                            let wedge = AnnularWedgeShape(
-                                innerRadius: Self.innerRadius + 2,
-                                outerRadius: Self.outerRadius - 2,
-                                startAngle: sec.startAngle,
-                                endAngle: sec.endAngle
-                            )
+                    RadialDonutBackdropView(
+                        isDark: model.appSettings.isDarkMode,
+                        ringDiameter: Self.ringDiameter
+                    )
+                    .equatable()
 
-                            ZStack {
-                                // Wedge sector background
-                                wedge
-                                    .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
-                                    .overlay(
-                                        wedge.stroke(
-                                            isHighlighted && slot.isEnabled
-                                                ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
-                                                : Color.clear,
-                                            lineWidth: 1
+                    // Pie-Wedge Hit Targets + Sector Highlights + Icons
+                    ZStack {
+                        ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
+                            if idx < sectors.count {
+                                let sec = sectors[idx]
+                                let isHighlighted = activeHighlightIdx == idx
+                                let wedge = AnnularWedgeShape(
+                                    innerRadius: Self.innerRadius + 2,
+                                    outerRadius: Self.outerRadius - 2,
+                                    startAngle: sec.startAngle,
+                                    endAngle: sec.endAngle
+                                )
+
+                                ZStack {
+                                    // Wedge sector background
+                                    wedge
+                                        .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
+                                        .overlay(
+                                            wedge.stroke(
+                                                isHighlighted && slot.isEnabled
+                                                    ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
+                                                    : Color.clear,
+                                                lineWidth: 1
+                                            )
                                         )
-                                    )
-                                    .contentShape(wedge)
-                                    .onTapGesture {
-                                        guard slot.isEnabled else { return }
-                                        slot.onActivate()
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.32) {
-                                        guard slot.isEnabled, let lp = slot.onLongPress else { return }
-                                        lp()
-                                    }
-                                    .help(slot.tooltip)
+                                        .contentShape(wedge)
+                                        .onTapGesture {
+                                            guard slot.isEnabled else { return }
+                                            slot.onActivate()
+                                        }
+                                        .onLongPressGesture(minimumDuration: 0.32) {
+                                            guard slot.isEnabled, let lp = slot.onLongPress else { return }
+                                            lp()
+                                        }
+                                        .help(slot.tooltip)
 
-                                // Slot Icon / Swatch / Width Dot centered in wedge
-                                SlotIconView(icon: slot.icon)
-                                    .frame(width: 38, height: 38)
-                                    .foregroundColor(
-                                        !slot.isEnabled
-                                            ? .secondary.opacity(0.35)
-                                            : (slot.isDestructive
-                                                ? .red
-                                                : (slot.isActive
-                                                    ? .white
-                                                    : (slot.isAccent ? .accentColor : .primary)))
-                                    )
-                                    .background(
-                                        slot.isDestructive && slot.isEnabled
-                                            ? Color.red.opacity(0.12)
-                                            : (slot.isActive && slot.isEnabled
-                                                ? Color.accentColor
-                                                : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
-                                    )
-                                    .clipShape(Circle())
-                                    .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
-                                    .animation(.easeOut(duration: 0.12), value: isHighlighted)
-                                    .offset(sec.offset)
-                                    .allowsHitTesting(false)
+                                    // Slot Icon / Swatch / Width Dot centered in wedge
+                                    SlotIconView(icon: slot.icon)
+                                        .frame(width: 38, height: 38)
+                                        .foregroundColor(
+                                            !slot.isEnabled
+                                                ? .secondary.opacity(0.35)
+                                                : (slot.isDestructive
+                                                    ? .red
+                                                    : (slot.isActive
+                                                        ? .white
+                                                        : (slot.isAccent ? .accentColor : .primary)))
+                                        )
+                                        .background(
+                                            slot.isDestructive && slot.isEnabled
+                                                ? Color.red.opacity(0.12)
+                                                : (slot.isActive && slot.isEnabled
+                                                    ? Color.accentColor
+                                                    : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
+                                        )
+                                        .clipShape(Circle())
+                                        .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
+                                        .animation(.easeOut(duration: 0.12), value: isHighlighted)
+                                        .offset(sec.offset)
+                                        .allowsHitTesting(false)
+                                }
                             }
                         }
                     }
-                }
-                .id(ringMode.key)
-                .transition(directionalTransition)
+                    .id(ringMode.key)
+                    .transition(directionalTransition)
 
-                // Live Context-Aware Center Hub
-                centerHub(
-                    hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
-                )
-            }
-            .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-            .onContinuousHover(coordinateSpace: .local) { phase in
-                switch phase {
-                case .active(let pt):
-                    let dx = pt.x - Self.outerRadius
-                    let dy = pt.y - Self.outerRadius
-                    let dist = hypot(dx, dy)
-                    if dist >= Self.innerRadius && dist <= Self.outerRadius {
-                        let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
-                        if nextIdx != hoveredSlotIndex {
-                            hoveredSlotIndex = nextIdx
-                            if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
-                                RadialHaptics.tick()
+                    // Live Context-Aware Center Hub
+                    centerHub(
+                        hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
+                    )
+                }
+                .frame(width: Self.ringDiameter, height: Self.ringDiameter)
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let pt):
+                        let dx = pt.x - Self.outerRadius
+                        let dy = pt.y - Self.outerRadius
+                        let dist = hypot(dx, dy)
+                        if dist >= Self.innerRadius && dist <= Self.outerRadius {
+                            let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
+                            if nextIdx != hoveredSlotIndex {
+                                hoveredSlotIndex = nextIdx
+                                if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
+                                    RadialHaptics.tick()
+                                }
                             }
+                        } else if hoveredSlotIndex != nil {
+                            hoveredSlotIndex = nil
                         }
-                    } else if hoveredSlotIndex != nil {
-                        hoveredSlotIndex = nil
-                    }
-                case .ended:
-                    if hoveredSlotIndex != nil {
-                        hoveredSlotIndex = nil
+                    case .ended:
+                        if hoveredSlotIndex != nil {
+                            hoveredSlotIndex = nil
+                        }
                     }
                 }
+                .pointingHand()
             }
-            .pointingHand()
+            .frame(width: Self.shellSize, height: Self.shellSize)
         }
-        .frame(width: Self.shellSize, height: Self.shellSize)
         .popover(isPresented: $showCustomColorPopover) {
             VStack(spacing: 10) {
                 ColorPicker("Custom Swatch", selection: $customColorDraft, supportsOpacity: false)
@@ -1856,7 +1872,7 @@ struct PencilSqueezePaletteView: View {
                     }
                     showCustomColorPopover = false
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .controlSize(.small)
             }
             .padding(12)
@@ -2111,17 +2127,16 @@ struct PencilSqueezePaletteView: View {
         isDark: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let arc = SatelliteArcShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees)
+        let wingShape = SatelliteWingShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees, lineWidth: 26)
+        let hitShape = SatelliteWingShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees, lineWidth: 28)
         let isHov = hoveredSatellite == id
-        let strokeColor: Color = isDark
-            ? Color(white: isHov && enabled ? 0.24 : 0.17).opacity(enabled ? 0.92 : 0.48)
-            : Color(white: isHov && enabled ? 0.94 : 0.98).opacity(enabled ? 0.94 : 0.55)
 
         return ZStack {
-            arc
-                .stroke(strokeColor, style: StrokeStyle(lineWidth: 26, lineCap: .round))
-                .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.14), radius: 8, y: 4)
-                .contentShape(arc.stroke(style: StrokeStyle(lineWidth: 28, lineCap: .round)))
+            wingShape
+                .fill(isHov && enabled ? Color.primary.opacity(isDark ? 0.14 : 0.08) : Color.clear)
+                .liquidGlassShape(wingShape, interactive: enabled)
+                .opacity(enabled ? 1.0 : 0.45)
+                .contentShape(hitShape)
                 .onTapGesture {
                     guard enabled else { return }
                     action()

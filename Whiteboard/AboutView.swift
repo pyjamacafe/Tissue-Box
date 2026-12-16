@@ -74,19 +74,21 @@ struct AboutView: View {
 
     @ViewBuilder
     private var aboutActionButtonsSection: some View {
-        HStack(spacing: 10) {
-            Link(destination: Self.repoURL) {
-                Label("Check Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .liquidGlassInteractiveCapsule()
-            }
-            .pointingHand()
+        LiquidGlassContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Link(destination: Self.repoURL) {
+                    Label("Check Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .liquidGlassInteractiveCapsule()
+                }
+                .pointingHand()
 
-            #if os(macOS)
-            aboutUpdateButton
-            #endif
+                #if os(macOS)
+                aboutUpdateButton
+                #endif
+            }
         }
     }
 
@@ -147,6 +149,7 @@ struct AboutView: View {
                 }
                 .padding(24)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
             .navigationTitle("About Tissue Box")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

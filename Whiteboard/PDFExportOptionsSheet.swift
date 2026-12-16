@@ -313,13 +313,13 @@ struct PDFExportOptionsSheet: View {
             Button(action: onPrint) {
                 Label("Print…", systemImage: "printer")
             }
-            .buttonStyle(.bordered)
+            .liquidGlassButton()
             .disabled(isBusy)
 
             Spacer()
 
             Button("Cancel", action: onClose)
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .disabled(isBusy)
 
             Button {
@@ -335,7 +335,7 @@ struct PDFExportOptionsSheet: View {
                     Text(isBusy ? "Exporting…" : "Export PDF")
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .disabled(isBusy || passwordWarning != nil)
             .keyboardShortcut(.defaultAction)
         }

@@ -96,19 +96,7 @@ struct PDFSidebarView: View {
         }
         .frame(width: 248)
         .frame(maxHeight: .infinity)
-        .background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                #if os(macOS)
-                Color(nsColor: .windowBackgroundColor)
-                    .opacity(model.appSettings.isDarkMode ? 0.52 : 0.64)
-                #else
-                Color(uiColor: .secondarySystemBackground)
-                    .opacity(model.appSettings.isDarkMode ? 0.62 : 0.72)
-                #endif
-            }
-            .ignoresSafeArea()
-        }
+        .liquidGlassSidebarSurface(isDark: model.appSettings.isDarkMode)
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         .defaultPointerOnContainer()
         .onChange(of: model.pdfSearchMatches.count) { _, count in
@@ -349,6 +337,7 @@ struct PDFSidebarView: View {
                         .padding(.horizontal, 8)
                         .padding(.bottom, 12)
                     }
+                    .liquidGlassSoftScrollEdges(.vertical)
                 }
             }
         }
@@ -549,6 +538,7 @@ struct PDFSidebarView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
                 }
+                .liquidGlassSoftScrollEdges(.vertical)
                 .onAppear {
                     if visibleIndices.contains(model.currentPDFPageIndex) {
                         proxy.scrollTo(model.currentPDFPageIndex, anchor: .center)
@@ -899,9 +889,7 @@ struct PDFGoToPageOverlay: View {
                 .padding(.vertical, 7)
             }
             .frame(width: 400)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .liquidGlassSurface(cornerRadius: 16)
-            .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
             .padding(.top, 80)
             .frame(maxHeight: .infinity, alignment: .top)
         }
@@ -1184,7 +1172,6 @@ struct PDFReturnPillView: View {
             .help("Dismiss")
             .pointingHand()
         }
-        .liquidGlassSurface(cornerRadius: 999)
-        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .liquidGlassCapsule()
     }
 }

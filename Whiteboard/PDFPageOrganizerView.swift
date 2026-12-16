@@ -143,6 +143,7 @@ struct PDFPageOrganizerView: View {
                 }
                 .padding(18)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
 
             Divider().opacity(0.35)
             footerBar
@@ -245,53 +246,48 @@ struct PDFPageOrganizerView: View {
 
             Spacer()
 
-            Button(action: { isMultiSelectMode.toggle() }) {
-                HStack(spacing: 5) {
-                    Image(systemName: isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Multi-Select")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(isMultiSelectMode ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07))
-                .foregroundColor(isMultiSelectMode ? .accentColor : .primary)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .pointingHand()
+            LiquidGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button(action: { isMultiSelectMode.toggle() }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Multi-Select")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .foregroundColor(isMultiSelectMode ? .accentColor : .primary)
+                        .liquidGlassInteractiveCapsule(tint: isMultiSelectMode ? Color.accentColor.opacity(0.20) : nil)
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHand()
 
-            Button(action: {
-                if validSelection.count == pageCount {
-                    let current = pdfDocument.clampedPageIndex(currentPageIndex)
-                    selectedPages = [current]
-                    selectionAnchor = current
-                } else {
-                    selectedPages = Set(0..<pageCount)
-                }
-            }) {
-                Text(validSelection.count == pageCount ? "Select Current" : "Select All")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.07))
-                    .foregroundColor(.primary)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .pointingHand()
+                    Button(action: {
+                        if validSelection.count == pageCount {
+                            let current = pdfDocument.clampedPageIndex(currentPageIndex)
+                            selectedPages = [current]
+                            selectionAnchor = current
+                        } else {
+                            selectedPages = Set(0..<pageCount)
+                        }
+                    }) {
+                        Text(validSelection.count == pageCount ? "Select Current" : "Select All")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .foregroundColor(.primary)
+                            .liquidGlassInteractiveCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHand()
 
-            Button(action: onClose) {
-                Text("Done")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Color.accentColor)
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
+                    Button("Done", action: onClose)
+                        .liquidGlassProminentButton()
+                        .controlSize(.small)
+                        .pointingHand()
+                }
             }
-            .buttonStyle(.plain)
-            .pointingHand()
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)

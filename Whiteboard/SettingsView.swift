@@ -262,11 +262,12 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 8)
             }
+            .liquidGlassSoftScrollEdges(.vertical)
 
             Spacer(minLength: 0)
         }
         .frame(width: 196)
-        .background(Color.primary.opacity(0.03))
+        .liquidGlassSidebarSurface(isDark: model.appSettings.isDarkMode)
     }
 
     private var detailHeader: some View {

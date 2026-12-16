@@ -8213,131 +8213,128 @@ body.is-col-resizing * {
   min-inline-size: 0;
 }
 
-/* CSS Scroll Snap Swipe-to-Reveal Rows (two-finger trackpad & touch) */
+/* Spring-Action Swipe Rows (two-finger trackpad & touch) */
 .tabbed-swipe-reveal {
   position: relative;
-  display: grid;
-  grid-template-columns: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x mandatory;
-  scrollbar-width: none;
-  overscroll-behavior: auto;
-  overscroll-behavior: chain;
+  overflow: hidden;
   border-radius: 7px;
   min-inline-size: 0;
-}
-
-.tabbed-swipe-reveal.has-trailing:not(.has-leading) {
-  grid-template-columns: 100% max-content;
-}
-
-.tabbed-swipe-reveal.has-leading:not(.has-trailing) {
-  grid-template-columns: max-content 100%;
-}
-
-.tabbed-swipe-reveal.has-leading.has-trailing {
-  grid-template-columns: max-content 100% max-content;
-}
-
-@supports not (scrollbar-width: none) {
-  .tabbed-swipe-reveal::-webkit-scrollbar {
-    display: none;
-    width: 0;
-    height: 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .tabbed-swipe-reveal {
-    scroll-behavior: smooth;
-  }
+  touch-action: pan-y;
+  overscroll-behavior-x: contain;
 }
 
 .tabbed-swipe-content {
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
-  scroll-initial-target: nearest;
+  position: relative;
+  z-index: 2;
   min-inline-size: 0;
   background: var(--window-bg);
+  border-radius: 7px;
 }
 
-.tabbed-swipe-reveal.is-open-trailing .tabbed-entry-row {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
+.tabbed-swipe-reveal.is-swiping-leading .tabbed-swipe-content,
+.tabbed-swipe-reveal.is-swiping-trailing .tabbed-swipe-content,
+.tabbed-swipe-content.is-springing {
+  will-change: transform;
 }
 
-.tabbed-swipe-reveal.is-open-leading .tabbed-entry-row {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
+.tabbed-swipe-content.is-springing {
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 400ms linear(0, 0.38 14%, 0.96 36%, 1.04 54%, 0.99 74%, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabbed-swipe-content.is-springing {
+    transition: transform 120ms ease-out;
+  }
 }
 
 .tabbed-swipe-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: flex;
-  align-items: stretch;
-  scroll-snap-stop: always;
+  align-items: center;
+  padding: 0 14px;
+  border-radius: 7px;
+  color: #ffffff;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.78;
+  transition: background-color 140ms ease, opacity 140ms ease;
 }
 
 .tabbed-swipe-panel.is-leading {
-  scroll-snap-align: start;
+  justify-content: flex-start;
 }
 
 .tabbed-swipe-panel.is-trailing {
-  scroll-snap-align: end;
+  justify-content: flex-end;
 }
 
-.tabbed-swipe-btn {
+.tabbed-swipe-panel.is-armed {
+  opacity: 1;
+}
+
+.tabbed-swipe-spring-badge {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-inline-size: 56px;
-  min-block-size: 40px;
-  padding: 4px 8px;
-  border: 0;
-  color: #ffffff;
+  min-inline-size: 36px;
   font-size: 9.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
   line-height: 1.1;
-  cursor: pointer;
   white-space: nowrap;
-  transition: filter 0.12s ease, opacity 0.12s ease;
+  transform: scale(0.9);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.tabbed-swipe-panel.is-pending .tabbed-swipe-btn {
-  filter: brightness(1.06);
+.tabbed-swipe-panel.is-armed .tabbed-swipe-spring-badge {
+  transform: scale(1.08);
 }
 
-.tabbed-swipe-btn:hover {
-  filter: brightness(1.1);
+.tabbed-swipe-panel.is-armed.is-secondary .tabbed-swipe-spring-badge {
+  transform: scale(1.14);
 }
 
-.tabbed-swipe-btn:active {
-  filter: brightness(0.92);
+.tabbed-swipe-secondary-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  margin-top: 1px;
 }
 
-.tabbed-swipe-btn:focus-visible {
-  outline: 2px solid #ffffff;
-  outline-offset: -3px;
+@media (prefers-reduced-motion: reduce) {
+  .tabbed-swipe-panel {
+    transition: none;
+  }
+
+  .tabbed-swipe-spring-badge,
+  .tabbed-swipe-panel.is-armed .tabbed-swipe-spring-badge,
+  .tabbed-swipe-panel.is-armed.is-secondary .tabbed-swipe-spring-badge {
+    transform: none;
+    transition: none;
+  }
 }
 
-.tabbed-swipe-btn.tone-danger { background: #dc2626; }
-.tabbed-swipe-btn.tone-amber { background: #c97300; }
-.tabbed-swipe-btn.tone-blue { background: #0071e3; }
-.tabbed-swipe-btn.tone-indigo { background: #4f46e5; }
-.tabbed-swipe-btn.tone-purple { background: #9333ea; }
-.tabbed-swipe-btn.tone-teal { background: #0f766e; }
-.tabbed-swipe-btn.tone-green { background: #1f7a34; }
+.tabbed-swipe-panel.tone-danger { background: #dc2626; }
+.tabbed-swipe-panel.tone-amber { background: #c97300; }
+.tabbed-swipe-panel.tone-blue { background: #0071e3; }
+.tabbed-swipe-panel.tone-indigo { background: #4f46e5; }
+.tabbed-swipe-panel.tone-purple { background: #9333ea; }
+.tabbed-swipe-panel.tone-teal { background: #0f766e; }
+.tabbed-swipe-panel.tone-green { background: #1f7a34; }
 
-.theme-dark .tabbed-swipe-btn.tone-danger { background: #e03e36; }
-.theme-dark .tabbed-swipe-btn.tone-amber { background: #d17c00; }
-.theme-dark .tabbed-swipe-btn.tone-blue { background: #0a84ff; }
-.theme-dark .tabbed-swipe-btn.tone-indigo { background: #5e5ce6; }
-.theme-dark .tabbed-swipe-btn.tone-purple { background: #a855f7; }
-.theme-dark .tabbed-swipe-btn.tone-teal { background: #0d9488; }
-.theme-dark .tabbed-swipe-btn.tone-green { background: #248a3d; }
+.theme-dark .tabbed-swipe-panel.tone-danger { background: #e03e36; }
+.theme-dark .tabbed-swipe-panel.tone-amber { background: #d17c00; }
+.theme-dark .tabbed-swipe-panel.tone-blue { background: #0a84ff; }
+.theme-dark .tabbed-swipe-panel.tone-indigo { background: #5e5ce6; }
+.theme-dark .tabbed-swipe-panel.tone-purple { background: #a855f7; }
+.theme-dark .tabbed-swipe-panel.tone-teal { background: #0d9488; }
+.theme-dark .tabbed-swipe-panel.tone-green { background: #248a3d; }
 
 /* Settings -> Tabbed Sidebar Swipe Actions section */
 .settings-section-heading-row {

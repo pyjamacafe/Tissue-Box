@@ -161,7 +161,7 @@ struct PDFInspectorSheetView: View {
             Button("Done") {
                 onDismiss()
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .controlSize(.small)
             .pointingHand()
         }
@@ -286,7 +286,7 @@ struct PDFInspectorSheetView: View {
                     Button("Reset") {
                         syncMetadataDraft(from: info.metadata)
                     }
-                    .buttonStyle(.bordered)
+                    .liquidGlassButton()
                     .controlSize(.small)
                     .pointingHand()
                 }
@@ -294,7 +294,7 @@ struct PDFInspectorSheetView: View {
                 Button(action: saveMetadata) {
                     Label("Save Metadata", systemImage: "checkmark")
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .controlSize(.small)
                 .disabled(!hasUnsavedMetadataChanges)
                 .pointingHand()
@@ -359,7 +359,7 @@ struct PDFInspectorSheetView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassProminentButton()
             .pointingHand()
 
             Button(action: {
@@ -374,7 +374,7 @@ struct PDFInspectorSheetView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
             }
-            .buttonStyle(.bordered)
+            .liquidGlassButton()
             .pointingHand()
         }
     }
@@ -580,7 +580,7 @@ struct PDFPasswordUnlockSheet: View {
                 Button("Cancel") {
                     onCancel()
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .keyboardShortcut(.cancelAction)
                 .pointingHand()
 
@@ -592,7 +592,7 @@ struct PDFPasswordUnlockSheet: View {
                         Text("Unlock")
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .keyboardShortcut(.defaultAction)
                 .disabled(password.isEmpty || isUnlocking)
                 .pointingHand()
@@ -737,7 +737,7 @@ struct PDFProtectExportSheet: View {
                 Button("Cancel") {
                     onCancel()
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .keyboardShortcut(.cancelAction)
                 .pointingHand()
 
@@ -751,7 +751,7 @@ struct PDFProtectExportSheet: View {
                     )
                     onConfirm(options)
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassProminentButton()
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canConfirm)
                 .pointingHand()

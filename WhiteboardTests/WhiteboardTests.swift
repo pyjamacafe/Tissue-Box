@@ -5825,4 +5825,108 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.markdownDocument?.source, "# Legacy Inline")
         XCTAssertEqual(decodedLegacy.markdownDocument?.embeddedAssets?["legacy/pixel.png"], legacyPayload)
     }
+
+    func testShapeColorFillFullCoverageAndLinearSwipeFloodFill() throws {
+        // 1. Flood-filling all closed ShapeKinds (including rotated shapes) must cover the full interior,
+        // not split diagonally or leave half unfilled.
+        let kinds: [(ShapeKind, CGPoint, [CGPoint])] = [
+            (
+                .rectangle,
+                CGPoint(x: 200, y: 200),
+                [CGPoint(x: 120, y: 120), CGPoint(x: 280, y: 120), CGPoint(x: 280, y: 280), CGPoint(x: 120, y: 280)]
+            ),
+            (
+                .ellipse,
+                CGPoint(x: 200, y: 200),
+                [CGPoint(x: 150, y: 150), CGPoint(x: 250, y: 150), CGPoint(x: 250, y: 250), CGPoint(x: 150, y: 250)]
+            ),
+            (
+                .triangle,
+                CGPoint(x: 200, y: 220),
+                [CGPoint(x: 200, y: 145), CGPoint(x: 140, y: 280), CGPoint(x: 260, y: 280)]
+            ),
+            (
+                .diamond,
+                CGPoint(x: 200, y: 200),
+                [CGPoint(x: 200, y: 130), CGPoint(x: 270, y: 200), CGPoint(x: 200, y: 270), CGPoint(x: 130, y: 200)]
+            ),
+        ]
+
+        for (kind, seed, interiorSamples) in kinds {
+            let shape = CanvasShape(
+                kind: kind,
+                start: CGPoint(x: 100, y: 100),
+                end: CGPoint(x: 300, y: 300),
+                color: .black,
+                lineWidth: 3,
+                isFilled: false,
+                rotation: 0.35
+            )
+            let contours = try XCTUnwrap(
+                FloodFillEngine.computeContours(at: seed, strokes: [], shapes: [shape], gapTolerance: 2.5),
+                "Expected closed fill contours for \(kind)"
+            )
+            let fill = FillShape(contours: contours, color: .blue, opacity: 1.0)
+            let cgPath = fill.makeCGPath()
+            let rotCenter = shape.cgCenter
+            for sample in interiorSamples {
+                let dx = sample.x - rotCenter.x
+                let dy = sample.y - rotCenter.y
+                let rotatedSample = CGPoint(
+                    x: rotCenter.x + dx * cos(0.35) - dy * sin(0.35),
+                    y: rotCenter.y + dx * sin(0.35) + dy * cos(0.35)
+                )
+                XCTAssertTrue(
+                    cgPath.contains(rotatedSample, using: .evenOdd),
+                    "\(kind) fill must cover interior sample \(rotatedSample)"
+                )
+            }
+        }
+
+        // 2. endFillDraw on DrawingModel: slight pointer drift (~9px) or diagonal open swipe inside a shape
+        // must flood-fill the entire enclosed shape instead of auto-closing diagonally into a thin wedge.
+        let model = DrawingModel(store: store, userDefaults: testDefaults)
+        model.createBoard(name: "shape-fill-regression")
+        model.selectTool(.shape)
+        model.shapeSettings.kind = .rectangle
+        model.shapeSettings.isFilled = false
+        model.beginShape(at: CGPoint(x: 100, y: 100))
+        model.updateShape(to: CGPoint(x: 300, y: 300))
+        model.endShape()
+        XCTAssertEqual(model.shapes.count, 1)
+
+        // Slight drag (~9px) inside rectangle
+        model.selectTool(.fill)
+        model.beginFillDraw(at: CGPoint(x: 150, y: 150))
+        model.addFillDrawPoint(CGPoint(x: 155, y: 154))
+        model.addFillDrawPoint(CGPoint(x: 158, y: 156))
+        XCTAssertTrue(model.endFillDraw(scale: 1.0))
+        XCTAssertEqual(model.fills.count, 1)
+        XCTAssertEqual(model.strokes.count, 0, "Slight tap-drift must flood-fill without creating a pen outline")
+        let driftFillPath = model.fills[0].makeCGPath()
+        XCTAssertTrue(driftFillPath.contains(CGPoint(x: 270, y: 270), using: .evenOdd))
+        XCTAssertTrue(driftFillPath.contains(CGPoint(x: 130, y: 270), using: .evenOdd))
+
+        // Diagonal open swipe across rectangle interior
+        model.fills.removeAll()
+        model.beginFillDraw(at: CGPoint(x: 140, y: 140))
+        model.addFillDrawPoint(CGPoint(x: 200, y: 200))
+        model.addFillDrawPoint(CGPoint(x: 260, y: 260))
+        XCTAssertTrue(model.endFillDraw(scale: 1.0))
+        XCTAssertEqual(model.fills.count, 1)
+        XCTAssertEqual(model.strokes.count, 0, "Diagonal swipe inside shape must flood-fill, not create a diagonal wedge")
+        let swipeFillPath = model.fills[0].makeCGPath()
+        XCTAssertTrue(swipeFillPath.contains(CGPoint(x: 270, y: 130), using: .evenOdd))
+        XCTAssertTrue(swipeFillPath.contains(CGPoint(x: 130, y: 270), using: .evenOdd))
+
+        // 3. Intentional freehand 2D polygon on open canvas still creates a drawn fill + outline
+        model.fills.removeAll()
+        model.strokes.removeAll()
+        model.beginFillDraw(at: CGPoint(x: 500, y: 100))
+        model.addFillDrawPoint(CGPoint(x: 620, y: 100))
+        model.addFillDrawPoint(CGPoint(x: 620, y: 220))
+        XCTAssertTrue(model.endFillDraw(scale: 1.0))
+        XCTAssertEqual(model.fills.count, 1)
+        XCTAssertEqual(model.strokes.count, 1)
+    }
 }

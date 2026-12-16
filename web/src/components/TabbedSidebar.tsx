@@ -11,8 +11,9 @@ import { Icon } from './Icons';
 import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import { ConfirmModal, PromptModal } from './Modals';
 import {
+  resetAllTabbedSwipes,
+  resetTabbedSwipesOnVerticalScroll,
   TabbedSwipeRow,
-  type RevealedSwipeSide,
   type TabbedSwipeButtonDef,
 } from './TabbedSwipeRow';
 import {
@@ -117,15 +118,23 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
   const searchInputId = useId();
   const [searchText, setSearchText] = useState('');
   const [sortColumn, setSortColumn] = useState<BoardSortColumn>(() => {
-    const saved = localStorage.getItem('tissuebox.sortMode');
-    if (saved === 'folder') return 'name';
-    return isValidBoardSortColumn(saved) ? saved : 'modified';
+    try {
+      const saved = localStorage.getItem('tissuebox.sortMode');
+      if (saved === 'folder') return 'name';
+      return isValidBoardSortColumn(saved) ? saved : 'modified';
+    } catch {
+      return 'modified';
+    }
   });
   const [sortDirection, setSortDirection] = useState<BoardSortDirection>(() => {
-    const savedDir = localStorage.getItem('tissuebox.sortDir');
-    if (savedDir === 'asc' || savedDir === 'desc') return savedDir;
-    const savedCol = localStorage.getItem('tissuebox.sortMode');
-    return defaultSortDirection(isValidBoardSortColumn(savedCol) ? savedCol : 'modified');
+    try {
+      const savedDir = localStorage.getItem('tissuebox.sortDir');
+      if (savedDir === 'asc' || savedDir === 'desc') return savedDir;
+      const savedCol = localStorage.getItem('tissuebox.sortMode');
+      return defaultSortDirection(isValidBoardSortColumn(savedCol) ? savedCol : 'modified');
+    } catch {
+      return defaultSortDirection('modified');
+    }
   });
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() =>
     loadTabbedCollapsedGroups()
@@ -163,9 +172,9 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
     x: number;
     y: number;
   } | null>(null);
-  const [openSwipeRowKey, setOpenSwipeRowKey] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLElement>(null);
+  const selectionResetKey = `${props.activeBoardId ?? ''}::${props.selectedTrashId ?? ''}`;
 
   useEffect(() => {
     try {
@@ -180,7 +189,12 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
     saveTabbedCollapsedGroups(collapsedGroups);
   }, [collapsedGroups]);
 
-  // Dismiss menus & open swipe rows on outside pointerdown or Escape
+  // Reset all swipe rows/momentum state whenever active tab, trash selection, view mode, or search changes
+  useEffect(() => {
+    resetAllTabbedSwipes(true);
+  }, [props.activeBoardId, props.selectedTrashId, props.viewMode, searchText]);
+
+  // Dismiss menus on outside pointerdown or Escape
   useEffect(() => {
     if (
       !newMenuOpen &&
@@ -189,8 +203,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
       !boardContextMenu &&
       !folderContextMenu &&
       !trashContextMenu &&
-      !moveFolderMenu &&
-      !openSwipeRowKey
+      !moveFolderMenu
     ) {
       return;
     }
@@ -208,9 +221,6 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
         setTrashContextMenu(null);
         setMoveFolderMenu(null);
       }
-      if (openSwipeRowKey && !target?.closest('.tabbed-swipe-reveal')) {
-        setOpenSwipeRowKey(null);
-      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -222,7 +232,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
         setFolderContextMenu(null);
         setTrashContextMenu(null);
         setMoveFolderMenu(null);
-        setOpenSwipeRowKey(null);
+        resetAllTabbedSwipes(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -239,7 +249,6 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
     folderContextMenu,
     trashContextMenu,
     moveFolderMenu,
-    openSwipeRowKey,
   ]);
 
   const isSearching = searchText.trim().length > 0;
@@ -349,11 +358,15 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
     [props.swipeLeftAction, props.swipeLeftSecondaryAction]
   );
 
-  const handleSwipeRevealChange = useCallback((rowKey: string, side: RevealedSwipeSide) => {
-    setOpenSwipeRowKey((prev) => {
-      if (side !== null) return rowKey;
-      return prev === rowKey ? null : prev;
-    });
+  const closeOpenMenus = useCallback(() => {
+    setNewMenuOpen(false);
+    setSortMenuOpen(false);
+    setFolderNewMenuId(null);
+    setBoardContextMenu(null);
+    setActiveSubmenu(null);
+    setFolderContextMenu(null);
+    setTrashContextMenu(null);
+    setMoveFolderMenu(null);
   }, []);
 
   const buildBoardSwipeButtons = (
@@ -435,14 +448,14 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
           itemName={board.name}
           leadingActions={leadingActions}
           trailingActions={trailingActions}
-          isOpenRow={openSwipeRowKey === rowKey}
-          onRevealChange={handleSwipeRevealChange}
+          selectionResetKey={selectionResetKey}
+          onSwipeStart={closeOpenMenus}
         >
           <div
             className={`tabbed-entry-row${isSelected ? ' selected' : ''}`}
             draggable
             onDragStart={(e) => {
-              setOpenSwipeRowKey(null);
+              resetAllTabbedSwipes(false);
               setDraggedBoardId(board.id);
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/tissuebox-board-id', board.id);
@@ -454,7 +467,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              setOpenSwipeRowKey(null);
+              resetAllTabbedSwipes(false);
               const pos = clampMenuPos(e.clientX, e.clientY, 224, 300);
               setFolderContextMenu(null);
               setTrashContextMenu(null);
@@ -468,9 +481,13 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
               className="tabbed-entry-main"
               aria-current={isSelected ? 'page' : undefined}
               title={`${board.name} — Click to open · Double-click for dedicated window`}
-              onClick={() => props.onSelectBoard(board.id)}
+              onClick={() => {
+                resetAllTabbedSwipes(true);
+                props.onSelectBoard(board.id);
+              }}
               onDoubleClick={(e) => {
                 e.preventDefault();
+                resetAllTabbedSwipes(false);
                 props.onOpenBoardInDedicatedWindow(board.id);
               }}
             >
@@ -852,7 +869,11 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
       </div>
 
       {/* Collapsible Groups Tree */}
-      <nav className="tabbed-sidebar-scroll" aria-label="Notes and folders">
+      <nav
+        className="tabbed-sidebar-scroll"
+        aria-label="Notes and folders"
+        onScroll={resetTabbedSwipesOnVerticalScroll}
+      >
         {!isSearching &&
           recentBoards.length > 0 &&
           renderCollapsibleGroup({
@@ -967,15 +988,15 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                             itemName={entry.name}
                             leadingActions={trashLeading}
                             trailingActions={trashTrailing}
-                            isOpenRow={openSwipeRowKey === rowKey}
-                            onRevealChange={handleSwipeRevealChange}
+                            selectionResetKey={selectionResetKey}
+                            onSwipeStart={closeOpenMenus}
                           >
                             <div
                               className={`tabbed-entry-row trash-row${isSel ? ' selected' : ''}`}
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setOpenSwipeRowKey(null);
+                                resetAllTabbedSwipes(false);
                                 const pos = clampMenuPos(e.clientX, e.clientY, 200, 100);
                                 setBoardContextMenu(null);
                                 setFolderContextMenu(null);
@@ -988,7 +1009,10 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                                 className="tabbed-entry-main"
                                 aria-current={isSel ? 'page' : undefined}
                                 title={entry.name}
-                                onClick={() => props.onSelectTrash(entry)}
+                                onClick={() => {
+                                  resetAllTabbedSwipes(true);
+                                  props.onSelectTrash(entry);
+                                }}
                               >
                                 <span className="tabbed-entry-badge kind-trash" aria-hidden="true">
                                   <Icon name="trash" size={12} />

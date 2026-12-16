@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_APP_SETTINGS,
@@ -9,15 +11,26 @@ import { drawingStore } from '../store/drawingStore';
 import {
   buildTabbedFolderSections,
   buildTabbedRecentBoards,
+  clampRawPullToInitialSide,
   clampTabbedSidebarWidth,
+  computeRubberBandOffset,
+  evaluateSwipeAxisIntent,
   isValidLibraryViewMode,
   nextBoardIdAfterTrashing,
+  resolveArmedSwipeAction,
   resolveTabbedSwipeActions,
+  saveTabbedCollapsedGroups,
   TABBED_SIDEBAR_DEFAULT_WIDTH,
   TABBED_SIDEBAR_MAX_WIDTH,
   TABBED_SIDEBAR_MIN_WIDTH,
+  TABBED_SWIPE_SPRING,
 } from '../utils/tabbedSidebar';
 import { buildBoardUrl, isDedicatedWindowFromLocation } from '../utils/boardUrl';
+import { TabbedSidebar, type TabbedSidebarProps } from '../components/TabbedSidebar';
+import {
+  resetAllTabbedSwipes,
+  resetTabbedSwipesOnVerticalScroll,
+} from '../components/TabbedSwipeRow';
 
 describe('tabbedSidebar helpers', () => {
   it('validates library view modes including tabbed', () => {
@@ -132,5 +145,189 @@ describe('tabbedSidebar helpers', () => {
     } finally {
       drawingStore.setAppSettings(prev);
     }
+  });
+
+  it('enforces horizontal intent lock with deadzone and vertical dominance guard', () => {
+    // Below deadzone: accidental horizontal trackpad drift stays undecided (row does not slide)
+    expect(evaluateSwipeAxisIntent(6, 0, true, true)).toBe('undecided');
+    expect(evaluateSwipeAxisIntent(-13.5, 1, true, true)).toBe('undecided');
+
+    // Vertical scroll with diagonal horizontal noise locks vertical immediately
+    expect(evaluateSwipeAxisIntent(8, 12, true, true)).toBe('vertical');
+    expect(evaluateSwipeAxisIntent(18, 14, true, true)).toBe('vertical'); // 18 <= 14 * 1.6 (22.4)
+    expect(evaluateSwipeAxisIntent(-20, -15, true, true)).toBe('vertical');
+
+    // Clear horizontal dominance past deadzone locks horizontal only when that side has actions
+    expect(evaluateSwipeAxisIntent(20, 5, true, true)).toBe('horizontal');
+    expect(evaluateSwipeAxisIntent(-24, 8, true, true)).toBe('horizontal');
+    expect(evaluateSwipeAxisIntent(24, 5, false, true)).toBe('vertical'); // no leading actions
+    expect(evaluateSwipeAxisIntent(-24, 5, true, false)).toBe('vertical'); // no trailing actions
+  });
+
+  it('applies smooth monotonic rubber-band resistance bounded below maxPull', () => {
+    expect(computeRubberBandOffset(0, 92)).toBe(0);
+    expect(computeRubberBandOffset(40, 0)).toBe(0);
+    expect(computeRubberBandOffset(Number.NaN, 92)).toBe(0);
+
+    const small = computeRubberBandOffset(15, TABBED_SWIPE_SPRING.maxPullSinglePx);
+    const medium = computeRubberBandOffset(90, TABBED_SWIPE_SPRING.maxPullSinglePx);
+    const large = computeRubberBandOffset(500, TABBED_SWIPE_SPRING.maxPullSinglePx);
+
+    expect(small).toBeGreaterThan(0);
+    expect(small).toBeLessThan(15);
+    expect(medium).toBeGreaterThan(small);
+    expect(large).toBeGreaterThan(medium);
+    expect(large).toBeLessThan(TABBED_SWIPE_SPRING.maxPullSinglePx);
+
+    // Symmetric negative pull (left swipe)
+    expect(computeRubberBandOffset(-90, TABBED_SWIPE_SPRING.maxPullSinglePx)).toBeCloseTo(
+      -medium,
+      6
+    );
+  });
+
+  it('prevents swipe cancellation from crossing into opposite-side actions', () => {
+    expect(clampRawPullToInitialSide(42, 'leading')).toBe(42);
+    expect(clampRawPullToInitialSide(-18, 'leading')).toBe(0);
+    expect(clampRawPullToInitialSide(-42, 'trailing')).toBe(-42);
+    expect(clampRawPullToInitialSide(18, 'trailing')).toBe(0);
+    expect(clampRawPullToInitialSide(Number.NaN, 'leading')).toBe(0);
+  });
+
+  it('arms configured primary and secondary spring actions only past commit thresholds', () => {
+    const leading = resolveTabbedSwipeActions('leading', 'pin', 'openWindow'); // ['pin', 'openWindow']
+    const trailing = resolveTabbedSwipeActions('trailing', 'trash', 'rename'); // ['rename', 'trash']
+    const singleTrailing = resolveTabbedSwipeActions('trailing', 'trash', 'none'); // ['trash']
+
+    // Below primary threshold: nothing armed (springs back to 0 without firing)
+    expect(resolveArmedSwipeAction(0, leading, trailing)).toBeNull();
+    expect(resolveArmedSwipeAction(32, leading, trailing)).toBeNull();
+    expect(resolveArmedSwipeAction(-49, leading, trailing)).toBeNull();
+
+    // Past primary threshold: arms primary action for each side
+    const leadPrimary = resolveArmedSwipeAction(
+      TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
+      leading,
+      trailing
+    );
+    expect(leadPrimary).toEqual({
+      side: 'leading',
+      actionIndex: 0,
+      action: 'pin',
+      tier: 'primary',
+    });
+
+    const trailPrimary = resolveArmedSwipeAction(
+      -TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
+      leading,
+      trailing
+    );
+    expect(trailPrimary).toEqual({
+      side: 'trailing',
+      actionIndex: 1,
+      action: 'trash',
+      tier: 'primary',
+    });
+
+    // Past secondary threshold: arms secondary when configured, otherwise stays on primary
+    const leadSecondary = resolveArmedSwipeAction(
+      TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
+      leading,
+      trailing
+    );
+    expect(leadSecondary).toEqual({
+      side: 'leading',
+      actionIndex: 1,
+      action: 'openWindow',
+      tier: 'secondary',
+    });
+
+    const trailSecondary = resolveArmedSwipeAction(
+      -TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
+      leading,
+      trailing
+    );
+    expect(trailSecondary).toEqual({
+      side: 'trailing',
+      actionIndex: 0,
+      action: 'rename',
+      tier: 'secondary',
+    });
+
+    const singleTrailDeep = resolveArmedSwipeAction(
+      -TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
+      leading,
+      singleTrailing
+    );
+    expect(singleTrailDeep).toEqual({
+      side: 'trailing',
+      actionIndex: 0,
+      action: 'trash',
+      tier: 'primary',
+    });
+  });
+
+  it('never renders exposed swipe panels at rest or when switching selected tabs', () => {
+    saveTabbedCollapsedGroups(new Set());
+    const boards: BoardMeta[] = [
+      { id: 'b1', name: 'Alpha', created: 1, modified: 200, lastOpened: 300, isPinned: false },
+      { id: 'b2', name: 'Beta', created: 1, modified: 100, lastOpened: 200, isPinned: true },
+    ];
+    const makeProps = (activeBoardId: string): TabbedSidebarProps => ({
+      boards,
+      folders: [],
+      trashedBoards: [],
+      activeBoardId,
+      selectedTrashId: null,
+      viewMode: 'tabbed',
+      onChangeViewMode: () => {},
+      themeMode: 'light',
+      onCycleThemeMode: () => {},
+      onSelectBoard: () => {},
+      onOpenBoardInDedicatedWindow: () => {},
+      onSelectTrash: () => {},
+      onCreateBoard: () => {},
+      onCreateMarkdown: () => {},
+      onOpenWBFile: () => {},
+      onDropFiles: () => {},
+      onRenameBoard: () => {},
+      onTogglePinBoard: () => {},
+      onMoveBoardToFolder: () => {},
+      onExportBoardPNG: () => {},
+      onExportBoardJPEG: () => {},
+      onExportBoardPDF: () => {},
+      onExportBoardScenesPDF: () => {},
+      onExportBoardMarkdown: () => {},
+      onExportBoardHTML: () => {},
+      onExportBoardWB: () => {},
+      onTrashBoard: () => {},
+      onRestoreTrash: () => {},
+      onPermanentDeleteTrash: () => {},
+      onEmptyTrash: () => {},
+      onCreateFolder: () => {},
+      onRenameFolder: () => {},
+      onDeleteFolder: () => {},
+      onShowHelp: () => {},
+      onShowAbout: () => {},
+      onShowSettings: () => {},
+      width: 272,
+      swipeLeftAction: 'trash',
+      swipeRightAction: 'pin',
+    });
+
+    // Selecting tab b1 or switching to b2 must leave zero rows with exposed swipe panels
+    for (const id of ['b1', 'b2']) {
+      const html = renderToStaticMarkup(React.createElement(TabbedSidebar, makeProps(id)));
+      expect(html).toContain('tabbed-swipe-reveal');
+      expect(html).toContain('data-swipe-state="rest"');
+      expect(html).not.toContain('tabbed-swipe-panel');
+      expect(html).not.toContain('is-open-leading');
+      expect(html).not.toContain('is-open-trailing');
+    }
+
+    // Reset helpers are safe to invoke outside DOM/after tab switches
+    expect(() => resetAllTabbedSwipes(true)).not.toThrow();
+    expect(() => resetAllTabbedSwipes(false)).not.toThrow();
+    expect(() => resetTabbedSwipesOnVerticalScroll()).not.toThrow();
   });
 });

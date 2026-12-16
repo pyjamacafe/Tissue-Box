@@ -428,7 +428,6 @@ struct WalkthroughOverlayView: View {
         .padding(16)
         .frame(width: width)
         .liquidGlassSurface(cornerRadius: 18)
-        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.20), radius: 24, y: 10)
     }
 }
 

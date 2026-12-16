@@ -22,6 +22,157 @@ export const TABBED_SIDEBAR_DEFAULT_WIDTH = 272;
 export const TABBED_SIDEBAR_MIN_WIDTH = 216;
 export const TABBED_SIDEBAR_MAX_WIDTH = 440;
 
+export const TABBED_SWIPE_SPRING = {
+  /** Minimum horizontal travel (px) before a gesture locks horizontally and begins sliding. */
+  deadzonePx: 14,
+  /** Horizontal travel must exceed vertical travel by this multiplier to lock horizontally. */
+  horizontalDominanceRatio: 1.6,
+  /** Minimum vertical travel (px) without horizontal dominance to lock into vertical scroll. */
+  verticalLockMinPx: 8,
+  /** Rubber-banded visual pull distance (px) required to arm the primary action. */
+  primaryCommitThresholdPx: 50,
+  /** Rubber-banded visual pull distance (px) required to arm an optional secondary action. */
+  secondaryCommitThresholdPx: 92,
+  /** Asymptotic max visual pull (px) when 1 action is configured on that side. */
+  maxPullSinglePx: 92,
+  /** Asymptotic max visual pull (px) when 2 actions are configured on that side. */
+  maxPullDualPx: 144,
+  /** Idle timeout (ms) after the last wheel event before releasing/springing back. */
+  wheelIdleEndMs: 135,
+  /** Quiet gap (ms) required between wheel streams so momentum tails never start a new swipe. */
+  wheelSessionGapMs: 180,
+  /** Minimum peak deltaX (px) before monotonic tail decay triggers an early flick release. */
+  momentumPeakMinPx: 8,
+  /** Maximum deltaX (px) of decaying tail events eligible for early flick release. */
+  momentumTailMaxPx: 2.5,
+  /** Consecutive non-increasing tail events required for early flick release. */
+  momentumDecaySteps: 5,
+} as const;
+
+export type SwipeAxisIntent = 'undecided' | 'horizontal' | 'vertical';
+
+export interface ArmedSwipeAction<T> {
+  side: 'leading' | 'trailing';
+  actionIndex: number;
+  action: T;
+  tier: 'primary' | 'secondary';
+}
+
+/**
+ * Evaluates whether accumulated pointer/wheel deltas represent a deliberate horizontal swipe
+ * or vertical scrolling, enforcing both a deadzone and strict horizontal dominance.
+ */
+export function evaluateSwipeAxisIntent(
+  accumX: number,
+  accumY: number,
+  hasLeading: boolean,
+  hasTrailing: boolean,
+  deadzonePx: number = TABBED_SWIPE_SPRING.deadzonePx,
+  dominanceRatio: number = TABBED_SWIPE_SPRING.horizontalDominanceRatio
+): SwipeAxisIntent {
+  const absX = Math.abs(accumX);
+  const absY = Math.abs(accumY);
+
+  if (absX < deadzonePx) {
+    if (absY >= TABBED_SWIPE_SPRING.verticalLockMinPx && absX <= absY * dominanceRatio) {
+      return 'vertical';
+    }
+    return 'undecided';
+  }
+
+  if (absX <= absY * dominanceRatio) {
+    return 'vertical';
+  }
+
+  const canMove = (accumX > 0 && hasLeading) || (accumX < 0 && hasTrailing);
+  return canMove ? 'horizontal' : 'vertical';
+}
+
+/**
+ * Maps raw horizontal pull (post-deadzone, signed) to a smooth rubber-banded visual offset.
+ * Returns 0 when the target direction has no configured actions (`maxPull <= 0`).
+ */
+export function computeRubberBandOffset(
+  rawPull: number,
+  maxPull: number,
+  stiffnessPx?: number
+): number {
+  if (!Number.isFinite(rawPull) || !Number.isFinite(maxPull) || maxPull <= 0 || rawPull === 0) {
+    return 0;
+  }
+  const absPull = Math.abs(rawPull);
+  const k =
+    stiffnessPx ??
+    (maxPull > TABBED_SWIPE_SPRING.maxPullSinglePx ? 105 : 80);
+  const damped = (absPull * maxPull) / (absPull + k);
+  return rawPull > 0 ? damped : -damped;
+}
+
+/**
+ * Clamps a gesture's raw pull so reversing back past center cancels smoothly at 0
+ * instead of accidentally crossing into the opposite side's actions.
+ */
+export function clampRawPullToInitialSide(
+  rawPull: number,
+  initialSide: 'leading' | 'trailing'
+): number {
+  if (!Number.isFinite(rawPull)) return 0;
+  return initialSide === 'leading' ? Math.max(0, rawPull) : Math.min(0, rawPull);
+}
+
+/**
+ * Resolves which configured action (if any) is currently armed for a given visual pull offset.
+ * - `leadingActions`: `[primary]` or `[primary, secondary]`
+ * - `trailingActions`: `[primary]` or `[secondary, primary]` (primary sits at outer edge)
+ */
+export function resolveArmedSwipeAction<T>(
+  offsetX: number,
+  leadingActions: readonly T[],
+  trailingActions: readonly T[],
+  primaryThresholdPx: number = TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
+  secondaryThresholdPx: number = TABBED_SWIPE_SPRING.secondaryCommitThresholdPx
+): ArmedSwipeAction<T> | null {
+  if (!Number.isFinite(offsetX)) return null;
+
+  if (offsetX >= primaryThresholdPx && leadingActions.length > 0) {
+    if (leadingActions.length > 1 && offsetX >= secondaryThresholdPx) {
+      return {
+        side: 'leading',
+        actionIndex: 1,
+        action: leadingActions[1],
+        tier: 'secondary',
+      };
+    }
+    return {
+      side: 'leading',
+      actionIndex: 0,
+      action: leadingActions[0],
+      tier: 'primary',
+    };
+  }
+
+  if (offsetX <= -primaryThresholdPx && trailingActions.length > 0) {
+    const absOffset = -offsetX;
+    if (trailingActions.length > 1 && absOffset >= secondaryThresholdPx) {
+      return {
+        side: 'trailing',
+        actionIndex: 0,
+        action: trailingActions[0],
+        tier: 'secondary',
+      };
+    }
+    const primaryIdx = trailingActions.length - 1;
+    return {
+      side: 'trailing',
+      actionIndex: primaryIdx,
+      action: trailingActions[primaryIdx],
+      tier: 'primary',
+    };
+  }
+
+  return null;
+}
+
 export function isValidLibraryViewMode(value: string | null | undefined): value is LibraryViewMode {
   return value === 'thumbnails' || value === 'list' || value === 'tabbed';
 }
