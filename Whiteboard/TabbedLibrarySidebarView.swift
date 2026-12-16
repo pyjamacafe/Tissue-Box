@@ -297,12 +297,6 @@ struct TabbedLibrarySidebarView: View {
         return sorted.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
     }
 
-    private var swipeRowMaskBackground: Color {
-        isDark
-            ? Color(red: 0.095, green: 0.098, blue: 0.11)
-            : Color(red: 0.955, green: 0.957, blue: 0.968)
-    }
-
     private func resetAllSwipes() {
         activeSwipeRowKey = nil
         moveFolderPopoverRowKey = nil
@@ -917,37 +911,31 @@ struct TabbedLibrarySidebarView: View {
         actions: [TabbedSwipeAction],
         side: TabbedSwipeSide,
         board: BoardMeta,
-        armedStage: TabbedSwipeSpringStage?
+        rowKey: String,
+        revealedWidth: CGFloat,
+        isFullSwipeArmed: Bool,
+        closeAndRun: @escaping (@escaping () -> Void) -> Void
     ) -> some View {
-        if actions.count == 1, let action = actions.first {
-            TabbedSwipeActionTileLabel(
-                title: action.label(isPinned: board.isPinned),
-                systemImage: action.systemImage(isPinned: board.isPinned),
-                tint: action.tintColor,
-                isArmed: armedStage == .primary,
-                isDimmed: false,
-                expandsToFill: true
-            )
-        } else {
-            let outerTint = (side == .leading ? actions.last : actions.first)?.tintColor ?? .clear
-            HStack(spacing: 0) {
-                ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-                    let tileStage: TabbedSwipeSpringStage = side == .leading
-                        ? (index == 0 ? .primary : .secondary)
-                        : (index == actions.count - 1 ? .primary : .secondary)
-                    let isArmed = armedStage == tileStage
-                    let isDimmed = armedStage != nil && !isArmed
-                    TabbedSwipeActionTileLabel(
-                        title: action.label(isPinned: board.isPinned),
-                        systemImage: action.systemImage(isPinned: board.isPinned),
-                        tint: action.tintColor,
-                        isArmed: isArmed,
-                        isDimmed: isDimmed,
-                        expandsToFill: false
-                    )
-                }
+        let revealProgress = min(1, max(0, (revealedWidth - 8) / 28))
+        let hasMultiple = actions.count > 1
+        HStack(spacing: 0) {
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                let isPrimary = side == .leading ? (index == 0) : (index == actions.count - 1)
+                let isCollapsed = hasMultiple && isFullSwipeArmed && !isPrimary
+                TabbedSwipeActionTileLabel(
+                    title: action.label(isPinned: board.isPinned),
+                    systemImage: action.systemImage(isPinned: board.isPinned),
+                    tint: action.tintColor,
+                    revealProgress: revealProgress,
+                    isFullSwipeArmed: isFullSwipeArmed && isPrimary,
+                    isCollapsed: isCollapsed,
+                    onTap: {
+                        closeAndRun {
+                            performBoardSwipeAction(action, on: board, rowKey: rowKey)
+                        }
+                    }
+                )
             }
-            .background(outerTint.opacity(armedStage == .secondary ? 1.0 : 0.88))
         }
     }
 
@@ -1072,34 +1060,47 @@ struct TabbedLibrarySidebarView: View {
             leadingActionCount: leadingActions.count,
             trailingActionCount: trailingActions.count,
             cornerRadius: 7,
-            maskBackground: swipeRowMaskBackground,
             activeRowKey: $activeSwipeRowKey,
             resetToken: swipeResetToken,
-            onTriggerLeading: { stage in
-                let trigger = TabbedSwipeSpringTrigger(side: .leading, stage: stage)
-                if let action = TabbedSwipeSpec.triggeredAction(
-                    for: trigger,
+            onCommitFullSwipeLeading: {
+                if let action = TabbedSwipeSpec.primaryAction(
+                    for: .leading,
                     leadingActions: leadingActions,
                     trailingActions: trailingActions
                 ) {
                     performBoardSwipeAction(action, on: board, rowKey: rowKey)
                 }
             },
-            onTriggerTrailing: { stage in
-                let trigger = TabbedSwipeSpringTrigger(side: .trailing, stage: stage)
-                if let action = TabbedSwipeSpec.triggeredAction(
-                    for: trigger,
+            onCommitFullSwipeTrailing: {
+                if let action = TabbedSwipeSpec.primaryAction(
+                    for: .trailing,
                     leadingActions: leadingActions,
                     trailingActions: trailingActions
                 ) {
                     performBoardSwipeAction(action, on: board, rowKey: rowKey)
                 }
             },
-            leadingTray: { armedStage in
-                swipeActionTray(actions: leadingActions, side: .leading, board: board, armedStage: armedStage)
+            leadingTray: { revealedWidth, isFullSwipeArmed, closeAndRun in
+                swipeActionTray(
+                    actions: leadingActions,
+                    side: .leading,
+                    board: board,
+                    rowKey: rowKey,
+                    revealedWidth: revealedWidth,
+                    isFullSwipeArmed: isFullSwipeArmed,
+                    closeAndRun: closeAndRun
+                )
             },
-            trailingTray: { armedStage in
-                swipeActionTray(actions: trailingActions, side: .trailing, board: board, armedStage: armedStage)
+            trailingTray: { revealedWidth, isFullSwipeArmed, closeAndRun in
+                swipeActionTray(
+                    actions: trailingActions,
+                    side: .trailing,
+                    board: board,
+                    rowKey: rowKey,
+                    revealedWidth: revealedWidth,
+                    isFullSwipeArmed: isFullSwipeArmed,
+                    closeAndRun: closeAndRun
+                )
             }
         ) {
             SidebarHoverTracker { isHovered in
@@ -1160,7 +1161,7 @@ struct TabbedLibrarySidebarView: View {
                 .padding(.trailing, 8)
                 .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: activeSwipeRowKey == rowKey ? 0 : 7)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
                             isSelected
                                 ? Color.accentColor
@@ -1336,10 +1337,9 @@ struct TabbedLibrarySidebarView: View {
                         leadingActionCount: 1,
                         trailingActionCount: 1,
                         cornerRadius: 6.5,
-                        maskBackground: swipeRowMaskBackground,
                         activeRowKey: $activeSwipeRowKey,
                         resetToken: swipeResetToken,
-                        onTriggerLeading: { _ in
+                        onCommitFullSwipeLeading: {
                             if model.restoreBoard(id: entry.id) {
                                 model.selectedTabbedTrashId = nil
                                 if let restored = model.boards.first {
@@ -1347,25 +1347,42 @@ struct TabbedLibrarySidebarView: View {
                                 }
                             }
                         },
-                        onTriggerTrailing: { _ in
+                        onCommitFullSwipeTrailing: {
                             permanentDeleteTarget = entry
                         },
-                        leadingTray: { armedStage in
+                        leadingTray: { revealedWidth, isFullSwipeArmed, closeAndRun in
+                            let progress = min(1, max(0, (revealedWidth - 8) / 28))
                             TabbedSwipeActionTileLabel(
                                 title: "Restore",
                                 systemImage: "arrow.uturn.backward",
                                 tint: Color(red: 0.14, green: 0.54, blue: 0.24),
-                                isArmed: armedStage == .primary,
-                                expandsToFill: true
+                                revealProgress: progress,
+                                isFullSwipeArmed: isFullSwipeArmed,
+                                onTap: {
+                                    closeAndRun {
+                                        if model.restoreBoard(id: entry.id) {
+                                            model.selectedTabbedTrashId = nil
+                                            if let restored = model.boards.first {
+                                                onSelectBoard(restored)
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         },
-                        trailingTray: { armedStage in
+                        trailingTray: { revealedWidth, isFullSwipeArmed, closeAndRun in
+                            let progress = min(1, max(0, (revealedWidth - 8) / 28))
                             TabbedSwipeActionTileLabel(
                                 title: "Delete",
                                 systemImage: "trash",
                                 tint: TabbedSwipeAction.trash.tintColor,
-                                isArmed: armedStage == .primary,
-                                expandsToFill: true
+                                revealProgress: progress,
+                                isFullSwipeArmed: isFullSwipeArmed,
+                                onTap: {
+                                    closeAndRun {
+                                        permanentDeleteTarget = entry
+                                    }
+                                }
                             )
                         }
                     ) {
@@ -1395,7 +1412,7 @@ struct TabbedLibrarySidebarView: View {
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: activeSwipeRowKey == rowKey ? 0 : 6.5)
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                                         .fill(
                                             isSelected
                                                 ? Color.accentColor

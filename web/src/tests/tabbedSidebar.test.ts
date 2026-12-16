@@ -11,19 +11,21 @@ import { drawingStore } from '../store/drawingStore';
 import {
   buildTabbedFolderSections,
   buildTabbedRecentBoards,
-  clampRawPullToInitialSide,
   clampTabbedSidebarWidth,
-  computeRubberBandOffset,
+  computeAppleMailSwipeOffset,
   evaluateSwipeAxisIntent,
+  getFullSwipeThreshold,
+  getPrimarySwipeAction,
+  getSwipeTrayWidth,
   isValidLibraryViewMode,
   nextBoardIdAfterTrashing,
-  resolveArmedSwipeAction,
+  resolveFullSwipeArmed,
+  resolveSwipeRelease,
   resolveTabbedSwipeActions,
   saveTabbedCollapsedGroups,
   TABBED_SIDEBAR_DEFAULT_WIDTH,
   TABBED_SIDEBAR_MAX_WIDTH,
   TABBED_SIDEBAR_MIN_WIDTH,
-  TABBED_SWIPE_SPRING,
 } from '../utils/tabbedSidebar';
 import { buildBoardUrl, isDedicatedWindowFromLocation } from '../utils/boardUrl';
 import { TabbedSidebar, type TabbedSidebarProps } from '../components/TabbedSidebar';
@@ -147,124 +149,86 @@ describe('tabbedSidebar helpers', () => {
     }
   });
 
-  it('enforces horizontal intent lock with deadzone and vertical dominance guard', () => {
-    // Below deadzone: accidental horizontal trackpad drift stays undecided (row does not slide)
+  it('enforces horizontal intent lock with 8px deadzone and vertical dominance guard', () => {
+    // Below 8px deadzone: accidental horizontal trackpad drift stays undecided (row does not slide)
     expect(evaluateSwipeAxisIntent(6, 0, true, true)).toBe('undecided');
-    expect(evaluateSwipeAxisIntent(-13.5, 1, true, true)).toBe('undecided');
+    expect(evaluateSwipeAxisIntent(-7.9, 1, true, true)).toBe('undecided');
 
     // Vertical scroll with diagonal horizontal noise locks vertical immediately
     expect(evaluateSwipeAxisIntent(8, 12, true, true)).toBe('vertical');
-    expect(evaluateSwipeAxisIntent(18, 14, true, true)).toBe('vertical'); // 18 <= 14 * 1.6 (22.4)
+    expect(evaluateSwipeAxisIntent(18, 14, true, true)).toBe('vertical'); // 18 < 14 * 1.75 (24.5)
     expect(evaluateSwipeAxisIntent(-20, -15, true, true)).toBe('vertical');
 
     // Clear horizontal dominance past deadzone locks horizontal only when that side has actions
-    expect(evaluateSwipeAxisIntent(20, 5, true, true)).toBe('horizontal');
-    expect(evaluateSwipeAxisIntent(-24, 8, true, true)).toBe('horizontal');
-    expect(evaluateSwipeAxisIntent(24, 5, false, true)).toBe('vertical'); // no leading actions
-    expect(evaluateSwipeAxisIntent(-24, 5, true, false)).toBe('vertical'); // no trailing actions
+    expect(evaluateSwipeAxisIntent(16, 4, true, true)).toBe('horizontal');
+    expect(evaluateSwipeAxisIntent(-20, 6, true, true)).toBe('horizontal');
+    expect(evaluateSwipeAxisIntent(20, 4, false, true)).toBe('vertical'); // no leading actions
+    expect(evaluateSwipeAxisIntent(-20, 4, true, false)).toBe('vertical'); // no trailing actions
+
+    // Swiping an already-open trailing row back right to close it is allowed even when leading is empty
+    expect(evaluateSwipeAxisIntent(14, 0, false, true, -64)).toBe('horizontal');
   });
 
-  it('applies smooth monotonic rubber-band resistance bounded below maxPull', () => {
-    expect(computeRubberBandOffset(0, 92)).toBe(0);
-    expect(computeRubberBandOffset(40, 0)).toBe(0);
-    expect(computeRubberBandOffset(Number.NaN, 92)).toBe(0);
+  it('tracks 1:1 inside tray width, rubber-bands smoothly past tray width, and clamps at 0 when closing', () => {
+    expect(computeAppleMailSwipeOffset(0, 80, 'leading', 0, 1)).toBe(0);
+    expect(computeAppleMailSwipeOffset(0, Number.NaN, 'leading', 1, 1)).toBe(0);
+    expect(getSwipeTrayWidth(1)).toBe(64);
+    expect(getSwipeTrayWidth(2)).toBe(128);
 
-    const small = computeRubberBandOffset(15, TABBED_SWIPE_SPRING.maxPullSinglePx);
-    const medium = computeRubberBandOffset(90, TABBED_SWIPE_SPRING.maxPullSinglePx);
-    const large = computeRubberBandOffset(500, TABBED_SWIPE_SPRING.maxPullSinglePx);
+    // Exact 1:1 inside [0, trayWidth]
+    expect(computeAppleMailSwipeOffset(0, -40, 'trailing', 1, 1)).toBe(-40);
+    expect(computeAppleMailSwipeOffset(0, -64, 'trailing', 1, 1)).toBe(-64);
 
-    expect(small).toBeGreaterThan(0);
-    expect(small).toBeLessThan(15);
-    expect(medium).toBeGreaterThan(small);
-    expect(large).toBeGreaterThan(medium);
-    expect(large).toBeLessThan(TABBED_SWIPE_SPRING.maxPullSinglePx);
+    // Progressive Apple rubber-band resistance beyond trayWidth
+    const mildOver = computeAppleMailSwipeOffset(0, -120, 'trailing', 1, 1, 240);
+    expect(mildOver).toBeLessThan(-64);
+    expect(mildOver).toBeGreaterThan(-120);
 
-    // Symmetric negative pull (left swipe)
-    expect(computeRubberBandOffset(-90, TABBED_SWIPE_SPRING.maxPullSinglePx)).toBeCloseTo(
-      -medium,
-      6
-    );
+    // Swiping an open row back past center stops cleanly at 0 without crossing into opposite actions
+    expect(computeAppleMailSwipeOffset(-64, 150, 'trailing', 1, 1, 240)).toBe(0);
   });
 
-  it('prevents swipe cancellation from crossing into opposite-side actions', () => {
-    expect(clampRawPullToInitialSide(42, 'leading')).toBe(42);
-    expect(clampRawPullToInitialSide(-18, 'leading')).toBe(0);
-    expect(clampRawPullToInitialSide(-42, 'trailing')).toBe(-42);
-    expect(clampRawPullToInitialSide(18, 'trailing')).toBe(0);
-    expect(clampRawPullToInitialSide(Number.NaN, 'leading')).toBe(0);
-  });
-
-  it('arms configured primary and secondary spring actions only past commit thresholds', () => {
+  it('implements Apple Mail 3-stage release outcomes (closed, snapped open, full-swipe commit with hysteresis)', () => {
     const leading = resolveTabbedSwipeActions('leading', 'pin', 'openWindow'); // ['pin', 'openWindow']
     const trailing = resolveTabbedSwipeActions('trailing', 'trash', 'rename'); // ['rename', 'trash']
-    const singleTrailing = resolveTabbedSwipeActions('trailing', 'trash', 'none'); // ['trash']
 
-    // Below primary threshold: nothing armed (springs back to 0 without firing)
-    expect(resolveArmedSwipeAction(0, leading, trailing)).toBeNull();
-    expect(resolveArmedSwipeAction(32, leading, trailing)).toBeNull();
-    expect(resolveArmedSwipeAction(-49, leading, trailing)).toBeNull();
+    // Stage 1: Short nudge without brisk flick springs closed
+    expect(resolveSwipeRelease(-20, -40, null, 1, 1)).toEqual({ kind: 'closed' });
 
-    // Past primary threshold: arms primary action for each side
-    const leadPrimary = resolveArmedSwipeAction(
-      TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
-      leading,
-      trailing
-    );
-    expect(leadPrimary).toEqual({
+    // Stage 2: Partial swipe past 42% trayWidth (or brisk flick) snaps OPEN to ±trayWidth
+    expect(resolveSwipeRelease(-30, 0, null, 1, 1)).toEqual({
+      kind: 'open',
+      side: 'trailing',
+      targetOffset: -64,
+    });
+    expect(resolveSwipeRelease(36, 260, null, 2, 1)).toEqual({
+      kind: 'open',
       side: 'leading',
-      actionIndex: 0,
-      action: 'pin',
-      tier: 'primary',
+      targetOffset: 128,
     });
 
-    const trailPrimary = resolveArmedSwipeAction(
-      -TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
-      leading,
-      trailing
-    );
-    expect(trailPrimary).toEqual({
+    // Velocity alone never triggers full-swipe commit when not pulled past fullSwipeThreshold
+    expect(resolveSwipeRelease(-80, -1200, null, 1, 1)).toEqual({
+      kind: 'open',
       side: 'trailing',
-      actionIndex: 1,
-      action: 'trash',
-      tier: 'primary',
+      targetOffset: -64,
     });
 
-    // Past secondary threshold: arms secondary when configured, otherwise stays on primary
-    const leadSecondary = resolveArmedSwipeAction(
-      TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
-      leading,
-      trailing
-    );
-    expect(leadSecondary).toEqual({
-      side: 'leading',
-      actionIndex: 1,
-      action: 'openWindow',
-      tier: 'secondary',
-    });
+    // Stage 3: Full-swipe threshold + pullback hysteresis + commitPrimary release
+    const fullThresh = getFullSwipeThreshold(64, 240);
+    expect(resolveFullSwipeArmed(-(fullThresh - 1), null, 1, 1, 240)).toBeNull();
+    expect(resolveFullSwipeArmed(-fullThresh, null, 1, 1, 240)).toBe('trailing');
+    expect(resolveFullSwipeArmed(-(fullThresh - 10), 'trailing', 1, 1, 240)).toBe('trailing');
+    expect(resolveFullSwipeArmed(-(fullThresh - 16), 'trailing', 1, 1, 240)).toBeNull();
 
-    const trailSecondary = resolveArmedSwipeAction(
-      -TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
-      leading,
-      trailing
-    );
-    expect(trailSecondary).toEqual({
+    expect(resolveSwipeRelease(-(fullThresh + 5), 0, 'trailing', 1, 1)).toEqual({
+      kind: 'commitPrimary',
       side: 'trailing',
-      actionIndex: 0,
-      action: 'rename',
-      tier: 'secondary',
     });
 
-    const singleTrailDeep = resolveArmedSwipeAction(
-      -TABBED_SWIPE_SPRING.secondaryCommitThresholdPx,
-      leading,
-      singleTrailing
-    );
-    expect(singleTrailDeep).toEqual({
-      side: 'trailing',
-      actionIndex: 0,
-      action: 'trash',
-      tier: 'primary',
-    });
+    // Primary action mapping for full-swipe commit
+    expect(getPrimarySwipeAction('leading', leading, trailing)).toBe('pin');
+    expect(getPrimarySwipeAction('trailing', leading, trailing)).toBe('trash');
   });
 
   it('never renders exposed swipe panels at rest or when switching selected tabs', () => {

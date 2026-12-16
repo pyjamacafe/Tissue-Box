@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, type IconName } from './Icons';
 import {
-  clampRawPullToInitialSide,
-  computeRubberBandOffset,
+  computeAppleMailSwipeOffset,
   evaluateSwipeAxisIntent,
-  resolveArmedSwipeAction,
+  getPrimarySwipeAction,
+  getSwipeTrayWidth,
+  resolveFullSwipeArmed,
+  resolveSwipeRelease,
   TABBED_SWIPE_SPRING,
 } from '../utils/tabbedSidebar';
 
@@ -40,16 +42,27 @@ interface TabbedSwipeRowProps {
 
 interface ActiveRowHandlers {
   rowKey: string;
+  getBaseOffset: () => number;
+  getRowWidth: () => number;
   onPullStart: (side: 'leading' | 'trailing') => void;
-  onPullMove: (rawPullX: number) => void;
-  onPullEnd: (commitIfArmed: boolean) => void;
+  onPullMove: (rawPullX: number, baseOffset: number, initialSide: 'leading' | 'trailing', rowWidth: number) => void;
+  onPullEnd: () => void;
   onForceReset: () => void;
+}
+
+interface RowResetControls {
+  rowKey: string;
+  isOpenOrPulling: () => boolean;
+  closeSmoothly: () => void;
+  forceReset: () => void;
 }
 
 interface WheelGestureCoordinator {
   phase: 'idle' | 'undecided' | 'horizontal' | 'vertical' | 'draining';
   activeRowKey: string | null;
+  baseOffset: number;
   initialSide: 'leading' | 'trailing' | null;
+  rowWidth: number;
   lastWheelTime: number;
   accumX: number;
   accumY: number;
@@ -59,13 +72,15 @@ interface WheelGestureCoordinator {
   decayCount: number;
   idleTimer: number | null;
   activeHandlers: ActiveRowHandlers | null;
-  resetListeners: Set<() => void>;
+  rowControls: Set<RowResetControls>;
 }
 
 const coordinator: WheelGestureCoordinator = {
   phase: 'idle',
   activeRowKey: null,
+  baseOffset: 0,
   initialSide: null,
+  rowWidth: TABBED_SWIPE_SPRING.defaultRowWidthPx,
   lastWheelTime: 0,
   accumX: 0,
   accumY: 0,
@@ -75,7 +90,7 @@ const coordinator: WheelGestureCoordinator = {
   decayCount: 0,
   idleTimer: null,
   activeHandlers: null,
-  resetListeners: new Set(),
+  rowControls: new Set(),
 };
 
 function clearCoordinatorTimer(): void {
@@ -87,7 +102,9 @@ function clearCoordinatorTimer(): void {
 
 function clearCoordinatorGestureFields(): void {
   coordinator.activeRowKey = null;
+  coordinator.baseOffset = 0;
   coordinator.initialSide = null;
+  coordinator.rowWidth = TABBED_SWIPE_SPRING.defaultRowWidthPx;
   coordinator.accumX = 0;
   coordinator.accumY = 0;
   coordinator.rawPullX = 0;
@@ -95,6 +112,14 @@ function clearCoordinatorGestureFields(): void {
   coordinator.lastNonZeroDx = 0;
   coordinator.decayCount = 0;
   coordinator.activeHandlers = null;
+}
+
+function closeOtherRowsSmoothly(exceptRowKey: string | null): void {
+  for (const ctrl of coordinator.rowControls) {
+    if (ctrl.rowKey !== exceptRowKey && ctrl.isOpenOrPulling()) {
+      ctrl.closeSmoothly();
+    }
+  }
 }
 
 function scheduleDrainEnd(): void {
@@ -110,22 +135,18 @@ function scheduleDrainEnd(): void {
   }, TABBED_SWIPE_SPRING.wheelSessionGapMs);
 }
 
-function finishHorizontalWheelGesture(commitIfArmed: boolean): void {
+function finishHorizontalWheelGesture(): void {
   clearCoordinatorTimer();
   const handlers = coordinator.activeHandlers;
   clearCoordinatorGestureFields();
   coordinator.phase = 'draining';
   scheduleDrainEnd();
-  handlers?.onPullEnd(commitIfArmed);
+  handlers?.onPullEnd();
 }
 
 /**
- * Immediately cancels any active or springing swipe across all mounted `TabbedSwipeRow`
+ * Immediately cancels any active or open swipe across all mounted `TabbedSwipeRow`
  * instances and resets every row back to resting offset `0`.
- *
- * When `preserveMomentumDrain` is true and a trackpad wheel stream was active recently,
- * any lingering inertia events are absorbed in `'draining'` state so they cannot leak onto
- * newly selected or reordered rows.
  */
 export function resetAllTabbedSwipes(preserveMomentumDrain = true): void {
   clearCoordinatorTimer();
@@ -135,8 +156,8 @@ export function resetAllTabbedSwipes(preserveMomentumDrain = true): void {
   if (active) {
     active.onForceReset();
   }
-  for (const listener of coordinator.resetListeners) {
-    listener();
+  for (const ctrl of coordinator.rowControls) {
+    ctrl.forceReset();
   }
 
   const now = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -154,26 +175,32 @@ export function resetAllTabbedSwipes(preserveMomentumDrain = true): void {
 }
 
 /**
- * Cancels any horizontal swipe/spring when the parent sidebar scrolls vertically,
+ * Smoothly closes any open/pulling swipe rows when the sidebar scrolls vertically,
  * without clearing an active `'vertical'` or `'draining'` wheel lock.
  */
 export function resetTabbedSwipesOnVerticalScroll(): void {
   if (coordinator.phase === 'vertical' || coordinator.phase === 'draining') {
-    for (const listener of coordinator.resetListeners) {
-      listener();
-    }
+    closeOtherRowsSmoothly(null);
     return;
   }
-  resetAllTabbedSwipes(true);
+  clearCoordinatorTimer();
+  clearCoordinatorGestureFields();
+  closeOtherRowsSmoothly(null);
+
+  const now = typeof performance !== 'undefined' ? performance.now() : 0;
+  if (now > 0 && now - coordinator.lastWheelTime < TABBED_SWIPE_SPRING.wheelSessionGapMs) {
+    coordinator.phase = 'draining';
+    scheduleDrainEnd();
+  } else {
+    coordinator.phase = 'idle';
+  }
 }
 
 /**
- * Spring-action swipe row wrapper.
- * - Enforces horizontal intent lock (deadzone + strict horizontal dominance over vertical scroll)
- *   so vertical scrolling and light trackpad drift never slide rows accidentally.
- * - Applies smooth rubber-band resistance, arms primary (and optional secondary) actions past
- *   the spring commit threshold, triggers on release, and always springs cleanly back to `0`.
- * - Coordinates wheel/momentum streams across all rows so trackpad inertia never bleeds across tabs.
+ * Apple Mail-style 3-stage swipe row container:
+ * 1. Short nudge (< reveal threshold without brisk flick) springs smoothly closed to `0`.
+ * 2. Deliberate partial swipe snaps smoothly OPEN to `±trayWidth` with clickable action buttons.
+ * 3. Deep full-swipe pull expands primary tile smoothly and commits on release.
  */
 const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
   rowKey,
@@ -190,17 +217,19 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
 
   const [activeSide, setActiveSide] = useState<RevealedSwipeSide>(null);
-  const [armedInfo, setArmedInfo] = useState<{
-    side: 'leading' | 'trailing';
-    actionIndex: number;
-    tier: 'primary' | 'secondary';
-  } | null>(null);
+  const [fullSwipeArmedSide, setFullSwipeArmedSide] = useState<'leading' | 'trailing' | null>(null);
+  const [isRestingOpen, setIsRestingOpen] = useState(false);
   const [isSpringing, setIsSpringing] = useState(false);
 
   const offsetRef = useRef(0);
   const activeSideRef = useRef<RevealedSwipeSide>(null);
+  const fullSwipeArmedRef = useRef<'leading' | 'trailing' | null>(null);
+  const velocityXRef = useRef(0);
+  const lastSampleTimeRef = useRef(0);
+  const lastSampleOffsetRef = useRef(0);
   const springCleanupTimerRef = useRef<number | null>(null);
   const suppressClickUntilRef = useRef(0);
 
@@ -221,75 +250,134 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
     }
   }, []);
 
-  const applyTransformImmediate = useCallback((nextOffset: number) => {
+  const syncDomGeometry = useCallback((nextOffset: number) => {
     offsetRef.current = nextOffset;
     const contentEl = contentRef.current;
     if (contentEl) {
       contentEl.style.transform =
         Math.abs(nextOffset) <= 0.1 ? '' : `translate3d(${nextOffset.toFixed(2)}px, 0, 0)`;
     }
+    const trayEl = trayRef.current;
+    if (trayEl) {
+      trayEl.style.width = `${Math.max(0, Math.abs(nextOffset)).toFixed(2)}px`;
+    }
   }, []);
 
   const forceResetImmediate = useCallback(() => {
     clearSpringTimer();
     contentRef.current?.classList.remove('is-springing');
+    trayRef.current?.classList.remove('is-springing');
     setIsSpringing(false);
-    applyTransformImmediate(0);
+    setIsRestingOpen(false);
+    velocityXRef.current = 0;
+    lastSampleTimeRef.current = 0;
+    lastSampleOffsetRef.current = 0;
+    syncDomGeometry(0);
     if (activeSideRef.current !== null) {
       activeSideRef.current = null;
       setActiveSide(null);
     }
-    setArmedInfo(null);
-  }, [applyTransformImmediate, clearSpringTimer]);
+    if (fullSwipeArmedRef.current !== null) {
+      fullSwipeArmedRef.current = null;
+      setFullSwipeArmedSide(null);
+    }
+  }, [syncDomGeometry, clearSpringTimer]);
+
+  const animateToOffset = useCallback(
+    (targetOffset: number, sideAfterSettle: RevealedSwipeSide) => {
+      clearSpringTimer();
+      fullSwipeArmedRef.current = null;
+      setFullSwipeArmedSide(null);
+
+      const currentOffset = offsetRef.current;
+      if (Math.abs(currentOffset - targetOffset) <= 0.5) {
+        if (sideAfterSettle === null) {
+          forceResetImmediate();
+        } else {
+          syncDomGeometry(targetOffset);
+          activeSideRef.current = sideAfterSettle;
+          setActiveSide(sideAfterSettle);
+          setIsRestingOpen(true);
+          setIsSpringing(false);
+        }
+        return;
+      }
+
+      if (sideAfterSettle) {
+        activeSideRef.current = sideAfterSettle;
+        setActiveSide(sideAfterSettle);
+        setIsRestingOpen(true);
+      } else {
+        setIsRestingOpen(false);
+      }
+
+      const contentEl = contentRef.current;
+      const trayEl = trayRef.current;
+      if (contentEl) {
+        contentEl.classList.add('is-springing');
+        void contentEl.offsetWidth;
+      }
+      if (trayEl) {
+        trayEl.classList.add('is-springing');
+        void trayEl.offsetWidth;
+      }
+
+      syncDomGeometry(targetOffset);
+      setIsSpringing(true);
+
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const settleMs = prefersReducedMotion ? 130 : 390;
+
+      if (typeof window !== 'undefined') {
+        springCleanupTimerRef.current = window.setTimeout(() => {
+          springCleanupTimerRef.current = null;
+          if (sideAfterSettle === null) {
+            forceResetImmediate();
+          } else {
+            contentRef.current?.classList.remove('is-springing');
+            trayRef.current?.classList.remove('is-springing');
+            setIsSpringing(false);
+          }
+        }, settleMs);
+      }
+    },
+    [clearSpringTimer, forceResetImmediate, syncDomGeometry]
+  );
 
   const springBackToRest = useCallback(() => {
-    clearSpringTimer();
-    const hadOffset = Math.abs(offsetRef.current) > 0.5;
-    if (!hadOffset) {
-      forceResetImmediate();
-      return;
-    }
-
-    setArmedInfo(null);
-    offsetRef.current = 0;
-    const contentEl = contentRef.current;
-    if (contentEl) {
-      // Apply `.is-springing` and flush computed style at the pulled transform before
-      // setting `translate3d(0, 0, 0)` so the CSS spring transition always plays.
-      contentEl.classList.add('is-springing');
-      void contentEl.offsetWidth;
-      contentEl.style.transform = 'translate3d(0, 0, 0)';
-    }
-    setIsSpringing(true);
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const settleMs = prefersReducedMotion ? 140 : 410;
-
-    if (typeof window !== 'undefined') {
-      springCleanupTimerRef.current = window.setTimeout(() => {
-        springCleanupTimerRef.current = null;
-        forceResetImmediate();
-      }, settleMs);
-    }
-  }, [clearSpringTimer, forceResetImmediate]);
+    animateToOffset(0, null);
+  }, [animateToOffset]);
 
   const updatePullFromRaw = useCallback(
-    (rawPullX: number) => {
+    (
+      rawPullX: number,
+      baseOffset: number,
+      initialSide: 'leading' | 'trailing',
+      rowWidth: number
+    ) => {
       const lead = leadingActionsRef.current;
       const trail = trailingActionsRef.current;
-      const targetActions = rawPullX > 0 ? lead : rawPullX < 0 ? trail : [];
-      const maxPull =
-        targetActions.length === 0
-          ? 0
-          : targetActions.length > 1
-            ? TABBED_SWIPE_SPRING.maxPullDualPx
-            : TABBED_SWIPE_SPRING.maxPullSinglePx;
 
-      const offsetX = computeRubberBandOffset(rawPullX, maxPull);
-      applyTransformImmediate(offsetX);
+      const offsetX = computeAppleMailSwipeOffset(
+        baseOffset,
+        rawPullX,
+        initialSide,
+        lead.length,
+        trail.length,
+        rowWidth
+      );
+
+      const now = performance.now();
+      if (lastSampleTimeRef.current > 0) {
+        const dtSec = Math.max(0.004, Math.min(0.08, (now - lastSampleTimeRef.current) / 1000));
+        const instVx = (offsetX - lastSampleOffsetRef.current) / dtSec;
+        velocityXRef.current = velocityXRef.current * 0.45 + instVx * 0.55;
+      }
+      lastSampleTimeRef.current = now;
+      lastSampleOffsetRef.current = offsetX;
 
       const nextSide: RevealedSwipeSide =
         offsetX > 0.5 && lead.length > 0
@@ -303,50 +391,65 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         setActiveSide(nextSide);
       }
 
-      const nextArmed = resolveArmedSwipeAction(offsetX, lead, trail);
-      setArmedInfo((prev) => {
-        if (!nextArmed && !prev) return prev;
-        if (
-          nextArmed &&
-          prev &&
-          prev.side === nextArmed.side &&
-          prev.actionIndex === nextArmed.actionIndex &&
-          prev.tier === nextArmed.tier
-        ) {
-          return prev;
-        }
-        return nextArmed
-          ? { side: nextArmed.side, actionIndex: nextArmed.actionIndex, tier: nextArmed.tier }
-          : null;
-      });
-    },
-    [applyTransformImmediate]
-  );
+      syncDomGeometry(offsetX);
 
-  const settleAndTrigger = useCallback(
-    (commitIfArmed: boolean) => {
-      const currentOffset = offsetRef.current;
-      const armed = commitIfArmed
-        ? resolveArmedSwipeAction(
-            currentOffset,
-            leadingActionsRef.current,
-            trailingActionsRef.current
-          )
-        : null;
-      const anchorEl = rootRef.current;
-      springBackToRest();
-      if (armed && anchorEl) {
-        armed.action.onTrigger(anchorEl);
+      const nextArmed = resolveFullSwipeArmed(
+        offsetX,
+        fullSwipeArmedRef.current,
+        lead.length,
+        trail.length,
+        rowWidth
+      );
+      if (nextArmed !== fullSwipeArmedRef.current) {
+        fullSwipeArmedRef.current = nextArmed;
+        setFullSwipeArmedSide(nextArmed);
       }
     },
-    [springBackToRest]
+    [syncDomGeometry]
   );
+
+  const settleOnRelease = useCallback(() => {
+    const lead = leadingActionsRef.current;
+    const trail = trailingActionsRef.current;
+    const outcome = resolveSwipeRelease(
+      offsetRef.current,
+      velocityXRef.current,
+      fullSwipeArmedRef.current,
+      lead.length,
+      trail.length
+    );
+
+    velocityXRef.current = 0;
+    lastSampleTimeRef.current = 0;
+
+    if (outcome.kind === 'closed') {
+      springBackToRest();
+      return;
+    }
+
+    if (outcome.kind === 'open') {
+      animateToOffset(outcome.targetOffset, outcome.side);
+      return;
+    }
+
+    const anchorEl = rootRef.current;
+    const primaryAction = getPrimarySwipeAction(outcome.side, lead, trail);
+    springBackToRest();
+    if (primaryAction && anchorEl) {
+      primaryAction.onTrigger(anchorEl);
+    }
+  }, [animateToOffset, springBackToRest]);
 
   const beginSwipeOnRow = useCallback(
     (side: 'leading' | 'trailing') => {
       clearSpringTimer();
       contentRef.current?.classList.remove('is-springing');
+      trayRef.current?.classList.remove('is-springing');
       setIsSpringing(false);
+      setIsRestingOpen(false);
+      velocityXRef.current = 0;
+      lastSampleTimeRef.current = performance.now();
+      lastSampleOffsetRef.current = offsetRef.current;
       activeSideRef.current = side;
       setActiveSide(side);
       onSwipeStartRef.current?.();
@@ -354,12 +457,31 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
     [clearSpringTimer]
   );
 
-  // Register with global reset listeners (tab clicks, selection changes, vertical scrolls, etc.)
+  // Sync tray width once activeSide mounts if already offset (e.g. open animation start)
+  useLayoutEffect(() => {
+    const trayEl = trayRef.current;
+    if (trayEl && Math.abs(offsetRef.current) > 0.1) {
+      trayEl.style.width = `${Math.abs(offsetRef.current).toFixed(2)}px`;
+    }
+  }, [activeSide]);
+
+  // Register row controls for cross-row isolation and global resets
   useEffect(() => {
     if (!hasAny) return;
-    coordinator.resetListeners.add(forceResetImmediate);
+    const controls: RowResetControls = {
+      rowKey,
+      isOpenOrPulling: () =>
+        Math.abs(offsetRef.current) > 0.5 || activeSideRef.current !== null,
+      closeSmoothly: () => {
+        if (Math.abs(offsetRef.current) > 0.5 || activeSideRef.current !== null) {
+          springBackToRest();
+        }
+      },
+      forceReset: forceResetImmediate,
+    };
+    coordinator.rowControls.add(controls);
     return () => {
-      coordinator.resetListeners.delete(forceResetImmediate);
+      coordinator.rowControls.delete(controls);
       clearSpringTimer();
       if (coordinator.activeRowKey === rowKey) {
         clearCoordinatorTimer();
@@ -373,7 +495,7 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         }
       }
     };
-  }, [hasAny, rowKey, forceResetImmediate, clearSpringTimer]);
+  }, [hasAny, rowKey, forceResetImmediate, springBackToRest, clearSpringTimer]);
 
   // Hard reset whenever row config, key, or active selection changes
   useLayoutEffect(() => {
@@ -388,9 +510,11 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
 
     const rowHandlers: ActiveRowHandlers = {
       rowKey,
+      getBaseOffset: () => offsetRef.current,
+      getRowWidth: () => rootRef.current?.clientWidth || TABBED_SWIPE_SPRING.defaultRowWidthPx,
       onPullStart: beginSwipeOnRow,
       onPullMove: updatePullFromRaw,
-      onPullEnd: settleAndTrigger,
+      onPullEnd: settleOnRelease,
       onForceReset: forceResetImmediate,
     };
 
@@ -408,7 +532,7 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         now - coordinator.lastWheelTime > TABBED_SWIPE_SPRING.wheelSessionGapMs
       ) {
         if (coordinator.phase === 'horizontal') {
-          finishHorizontalWheelGesture(true);
+          finishHorizontalWheelGesture();
         }
         clearCoordinatorTimer();
         clearCoordinatorGestureFields();
@@ -425,6 +549,7 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
       if (coordinator.phase === 'draining') {
         if (Math.abs(dy) > Math.abs(dx) * 1.5 && Math.abs(dy) > 4) {
           coordinator.phase = 'vertical';
+          closeOtherRowsSmoothly(null);
           scheduleDrainEnd();
           coordinator.phase = 'vertical';
           return;
@@ -437,9 +562,17 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
       }
 
       if (coordinator.phase === 'idle') {
+        closeOtherRowsSmoothly(rowKey);
         coordinator.phase = 'undecided';
         coordinator.activeRowKey = rowKey;
-        coordinator.initialSide = null;
+        coordinator.baseOffset = rowHandlers.getBaseOffset();
+        coordinator.rowWidth = rowHandlers.getRowWidth();
+        coordinator.initialSide =
+          coordinator.baseOffset > 0.5
+            ? 'leading'
+            : coordinator.baseOffset < -0.5
+              ? 'trailing'
+              : null;
         coordinator.accumX = 0;
         coordinator.accumY = 0;
         coordinator.rawPullX = 0;
@@ -460,10 +593,12 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
           coordinator.accumX,
           coordinator.accumY,
           leadingActionsRef.current.length > 0,
-          trailingActionsRef.current.length > 0
+          trailingActionsRef.current.length > 0,
+          coordinator.baseOffset
         );
 
         if (intent === 'vertical') {
+          closeOtherRowsSmoothly(null);
           coordinator.phase = 'vertical';
           clearCoordinatorGestureFields();
           clearCoordinatorTimer();
@@ -489,38 +624,47 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         // Committed horizontal swipe on this row
         coordinator.phase = 'horizontal';
         e.preventDefault();
-        const side: 'leading' | 'trailing' = coordinator.accumX > 0 ? 'leading' : 'trailing';
+        const side: 'leading' | 'trailing' =
+          coordinator.initialSide ?? (coordinator.accumX >= 0 ? 'leading' : 'trailing');
         coordinator.initialSide = side;
-        coordinator.rawPullX =
-          coordinator.accumX -
-          (side === 'leading' ? 1 : -1) * TABBED_SWIPE_SPRING.deadzonePx;
+        const deadzoneSigned =
+          coordinator.accumX >= 0
+            ? TABBED_SWIPE_SPRING.deadzonePx
+            : -TABBED_SWIPE_SPRING.deadzonePx;
+        coordinator.rawPullX = coordinator.accumX - deadzoneSigned;
         coordinator.peakAbsDx = Math.abs(dx);
         coordinator.lastNonZeroDx = Math.abs(dx);
         coordinator.decayCount = 0;
 
         coordinator.activeHandlers?.onPullStart(side);
-        coordinator.activeHandlers?.onPullMove(coordinator.rawPullX);
+        coordinator.activeHandlers?.onPullMove(
+          coordinator.rawPullX,
+          coordinator.baseOffset,
+          side,
+          coordinator.rowWidth
+        );
 
         clearCoordinatorTimer();
         coordinator.idleTimer = window.setTimeout(() => {
-          finishHorizontalWheelGesture(true);
+          finishHorizontalWheelGesture();
         }, TABBED_SWIPE_SPRING.wheelIdleEndMs);
         return;
       }
 
-      // Locked 'horizontal' — keep driving the original active row even if cursor drifts
+      // Locked 'horizontal' — keep driving the original active row cleanly
       e.preventDefault();
       const absDx = Math.abs(dx);
       coordinator.peakAbsDx = Math.max(coordinator.peakAbsDx, absDx);
 
-      const initialSide = coordinator.initialSide ?? (coordinator.rawPullX >= 0 ? 'leading' : 'trailing');
+      const initialSide =
+        coordinator.initialSide ?? (coordinator.rawPullX >= 0 ? 'leading' : 'trailing');
       const dirSign = initialSide === 'leading' ? 1 : -1;
 
       if (absDx > 0.05) {
         if (
           Math.sign(dx) === dirSign &&
           coordinator.lastNonZeroDx > 0 &&
-          absDx <= coordinator.lastNonZeroDx + 0.15
+          absDx <= coordinator.lastNonZeroDx + 0.12
         ) {
           coordinator.decayCount += 1;
         } else if (Math.sign(dx) !== dirSign || absDx > coordinator.lastNonZeroDx + 1.5) {
@@ -529,24 +673,32 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         coordinator.lastNonZeroDx = absDx;
       }
 
-      coordinator.rawPullX = clampRawPullToInitialSide(
-        coordinator.rawPullX + dx,
-        initialSide
+      coordinator.rawPullX += dx;
+      // Prevent accumulating excess negative past closed 0 on an open/single-sided pull
+      const s = initialSide === 'leading' ? 1 : -1;
+      if ((coordinator.baseOffset + coordinator.rawPullX) * s < 0) {
+        coordinator.rawPullX = -coordinator.baseOffset;
+      }
+
+      coordinator.activeHandlers?.onPullMove(
+        coordinator.rawPullX,
+        coordinator.baseOffset,
+        initialSide,
+        coordinator.rowWidth
       );
-      coordinator.activeHandlers?.onPullMove(coordinator.rawPullX);
 
       if (
         coordinator.peakAbsDx >= TABBED_SWIPE_SPRING.momentumPeakMinPx &&
         coordinator.decayCount >= TABBED_SWIPE_SPRING.momentumDecaySteps &&
         absDx <= TABBED_SWIPE_SPRING.momentumTailMaxPx
       ) {
-        finishHorizontalWheelGesture(true);
+        finishHorizontalWheelGesture();
         return;
       }
 
       clearCoordinatorTimer();
       coordinator.idleTimer = window.setTimeout(() => {
-        finishHorizontalWheelGesture(true);
+        finishHorizontalWheelGesture();
       }, TABBED_SWIPE_SPRING.wheelIdleEndMs);
     };
 
@@ -554,28 +706,35 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
     return () => {
       el.removeEventListener('wheel', onWheel);
     };
-  }, [hasAny, rowKey, beginSwipeOnRow, updatePullFromRaw, settleAndTrigger, forceResetImmediate]);
+  }, [hasAny, rowKey, beginSwipeOnRow, updatePullFromRaw, settleOnRelease, forceResetImmediate]);
 
   // Touch/pen pointer drag state (mouse click-drag remains untouched for HTML5 drag-to-folder)
   const pointerStateRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
+    baseOffset: number;
+    rowWidth: number;
     axis: 'undecided' | 'horizontal' | 'vertical';
     initialSide: 'leading' | 'trailing' | null;
   } | null>(null);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!hasAny || e.pointerType === 'mouse' || !e.isPrimary) return;
-    if (coordinator.phase === 'horizontal' && coordinator.activeRowKey !== rowKey) {
-      resetAllTabbedSwipes(false);
-    }
+    closeOtherRowsSmoothly(rowKey);
     pointerStateRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      baseOffset: offsetRef.current,
+      rowWidth: rootRef.current?.clientWidth || TABBED_SWIPE_SPRING.defaultRowWidthPx,
       axis: 'undecided',
-      initialSide: null,
+      initialSide:
+        offsetRef.current > 0.5
+          ? 'leading'
+          : offsetRef.current < -0.5
+            ? 'trailing'
+            : null,
     };
   };
 
@@ -591,7 +750,8 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         dx,
         dy,
         leadingActionsRef.current.length > 0,
-        trailingActionsRef.current.length > 0
+        trailingActionsRef.current.length > 0,
+        st.baseOffset
       );
       if (intent === 'vertical') {
         st.axis = 'vertical';
@@ -600,15 +760,18 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
       if (intent === 'undecided') return;
 
       st.axis = 'horizontal';
-      const side: 'leading' | 'trailing' = dx > 0 ? 'leading' : 'trailing';
+      const side: 'leading' | 'trailing' =
+        st.initialSide ?? (dx >= 0 ? 'leading' : 'trailing');
       st.initialSide = side;
       coordinator.phase = 'horizontal';
       coordinator.activeRowKey = rowKey;
       coordinator.activeHandlers = {
         rowKey,
+        getBaseOffset: () => offsetRef.current,
+        getRowWidth: () => rootRef.current?.clientWidth || TABBED_SWIPE_SPRING.defaultRowWidthPx,
         onPullStart: beginSwipeOnRow,
         onPullMove: updatePullFromRaw,
-        onPullEnd: settleAndTrigger,
+        onPullEnd: settleOnRelease,
         onForceReset: forceResetImmediate,
       };
       try {
@@ -617,20 +780,20 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
         // ignore unsupported pointer capture
       }
       beginSwipeOnRow(side);
-      const rawPull = dx - (side === 'leading' ? 1 : -1) * TABBED_SWIPE_SPRING.deadzonePx;
-      updatePullFromRaw(clampRawPullToInitialSide(rawPull, side));
+      const deadzoneSigned =
+        dx >= 0 ? TABBED_SWIPE_SPRING.deadzonePx : -TABBED_SWIPE_SPRING.deadzonePx;
+      updatePullFromRaw(dx - deadzoneSigned, st.baseOffset, side, st.rowWidth);
       return;
     }
 
     if (st.axis === 'horizontal' && st.initialSide) {
       const deadzoneSigned =
-        (st.initialSide === 'leading' ? 1 : -1) * TABBED_SWIPE_SPRING.deadzonePx;
-      const rawPull = clampRawPullToInitialSide(dx - deadzoneSigned, st.initialSide);
-      updatePullFromRaw(rawPull);
+        dx >= 0 ? TABBED_SWIPE_SPRING.deadzonePx : -TABBED_SWIPE_SPRING.deadzonePx;
+      updatePullFromRaw(dx - deadzoneSigned, st.baseOffset, st.initialSide, st.rowWidth);
     }
   };
 
-  const endPointerSwipe = (e: React.PointerEvent<HTMLDivElement>, commitIfArmed: boolean) => {
+  const endPointerSwipe = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const st = pointerStateRef.current;
     if (!st || st.pointerId !== e.pointerId) return;
     const wasHorizontal = st.axis === 'horizontal';
@@ -648,45 +811,66 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
     suppressClickUntilRef.current = performance.now() + 260;
     clearCoordinatorGestureFields();
     coordinator.phase = 'idle';
-    settleAndTrigger(commitIfArmed);
+    if (cancelled) {
+      springBackToRest();
+    } else {
+      settleOnRelease();
+    }
   };
 
   if (!hasAny) {
     return <>{children}</>;
   }
 
-  const renderSpringBackdrop = () => {
+  const renderMailTray = () => {
     if (!activeSide) return null;
     const actions = activeSide === 'leading' ? leadingActions : trailingActions;
     if (actions.length === 0) return null;
 
-    const primaryAction =
-      activeSide === 'leading' ? actions[0] : actions[actions.length - 1];
-    const secondaryAction =
-      actions.length > 1
-        ? activeSide === 'leading'
-          ? actions[1]
-          : actions[0]
-        : null;
-
-    const isArmed = armedInfo?.side === activeSide;
-    const isSecondaryArmed = isArmed && armedInfo?.tier === 'secondary' && secondaryAction !== null;
-    const displayAction = isSecondaryArmed ? secondaryAction! : primaryAction;
+    const isFullArmed = fullSwipeArmedSide === activeSide;
+    const hasMultiple = actions.length > 1;
+    const trayWidth = getSwipeTrayWidth(actions.length);
 
     return (
       <div
-        className={`tabbed-swipe-panel is-${activeSide} tone-${displayAction.tone}${isArmed ? ' is-armed' : ''}${isSecondaryArmed ? ' is-secondary' : ''}`}
-        aria-hidden="true"
+        className={`tabbed-swipe-panel is-${activeSide}${isFullArmed ? ' is-full-armed' : ''}`}
+        role="group"
+        aria-label={`${itemName} actions`}
         data-swipe-side={activeSide}
-        data-swipe-action={displayAction.id}
-        data-swipe-armed={isArmed ? 'true' : 'false'}
+        data-swipe-full-armed={isFullArmed ? 'true' : 'false'}
       >
-        <div className="tabbed-swipe-spring-badge">
-          <Icon name={displayAction.icon} size={13} />
-          <span className="tabbed-swipe-btn-label">{displayAction.label}</span>
-          {secondaryAction && !isSecondaryArmed && (
-            <span className="tabbed-swipe-secondary-dot" title={secondaryAction.label} />
-          )}
+        <div
+          ref={trayRef}
+          className={`tabbed-swipe-tray${isSpringing ? ' is-springing' : ''}`}
+          style={{ width: `${Math.max(0, Math.abs(offsetRef.current) || (isRestingOpen ? trayWidth : 0))}px` }}
+        >
+          {actions.map((btn, index) => {
+            const isPrimary =
+              activeSide === 'leading' ? index === 0 : index === actions.length - 1;
+            const isCollapsed = hasMultiple && isFullArmed && !isPrimary;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                className={`tabbed-swipe-action-btn tone-${btn.tone}${isFullArmed && isPrimary ? ' is-primary-armed' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
+                tabIndex={isRestingOpen && !isCollapsed ? 0 : -1}
+                aria-label={`${btn.label} ${itemName}`}
+                title={btn.label}
+                data-swipe-action={btn.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const anchorEl = rootRef.current;
+                  springBackToRest();
+                  if (anchorEl) {
+                    btn.onTrigger(anchorEl);
+                  }
+                }}
+              >
+                <Icon name={btn.icon} size={13} />
+                <span className="tabbed-swipe-btn-label">{btn.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     );
@@ -695,27 +879,51 @@ const TabbedSwipeRowInner: React.FC<TabbedSwipeRowProps> = ({
   return (
     <div
       ref={rootRef}
-      className={`tabbed-swipe-reveal${activeSide ? ` is-swiping-${activeSide}` : ''}`}
+      className={`tabbed-swipe-reveal${activeSide ? ` is-swiping-${activeSide}` : ''}${isRestingOpen ? ' is-open' : ''}`}
       data-item-name={itemName}
-      data-swipe-state={armedInfo ? `armed-${armedInfo.actionIndex}` : activeSide ? 'pulling' : 'rest'}
+      data-swipe-state={
+        fullSwipeArmedSide
+          ? 'full-armed'
+          : isRestingOpen
+            ? 'open'
+            : activeSide
+              ? 'pulling'
+              : 'rest'
+      }
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={(e) => endPointerSwipe(e, true)}
-      onPointerCancel={(e) => endPointerSwipe(e, false)}
+      onPointerUp={(e) => endPointerSwipe(e, false)}
+      onPointerCancel={(e) => endPointerSwipe(e, true)}
     >
-      {renderSpringBackdrop()}
+      {renderMailTray()}
       <div
         ref={contentRef}
         className={`tabbed-swipe-content${isSpringing ? ' is-springing' : ''}`}
         onTransitionEnd={(e) => {
-          if (e.target === contentRef.current && e.propertyName === 'transform' && isSpringing) {
-            forceResetImmediate();
+          if (
+            e.target === contentRef.current &&
+            e.propertyName === 'transform' &&
+            isSpringing
+          ) {
+            if (activeSideRef.current === null) {
+              forceResetImmediate();
+            } else {
+              contentRef.current?.classList.remove('is-springing');
+              trayRef.current?.classList.remove('is-springing');
+              setIsSpringing(false);
+            }
           }
         }}
         onClickCapture={(e) => {
           if (performance.now() < suppressClickUntilRef.current) {
             e.preventDefault();
             e.stopPropagation();
+            return;
+          }
+          if (Math.abs(offsetRef.current) > 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            springBackToRest();
           }
         }}
       >

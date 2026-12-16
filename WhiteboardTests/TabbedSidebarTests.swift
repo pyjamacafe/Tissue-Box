@@ -207,10 +207,10 @@ final class TabbedSidebarTests: XCTestCase {
     }
 
     func testTabbedSwipeHorizontalIntentDeadzoneAndVerticalRejection() {
-        // Light incidental trackpad brushing under deadzone stays undecided
+        // Light incidental trackpad brushing under 8pt deadzone stays undecided
         XCTAssertEqual(
             TabbedSwipeSpec.evaluateAxisIntent(
-                accumX: 10,
+                accumX: 6,
                 accumY: 0,
                 leadingActionCount: 1,
                 trailingActionCount: 1
@@ -219,7 +219,7 @@ final class TabbedSidebarTests: XCTestCase {
         )
         XCTAssertEqual(
             TabbedSwipeSpec.evaluateAxisIntent(
-                accumX: -13.9,
+                accumX: -7.9,
                 accumY: 1,
                 leadingActionCount: 1,
                 trailingActionCount: 1
@@ -247,27 +247,27 @@ final class TabbedSidebarTests: XCTestCase {
             .vertical
         )
 
-        // Deliberate horizontal swipe past deadzone with strong horizontal dominance unlocks excess only
+        // Deliberate horizontal swipe past 8pt deadzone with 1.75x horizontal dominance unlocks excess only
         XCTAssertEqual(
             TabbedSwipeSpec.evaluateAxisIntent(
-                accumX: -18,
+                accumX: -14,
                 accumY: 2,
                 leadingActionCount: 1,
                 trailingActionCount: 1
             ),
-            .horizontal(initialExcessX: -4)
+            .horizontal(initialExcessX: -6)
         )
         XCTAssertEqual(
             TabbedSwipeSpec.evaluateAxisIntent(
-                accumX: 20,
+                accumX: 16,
                 accumY: 3,
                 leadingActionCount: 1,
                 trailingActionCount: 1
             ),
-            .horizontal(initialExcessX: 6)
+            .horizontal(initialExcessX: 8)
         )
 
-        // Swiping toward a side with zero configured actions is rejected so the row never drifts
+        // Swiping toward a side with zero configured actions from rest is rejected
         XCTAssertEqual(
             TabbedSwipeSpec.evaluateAxisIntent(
                 accumX: 22,
@@ -277,118 +277,231 @@ final class TabbedSidebarTests: XCTestCase {
             ),
             .vertical
         )
+
+        // Swiping an already-open trailing row back right to close it is allowed even when leading has 0 actions
+        XCTAssertEqual(
+            TabbedSwipeSpec.evaluateAxisIntent(
+                accumX: 14,
+                accumY: 0,
+                leadingActionCount: 0,
+                trailingActionCount: 1,
+                baseOffset: -64
+            ),
+            .horizontal(initialExcessX: 6)
+        )
     }
 
-    func testTabbedSwipeRubberBandThresholdAndSpringSnapBack() {
-        // Sides with 0 actions resist completely at 0
+    func testTabbedSwipeAppleMailThreeStagePhysicsAndHysteresis() {
+        // 0-action sides resist completely at 0
         XCTAssertEqual(
-            TabbedSwipeSpec.rubberBandOffset(rawTranslationX: 80, leadingActionCount: 0, trailingActionCount: 1),
-            0
-        )
-        XCTAssertEqual(
-            TabbedSwipeSpec.rubberBandOffset(rawTranslationX: -80, leadingActionCount: 1, trailingActionCount: 0),
+            TabbedSwipeSpec.appleMailOffset(
+                baseOffset: 0,
+                rawDragX: 80,
+                initialSide: .leading,
+                leadingActionCount: 0,
+                trailingActionCount: 1
+            ),
             0
         )
 
-        // Progressive rubber-band resistance stays sub-linear and strictly bounded
-        let mildPull = TabbedSwipeSpec.rubberBandOffset(rawTranslationX: 30, leadingActionCount: 1, trailingActionCount: 1)
-        let deepPull = TabbedSwipeSpec.rubberBandOffset(rawTranslationX: 160, leadingActionCount: 1, trailingActionCount: 1)
-        let extremePull = TabbedSwipeSpec.rubberBandOffset(rawTranslationX: 10_000, leadingActionCount: 1, trailingActionCount: 1)
-        XCTAssertGreaterThan(mildPull, 0)
-        XCTAssertLessThan(mildPull, 30)
-        XCTAssertGreaterThan(deepPull, mildPull)
-        XCTAssertLessThan(extremePull, TabbedSwipeSpec.maxVisualPullSingleAction)
+        // Exact 1:1 finger tracking inside [0, trayWidth]
+        let singleTrayW = TabbedSwipeSpec.trayWidth(actionCount: 1)
+        let dualTrayW = TabbedSwipeSpec.trayWidth(actionCount: 2)
+        XCTAssertEqual(singleTrayW, 64)
+        XCTAssertEqual(dualTrayW, 128)
+        XCTAssertEqual(
+            TabbedSwipeSpec.appleMailOffset(
+                baseOffset: 0,
+                rawDragX: -40,
+                initialSide: .trailing,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            -40
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.appleMailOffset(
+                baseOffset: 0,
+                rawDragX: -64,
+                initialSide: .trailing,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            -64
+        )
 
-        // Threshold triggers and primary/secondary mapping
+        // Beyond trayWidth applies progressive Apple rubber-band resistance
+        let mildOver = TabbedSwipeSpec.appleMailOffset(
+            baseOffset: 0,
+            rawDragX: -120,
+            initialSide: .trailing,
+            leadingActionCount: 1,
+            trailingActionCount: 1,
+            rowWidth: 240
+        )
+        XCTAssertLessThan(mildOver, -64)
+        XCTAssertGreaterThan(mildOver, -120)
+
+        // Closing an open row stops cleanly at 0 without crossing into the opposite side
+        let closedClamp = TabbedSwipeSpec.appleMailOffset(
+            baseOffset: -64,
+            rawDragX: 150,
+            initialSide: .trailing,
+            leadingActionCount: 1,
+            trailingActionCount: 1
+        )
+        XCTAssertEqual(closedClamp, 0)
+
+        // Stage 1: Short nudge without brisk flick snaps closed
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveRelease(
+                visualOffset: -20,
+                velocityX: -40,
+                fullSwipeArmedSide: nil,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            .closed
+        )
+
+        // Stage 2: Partial swipe past 42% of trayWidth (or brisk flick) snaps OPEN to ±trayWidth
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveRelease(
+                visualOffset: -30,
+                velocityX: 0,
+                fullSwipeArmedSide: nil,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            .open(side: .trailing, targetOffset: -64)
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveRelease(
+                visualOffset: 36,
+                velocityX: 260,
+                fullSwipeArmedSide: nil,
+                leadingActionCount: 2,
+                trailingActionCount: 1
+            ),
+            .open(side: .leading, targetOffset: 128)
+        )
+
+        // Stage 3: Full-swipe threshold + hysteresis + primary action commit (velocity alone never commits)
+        let fullThresh = TabbedSwipeSpec.fullSwipeThreshold(trayWidth: 64, rowWidth: 240)
+        XCTAssertNil(
+            TabbedSwipeSpec.resolveFullSwipeArmed(
+                visualOffset: -(fullThresh - 1),
+                currentlyArmed: nil,
+                leadingActionCount: 1,
+                trailingActionCount: 1,
+                rowWidth: 240
+            )
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveFullSwipeArmed(
+                visualOffset: -fullThresh,
+                currentlyArmed: nil,
+                leadingActionCount: 1,
+                trailingActionCount: 1,
+                rowWidth: 240
+            ),
+            .trailing
+        )
+        // Hysteresis keeps it armed down to (threshold - 14), then disarms below that
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveFullSwipeArmed(
+                visualOffset: -(fullThresh - 10),
+                currentlyArmed: .trailing,
+                leadingActionCount: 1,
+                trailingActionCount: 1,
+                rowWidth: 240
+            ),
+            .trailing
+        )
+        XCTAssertNil(
+            TabbedSwipeSpec.resolveFullSwipeArmed(
+                visualOffset: -(fullThresh - 16),
+                currentlyArmed: .trailing,
+                leadingActionCount: 1,
+                trailingActionCount: 1,
+                rowWidth: 240
+            )
+        )
+
+        // Velocity alone never triggers commitPrimary when not armed
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveRelease(
+                visualOffset: -80,
+                velocityX: -1200,
+                fullSwipeArmedSide: nil,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            .open(side: .trailing, targetOffset: -64)
+        )
+        XCTAssertEqual(
+            TabbedSwipeSpec.resolveRelease(
+                visualOffset: -(fullThresh + 5),
+                velocityX: 0,
+                fullSwipeArmedSide: .trailing,
+                leadingActionCount: 1,
+                trailingActionCount: 1
+            ),
+            .commitPrimary(side: .trailing)
+        )
+
+        // Primary action resolution for full swipe
         let leadingActions = TabbedSwipeSpec.resolveActions(side: .leading, primary: .pin, secondary: .openWindow)
         let trailingActions = TabbedSwipeSpec.resolveActions(side: .trailing, primary: .trash, secondary: .rename)
-
-        XCTAssertNil(TabbedSwipeSpec.springTrigger(visualOffset: 41.9, leadingActionCount: 2, trailingActionCount: 2))
-        let leadPrimary = TabbedSwipeSpec.springTrigger(visualOffset: 42, leadingActionCount: 2, trailingActionCount: 2)
-        XCTAssertEqual(leadPrimary, TabbedSwipeSpringTrigger(side: .leading, stage: .primary))
         XCTAssertEqual(
-            leadPrimary.flatMap { TabbedSwipeSpec.triggeredAction(for: $0, leadingActions: leadingActions, trailingActions: trailingActions) },
+            TabbedSwipeSpec.primaryAction(for: .leading, leadingActions: leadingActions, trailingActions: trailingActions),
             .pin
         )
-
-        let leadSecondary = TabbedSwipeSpec.springTrigger(visualOffset: 74, leadingActionCount: 2, trailingActionCount: 2)
-        XCTAssertEqual(leadSecondary, TabbedSwipeSpringTrigger(side: .leading, stage: .secondary))
         XCTAssertEqual(
-            leadSecondary.flatMap { TabbedSwipeSpec.triggeredAction(for: $0, leadingActions: leadingActions, trailingActions: trailingActions) },
-            .openWindow
-        )
-
-        let trailPrimary = TabbedSwipeSpec.springTrigger(visualOffset: -42, leadingActionCount: 2, trailingActionCount: 2)
-        XCTAssertEqual(trailPrimary, TabbedSwipeSpringTrigger(side: .trailing, stage: .primary))
-        XCTAssertEqual(
-            trailPrimary.flatMap { TabbedSwipeSpec.triggeredAction(for: $0, leadingActions: leadingActions, trailingActions: trailingActions) },
+            TabbedSwipeSpec.primaryAction(for: .trailing, leadingActions: leadingActions, trailingActions: trailingActions),
             .trash
         )
-
-        let trailSecondary = TabbedSwipeSpec.springTrigger(visualOffset: -74, leadingActionCount: 2, trailingActionCount: 2)
-        XCTAssertEqual(trailSecondary, TabbedSwipeSpringTrigger(side: .trailing, stage: .secondary))
-        XCTAssertEqual(
-            trailSecondary.flatMap { TabbedSwipeSpec.triggeredAction(for: $0, leadingActions: leadingActions, trailingActions: trailingActions) },
-            .rename
-        )
-
-        // Spring swipe always rests at 0 after release
-        XCTAssertEqual(TabbedSwipeSpec.restingOffsetAfterRelease(), 0)
-
-        // End-to-end session: short pull snaps back to 0 without firing; past-threshold pull triggers and snaps back to 0
-        var session = TabbedSwipeSessionState()
-        session.begin(rowKey: "folder::b1")
-        _ = session.processDelta(dx: -45, dy: 2, leadingActionCount: 1, trailingActionCount: 1)
-        let shortRelease = session.endGesture(leadingActionCount: 1, trailingActionCount: 1)
-        XCTAssertEqual(shortRelease.affectedRowKey, "folder::b1")
-        XCTAssertNil(shortRelease.triggered)
-        XCTAssertEqual(shortRelease.restingOffset, 0)
-        XCTAssertNil(session.activeRowKey)
-        XCTAssertEqual(session.visualOffset, 0)
-
-        session.begin(rowKey: "folder::b1")
-        _ = session.processDelta(dx: -140, dy: 0, leadingActionCount: 1, trailingActionCount: 1)
-        let committedRelease = session.endGesture(leadingActionCount: 1, trailingActionCount: 1)
-        XCTAssertEqual(committedRelease.affectedRowKey, "folder::b1")
-        XCTAssertEqual(committedRelease.triggered, TabbedSwipeSpringTrigger(side: .trailing, stage: .primary))
-        XCTAssertEqual(committedRelease.restingOffset, 0)
-        XCTAssertNil(session.activeRowKey)
-        XCTAssertEqual(session.visualOffset, 0)
     }
 
     func testTabbedSwipeSingleRowIsolationAndResetOnTabSelectionChange() {
         var session = TabbedSwipeSessionState()
 
-        // Swipe starts on row A
-        XCTAssertNil(session.begin(rowKey: "recents::b1"))
-        let moveA = session.processDelta(dx: -60, dy: 1, leadingActionCount: 1, trailingActionCount: 1)
-        guard case .moved(let movedKeyA, _, let offsetA, _) = moveA else {
+        // Swipe starts on row A: deliberate partial swipe opens to -64 without committing action
+        XCTAssertNil(session.begin(rowKey: "recents::b1", baseOffset: 0, rowWidth: 240))
+        let moveA = session.processDelta(dx: -48, dy: 0, dt: 0.05, leadingActionCount: 1, trailingActionCount: 1)
+        guard case .moved(let movedKeyA, let offsetA, let armedA) = moveA else {
             return XCTFail("Expected horizontal move on row A")
         }
         XCTAssertEqual(movedKeyA, "recents::b1")
-        XCTAssertLessThan(offsetA, 0)
+        XCTAssertEqual(offsetA, -40)
+        XCTAssertNil(armedA)
+
+        let openOutcome = session.endGesture(leadingActionCount: 1, trailingActionCount: 1)
+        XCTAssertEqual(openOutcome.affectedRowKey, "recents::b1")
+        XCTAssertEqual(openOutcome.releaseOutcome, .open(side: .trailing, targetOffset: -64))
 
         // Starting a gesture on row B interrupts row A and isolates deltas strictly to row B
-        let interrupted = session.begin(rowKey: "folder::b2")
+        _ = session.begin(rowKey: "recents::b1", baseOffset: -64, rowWidth: 240)
+        _ = session.processDelta(dx: -16, dy: 0, leadingActionCount: 1, trailingActionCount: 1)
+        let interrupted = session.begin(rowKey: "folder::b2", baseOffset: 0, rowWidth: 240)
         XCTAssertEqual(interrupted, "recents::b1")
         XCTAssertEqual(session.activeRowKey, "folder::b2")
         XCTAssertEqual(session.visualOffset, 0)
 
         let moveB = session.processDelta(dx: 50, dy: 0, leadingActionCount: 1, trailingActionCount: 1)
-        guard case .moved(let movedKeyB, _, let offsetB, _) = moveB else {
+        guard case .moved(let movedKeyB, let offsetB, _) = moveB else {
             return XCTFail("Expected horizontal move on row B")
         }
         XCTAssertEqual(movedKeyB, "folder::b2")
-        XCTAssertGreaterThan(offsetB, 0)
+        XCTAssertEqual(offsetB, 42)
 
-        // Selecting a different tab resets active swipe state immediately without firing any action
+        // Selecting a different tab resets active swipe state immediately without committing any action
         let resetOutcome = session.resetForSelectionChange()
         XCTAssertEqual(resetOutcome.affectedRowKey, "folder::b2")
-        XCTAssertNil(resetOutcome.triggered)
-        XCTAssertEqual(resetOutcome.restingOffset, 0)
+        XCTAssertEqual(resetOutcome.releaseOutcome, .closed)
         XCTAssertNil(session.activeRowKey)
         XCTAssertEqual(session.visualOffset, 0)
-        XCTAssertNil(session.armedTrigger)
+        XCTAssertNil(session.fullSwipeArmedSide)
         XCTAssertEqual(session.axisLock, .undecided)
     }
 }

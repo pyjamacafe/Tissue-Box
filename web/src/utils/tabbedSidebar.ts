@@ -24,153 +24,251 @@ export const TABBED_SIDEBAR_MAX_WIDTH = 440;
 
 export const TABBED_SWIPE_SPRING = {
   /** Minimum horizontal travel (px) before a gesture locks horizontally and begins sliding. */
-  deadzonePx: 14,
+  deadzonePx: 8,
   /** Horizontal travel must exceed vertical travel by this multiplier to lock horizontally. */
-  horizontalDominanceRatio: 1.6,
+  horizontalDominanceRatio: 1.75,
   /** Minimum vertical travel (px) without horizontal dominance to lock into vertical scroll. */
-  verticalLockMinPx: 8,
-  /** Rubber-banded visual pull distance (px) required to arm the primary action. */
-  primaryCommitThresholdPx: 50,
-  /** Rubber-banded visual pull distance (px) required to arm an optional secondary action. */
-  secondaryCommitThresholdPx: 92,
-  /** Asymptotic max visual pull (px) when 1 action is configured on that side. */
-  maxPullSinglePx: 92,
-  /** Asymptotic max visual pull (px) when 2 actions are configured on that side. */
-  maxPullDualPx: 144,
-  /** Idle timeout (ms) after the last wheel event before releasing/springing back. */
-  wheelIdleEndMs: 135,
+  verticalLockMinPx: 6,
+  /** Width (px) per revealed Apple Mail action tile when snapped open. */
+  actionButtonWidthPx: 64,
+  /** Fraction of tray width needed on release (without flick velocity) to settle open. */
+  revealFractionThreshold: 0.42,
+  /** Minimum release velocity (px/s) for a brisk swipe to open the tray. */
+  flickVelocityThresholdPxPerSec: 220,
+  /** Minimum displacement (px) required alongside flick velocity to open the tray. */
+  flickMinOffsetPx: 16,
+  /** Velocity projection window (s) matching native deceleration feel. */
+  velocityProjectionSec: 0.08,
+  /** Apple rubber-band slope past full tray width. */
+  rubberBandCoefficient: 0.55,
+  /** Minimum extra pull past tray width before full-swipe auto-commit arms. */
+  fullSwipeExtraPullPx: 56,
+  /** Minimum fraction of row width before full-swipe auto-commit arms. */
+  fullSwipeRowFraction: 0.52,
+  /** Pullback hysteresis (px) before a full-swipe armed row disarms. */
+  fullSwipeHysteresisPx: 14,
+  /** Default fallback row width (px) when DOM measurement is unavailable. */
+  defaultRowWidthPx: 240,
+  /** Idle timeout (ms) after the last wheel event before releasing/settling. */
+  wheelIdleEndMs: 155,
   /** Quiet gap (ms) required between wheel streams so momentum tails never start a new swipe. */
-  wheelSessionGapMs: 180,
-  /** Minimum peak deltaX (px) before monotonic tail decay triggers an early flick release. */
-  momentumPeakMinPx: 8,
-  /** Maximum deltaX (px) of decaying tail events eligible for early flick release. */
-  momentumTailMaxPx: 2.5,
-  /** Consecutive non-increasing tail events required for early flick release. */
-  momentumDecaySteps: 5,
+  wheelSessionGapMs: 220,
+  /** Minimum peak deltaX (px) before monotonic tail decay triggers an early flick settle. */
+  momentumPeakMinPx: 10,
+  /** Maximum deltaX (px) of decaying tail events eligible for early flick settle. */
+  momentumTailMaxPx: 1.6,
+  /** Consecutive non-increasing tail events required for early flick settle. */
+  momentumDecaySteps: 6,
 } as const;
 
 export type SwipeAxisIntent = 'undecided' | 'horizontal' | 'vertical';
 
-export interface ArmedSwipeAction<T> {
-  side: 'leading' | 'trailing';
-  actionIndex: number;
-  action: T;
-  tier: 'primary' | 'secondary';
+export type SwipeReleaseOutcome =
+  | { kind: 'closed' }
+  | { kind: 'open'; side: 'leading' | 'trailing'; targetOffset: number }
+  | { kind: 'commitPrimary'; side: 'leading' | 'trailing' };
+
+export function getSwipeTrayWidth(actionCount: number): number {
+  if (!Number.isFinite(actionCount) || actionCount <= 0) return 0;
+  return actionCount * TABBED_SWIPE_SPRING.actionButtonWidthPx;
+}
+
+export function getFullSwipeThreshold(
+  trayWidth: number,
+  rowWidth: number = TABBED_SWIPE_SPRING.defaultRowWidthPx
+): number {
+  const effectiveRowWidth = Math.max(
+    Number.isFinite(rowWidth) ? rowWidth : TABBED_SWIPE_SPRING.defaultRowWidthPx,
+    TABBED_SWIPE_SPRING.defaultRowWidthPx
+  );
+  return Math.max(
+    trayWidth + TABBED_SWIPE_SPRING.fullSwipeExtraPullPx,
+    effectiveRowWidth * TABBED_SWIPE_SPRING.fullSwipeRowFraction
+  );
 }
 
 /**
  * Evaluates whether accumulated pointer/wheel deltas represent a deliberate horizontal swipe
- * or vertical scrolling, enforcing both a deadzone and strict horizontal dominance.
+ * or vertical scrolling, enforcing a light 8px deadzone and horizontal dominance while
+ * allowing an already-open row to be swiped back closed toward 0.
  */
 export function evaluateSwipeAxisIntent(
   accumX: number,
   accumY: number,
   hasLeading: boolean,
   hasTrailing: boolean,
+  baseOffset: number = 0,
   deadzonePx: number = TABBED_SWIPE_SPRING.deadzonePx,
   dominanceRatio: number = TABBED_SWIPE_SPRING.horizontalDominanceRatio
 ): SwipeAxisIntent {
   const absX = Math.abs(accumX);
   const absY = Math.abs(accumY);
 
-  if (absX < deadzonePx) {
-    if (absY >= TABBED_SWIPE_SPRING.verticalLockMinPx && absX <= absY * dominanceRatio) {
-      return 'vertical';
-    }
-    return 'undecided';
-  }
-
-  if (absX <= absY * dominanceRatio) {
+  if (absY >= TABBED_SWIPE_SPRING.verticalLockMinPx && absX < absY * dominanceRatio) {
     return 'vertical';
   }
 
-  const canMove = (accumX > 0 && hasLeading) || (accumX < 0 && hasTrailing);
-  return canMove ? 'horizontal' : 'vertical';
-}
-
-/**
- * Maps raw horizontal pull (post-deadzone, signed) to a smooth rubber-banded visual offset.
- * Returns 0 when the target direction has no configured actions (`maxPull <= 0`).
- */
-export function computeRubberBandOffset(
-  rawPull: number,
-  maxPull: number,
-  stiffnessPx?: number
-): number {
-  if (!Number.isFinite(rawPull) || !Number.isFinite(maxPull) || maxPull <= 0 || rawPull === 0) {
-    return 0;
-  }
-  const absPull = Math.abs(rawPull);
-  const k =
-    stiffnessPx ??
-    (maxPull > TABBED_SWIPE_SPRING.maxPullSinglePx ? 105 : 80);
-  const damped = (absPull * maxPull) / (absPull + k);
-  return rawPull > 0 ? damped : -damped;
-}
-
-/**
- * Clamps a gesture's raw pull so reversing back past center cancels smoothly at 0
- * instead of accidentally crossing into the opposite side's actions.
- */
-export function clampRawPullToInitialSide(
-  rawPull: number,
-  initialSide: 'leading' | 'trailing'
-): number {
-  if (!Number.isFinite(rawPull)) return 0;
-  return initialSide === 'leading' ? Math.max(0, rawPull) : Math.min(0, rawPull);
-}
-
-/**
- * Resolves which configured action (if any) is currently armed for a given visual pull offset.
- * - `leadingActions`: `[primary]` or `[primary, secondary]`
- * - `trailingActions`: `[primary]` or `[secondary, primary]` (primary sits at outer edge)
- */
-export function resolveArmedSwipeAction<T>(
-  offsetX: number,
-  leadingActions: readonly T[],
-  trailingActions: readonly T[],
-  primaryThresholdPx: number = TABBED_SWIPE_SPRING.primaryCommitThresholdPx,
-  secondaryThresholdPx: number = TABBED_SWIPE_SPRING.secondaryCommitThresholdPx
-): ArmedSwipeAction<T> | null {
-  if (!Number.isFinite(offsetX)) return null;
-
-  if (offsetX >= primaryThresholdPx && leadingActions.length > 0) {
-    if (leadingActions.length > 1 && offsetX >= secondaryThresholdPx) {
-      return {
-        side: 'leading',
-        actionIndex: 1,
-        action: leadingActions[1],
-        tier: 'secondary',
-      };
-    }
-    return {
-      side: 'leading',
-      actionIndex: 0,
-      action: leadingActions[0],
-      tier: 'primary',
-    };
+  if (absX < deadzonePx) {
+    return 'undecided';
   }
 
-  if (offsetX <= -primaryThresholdPx && trailingActions.length > 0) {
-    const absOffset = -offsetX;
-    if (trailingActions.length > 1 && absOffset >= secondaryThresholdPx) {
-      return {
-        side: 'trailing',
-        actionIndex: 0,
-        action: trailingActions[0],
-        tier: 'secondary',
-      };
+  if (absX < absY * dominanceRatio) {
+    return absY >= TABBED_SWIPE_SPRING.verticalLockMinPx ? 'vertical' : 'undecided';
+  }
+
+  if (accumX > 0 && (hasLeading || baseOffset < -0.5)) {
+    return 'horizontal';
+  }
+  if (accumX < 0 && (hasTrailing || baseOffset > 0.5)) {
+    return 'horizontal';
+  }
+  return 'vertical';
+}
+
+/**
+ * Apple Mail-style 1:1 finger tracking inside `[0, trayWidth]` followed by smooth rubber-band
+ * resistance beyond `trayWidth`. Swiping an open row back toward 0 stops cleanly at 0.
+ */
+export function computeAppleMailSwipeOffset(
+  baseOffset: number,
+  rawDragX: number,
+  initialSide: 'leading' | 'trailing' | null,
+  leadingCount: number,
+  trailingCount: number,
+  rowWidth: number = TABBED_SWIPE_SPRING.defaultRowWidthPx
+): number {
+  if (!Number.isFinite(baseOffset) || !Number.isFinite(rawDragX)) return 0;
+
+  let effectiveSide: 'leading' | 'trailing' | null = null;
+  if (baseOffset > 0.5) effectiveSide = 'leading';
+  else if (baseOffset < -0.5) effectiveSide = 'trailing';
+  else effectiveSide = initialSide;
+
+  if (!effectiveSide) return 0;
+  const actionCount = effectiveSide === 'leading' ? leadingCount : trailingCount;
+  if (actionCount <= 0) return 0;
+
+  const s = effectiveSide === 'leading' ? 1 : -1;
+  const trayW = getSwipeTrayWidth(actionCount);
+  const clamped = Math.max(0, (baseOffset + rawDragX) * s);
+  if (clamped <= 0) return 0;
+  if (clamped <= trayW) return s * clamped;
+
+  const excess = clamped - trayW;
+  const effectiveRowWidth = Math.max(
+    Number.isFinite(rowWidth) ? rowWidth : TABBED_SWIPE_SPRING.defaultRowWidthPx,
+    TABBED_SWIPE_SPRING.defaultRowWidthPx
+  );
+  const overLimit = Math.max(effectiveRowWidth * 0.65, 140);
+  const c = TABBED_SWIPE_SPRING.rubberBandCoefficient;
+  const rubber = trayW + (excess * c * overLimit) / (excess * c + overLimit);
+  return s * rubber;
+}
+
+/**
+ * Resolves whether deep full-swipe pull is armed, with pullback hysteresis so the
+ * expanded primary tile does not chatter near the threshold.
+ */
+export function resolveFullSwipeArmed(
+  visualOffset: number,
+  currentlyArmed: 'leading' | 'trailing' | null,
+  leadingCount: number,
+  trailingCount: number,
+  rowWidth: number = TABBED_SWIPE_SPRING.defaultRowWidthPx
+): 'leading' | 'trailing' | null {
+  if (!Number.isFinite(visualOffset)) return null;
+
+  if (visualOffset > 0.5 && leadingCount > 0) {
+    const trayW = getSwipeTrayWidth(leadingCount);
+    const threshold = getFullSwipeThreshold(trayW, rowWidth);
+    const disarm = Math.max(trayW + 8, threshold - TABBED_SWIPE_SPRING.fullSwipeHysteresisPx);
+    if (currentlyArmed === 'leading') {
+      return visualOffset >= disarm ? 'leading' : null;
     }
-    const primaryIdx = trailingActions.length - 1;
-    return {
-      side: 'trailing',
-      actionIndex: primaryIdx,
-      action: trailingActions[primaryIdx],
-      tier: 'primary',
-    };
+    return visualOffset >= threshold ? 'leading' : null;
+  }
+
+  if (visualOffset < -0.5 && trailingCount > 0) {
+    const absOff = -visualOffset;
+    const trayW = getSwipeTrayWidth(trailingCount);
+    const threshold = getFullSwipeThreshold(trayW, rowWidth);
+    const disarm = Math.max(trayW + 8, threshold - TABBED_SWIPE_SPRING.fullSwipeHysteresisPx);
+    if (currentlyArmed === 'trailing') {
+      return absOff >= disarm ? 'trailing' : null;
+    }
+    return absOff >= threshold ? 'trailing' : null;
   }
 
   return null;
+}
+
+/**
+ * Resolves the Apple Mail 3-stage release outcome: closed (0), snapped open to ±trayWidth,
+ * or full-swipe primary commit (velocity alone never triggers full-swipe commit).
+ */
+export function resolveSwipeRelease(
+  visualOffset: number,
+  velocityXPxPerSec: number,
+  fullSwipeArmedSide: 'leading' | 'trailing' | null,
+  leadingCount: number,
+  trailingCount: number
+): SwipeReleaseOutcome {
+  if (!Number.isFinite(visualOffset)) return { kind: 'closed' };
+  const safeVx = Number.isFinite(velocityXPxPerSec) ? velocityXPxPerSec : 0;
+
+  if (fullSwipeArmedSide === 'leading' && leadingCount > 0 && visualOffset > 0) {
+    return { kind: 'commitPrimary', side: 'leading' };
+  }
+  if (fullSwipeArmedSide === 'trailing' && trailingCount > 0 && visualOffset < 0) {
+    return { kind: 'commitPrimary', side: 'trailing' };
+  }
+
+  if (visualOffset > 0.5 && leadingCount > 0) {
+    const trayW = getSwipeTrayWidth(leadingCount);
+    const projected = visualOffset + safeVx * TABBED_SWIPE_SPRING.velocityProjectionSec;
+    const isBriskOpenFlick =
+      visualOffset >= TABBED_SWIPE_SPRING.flickMinOffsetPx &&
+      safeVx >= TABBED_SWIPE_SPRING.flickVelocityThresholdPxPerSec;
+    if (
+      visualOffset >= trayW * TABBED_SWIPE_SPRING.revealFractionThreshold ||
+      (isBriskOpenFlick && projected >= trayW * TABBED_SWIPE_SPRING.revealFractionThreshold)
+    ) {
+      return { kind: 'open', side: 'leading', targetOffset: trayW };
+    }
+    return { kind: 'closed' };
+  }
+
+  if (visualOffset < -0.5 && trailingCount > 0) {
+    const absOff = -visualOffset;
+    const trayW = getSwipeTrayWidth(trailingCount);
+    const projectedAbs = absOff - safeVx * TABBED_SWIPE_SPRING.velocityProjectionSec;
+    const isBriskOpenFlick =
+      absOff >= TABBED_SWIPE_SPRING.flickMinOffsetPx &&
+      -safeVx >= TABBED_SWIPE_SPRING.flickVelocityThresholdPxPerSec;
+    if (
+      absOff >= trayW * TABBED_SWIPE_SPRING.revealFractionThreshold ||
+      (isBriskOpenFlick && projectedAbs >= trayW * TABBED_SWIPE_SPRING.revealFractionThreshold)
+    ) {
+      return { kind: 'open', side: 'trailing', targetOffset: -trayW };
+    }
+    return { kind: 'closed' };
+  }
+
+  return { kind: 'closed' };
+}
+
+/**
+ * Returns the primary action executed when releasing a full-swipe pull.
+ */
+export function getPrimarySwipeAction<T>(
+  side: 'leading' | 'trailing',
+  leadingActions: readonly T[],
+  trailingActions: readonly T[]
+): T | null {
+  if (side === 'leading') {
+    return leadingActions.length > 0 ? leadingActions[0] : null;
+  }
+  return trailingActions.length > 0 ? trailingActions[trailingActions.length - 1] : null;
 }
 
 export function isValidLibraryViewMode(value: string | null | undefined): value is LibraryViewMode {
