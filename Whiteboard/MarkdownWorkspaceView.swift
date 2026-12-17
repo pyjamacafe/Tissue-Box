@@ -2127,6 +2127,70 @@ struct MarkdownWorkspaceView: View {
         }
     }
 
+    @ViewBuilder
+    private var floatingChromeOverlays: some View {
+        LiquidGlassContainer(spacing: 8) {
+            VStack(spacing: 8) {
+                floatingToolbar
+
+                if showTypographyPopover {
+                    floatingTypographySubToolbar
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if model.showMarkdownSearch {
+                    floatingSearchCapsule
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if model.markdownDiskConflictContent != nil {
+                    diskConflictBanner
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.top, 12)
+        .padding(.horizontal, 14)
+
+        if let toast = model.markdownStatusToast {
+            VStack {
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                    Text(toast)
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCapsule()
+                .padding(.bottom, 18)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .allowsHitTesting(false)
+        }
+
+        if isExportingPDF {
+            VStack {
+                Spacer()
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Preparing PDF…")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .liquidGlassCapsule()
+                .padding(.bottom, 22)
+            }
+            .transition(.opacity)
+        }
+    }
+
     var body: some View {
         ZStack {
             surfaceBackgroundColor.ignoresSafeArea()
@@ -2164,69 +2228,7 @@ struct MarkdownWorkspaceView: View {
                     workspaceContentPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // Floating Glass Capsule Toolbar + Floating Sub-Toolbars (Typography / Search / Conflict)
-                    LiquidGlassContainer(spacing: 8) {
-                        VStack(spacing: 8) {
-                            floatingToolbar
-
-                            if showTypographyPopover {
-                                floatingTypographySubToolbar
-                                    .transition(.move(edge: .top).combined(with: .opacity))
-                            }
-
-                            if model.showMarkdownSearch {
-                                floatingSearchCapsule
-                                    .transition(.move(edge: .top).combined(with: .opacity))
-                            }
-
-                            if model.markdownDiskConflictContent != nil {
-                                diskConflictBanner
-                                    .transition(.move(edge: .top).combined(with: .opacity))
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .padding(.top, 12)
-                    .padding(.horizontal, 14)
-
-                    // Transient Bottom Toast ("Reloaded from disk", "Saved to disk", "Copied code")
-                    if let toast = model.markdownStatusToast {
-                        VStack {
-                            Spacer()
-                            HStack(spacing: 6) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.accentColor)
-                                Text(toast)
-                                    .font(.system(size: 12.5, weight: .medium))
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .liquidGlassCapsule()
-                            .padding(.bottom, 18)
-                        }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .allowsHitTesting(false)
-                    }
-
-                    // Exporting PDF progress pill
-                    if isExportingPDF {
-                        VStack {
-                            Spacer()
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Preparing PDF…")
-                                    .font(.system(size: 12.5, weight: .medium))
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .liquidGlassCapsule()
-                            .padding(.bottom, 22)
-                        }
-                        .transition(.opacity)
-                    }
+                    floatingChromeOverlays
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -2241,134 +2243,44 @@ struct MarkdownWorkspaceView: View {
         .onKeyPress(.escape) {
             handleEscapeKey() ? .handled : .ignored
         }
-        .onAppear {
-            let boardId = model.activeLocationBoardId
-            mountedBoardId = boardId
-            wireWebControllerCallbacks()
-            if let saved = model.fileLocationStore.location(for: boardId), saved.kind == .markdown {
-                latestMarkdownLocation = saved
-                webController.pendingInitialRestore = saved
-                if doc.viewMode == .edit || doc.viewMode == .split {
-                    let targetRatio = saved.editorScrollRatio ?? saved.scrollRatio ?? 0
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        editorController.scrollToRatio(targetRatio)
-                    }
-                }
-            }
-            if doc.viewMode == .edit {
-                previewNeedsRebuild = true
-            } else {
-                rebuildRenderedHTML(immediate: true)
-            }
-            model.startMarkdownFileWatcherIfLinked()
-        }
-        .onChange(of: model.currentBoardId) { oldId, newId in
-            if let newId, !newId.isEmpty {
-                mountedBoardId = newId
-                if let loc = latestMarkdownLocation {
-                    model.fileLocationStore.save(loc, for: newId)
-                }
-            }
-            if oldId != nil && newId != oldId {
-                if doc.viewMode == .edit {
-                    renderTask?.cancel()
-                    renderTask = nil
-                    previewNeedsRebuild = true
-                    renderedHTML = ""
-                } else {
-                    rebuildRenderedHTML(immediate: true, forceFullShellReload: true)
-                }
-            }
-        }
-        .onDisappear {
-            renderTask?.cancel()
-            renderTask = nil
-            searchDebounceTask?.cancel()
-            searchDebounceTask = nil
-            if let loc = latestMarkdownLocation, let id = model.activeLocationBoardId ?? mountedBoardId {
-                model.fileLocationStore.save(loc, for: id)
-            }
-            model.fileLocationStore.flush()
-            if model.activeLocationBoardId == mountedBoardId || model.showWelcome {
-                model.stopMarkdownFileWatcher()
-                model.flushAutoSave()
-            }
-        }
-        .onChange(of: doc.source) { _, _ in
-            rebuildRenderedHTML(immediate: false)
-        }
-        .onChange(of: doc.viewMode) { oldMode, newMode in
-            if newMode == .edit {
-                renderTask?.cancel()
-                renderTask = nil
-                previewSelection = nil
-            } else if oldMode == .edit || previewNeedsRebuild || renderedBodyVersion == 0 {
-                rebuildRenderedHTML(immediate: true)
-            }
-            if let latest = latestMarkdownLocation {
-                if newMode == .read || newMode == .split {
-                    webController.pendingInitialRestore = latest
-                    webController.restoreInitialLocation(latest)
-                }
-                if newMode == .edit || newMode == .split {
-                    let targetRatio = latest.editorScrollRatio ?? latest.scrollRatio ?? 0
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                        editorController.scrollToRatio(targetRatio)
-                    }
-                }
-            }
-        }
-        .onChange(of: doc.fontSize) { _, _ in rebuildRenderedHTMLForStyleChange() }
-        .onChange(of: doc.fontFamily) { _, _ in rebuildRenderedHTMLForStyleChange() }
-        .onChange(of: doc.pageWidth) { _, _ in rebuildRenderedHTMLForStyleChange() }
-        .onChange(of: doc.warmPaper) { _, _ in rebuildRenderedHTMLForStyleChange() }
-        .onChange(of: model.appSettings.isDarkMode) { _, _ in rebuildRenderedHTMLForStyleChange() }
-        .onChange(of: model.markdownSearchFocusTrigger) { _, _ in
-            isSearchFieldFocused = true
-        }
-        .onChange(of: model.markdownPendingPrintTrigger) { _, _ in
-            guard model.markdownPendingPrintTrigger > 0 else { return }
-            printDocument()
-        }
-        .onChange(of: model.markdownPendingSaveTrigger) { _, _ in
-            guard model.markdownPendingSaveTrigger > 0 else { return }
-            handleSaveCommand()
-        }
-        .onChange(of: model.markdownPendingExportPDFTrigger) { _, _ in
-            guard model.markdownPendingExportPDFTrigger > 0 else { return }
-            exportAsPDF()
-        }
-        .onChange(of: model.markdownPendingExportHTMLTrigger) { _, _ in
-            guard model.markdownPendingExportHTMLTrigger > 0 else { return }
-            exportAsHTML()
-        }
-        .onChange(of: model.markdownPendingExportMDTrigger) { _, _ in
-            guard model.markdownPendingExportMDTrigger > 0 else { return }
-            exportAsMarkdown(linkAfterSave: false)
-        }
-        .onChange(of: model.markdownPendingExportWBTrigger) { _, _ in
-            guard model.markdownPendingExportWBTrigger > 0 else { return }
-            exportAsWB()
-        }
-        .fileExporter(
-            isPresented: $showingFileExporter,
-            document: exportDoc,
-            contentType: exportContentType,
-            defaultFilename: exportFilename
-        ) { result in
-            switch result {
-            case .success(let savedURL):
-                if isLinkingExportedMD {
-                    isLinkingExportedMD = false
-                    model.linkMarkdownToURL(savedURL)
-                } else {
-                    model.showMarkdownToast("Saved \(savedURL.lastPathComponent)")
-                }
-            case .failure(let error):
-                isLinkingExportedMD = false
-                model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
-            }
-        }
+        .modifier(
+            MarkdownWorkspaceLifecycleModifier(
+                model: model,
+                doc: doc,
+                mountedBoardId: $mountedBoardId,
+                latestMarkdownLocation: $latestMarkdownLocation,
+                previewNeedsRebuild: $previewNeedsRebuild,
+                renderedHTML: $renderedHTML,
+                renderTask: $renderTask,
+                searchDebounceTask: $searchDebounceTask,
+                previewSelection: $previewSelection,
+                renderedBodyVersion: renderedBodyVersion,
+                webController: webController,
+                editorController: editorController,
+                wireWebControllerCallbacks: wireWebControllerCallbacks,
+                rebuildRenderedHTML: { immediate, forceShell in
+                    rebuildRenderedHTML(immediate: immediate, forceFullShellReload: forceShell)
+                },
+                rebuildForStyleChange: rebuildRenderedHTMLForStyleChange
+            )
+        )
+        .modifier(
+            MarkdownWorkspaceTriggersAndExportModifier(
+                model: model,
+                showingFileExporter: $showingFileExporter,
+                exportDoc: exportDoc,
+                exportContentType: exportContentType,
+                exportFilename: exportFilename,
+                isLinkingExportedMD: $isLinkingExportedMD,
+                onFocusSearch: { isSearchFieldFocused = true },
+                printDocument: printDocument,
+                handleSaveCommand: handleSaveCommand,
+                exportAsPDF: exportAsPDF,
+                exportAsHTML: exportAsHTML,
+                exportAsMarkdown: { exportAsMarkdown(linkAfterSave: false) },
+                exportAsWB: exportAsWB
+            )
+        )
         #if os(iOS)
         .sheet(item: $dictionarySheetTerm) { item in
             SystemDictionaryReferenceSheet(term: item.term)
@@ -2565,197 +2477,203 @@ struct MarkdownWorkspaceView: View {
 
     // MARK: - Floating Glass Capsule Toolbar
 
+    @ViewBuilder
+    private var floatingToolbarLeftCluster: some View {
+        HStack(spacing: 4) {
+            toolbarIconButton(
+                systemName: "sidebar.left",
+                isActive: model.showMarkdownSidebar,
+                tooltip: "Toggle Sidebar (⌘\\)"
+            ) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    model.showMarkdownSidebar.toggle()
+                }
+            }
+
+            Divider().frame(height: 18).opacity(0.5)
+
+            toolbarIconButton(
+                systemName: "textformat.size",
+                isActive: showTypographyPopover,
+                tooltip: "Typography & Reading Theme"
+            ) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    showTypographyPopover.toggle()
+                }
+            }
+
+            toolbarIconButton(
+                systemName: "magnifyingglass",
+                isActive: model.showMarkdownSearch,
+                tooltip: "Find in Document (⌘F)"
+            ) {
+                toggleSearchBar()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var floatingToolbarModePicker: some View {
+        HStack(spacing: 2) {
+            ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
+                let selected = doc.viewMode == mode
+                let shortcut = mode == .read ? "⌘1" : (mode == .split ? "⌘2" : "⌘3")
+                Button {
+                    model.updateMarkdownDocument({ $0.viewMode = mode }, isContentModification: false)
+                } label: {
+                    Image(systemName: mode.systemImage)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(width: 30, height: 26)
+                        .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
+                        .foregroundColor(selected ? .accentColor : .primary.opacity(0.75))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("\(mode.title) (\(shortcut))")
+                .accessibilityLabel(mode.title)
+                .pointingHand()
+            }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.06))
+        .clipShape(Capsule())
+    }
+
+    @ViewBuilder
+    private func floatingToolbarRightCluster(isCompact: Bool) -> some View {
+        HStack(spacing: 4) {
+            if !isCompact {
+                toolbarIconButton(
+                    systemName: "chevron.backward",
+                    isActive: false,
+                    isEnabled: !model.markdownHeadingBackStack.isEmpty,
+                    tooltip: "Previous Heading"
+                ) {
+                    navigateHeadingBack()
+                }
+                toolbarIconButton(
+                    systemName: "chevron.forward",
+                    isActive: false,
+                    isEnabled: !model.markdownHeadingForwardStack.isEmpty,
+                    tooltip: "Next Heading"
+                ) {
+                    navigateHeadingForward()
+                }
+            }
+
+            toolbarIconButton(
+                systemName: isActiveHeadingBookmarked ? "bookmark.fill" : "bookmark",
+                isActive: isActiveHeadingBookmarked,
+                tooltip: isActiveHeadingBookmarked ? "Remove Heading Bookmark" : "Bookmark Current Section"
+            ) {
+                toggleCurrentHeadingBookmark()
+            }
+
+            Button {
+                handleSaveCommand()
+            } label: {
+                HStack(spacing: 4) {
+                    if doc.isLinkedToDisk {
+                        Circle()
+                            .fill(model.markdownHasUnsavedDiskEdits ? Color.orange : Color.green)
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                    Image(systemName: doc.isLinkedToDisk ? "arrow.down.doc" : "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(model.markdownHasUnsavedDiskEdits ? Color.orange.opacity(0.16) : Color.clear)
+                .foregroundColor(model.markdownHasUnsavedDiskEdits ? .orange : .primary)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(saveTooltip)
+            .pointingHand()
+
+            Button {
+                exportAsPDF()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.richtext")
+                        .font(.system(size: 13, weight: .semibold))
+                    if !isCompact {
+                        Text(isExportingPDF ? "Saving…" : "Save as PDF")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .padding(.horizontal, isCompact ? 8 : 11)
+                .frame(height: 28)
+                .background(Color.accentColor.opacity(0.16))
+                .foregroundColor(.accentColor)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isExportingPDF)
+            .help("Save document as a paginated PDF file")
+            .accessibilityLabel("Save as PDF")
+            .pointingHand()
+
+            if !isCompact {
+                toolbarIconButton(
+                    systemName: "printer",
+                    isActive: false,
+                    tooltip: "Print (⌘P)"
+                ) {
+                    printDocument()
+                }
+            }
+
+            Menu {
+                Button { exportAsPDF() } label: {
+                    Label("Save as PDF…", systemImage: "doc.richtext")
+                }
+                Button { exportAsHTML() } label: {
+                    Label("Export HTML…", systemImage: "globe")
+                }
+                Button { exportAsMarkdown(linkAfterSave: !doc.isLinkedToDisk) } label: {
+                    Label(doc.isLinkedToDisk ? "Save Copy as .md…" : "Save as .md File…", systemImage: "doc.text")
+                }
+                Button { exportAsWB() } label: {
+                    Label("Export Tissue File (.wb)…", systemImage: "square.and.arrow.down")
+                }
+                Divider()
+                Button { printDocument() } label: {
+                    Label("Print…", systemImage: "printer")
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .frame(width: 30, height: 28)
+                    .foregroundColor(.primary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Export Document")
+            .pointingHand()
+
+            Divider().frame(height: 18).opacity(0.5)
+
+            toolbarIconButton(
+                systemName: "xmark",
+                isActive: false,
+                tooltip: model.isExternalFileSession ? "Close Window (⌘W)" : "Close to Library (⌘W)"
+            ) {
+                model.closeBoard()
+            }
+        }
+    }
+
     private var floatingToolbar: some View {
         let isCompact = lastOuterWidth < 820
 
         return HStack(spacing: isCompact ? 6 : 10) {
-            // Left group: Sidebar Toggle | Typography Popover | Search
-            HStack(spacing: 4) {
-                toolbarIconButton(
-                    systemName: "sidebar.left",
-                    isActive: model.showMarkdownSidebar,
-                    tooltip: "Toggle Sidebar (⌘\\)"
-                ) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                        model.showMarkdownSidebar.toggle()
-                    }
-                }
-
-                Divider().frame(height: 18).opacity(0.5)
-
-                toolbarIconButton(
-                    systemName: "textformat.size",
-                    isActive: showTypographyPopover,
-                    tooltip: "Typography & Reading Theme"
-                ) {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                        showTypographyPopover.toggle()
-                    }
-                }
-
-                toolbarIconButton(
-                    systemName: "magnifyingglass",
-                    isActive: model.showMarkdownSearch,
-                    tooltip: "Find in Document (⌘F)"
-                ) {
-                    toggleSearchBar()
-                }
-            }
-
+            floatingToolbarLeftCluster
             Divider().frame(height: 18).opacity(0.5)
-
-            // Center group: Read | Split | Edit icon-only segmented control
-            HStack(spacing: 2) {
-                ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
-                    let selected = doc.viewMode == mode
-                    let shortcut = mode == .read ? "⌘1" : (mode == .split ? "⌘2" : "⌘3")
-                    Button {
-                        model.updateMarkdownDocument({ $0.viewMode = mode }, isContentModification: false)
-                    } label: {
-                        Image(systemName: mode.systemImage)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .frame(width: 30, height: 26)
-                            .background(selected ? Color.accentColor.opacity(0.20) : Color.clear)
-                            .foregroundColor(selected ? .accentColor : .primary.opacity(0.75))
-                            .clipShape(Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(mode.title) (\(shortcut))")
-                    .accessibilityLabel(mode.title)
-                    .pointingHand()
-                }
-            }
-            .padding(2)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(Capsule())
-
+            floatingToolbarModePicker
             Divider().frame(height: 18).opacity(0.5)
-
-            // Right group: Heading Back/Forward | Bookmark | Live Reload / Save | Save as PDF | Print | Export | Close
-            HStack(spacing: 4) {
-                if !isCompact {
-                    toolbarIconButton(
-                        systemName: "chevron.backward",
-                        isActive: false,
-                        isEnabled: !model.markdownHeadingBackStack.isEmpty,
-                        tooltip: "Previous Heading"
-                    ) {
-                        navigateHeadingBack()
-                    }
-                    toolbarIconButton(
-                        systemName: "chevron.forward",
-                        isActive: false,
-                        isEnabled: !model.markdownHeadingForwardStack.isEmpty,
-                        tooltip: "Next Heading"
-                    ) {
-                        navigateHeadingForward()
-                    }
-                }
-
-                toolbarIconButton(
-                    systemName: isActiveHeadingBookmarked ? "bookmark.fill" : "bookmark",
-                    isActive: isActiveHeadingBookmarked,
-                    tooltip: isActiveHeadingBookmarked ? "Remove Heading Bookmark" : "Bookmark Current Section"
-                ) {
-                    toggleCurrentHeadingBookmark()
-                }
-
-                // Live Reload indicator / Save button
-                Button {
-                    handleSaveCommand()
-                } label: {
-                    HStack(spacing: 4) {
-                        if doc.isLinkedToDisk {
-                            Circle()
-                                .fill(model.markdownHasUnsavedDiskEdits ? Color.orange : Color.green)
-                                .frame(width: 6.5, height: 6.5)
-                        }
-                        Image(systemName: doc.isLinkedToDisk ? "arrow.down.doc" : "square.and.arrow.down")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(model.markdownHasUnsavedDiskEdits ? Color.orange.opacity(0.16) : Color.clear)
-                    .foregroundColor(model.markdownHasUnsavedDiskEdits ? .orange : .primary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(saveTooltip)
-                .pointingHand()
-
-                // Save as PDF
-                Button {
-                    exportAsPDF()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.richtext")
-                            .font(.system(size: 13, weight: .semibold))
-                        if !isCompact {
-                            Text(isExportingPDF ? "Saving…" : "Save as PDF")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                    }
-                    .padding(.horizontal, isCompact ? 8 : 11)
-                    .frame(height: 28)
-                    .background(Color.accentColor.opacity(0.16))
-                    .foregroundColor(.accentColor)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(isExportingPDF)
-                .help("Save document as a paginated PDF file")
-                .accessibilityLabel("Save as PDF")
-                .pointingHand()
-
-                if !isCompact {
-                    toolbarIconButton(
-                        systemName: "printer",
-                        isActive: false,
-                        tooltip: "Print (⌘P)"
-                    ) {
-                        printDocument()
-                    }
-                }
-
-                Menu {
-                    Button { exportAsPDF() } label: {
-                        Label("Save as PDF…", systemImage: "doc.richtext")
-                    }
-                    Button { exportAsHTML() } label: {
-                        Label("Export HTML…", systemImage: "globe")
-                    }
-                    Button { exportAsMarkdown(linkAfterSave: !doc.isLinkedToDisk) } label: {
-                        Label(doc.isLinkedToDisk ? "Save Copy as .md…" : "Save as .md File…", systemImage: "doc.text")
-                    }
-                    Button { exportAsWB() } label: {
-                        Label("Export Tissue File (.wb)…", systemImage: "square.and.arrow.down")
-                    }
-                    Divider()
-                    Button { printDocument() } label: {
-                        Label("Print…", systemImage: "printer")
-                    }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .frame(width: 30, height: 28)
-                        .foregroundColor(.primary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Export Document")
-                .pointingHand()
-
-                Divider().frame(height: 18).opacity(0.5)
-
-                toolbarIconButton(
-                    systemName: "xmark",
-                    isActive: false,
-                    tooltip: model.isExternalFileSession ? "Close Window (⌘W)" : "Close to Library (⌘W)"
-                ) {
-                    model.closeBoard()
-                }
-            }
+            floatingToolbarRightCluster(isCompact: isCompact)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -4019,5 +3937,175 @@ private struct MarkdownSelectionPopoverView: View {
                 didCopy = false
             }
         }
+    }
+}
+
+private struct MarkdownWorkspaceLifecycleModifier: ViewModifier {
+    var model: DrawingModel
+    let doc: MarkdownDocument
+    @Binding var mountedBoardId: String?
+    @Binding var latestMarkdownLocation: FileLastLocation?
+    @Binding var previewNeedsRebuild: Bool
+    @Binding var renderedHTML: String
+    @Binding var renderTask: Task<Void, Never>?
+    @Binding var searchDebounceTask: Task<Void, Never>?
+    @Binding var previewSelection: MarkdownPreviewSelection?
+    let renderedBodyVersion: Int
+    let webController: MarkdownWebViewController
+    let editorController: MarkdownEditorController
+    let wireWebControllerCallbacks: () -> Void
+    let rebuildRenderedHTML: (_ immediate: Bool, _ forceFullShellReload: Bool) -> Void
+    let rebuildForStyleChange: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                let boardId = model.activeLocationBoardId
+                mountedBoardId = boardId
+                wireWebControllerCallbacks()
+                if let saved = model.fileLocationStore.location(for: boardId), saved.kind == .markdown {
+                    latestMarkdownLocation = saved
+                    webController.pendingInitialRestore = saved
+                    if doc.viewMode == .edit || doc.viewMode == .split {
+                        let targetRatio = saved.editorScrollRatio ?? saved.scrollRatio ?? 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            editorController.scrollToRatio(targetRatio)
+                        }
+                    }
+                }
+                if doc.viewMode == .edit {
+                    previewNeedsRebuild = true
+                } else {
+                    rebuildRenderedHTML(true, false)
+                }
+                model.startMarkdownFileWatcherIfLinked()
+            }
+            .onChange(of: model.currentBoardId) { oldId, newId in
+                if let newId, !newId.isEmpty {
+                    mountedBoardId = newId
+                    if let loc = latestMarkdownLocation {
+                        model.fileLocationStore.save(loc, for: newId)
+                    }
+                }
+                if oldId != nil && newId != oldId {
+                    if doc.viewMode == .edit {
+                        renderTask?.cancel()
+                        renderTask = nil
+                        previewNeedsRebuild = true
+                        renderedHTML = ""
+                    } else {
+                        rebuildRenderedHTML(true, true)
+                    }
+                }
+            }
+            .onDisappear {
+                renderTask?.cancel()
+                renderTask = nil
+                searchDebounceTask?.cancel()
+                searchDebounceTask = nil
+                if let loc = latestMarkdownLocation, let id = model.activeLocationBoardId ?? mountedBoardId {
+                    model.fileLocationStore.save(loc, for: id)
+                }
+                model.fileLocationStore.flush()
+                if model.activeLocationBoardId == mountedBoardId || model.showWelcome {
+                    model.stopMarkdownFileWatcher()
+                    model.flushAutoSave()
+                }
+            }
+            .onChange(of: doc.source) { _, _ in
+                rebuildRenderedHTML(false, false)
+            }
+            .onChange(of: doc.viewMode) { oldMode, newMode in
+                if newMode == .edit {
+                    renderTask?.cancel()
+                    renderTask = nil
+                    previewSelection = nil
+                } else if oldMode == .edit || previewNeedsRebuild || renderedBodyVersion == 0 {
+                    rebuildRenderedHTML(true, false)
+                }
+                if let latest = latestMarkdownLocation {
+                    if newMode == .read || newMode == .split {
+                        webController.pendingInitialRestore = latest
+                        webController.restoreInitialLocation(latest)
+                    }
+                    if newMode == .edit || newMode == .split {
+                        let targetRatio = latest.editorScrollRatio ?? latest.scrollRatio ?? 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                            editorController.scrollToRatio(targetRatio)
+                        }
+                    }
+                }
+            }
+            .onChange(of: doc.fontSize) { _, _ in rebuildForStyleChange() }
+            .onChange(of: doc.fontFamily) { _, _ in rebuildForStyleChange() }
+            .onChange(of: doc.pageWidth) { _, _ in rebuildForStyleChange() }
+            .onChange(of: doc.warmPaper) { _, _ in rebuildForStyleChange() }
+            .onChange(of: model.appSettings.isDarkMode) { _, _ in rebuildForStyleChange() }
+    }
+}
+
+private struct MarkdownWorkspaceTriggersAndExportModifier: ViewModifier {
+    var model: DrawingModel
+    @Binding var showingFileExporter: Bool
+    let exportDoc: ExportDocument
+    let exportContentType: UTType
+    let exportFilename: String
+    @Binding var isLinkingExportedMD: Bool
+    let onFocusSearch: () -> Void
+    let printDocument: () -> Void
+    let handleSaveCommand: () -> Void
+    let exportAsPDF: () -> Void
+    let exportAsHTML: () -> Void
+    let exportAsMarkdown: () -> Void
+    let exportAsWB: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.markdownSearchFocusTrigger) { _, _ in
+                onFocusSearch()
+            }
+            .onChange(of: model.markdownPendingPrintTrigger) { _, _ in
+                guard model.markdownPendingPrintTrigger > 0 else { return }
+                printDocument()
+            }
+            .onChange(of: model.markdownPendingSaveTrigger) { _, _ in
+                guard model.markdownPendingSaveTrigger > 0 else { return }
+                handleSaveCommand()
+            }
+            .onChange(of: model.markdownPendingExportPDFTrigger) { _, _ in
+                guard model.markdownPendingExportPDFTrigger > 0 else { return }
+                exportAsPDF()
+            }
+            .onChange(of: model.markdownPendingExportHTMLTrigger) { _, _ in
+                guard model.markdownPendingExportHTMLTrigger > 0 else { return }
+                exportAsHTML()
+            }
+            .onChange(of: model.markdownPendingExportMDTrigger) { _, _ in
+                guard model.markdownPendingExportMDTrigger > 0 else { return }
+                exportAsMarkdown()
+            }
+            .onChange(of: model.markdownPendingExportWBTrigger) { _, _ in
+                guard model.markdownPendingExportWBTrigger > 0 else { return }
+                exportAsWB()
+            }
+            .fileExporter(
+                isPresented: $showingFileExporter,
+                document: exportDoc,
+                contentType: exportContentType,
+                defaultFilename: exportFilename
+            ) { result in
+                switch result {
+                case .success(let savedURL):
+                    if isLinkingExportedMD {
+                        isLinkingExportedMD = false
+                        model.linkMarkdownToURL(savedURL)
+                    } else {
+                        model.showMarkdownToast("Saved \(savedURL.lastPathComponent)")
+                    }
+                case .failure(let error):
+                    isLinkingExportedMD = false
+                    model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+                }
+            }
     }
 }

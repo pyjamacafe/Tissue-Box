@@ -144,8 +144,8 @@ struct ToolSettingsView: View {
                                 Circle().stroke(Color.primary, lineWidth: 1) : nil
                             )
                             .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                            .pencilHoverEffect()
+                            .contentShape(Circle())
+                            .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
                     .pointingHand()
@@ -175,8 +175,8 @@ struct ToolSettingsView: View {
                                 Circle().stroke(Color.primary, lineWidth: 1) : nil
                             )
                             .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                            .pencilHoverEffect()
+                            .contentShape(Circle())
+                            .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
                     .pointingHand()
@@ -211,8 +211,8 @@ struct ToolSettingsView: View {
                                 Circle().stroke(Color.primary, lineWidth: 1) : nil
                             )
                             .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                            .pencilHoverEffect()
+                            .contentShape(Circle())
+                            .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
                     .help("Width \(Int(w)) pt")
@@ -236,7 +236,7 @@ struct ToolSettingsView: View {
                         .stroke(Color.primary.opacity(0.25), lineWidth: 1)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .pencilHoverEffect()
+                .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help("Opacity: \(Int((model.highlighterSettings.opacity * 100).rounded()))% (tap to cycle 25% / 38% / 52%)")
@@ -281,7 +281,7 @@ struct ToolSettingsView: View {
                         .stroke(Color.primary.opacity(0.25), lineWidth: 1)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .pencilHoverEffect()
+                .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help("Opacity: \(Int((model.fillSettings.opacity * 100).rounded()))% (tap to cycle 25% / 50% / 75% / 100%)")
@@ -296,7 +296,7 @@ struct ToolSettingsView: View {
                     .foregroundColor(.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+                    .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help("Gap Closing: \(fillGapLabel) (tap to cycle Strict / Auto / Wide)")
@@ -313,7 +313,7 @@ struct ToolSettingsView: View {
                     .foregroundColor(model.fillSettings.overlapMode == .blend ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+                    .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help(model.fillSettings.overlapMode == .replace
@@ -334,7 +334,7 @@ struct ToolSettingsView: View {
                     .foregroundColor(model.fillSettings.autoCloseDrawnShape ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+                    .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help(model.fillSettings.autoCloseDrawnShape
@@ -353,7 +353,7 @@ struct ToolSettingsView: View {
                     .foregroundColor(model.fillSettings.drawOutline ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+                    .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help(model.fillSettings.drawOutline
@@ -438,7 +438,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.kind == kind ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help(kind.title)
@@ -468,8 +468,8 @@ struct ToolSettingsView: View {
                                 Circle().stroke(Color.primary, lineWidth: 1) : nil
                             )
                             .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                            .pencilHoverEffect()
+                            .contentShape(Circle())
+                            .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
                     .pointingHand()
@@ -489,7 +489,7 @@ struct ToolSettingsView: View {
                                 .foregroundColor(model.shapeSettings.connectorStyle == style ? .white : .primary)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                                .pencilHoverEffect()
+                                .pencilHoverEffect(cornerRadius: 6)
                         }
                         .buttonStyle(.plain)
                         .help("\(style.title) Connector")
@@ -510,7 +510,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.startArrowhead != .none ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help("Start Cap: \(model.shapeSettings.startArrowhead.title) (tap to cycle)")
@@ -528,7 +528,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(.primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help("Swap Start & End Arrowheads")
@@ -544,7 +544,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.endArrowhead != .none ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help("End Cap: \(model.shapeSettings.endArrowhead.title) (tap to cycle)")
@@ -560,7 +560,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.strokeDash != .solid ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help("Line Style: \(model.shapeSettings.strokeDash.title) (tap to cycle)")
@@ -577,7 +577,7 @@ struct ToolSettingsView: View {
                         .foregroundColor(model.shapeSettings.isFilled ? .white : .primary)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .contentShape(RoundedRectangle(cornerRadius: 6))
-                        .pencilHoverEffect()
+                        .pencilHoverEffect(cornerRadius: 6)
                 }
                 .buttonStyle(.plain)
                 .help(model.shapeSettings.isFilled ? "Filled Shape (tap for Outline Only)" : "Outline Only (tap for Translucent Fill)")
@@ -623,7 +623,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(currentSize <= 8 ? .secondary.opacity(0.45) : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .disabled(currentSize <= 8)
@@ -646,7 +646,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(currentSize >= 144 ? .secondary.opacity(0.45) : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .disabled(currentSize >= 144)
@@ -765,7 +765,7 @@ struct ToolSettingsView: View {
                 .foregroundColor(isActive ? .white : .primary)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .pencilHoverEffect()
+                .pencilHoverEffect(cornerRadius: 6)
         }
         .buttonStyle(.plain)
         .fastTooltip(tooltip, shortcut: shortcut)
@@ -787,7 +787,7 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.eraserSettings.mode == mode ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect()
+                            .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .pointingHand()
@@ -805,7 +805,7 @@ struct ToolSettingsView: View {
                     .foregroundColor(model.eraserSettings.eraseTarget == .all ? .primary : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect()
+                    .pencilHoverEffect(cornerRadius: 6)
             }
             .buttonStyle(.plain)
             .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle All / Pen / Sharpie / Highlighter / Fill)")
@@ -824,6 +824,8 @@ struct ToolSettingsView: View {
                                 Int(model.eraserSettings.size) == s ?
                                 Circle().stroke(Color.primary, lineWidth: 1) : nil
                             )
+                            .contentShape(Circle())
+                            .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
                     .pointingHand()

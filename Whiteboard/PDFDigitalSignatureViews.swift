@@ -663,42 +663,7 @@ struct PDFDigitalSignSheetView: View {
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.35)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    sourcePickerSection
-                    certificateListSection
-
-                    if selectedSource == .dscToken && !pkcs11Identities.isEmpty {
-                        pinInputSection
-                    }
-
-                    placementSection
-                    detailsSection
-
-                    if hasUnsavedCanvasAnnotations {
-                        annotationConflictBox
-                    }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.red)
-                                .font(.system(size: 13))
-                            Text(errorMessage)
-                                .font(.system(size: 12))
-                                .foregroundColor(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.09))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                }
-                .padding(18)
-            }
-
+            sheetScrollContent
             Divider().opacity(0.35)
             footerBar
         }
@@ -730,6 +695,32 @@ struct PDFDigitalSignSheetView: View {
         .onKeyPress(.escape) {
             if !isSigning { onDismiss() }
             return .handled
+        }
+    }
+
+    @ViewBuilder
+    private var sheetScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                sourcePickerSection
+                certificateListSection
+
+                if selectedSource == .dscToken && !pkcs11Identities.isEmpty {
+                    pinInputSection
+                }
+
+                placementSection
+                detailsSection
+
+                if hasUnsavedCanvasAnnotations {
+                    annotationConflictBox
+                }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    PDFSignSheetErrorBanner(message: errorMessage)
+                }
+            }
+            .padding(18)
         }
     }
 
@@ -957,68 +948,18 @@ struct PDFDigitalSignSheetView: View {
             } else {
                 VStack(spacing: 6) {
                     ForEach(activeIdentities) { id in
-                        let isSelected = selectedIdentityID == id.id && id.isSigningCapable
-                        Button {
-                            guard id.isSigningCapable else { return }
-                            selectedIdentityID = id.id
-                            errorMessage = nil
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: id.isEncryptionOnly
-                                    ? "lock.slash.fill"
-                                    : (isSelected ? "checkmark.circle.fill" : "circle"))
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(id.isEncryptionOnly ? .secondary : (isSelected ? .accentColor : .secondary))
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(id.displayName)
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundColor(id.isSigningCapable ? .primary : .secondary)
-                                        if id.isEncryptionOnly {
-                                            Text("Encryption Only — Not for PDF Signing")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundColor(.orange)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.orange.opacity(0.14))
-                                                .clipShape(Capsule())
-                                        } else {
-                                            Text("Signing • \(id.certificate.publicKeyAlgorithm) \(id.certificate.keySizeBits)b")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundColor(.green)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.green.opacity(0.14))
-                                                .clipShape(Capsule())
-                                        }
-                                    }
-                                    let orgPart = id.organization.isEmpty ? "" : "\(id.organization) • "
-                                    Text("\(orgPart)Issued by \(id.issuerName)")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                    if let expiry = id.certificate.notAfter {
-                                        let expired = id.certificate.isExpired()
-                                        Text(expired ? "Expired on \(shortDate(expiry))" : "Valid until \(shortDate(expiry)) • \(id.tokenLabel)")
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(expired ? .red : .secondary)
-                                    }
-                                }
-                                Spacer()
+                        PDFSignSheetIdentityRow(
+                            identity: id,
+                            isSelected: selectedIdentityID == id.id && id.isSigningCapable,
+                            expiryLabel: id.certificate.notAfter.map { expiry in
+                                let expired = id.certificate.isExpired()
+                                return (expired ? "Expired on \(shortDate(expiry))" : "Valid until \(shortDate(expiry)) • \(id.tokenLabel)", expired)
+                            },
+                            onSelect: {
+                                selectedIdentityID = id.id
+                                errorMessage = nil
                             }
-                            .padding(10)
-                            .background(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1.2)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .opacity(id.isSigningCapable ? 1.0 : 0.62)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!id.isSigningCapable)
-                        .pointingHand()
+                        )
                     }
                 }
             }
@@ -1347,5 +1288,94 @@ struct PDFDigitalSignSheetView: View {
         df.dateStyle = .medium
         df.timeStyle = .none
         return df.string(from: date)
+    }
+}
+
+private struct PDFSignSheetErrorBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.red)
+                .font(.system(size: 13))
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+private struct PDFSignSheetIdentityRow: View {
+    let identity: PDFSigningIdentity
+    let isSelected: Bool
+    let expiryLabel: (text: String, isExpired: Bool)?
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button {
+            guard identity.isSigningCapable else { return }
+            onSelect()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: identity.isEncryptionOnly
+                    ? "lock.slash.fill"
+                    : (isSelected ? "checkmark.circle.fill" : "circle"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(identity.isEncryptionOnly ? .secondary : (isSelected ? .accentColor : .secondary))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(identity.displayName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(identity.isSigningCapable ? .primary : .secondary)
+                        if identity.isEncryptionOnly {
+                            Text("Encryption Only — Not for PDF Signing")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14))
+                                .clipShape(Capsule())
+                        } else {
+                            Text("Signing • \(identity.certificate.publicKeyAlgorithm) \(identity.certificate.keySizeBits)b")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                    }
+                    let orgPart = identity.organization.isEmpty ? "" : "\(identity.organization) • "
+                    Text("\(orgPart)Issued by \(identity.issuerName)")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    if let expiryLabel {
+                        Text(expiryLabel.text)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(expiryLabel.isExpired ? .red : .secondary)
+                    }
+                }
+                Spacer()
+            }
+            .padding(10)
+            .background(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1.2)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .opacity(identity.isSigningCapable ? 1.0 : 0.62)
+        }
+        .buttonStyle(.plain)
+        .disabled(!identity.isSigningCapable)
+        .pointingHand()
     }
 }

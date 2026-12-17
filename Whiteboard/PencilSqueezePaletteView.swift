@@ -1755,6 +1755,36 @@ struct PencilSqueezePaletteView: View {
                 satelliteWings
 
                 // Main Liquid Glass Donut Ring
+                #if os(iOS)
+                radialRingContent(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
+                    .frame(width: Self.ringDiameter, height: Self.ringDiameter)
+                    .liquidGlassCircle()
+                    .shadow(color: Color.black.opacity(model.appSettings.isDarkMode ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
+                    .onContinuousHover(coordinateSpace: .local) { phase in
+                        switch phase {
+                        case .active(let pt):
+                            let dx = pt.x - Self.outerRadius
+                            let dy = pt.y - Self.outerRadius
+                            let dist = hypot(dx, dy)
+                            if dist >= Self.innerRadius && dist <= Self.outerRadius {
+                                let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
+                                if nextIdx != hoveredSlotIndex {
+                                    hoveredSlotIndex = nextIdx
+                                    if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
+                                        RadialHaptics.tick()
+                                    }
+                                }
+                            } else if hoveredSlotIndex != nil {
+                                hoveredSlotIndex = nil
+                            }
+                        case .ended:
+                            if hoveredSlotIndex != nil {
+                                hoveredSlotIndex = nil
+                            }
+                        }
+                    }
+                    .pointingHand()
+                #else
                 ZStack {
                     RadialDonutBackdropView(
                         isDark: model.appSettings.isDarkMode,
@@ -1762,72 +1792,7 @@ struct PencilSqueezePaletteView: View {
                     )
                     .equatable()
 
-                    // Pie-Wedge Hit Targets + Sector Highlights + Icons
-                    ZStack {
-                        ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
-                            if idx < sectors.count {
-                                let sec = sectors[idx]
-                                let isHighlighted = activeHighlightIdx == idx
-                                let wedge = AnnularWedgeShape(
-                                    innerRadius: Self.innerRadius + 2,
-                                    outerRadius: Self.outerRadius - 2,
-                                    startAngle: sec.startAngle,
-                                    endAngle: sec.endAngle
-                                )
-
-                                ZStack {
-                                    // Wedge sector background
-                                    wedge
-                                        .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
-                                        .overlay(
-                                            wedge.stroke(
-                                                isHighlighted && slot.isEnabled
-                                                    ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
-                                                    : Color.clear,
-                                                lineWidth: 1
-                                            )
-                                        )
-                                        .contentShape(wedge)
-                                        .onTapGesture {
-                                            guard slot.isEnabled else { return }
-                                            slot.onActivate()
-                                        }
-                                        .onLongPressGesture(minimumDuration: 0.32) {
-                                            guard slot.isEnabled, let lp = slot.onLongPress else { return }
-                                            lp()
-                                        }
-                                        .help(slot.tooltip)
-
-                                    // Slot Icon / Swatch / Width Dot centered in wedge
-                                    SlotIconView(icon: slot.icon)
-                                        .frame(width: 38, height: 38)
-                                        .foregroundColor(
-                                            !slot.isEnabled
-                                                ? .secondary.opacity(0.35)
-                                                : (slot.isDestructive
-                                                    ? .red
-                                                    : (slot.isActive
-                                                        ? .white
-                                                        : (slot.isAccent ? .accentColor : .primary)))
-                                        )
-                                        .background(
-                                            slot.isDestructive && slot.isEnabled
-                                                ? Color.red.opacity(0.12)
-                                                : (slot.isActive && slot.isEnabled
-                                                    ? Color.accentColor
-                                                    : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
-                                        )
-                                        .clipShape(Circle())
-                                        .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
-                                        .animation(.easeOut(duration: 0.12), value: isHighlighted)
-                                        .offset(sec.offset)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                        }
-                    }
-                    .id(ringMode.key)
-                    .transition(directionalTransition)
+                    radialWedgesLayer(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
 
                     // Live Context-Aware Center Hub
                     centerHub(
@@ -1859,6 +1824,7 @@ struct PencilSqueezePaletteView: View {
                     }
                 }
                 .pointingHand()
+                #endif
             }
             .frame(width: Self.shellSize, height: Self.shellSize)
         }
@@ -1919,6 +1885,102 @@ struct PencilSqueezePaletteView: View {
         case .none:
             return .opacity
         }
+    }
+
+    @ViewBuilder
+    private func radialRingContent(
+        slots: [SlotSpec],
+        sectors: [RadialSectorSpec],
+        activeHighlightIdx: Int?
+    ) -> some View {
+        let isDark = model.appSettings.isDarkMode
+        ZStack {
+            Circle()
+                .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
+                .frame(width: Self.ringDiameter, height: Self.ringDiameter)
+                .allowsHitTesting(false)
+            Circle()
+                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07), lineWidth: 0.75)
+                .frame(width: 86, height: 86)
+                .allowsHitTesting(false)
+
+            radialWedgesLayer(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
+
+            centerHub(
+                hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func radialWedgesLayer(
+        slots: [SlotSpec],
+        sectors: [RadialSectorSpec],
+        activeHighlightIdx: Int?
+    ) -> some View {
+        ZStack {
+            ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
+                if idx < sectors.count {
+                    let sec = sectors[idx]
+                    let isHighlighted = activeHighlightIdx == idx
+                    let wedge = AnnularWedgeShape(
+                        innerRadius: Self.innerRadius + 2,
+                        outerRadius: Self.outerRadius - 2,
+                        startAngle: sec.startAngle,
+                        endAngle: sec.endAngle
+                    )
+
+                    ZStack {
+                        wedge
+                            .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
+                            .overlay(
+                                wedge.stroke(
+                                    isHighlighted && slot.isEnabled
+                                        ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
+                                        : Color.clear,
+                                    lineWidth: 1
+                                )
+                            )
+                            .contentShape(wedge)
+                            .onTapGesture {
+                                guard slot.isEnabled else { return }
+                                slot.onActivate()
+                            }
+                            .onLongPressGesture(minimumDuration: 0.32) {
+                                guard slot.isEnabled, let lp = slot.onLongPress else { return }
+                                lp()
+                            }
+                            .help(slot.tooltip)
+
+                        SlotIconView(icon: slot.icon)
+                            .frame(width: 38, height: 38)
+                            .foregroundColor(
+                                !slot.isEnabled
+                                    ? .secondary.opacity(0.35)
+                                    : (slot.isDestructive
+                                        ? .red
+                                        : (slot.isActive
+                                            ? .white
+                                            : (slot.isAccent ? .accentColor : .primary)))
+                            )
+                            .background(
+                                slot.isDestructive && slot.isEnabled
+                                    ? Color.red.opacity(0.12)
+                                    : (slot.isActive && slot.isEnabled
+                                        ? Color.accentColor
+                                        : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
+                            )
+                            .clipShape(Circle())
+                            .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
+                            .animation(.easeOut(duration: 0.12), value: isHighlighted)
+                            .offset(sec.offset)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+        .id(ringMode.key)
+        .transition(directionalTransition)
     }
 
     private func wedgeFillColor(slot: SlotSpec, isHighlighted: Bool) -> Color {
@@ -2037,7 +2099,7 @@ struct PencilSqueezePaletteView: View {
             .background(Color.primary.opacity(0.07))
             .clipShape(Circle())
             .contentShape(Circle())
-            .pencilHoverEffect()
+            .pencilHoverEffectCircle()
             .animation(.spring(response: 0.2, dampingFraction: 0.82), value: isExpanded)
         }
         .buttonStyle(.plain)
@@ -2049,9 +2111,40 @@ struct PencilSqueezePaletteView: View {
 
     private var satelliteWings: some View {
         let isDark = model.appSettings.isDarkMode
-        let satRadius: CGFloat = 130
         let undoAngle = 135.0 * .pi / 180.0
         let redoAngle = 45.0 * .pi / 180.0
+
+        #if os(iOS)
+        let satRadius: CGFloat = 136
+        let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
+        let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
+
+        return ZStack {
+            satelliteCircleButton(
+                id: "undo",
+                icon: "arrow.uturn.backward",
+                iconOffset: undoOffset,
+                tooltip: "Undo",
+                enabled: model.canUndo
+            ) {
+                model.undo()
+                RadialHaptics.tick()
+            }
+
+            satelliteCircleButton(
+                id: "redo",
+                icon: "arrow.uturn.forward",
+                iconOffset: redoOffset,
+                tooltip: "Redo",
+                enabled: model.canRedo
+            ) {
+                model.redo()
+                RadialHaptics.tick()
+            }
+        }
+        .frame(width: Self.shellSize, height: Self.shellSize)
+        #else
+        let satRadius: CGFloat = 130
         let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
         let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
 
@@ -2113,7 +2206,47 @@ struct PencilSqueezePaletteView: View {
                 }
             }
         }
+        #endif
     }
+
+    #if os(iOS)
+    private func satelliteCircleButton(
+        id: String,
+        icon: String,
+        iconOffset: CGSize,
+        tooltip: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHov = hoveredSatellite == id
+        return Button(action: {
+            guard enabled else { return }
+            action()
+        }) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.45))
+                .frame(width: 38, height: 38)
+                .contentShape(Circle())
+                .scaleEffect(isHov && enabled ? 1.08 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHov)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .liquidGlassCircle(interactive: enabled)
+        .opacity(enabled ? 1.0 : 0.45)
+        .pencilHoverEffectCircle()
+        .onHover { hovering in
+            if hovering {
+                hoveredSatellite = id
+            } else if hoveredSatellite == id {
+                hoveredSatellite = nil
+            }
+        }
+        .help(tooltip)
+        .offset(iconOffset)
+    }
+    #endif
 
     private func satelliteWingButton(
         id: String,

@@ -304,11 +304,34 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func tabContent(model: DrawingModel) -> some View {
-        @Bindable var model = model
-
         switch selectedTab {
         case .appearance:
-            Section("Appearance & Canvas") {
+            appearanceSettingsTab(model: model)
+        case .tools:
+            toolsSettingsTab(model: model)
+        case .toolbar:
+            toolbarSettingsTab(model: model)
+        case .palettes:
+            palettesSettingsTab(model: model)
+        case .pdf:
+            pdfSettingsTab(model: model)
+        case .markdown:
+            markdownSettingsTab(model: model)
+        case .backup:
+            backupSettingsTab(model: model)
+        case .diagnostics:
+            diagnosticsSettingsTab(model: model)
+        #if os(macOS)
+        case .updates:
+            updatesSettingsTab()
+        #endif
+        }
+    }
+
+    @ViewBuilder
+    private func appearanceSettingsTab(model: DrawingModel) -> some View {
+        @Bindable var model = model
+        Section("Appearance & Canvas") {
                 Picker("Theme", selection: Binding(
                     get: { model.appSettings.themeMode },
                     set: { model.setThemeMode($0) }
@@ -346,9 +369,9 @@ struct SettingsView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
-            }
+        }
 
-            Section {
+        Section {
                 let leadingResolved = TabbedSwipeSpec.resolveActions(
                     side: .leading,
                     primary: model.appSettings.tabbedSwipeRightAction,
@@ -447,16 +470,19 @@ struct SettingsView: View {
                     }
                     .font(.callout)
                 }
-            } header: {
-                Text("Tabbed Sidebar Swipe Actions")
-            } footer: {
-                Text("Swipe left or right with two fingers on a trackpad (or touch on iPad) over any tab in Tabbed view to reveal quick actions.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+        } header: {
+            Text("Tabbed Sidebar Swipe Actions")
+        } footer: {
+            Text("Swipe left or right with two fingers on a trackpad (or touch on iPad) over any tab in Tabbed view to reveal quick actions.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
 
-        case .tools:
-            Section("Tools & Input") {
+    @ViewBuilder
+    private func toolsSettingsTab(model: DrawingModel) -> some View {
+        @Bindable var model = model
+        Section("Tools & Input") {
                 Picker("Default Tool", selection: $model.currentTool) {
                     Text("Pen").tag(Tool.pen)
                     Text("Sharpie").tag(Tool.sharpie)
@@ -539,26 +565,29 @@ struct SettingsView: View {
                 } label: {
                     Label("Reset Toolbar Layout", systemImage: "arrow.counterclockwise")
                 }
-            }
+        }
+    }
 
-        case .toolbar:
-            Section {
+    @ViewBuilder
+    private func toolbarSettingsTab(model: DrawingModel) -> some View {
+        @Bindable var model = model
+        Section {
                 Picker("Dock Position", selection: $model.appSettings.toolbarDockEdge) {
                     ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
                         Text(edge.rawValue).tag(edge)
                     }
                 }
                 .pickerStyle(.segmented)
-            } header: {
-                Text("Toolbar Dock")
-            } footer: {
-                Text("Right-click the toolbar on the canvas anytime to customize or change dock position.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+        } header: {
+            Text("Toolbar Dock")
+        } footer: {
+            Text("Right-click the toolbar on the canvas anytime to customize or change dock position.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
 
-            let pinnedItems = model.pinnedToolbarItems.filter { $0 != .home }
-            Section {
+        let pinnedItems = model.pinnedToolbarItems.filter { $0 != .home }
+        Section {
                 if pinnedItems.isEmpty {
                     Text("No tools pinned. Add tools from the Available section below.")
                         .font(.callout)
@@ -619,12 +648,12 @@ struct SettingsView: View {
                         }
                     }
                 }
-            } header: {
-                Text("Pinned on Toolbar (\(pinnedItems.count))")
-            }
+        } header: {
+            Text("Pinned on Toolbar (\(pinnedItems.count))")
+        }
 
-            let availableItems = model.unpinnedToolbarItems.filter { $0 != .home }
-            Section {
+        let availableItems = model.unpinnedToolbarItems.filter { $0 != .home }
+        Section {
                 ForEach(availableItems) { item in
                     HStack(spacing: 10) {
                         Image(systemName: item.systemImage)
@@ -652,25 +681,27 @@ struct SettingsView: View {
                         .buttonStyle(.borderless)
                     }
                 }
-            } header: {
-                Text("Available Tools & Actions")
-            } footer: {
-                Text("Pin Shapes, Text, Cut, Bring to Front, Send to Back, or any other tool directly onto your main toolbar and radial wheel.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+        } header: {
+            Text("Available Tools & Actions")
+        } footer: {
+            Text("Pin Shapes, Text, Cut, Bring to Front, Send to Back, or any other tool directly onto your main toolbar and radial wheel.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
 
-            Section {
+        Section {
                 Button {
                     model.resetToolbarLayout()
                     showStatus("Toolbar layout reset to defaults.")
                 } label: {
                     Label("Reset to Default Toolbar", systemImage: "arrow.counterclockwise")
                 }
-            }
+        }
+    }
 
-        case .palettes:
-            Section {
+    @ViewBuilder
+    private func palettesSettingsTab(model: DrawingModel) -> some View {
+        Section {
                 Picker("Palette Theme", selection: $paletteEditDark) {
                     Text("Light Mode").tag(false)
                     Text("Dark Mode").tag(true)
@@ -680,14 +711,17 @@ struct SettingsView: View {
                 ForEach(Self.paletteTools, id: \.tool) { entry in
                     paletteEditorRow(tool: entry.tool, name: entry.name, icon: entry.icon)
                 }
-            } header: {
-                Text("Color Palettes")
-            } footer: {
-                Text("Customize the 8 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.")
-            }
+        } header: {
+            Text("Color Palettes")
+        } footer: {
+            Text("Customize the 8 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.")
+        }
+    }
 
-        case .pdf:
-            Section {
+    @ViewBuilder
+    private func pdfSettingsTab(model: DrawingModel) -> some View {
+        @Bindable var model = model
+        Section {
                 Picker("Default Page Layout", selection: $model.appSettings.defaultPDFScrollMode) {
                     Text("Continuous (Vertical)").tag(PDFScrollMode.continuous)
                     Text("Continuous (Horizontal)").tag(PDFScrollMode.continuousHorizontal)
@@ -718,14 +752,17 @@ struct SettingsView: View {
                 Toggle("Lock Zoom by Default", isOn: $model.appSettings.defaultPDFZoomLocked)
 
                 Toggle("Show Sidebar When Opening PDFs", isOn: $model.appSettings.defaultShowPDFSidebar)
-            } header: {
-                Text("PDF Reader")
-            } footer: {
-                Text("Applied automatically whenever you open a PDF document. You can still override view options per document from the PDF toolbar.")
-            }
+        } header: {
+            Text("PDF Reader")
+        } footer: {
+            Text("Applied automatically whenever you open a PDF document. You can still override view options per document from the PDF toolbar.")
+        }
+    }
 
-        case .markdown:
-            Section {
+    @ViewBuilder
+    private func markdownSettingsTab(model: DrawingModel) -> some View {
+        @Bindable var model = model
+        Section {
                 Picker("Default View", selection: $model.appSettings.defaultMarkdownViewMode) {
                     Text("Read").tag(MarkdownViewMode.read)
                     Text("Split").tag(MarkdownViewMode.split)
@@ -736,14 +773,16 @@ struct SettingsView: View {
                     "Double-Click Read View to Edit (Esc to Exit)",
                     isOn: $model.appSettings.markdownDoubleClickToEdit
                 )
-            } header: {
-                Text("Markdown")
-            } footer: {
-                Text("Applied automatically whenever you create or open a Markdown (.md) file. You can still switch between Read, Split, and Edit per file from the toolbar. When quick edit is enabled, double-clicking in Read view switches to Edit view and pressing Esc returns to Read view.")
-            }
+        } header: {
+            Text("Markdown")
+        } footer: {
+            Text("Applied automatically whenever you create or open a Markdown (.md) file. You can still switch between Read, Split, and Edit per file from the toolbar. When quick edit is enabled, double-clicking in Read view switches to Edit view and pressing Esc returns to Read view.")
+        }
+    }
 
-        case .backup:
-            Section {
+    @ViewBuilder
+    private func backupSettingsTab(model: DrawingModel) -> some View {
+        Section {
                 HStack(spacing: 10) {
                     Button {
                         prepareExport()
@@ -770,14 +809,16 @@ struct SettingsView: View {
                     Label("Reset All Settings to Factory Defaults", systemImage: "arrow.counterclockwise")
                 }
                 .pointingHand()
-            } header: {
-                Text("Backup & Restore")
-            } footer: {
-                Text("Exported settings files (.json) include appearance, canvas defaults, tool preferences, color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.")
-            }
+        } header: {
+            Text("Backup & Restore")
+        } footer: {
+            Text("Exported settings files (.json) include appearance, canvas defaults, tool preferences, color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.")
+        }
+    }
 
-        case .diagnostics:
-            Section {
+    @ViewBuilder
+    private func diagnosticsSettingsTab(model: DrawingModel) -> some View {
+        Section {
                 Toggle("Enable Diagnostic Logs", isOn: Binding(
                     get: { model.appSettings.enableDiagnosticLogs },
                     set: { enabled in
@@ -839,19 +880,21 @@ struct SettingsView: View {
                     .liquidGlassButton()
                     .pointingHand()
                 }
-            } header: {
-                Text("Diagnostics & Troubleshooting")
-            } footer: {
-                #if os(macOS)
-                Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to ~/tissue-box-diagnostics.log in your home directory. Logs never leave your device.")
-                #else
-                Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to Documents/tissue-box-diagnostics.log. Logs never leave your device.")
-                #endif
-            }
+        } header: {
+            Text("Diagnostics & Troubleshooting")
+        } footer: {
+            #if os(macOS)
+            Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to ~/tissue-box-diagnostics.log in your home directory. Logs never leave your device.")
+            #else
+            Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to Documents/tissue-box-diagnostics.log. Logs never leave your device.")
+            #endif
+        }
+    }
 
-        #if os(macOS)
-        case .updates:
-            Section("Software Updates") {
+    #if os(macOS)
+    @ViewBuilder
+    private func updatesSettingsTab() -> some View {
+        Section("Software Updates") {
                 Toggle("Automatically Check for Updates", isOn: Binding(
                     get: { updater.automaticChecksEnabled },
                     set: { updater.automaticChecksEnabled = $0 }
@@ -886,10 +929,9 @@ struct SettingsView: View {
                     .liquidGlassButton()
                     .pointingHand()
                 }
-            }
-        #endif
         }
     }
+    #endif
 
     private func prepareExport() {
         do {

@@ -324,31 +324,10 @@ struct WelcomeView: View {
                 .walkthroughAnchor(.welcomeSidebar)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 260)
         } detail: {
-            ZStack(alignment: .bottom) {
-                mainContent(boards: currentDisplayedBoards, folderNameByBoardId: folderNameMap)
-                    .walkthroughAnchor(.welcomeContent)
-                    .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
-
-                if let toast = undoToast {
-                    undoToastView(toast)
-                        .padding(.bottom, 20)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            #if os(macOS)
-            .background(isDark ? Color(red: 18/255, green: 18/255, blue: 20/255) : Color(.windowBackgroundColor))
-            #else
-            .background(isDark ? Color.black : Color(.systemBackground))
-            #endif
-            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: undoToast)
-            .navigationTitle(sectionTitle)
-            #if os(macOS)
-            .navigationSubtitle(headerSubtitle(displayedCount: currentDisplayedBoards.count))
-            #endif
-            .searchable(text: $searchText, isPresented: $isSearchPresented, placement: .toolbar, prompt: "Search")
-            .toolbar {
-                titlebarToolbarItems
-            }
+            welcomeDetailPane(
+                currentDisplayedBoards: currentDisplayedBoards,
+                folderNameMap: folderNameMap
+            )
         }
         .navigationSplitViewStyle(.balanced)
         #if os(macOS)
@@ -369,91 +348,74 @@ struct WelcomeView: View {
             installListKeyMonitor()
             #endif
         }
-        .onDisappear {
-            #if os(macOS)
-            removeListKeyMonitor()
-            #endif
-        }
-        .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
-            if model.showWelcomeWalkthrough {
-                WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
+        .modifier(WelcomeLifecycleAndDropModifier(
+            model: model,
+            selection: selection,
+            viewMode: viewMode,
+            searchText: searchText,
+            activeFolderId: activeFolderId,
+            keyboardShortcuts: welcomeKeyboardShortcuts,
+            onSelectionChange: { newSelection in
+                syncWelcomeFolderName(for: newSelection)
+                listSelection.clear()
+            },
+            onViewModeChange: {
+                listSelection.clear()
+            },
+            onSearchTextChange: {
+                listSelection.prune(validIds: Set(visibleListBoardIds))
+            },
+            onDisappearAction: {
+                #if os(macOS)
+                removeListKeyMonitor()
+                #endif
+            }
+        ))
+        .modifier(WelcomeAlertsAndExportModifier(
+            model: model,
+            showNewFolder: $showNewFolder,
+            newFolderName: $newFolderName,
+            showRenameFolder: $showRenameFolder,
+            renameFolderId: $renameFolderId,
+            renameFolderText: $renameFolderText,
+            showEmptyTrashAlert: $showEmptyTrashAlert,
+            permanentDeleteEntry: $permanentDeleteEntry,
+            showingWelcomeExporter: $showingWelcomeExporter,
+            welcomeExportDocument: welcomeExportDocument,
+            welcomeExportType: welcomeExportType,
+            welcomeExportName: welcomeExportName
+        ))
+    }
+
+    @ViewBuilder
+    private func welcomeDetailPane(
+        currentDisplayedBoards: [BoardMeta],
+        folderNameMap: [String: String]
+    ) -> some View {
+        ZStack(alignment: .bottom) {
+            mainContent(boards: currentDisplayedBoards, folderNameByBoardId: folderNameMap)
+                .walkthroughAnchor(.welcomeContent)
+                .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
+
+            if let toast = undoToast {
+                undoToastView(toast)
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .onDrop(
-            of: ExternalFileDrop.documentDropUTTypes,
-            isTargeted: Binding(
-                get: { model.isExternalFileDragTargeted },
-                set: { model.isExternalFileDragTargeted = $0 }
-            )
-        ) { providers in
-            let targetFolderId = activeFolderId
-            return ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
-                model.handleDroppedFiles(
-                    payloads,
-                    unsupportedCount: unsupported,
-                    folderId: targetFolderId,
-                    allowImages: false
-                )
-            }
-        }
-        .onChange(of: selection) { _, newSelection in
-            syncWelcomeFolderName(for: newSelection)
-            listSelection.clear()
-        }
-        .onChange(of: viewMode) { _, _ in
-            listSelection.clear()
-        }
-        .onChange(of: searchText) { _, _ in
-            listSelection.prune(validIds: Set(visibleListBoardIds))
-        }
-        .background(welcomeKeyboardShortcuts)
-        .alert("New Folder", isPresented: $showNewFolder) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Create") {
-                let name = newFolderName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty { model.createFolder(name: name) }
-                newFolderName = ""
-            }
-            Button("Cancel", role: .cancel) { newFolderName = "" }
-        } message: { Text("Enter a name for the new folder") }
-        .alert("Rename Folder", isPresented: $showRenameFolder) {
-            TextField("Folder name", text: $renameFolderText)
-            Button("Rename") {
-                let name = renameFolderText.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty, let id = renameFolderId { model.renameFolder(id: id, to: name) }
-                renameFolderId = nil
-            }
-            Button("Cancel", role: .cancel) { renameFolderId = nil }
-        } message: { Text("Enter a new name for the folder") }
-        .alert("Empty Trash?", isPresented: $showEmptyTrashAlert) {
-            Button("Empty Trash", role: .destructive) { model.emptyTrash() }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("All \(model.trashedBoards.count) deleted tissues will be permanently removed. This cannot be undone.")
-        }
-        .alert("Delete Permanently?", isPresented: Binding(
-            get: { permanentDeleteEntry != nil },
-            set: { if !$0 { permanentDeleteEntry = nil } }
-        )) {
-            Button("Delete Permanently", role: .destructive) {
-                if let entry = permanentDeleteEntry {
-                    model.permanentlyDeleteTrashedBoard(id: entry.id)
-                }
-                permanentDeleteEntry = nil
-            }
-            Button("Cancel", role: .cancel) { permanentDeleteEntry = nil }
-        } message: {
-            Text("\"\(permanentDeleteEntry?.name ?? "")\" will be permanently deleted. This cannot be undone.")
-        }
-        .fileExporter(
-            isPresented: $showingWelcomeExporter,
-            document: welcomeExportDocument,
-            contentType: welcomeExportType,
-            defaultFilename: welcomeExportName
-        ) { result in
-            if case .failure(let error) = result {
-                model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
-            }
+        #if os(macOS)
+        .background(isDark ? Color(red: 18/255, green: 18/255, blue: 20/255) : Color(.windowBackgroundColor))
+        #else
+        .background(isDark ? Color.black : Color(.systemBackground))
+        #endif
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: undoToast)
+        .navigationTitle(sectionTitle)
+        #if os(macOS)
+        .navigationSubtitle(headerSubtitle(displayedCount: currentDisplayedBoards.count))
+        #endif
+        .searchable(text: $searchText, isPresented: $isSearchPresented, placement: .toolbar, prompt: "Search")
+        .toolbar {
+            titlebarToolbarItems
         }
     }
 
@@ -1800,95 +1762,18 @@ struct WelcomeView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(Color.accentColor.opacity(isDark ? 0.14 : 0.10))
-                    .frame(width: 68, height: 68)
-                Image(systemName: emptyStateIcon)
-                    .font(.system(size: 28, weight: .medium))
-                    .foregroundColor(.accentColor)
-            }
-
-            VStack(spacing: 6) {
-                Text(emptyStateTitle)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .multilineTextAlignment(.center)
-                Text(emptyStateSubtitle)
-                    .font(.system(size: 13))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(2)
-                    .frame(maxWidth: 340)
-            }
-
-            LiquidGlassContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    if !searchText.isEmpty {
-                        Button(action: { searchText = "" }) {
-                            Label("Clear Search", systemImage: "xmark.circle")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                        }
-                        .liquidGlassProminentButton()
-                        .pointingHand()
-
-                        if selection != .all {
-                            Button(action: { selection = .all }) {
-                                Text("Search All Tissues")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                            }
-                            .liquidGlassButton()
-                            .pointingHand()
-                        }
-                    } else {
-                        Menu {
-                            Button(action: createNewBoard) {
-                                Label("Tissue", systemImage: "scribble.variable")
-                            }
-                            Button(action: createNewMarkdownBoard) {
-                                Label("Markdown", systemImage: "doc.text")
-                            }
-                        } label: {
-                            Label("New", systemImage: "plus")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                        }
-                        .menuStyle(.button)
-                        .liquidGlassProminentButton()
-                        .pointingHand()
-
-                        if selection == .all || (selection == .recents && model.boards.isEmpty) {
-                            Button(action: { model.pendingAction = .open }) {
-                                Label("Open File…", systemImage: "folder")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                            }
-                            .liquidGlassButton()
-                            .pointingHand()
-                        } else {
-                            Button(action: { selection = .all }) {
-                                Label("Browse All Tissues", systemImage: "square.grid.2x2")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                            }
-                            .liquidGlassButton()
-                            .pointingHand()
-                        }
-                    }
-                }
-            }
-            .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 32)
-        .padding(.top, 96)
+        WelcomeEmptyStateView(
+            isDark: isDark,
+            icon: emptyStateIcon,
+            title: emptyStateTitle,
+            subtitle: emptyStateSubtitle,
+            searchText: $searchText,
+            selection: $selection,
+            hasBoards: !model.boards.isEmpty,
+            onCreateTissue: createNewBoard,
+            onCreateMarkdown: createNewMarkdownBoard,
+            onOpenFile: { model.pendingAction = .open }
+        )
     }
 
     // MARK: - Interactions
@@ -3269,5 +3154,221 @@ private struct PointingHandModifier: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+private struct WelcomeEmptyStateView: View {
+    let isDark: Bool
+    let icon: String
+    let title: String
+    let subtitle: String
+    @Binding var searchText: String
+    @Binding var selection: WelcomeView.SidebarSelection
+    let hasBoards: Bool
+    let onCreateTissue: () -> Void
+    let onCreateMarkdown: () -> Void
+    let onOpenFile: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(isDark ? 0.14 : 0.10))
+                    .frame(width: 68, height: 68)
+                Image(systemName: icon)
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundColor(.accentColor)
+            }
+
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .multilineTextAlignment(.center)
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+                    .frame(maxWidth: 340)
+            }
+
+            LiquidGlassContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if !searchText.isEmpty {
+                        Button(action: { searchText = "" }) {
+                            Label("Clear Search", systemImage: "xmark.circle")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                        }
+                        .liquidGlassProminentButton()
+                        .pointingHand()
+
+                        if selection != .all {
+                            Button(action: { selection = .all }) {
+                                Text("Search All Tissues")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
+                        }
+                    } else {
+                        Menu {
+                            Button(action: onCreateTissue) {
+                                Label("Tissue", systemImage: "scribble.variable")
+                            }
+                            Button(action: onCreateMarkdown) {
+                                Label("Markdown", systemImage: "doc.text")
+                            }
+                        } label: {
+                            Label("New", systemImage: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                        }
+                        .menuStyle(.button)
+                        .liquidGlassProminentButton()
+                        .pointingHand()
+
+                        if selection == .all || (selection == .recents && !hasBoards) {
+                            Button(action: onOpenFile) {
+                                Label("Open File…", systemImage: "folder")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
+                        } else {
+                            Button(action: { selection = .all }) {
+                                Label("Browse All Tissues", systemImage: "square.grid.2x2")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                            }
+                            .liquidGlassButton()
+                            .pointingHand()
+                        }
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.top, 96)
+    }
+}
+
+private struct WelcomeLifecycleAndDropModifier<Shortcuts: View>: ViewModifier {
+    var model: DrawingModel
+    let selection: WelcomeView.SidebarSelection
+    let viewMode: WelcomeView.ViewMode
+    let searchText: String
+    let activeFolderId: String?
+    let keyboardShortcuts: Shortcuts
+    let onSelectionChange: (WelcomeView.SidebarSelection) -> Void
+    let onViewModeChange: () -> Void
+    let onSearchTextChange: () -> Void
+    let onDisappearAction: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onDisappear { onDisappearAction() }
+            .overlayPreferenceValue(WalkthroughAnchorKey.self) { anchors in
+                if model.showWelcomeWalkthrough {
+                    WalkthroughOverlayView(mode: .welcome, model: model, anchors: anchors)
+                }
+            }
+            .onDrop(
+                of: ExternalFileDrop.documentDropUTTypes,
+                isTargeted: Binding(
+                    get: { model.isExternalFileDragTargeted },
+                    set: { model.isExternalFileDragTargeted = $0 }
+                )
+            ) { providers in
+                let targetFolderId = activeFolderId
+                return ExternalFileDrop.loadDroppedFiles(from: providers, allowImages: false) { payloads, unsupported in
+                    model.handleDroppedFiles(
+                        payloads,
+                        unsupportedCount: unsupported,
+                        folderId: targetFolderId,
+                        allowImages: false
+                    )
+                }
+            }
+            .onChange(of: selection) { _, newSelection in onSelectionChange(newSelection) }
+            .onChange(of: viewMode) { _, _ in onViewModeChange() }
+            .onChange(of: searchText) { _, _ in onSearchTextChange() }
+            .background(keyboardShortcuts)
+    }
+}
+
+private struct WelcomeAlertsAndExportModifier: ViewModifier {
+    var model: DrawingModel
+    @Binding var showNewFolder: Bool
+    @Binding var newFolderName: String
+    @Binding var showRenameFolder: Bool
+    @Binding var renameFolderId: String?
+    @Binding var renameFolderText: String
+    @Binding var showEmptyTrashAlert: Bool
+    @Binding var permanentDeleteEntry: TrashEntry?
+    @Binding var showingWelcomeExporter: Bool
+    let welcomeExportDocument: ExportDocument
+    let welcomeExportType: UTType
+    let welcomeExportName: String
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Folder", isPresented: $showNewFolder) {
+                TextField("Folder name", text: $newFolderName)
+                Button("Create") {
+                    let name = newFolderName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty { model.createFolder(name: name) }
+                    newFolderName = ""
+                }
+                Button("Cancel", role: .cancel) { newFolderName = "" }
+            } message: { Text("Enter a name for the new folder") }
+            .alert("Rename Folder", isPresented: $showRenameFolder) {
+                TextField("Folder name", text: $renameFolderText)
+                Button("Rename") {
+                    let name = renameFolderText.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty, let id = renameFolderId { model.renameFolder(id: id, to: name) }
+                    renameFolderId = nil
+                }
+                Button("Cancel", role: .cancel) { renameFolderId = nil }
+            } message: { Text("Enter a new name for the folder") }
+            .alert("Empty Trash?", isPresented: $showEmptyTrashAlert) {
+                Button("Empty Trash", role: .destructive) { model.emptyTrash() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("All \(model.trashedBoards.count) deleted tissues will be permanently removed. This cannot be undone.")
+            }
+            .alert("Delete Permanently?", isPresented: Binding(
+                get: { permanentDeleteEntry != nil },
+                set: { if !$0 { permanentDeleteEntry = nil } }
+            )) {
+                Button("Delete Permanently", role: .destructive) {
+                    if let entry = permanentDeleteEntry {
+                        model.permanentlyDeleteTrashedBoard(id: entry.id)
+                    }
+                    permanentDeleteEntry = nil
+                }
+                Button("Cancel", role: .cancel) { permanentDeleteEntry = nil }
+            } message: {
+                Text("\"\(permanentDeleteEntry?.name ?? "")\" will be permanently deleted. This cannot be undone.")
+            }
+            .fileExporter(
+                isPresented: $showingWelcomeExporter,
+                document: welcomeExportDocument,
+                contentType: welcomeExportType,
+                defaultFilename: welcomeExportName
+            ) { result in
+                if case .failure(let error) = result {
+                    model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+                }
+            }
     }
 }

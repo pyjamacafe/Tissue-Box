@@ -335,81 +335,13 @@ struct TabbedLibrarySidebarView: View {
             Divider().opacity(isDark ? 0.28 : 0.45)
 
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    // 1. Recents (hidden during active search to prevent duplicate hits)
-                    if !isSearching && !recents.isEmpty {
-                        collapsibleGroup(
-                            key: TabbedSidebarSpec.recentsGroupKey,
-                            icon: "clock",
-                            iconColor: .accentColor,
-                            title: "Recents",
-                            count: recents.count,
-                            folderId: nil,
-                            acceptsDrop: false,
-                            boards: recents,
-                            folderIdByBoardId: folderIdByBoardId
-                        )
-                    }
-
-                    // 2. User Folders
-                    ForEach(sections.folders) { folderSection in
-                        collapsibleGroup(
-                            key: folderSection.id,
-                            icon: "folder.fill",
-                            iconColor: isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : Color(red: 0.18, green: 0.56, blue: 0.96),
-                            title: folderSection.name,
-                            count: folderSection.boards.count,
-                            folderId: folderSection.folderId,
-                            acceptsDrop: true,
-                            boards: folderSection.boards,
-                            folderIdByBoardId: folderIdByBoardId
-                        )
-                    }
-
-                    // 3. Unfiled
-                    if !sections.unfiled.boards.isEmpty || !model.folders.isEmpty {
-                        collapsibleGroup(
-                            key: TabbedSidebarSpec.unfiledGroupKey,
-                            icon: "tray",
-                            iconColor: .secondary,
-                            title: "Unfiled",
-                            count: sections.unfiled.boards.count,
-                            folderId: nil,
-                            acceptsDrop: true,
-                            boards: sections.unfiled.boards,
-                            folderIdByBoardId: folderIdByBoardId
-                        )
-                    }
-
-                    // Empty search state
-                    if isSearching
-                        && sections.folders.allSatisfy({ $0.boards.isEmpty })
-                        && sections.unfiled.boards.isEmpty
-                        && trashEntries.isEmpty {
-                        VStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 20))
-                                .foregroundColor(.secondary.opacity(0.65))
-                            Text("No matching items")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundColor(.secondary)
-                            Button("Clear Search") {
-                                searchText = ""
-                            }
-                            .font(.system(size: 11.5))
-                            .buttonStyle(.plain)
-                            .foregroundColor(.accentColor)
-                            .pointingHand()
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                    }
-
-                    // 4. Recently Deleted
-                    if !trashEntries.isEmpty || (!isSearching && !model.trashedBoards.isEmpty) {
-                        trashCollapsibleGroup(entries: trashEntries)
-                    }
-                }
+                sidebarScrollGroupsContent(
+                    folders: sections.folders,
+                    unfiled: sections.unfiled,
+                    recents: recents,
+                    trashEntries: trashEntries,
+                    folderIdByBoardId: folderIdByBoardId
+                )
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
             }
@@ -428,131 +360,119 @@ struct TabbedLibrarySidebarView: View {
                 .allowsHitTesting(false)
         }
         .foregroundColor(isDark ? .white : .primary)
-        .onAppear {
-            let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: collapsedGroupsJSON)
-            if decoded != cachedCollapsedKeys {
-                cachedCollapsedKeys = decoded
-            }
-        }
-        .onChange(of: collapsedGroupsJSON) { _, newJSON in
-            let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: newJSON)
-            if decoded != cachedCollapsedKeys {
-                cachedCollapsedKeys = decoded
-            }
-        }
-        .onDrop(
-            of: ExternalFileDrop.documentDropUTTypes,
-            isTargeted: Binding(
-                get: { model.isExternalFileDragTargeted },
-                set: { model.isExternalFileDragTargeted = $0 }
-            )
-        ) { providers in
-            handleExternalFileDrop(providers, folderId: nil)
-        }
         .onChange(of: searchFieldFocused) { _, focused in
             model.isSidebarTextInputFocused = focused
         }
-        .onChange(of: model.currentBoardId) { _, _ in
-            resetAllSwipes()
-        }
-        .onChange(of: model.selectedTabbedTrashId) { _, _ in
-            resetAllSwipes()
-        }
-        .onChange(of: model.showWelcome) { _, _ in
-            resetAllSwipes()
-        }
-        .onChange(of: searchText) { _, _ in
-            resetAllSwipes()
-        }
-        .onChange(of: sortRaw) { _, _ in
-            resetAllSwipes()
-        }
-        .onChange(of: sortAscending) { _, _ in
-            resetAllSwipes()
-        }
-        .onDisappear {
-            model.isSidebarTextInputFocused = false
-            resetAllSwipes()
-        }
-        .alert("New Folder", isPresented: $showNewFolderAlert) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Cancel", role: .cancel) { newFolderName = "" }
-            Button("Create") {
-                let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    model.createFolder(name: trimmed)
-                }
-                newFolderName = ""
+        .modifier(TabbedSidebarObserversModifier(
+            model: model,
+            collapsedGroupsJSON: collapsedGroupsJSON,
+            cachedCollapsedKeys: $cachedCollapsedKeys,
+            searchText: searchText,
+            sortRaw: sortRaw,
+            sortAscending: sortAscending,
+            onDropProviders: { providers in
+                handleExternalFileDrop(providers, folderId: nil)
+            },
+            onResetSwipes: resetAllSwipes
+        ))
+        .modifier(TabbedSidebarAlertsAndExportModifier(
+            model: model,
+            showNewFolderAlert: $showNewFolderAlert,
+            newFolderName: $newFolderName,
+            renameFolderTarget: $renameFolderTarget,
+            renameFolderText: $renameFolderText,
+            renameBoardTarget: $renameBoardTarget,
+            renameBoardText: $renameBoardText,
+            showEmptyTrashAlert: $showEmptyTrashAlert,
+            permanentDeleteTarget: $permanentDeleteTarget,
+            showingExporter: $showingExporter,
+            exportDocument: exportDocument,
+            exportType: exportType,
+            exportName: exportName
+        ))
+    }
+
+    @ViewBuilder
+    private func sidebarScrollGroupsContent(
+        folders: [TabbedSidebarSpec.FolderSection],
+        unfiled: TabbedSidebarSpec.FolderSection,
+        recents: [BoardMeta],
+        trashEntries: [TrashEntry],
+        folderIdByBoardId: [String: String]
+    ) -> some View {
+        LazyVStack(alignment: .leading, spacing: 6) {
+            // 1. Recents (hidden during active search to prevent duplicate hits)
+            if !isSearching && !recents.isEmpty {
+                collapsibleGroup(
+                    key: TabbedSidebarSpec.recentsGroupKey,
+                    icon: "clock",
+                    iconColor: .accentColor,
+                    title: "Recents",
+                    count: recents.count,
+                    folderId: nil,
+                    acceptsDrop: false,
+                    boards: recents,
+                    folderIdByBoardId: folderIdByBoardId
+                )
             }
-        }
-        .alert("Rename Folder", isPresented: Binding(
-            get: { renameFolderTarget != nil },
-            set: { if !$0 { renameFolderTarget = nil } }
-        )) {
-            TextField("Folder name", text: $renameFolderText)
-            Button("Cancel", role: .cancel) { renameFolderTarget = nil }
-            Button("Rename") {
-                if let folder = renameFolderTarget {
-                    let trimmed = renameFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        model.renameFolder(id: folder.id, to: trimmed)
+
+            // 2. User Folders
+            ForEach(folders) { folderSection in
+                collapsibleGroup(
+                    key: folderSection.id,
+                    icon: "folder.fill",
+                    iconColor: isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : Color(red: 0.18, green: 0.56, blue: 0.96),
+                    title: folderSection.name,
+                    count: folderSection.boards.count,
+                    folderId: folderSection.folderId,
+                    acceptsDrop: true,
+                    boards: folderSection.boards,
+                    folderIdByBoardId: folderIdByBoardId
+                )
+            }
+
+            // 3. Unfiled
+            if !unfiled.boards.isEmpty || !model.folders.isEmpty {
+                collapsibleGroup(
+                    key: TabbedSidebarSpec.unfiledGroupKey,
+                    icon: "tray",
+                    iconColor: .secondary,
+                    title: "Unfiled",
+                    count: unfiled.boards.count,
+                    folderId: nil,
+                    acceptsDrop: true,
+                    boards: unfiled.boards,
+                    folderIdByBoardId: folderIdByBoardId
+                )
+            }
+
+            // Empty search state
+            if isSearching
+                && folders.allSatisfy({ $0.boards.isEmpty })
+                && unfiled.boards.isEmpty
+                && trashEntries.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 20))
+                        .foregroundColor(.secondary.opacity(0.65))
+                    Text("No matching items")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Button("Clear Search") {
+                        searchText = ""
                     }
+                    .font(.system(size: 11.5))
+                    .buttonStyle(.plain)
+                    .foregroundColor(.accentColor)
+                    .pointingHand()
                 }
-                renameFolderTarget = nil
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
             }
-        }
-        .alert("Rename Item", isPresented: Binding(
-            get: { renameBoardTarget != nil },
-            set: { if !$0 { renameBoardTarget = nil } }
-        )) {
-            TextField("Title", text: $renameBoardText)
-            Button("Cancel", role: .cancel) { renameBoardTarget = nil }
-            Button("Rename") {
-                if let board = renameBoardTarget {
-                    let trimmed = renameBoardText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        model.renameBoard(id: board.id, to: trimmed)
-                    }
-                }
-                renameBoardTarget = nil
-            }
-        }
-        .alert("Empty Recently Deleted?", isPresented: $showEmptyTrashAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Empty Trash", role: .destructive) {
-                model.selectedTabbedTrashId = nil
-                model.emptyTrash()
-            }
-        } message: {
-            Text("This permanently deletes \(model.trashedBoards.count) item(s) and cannot be undone.")
-        }
-        .alert("Delete Permanently?", isPresented: Binding(
-            get: { permanentDeleteTarget != nil },
-            set: { if !$0 { permanentDeleteTarget = nil } }
-        )) {
-            Button("Cancel", role: .cancel) { permanentDeleteTarget = nil }
-            Button("Delete", role: .destructive) {
-                if let entry = permanentDeleteTarget {
-                    if model.selectedTabbedTrashId == entry.id {
-                        model.selectedTabbedTrashId = nil
-                    }
-                    model.permanentlyDeleteTrashedBoard(id: entry.id)
-                }
-                permanentDeleteTarget = nil
-            }
-        } message: {
-            if let entry = permanentDeleteTarget {
-                Text("\"\(entry.name)\" will be permanently deleted.")
-            }
-        }
-        .fileExporter(
-            isPresented: $showingExporter,
-            document: exportDocument,
-            contentType: exportType,
-            defaultFilename: exportName
-        ) { result in
-            if case .failure(let error) = result {
-                model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+
+            // 4. Recently Deleted
+            if !trashEntries.isEmpty || (!isSearching && !model.trashedBoards.isEmpty) {
+                trashCollapsibleGroup(entries: trashEntries)
             }
         }
     }
@@ -2098,5 +2018,152 @@ struct TabbedTrashDetailView: View {
         } message: {
             Text("\"\(entry.name)\" will be permanently deleted and cannot be undone.")
         }
+    }
+}
+
+private struct TabbedSidebarObserversModifier: ViewModifier {
+    var model: DrawingModel
+    let collapsedGroupsJSON: String
+    @Binding var cachedCollapsedKeys: Set<String>
+    let searchText: String
+    let sortRaw: String
+    let sortAscending: Bool
+    let onDropProviders: ([NSItemProvider]) -> Bool
+    let onResetSwipes: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: collapsedGroupsJSON)
+                if decoded != cachedCollapsedKeys {
+                    cachedCollapsedKeys = decoded
+                }
+            }
+            .onChange(of: collapsedGroupsJSON) { _, newJSON in
+                let decoded = TabbedSidebarSpec.decodeCollapsedKeys(from: newJSON)
+                if decoded != cachedCollapsedKeys {
+                    cachedCollapsedKeys = decoded
+                }
+            }
+            .onDrop(
+                of: ExternalFileDrop.documentDropUTTypes,
+                isTargeted: Binding(
+                    get: { model.isExternalFileDragTargeted },
+                    set: { model.isExternalFileDragTargeted = $0 }
+                )
+            ) { providers in
+                onDropProviders(providers)
+            }
+            .onChange(of: model.currentBoardId) { _, _ in onResetSwipes() }
+            .onChange(of: model.selectedTabbedTrashId) { _, _ in onResetSwipes() }
+            .onChange(of: model.showWelcome) { _, _ in onResetSwipes() }
+            .onChange(of: searchText) { _, _ in onResetSwipes() }
+            .onChange(of: sortRaw) { _, _ in onResetSwipes() }
+            .onChange(of: sortAscending) { _, _ in onResetSwipes() }
+            .onDisappear {
+                model.isSidebarTextInputFocused = false
+                onResetSwipes()
+            }
+    }
+}
+
+private struct TabbedSidebarAlertsAndExportModifier: ViewModifier {
+    var model: DrawingModel
+    @Binding var showNewFolderAlert: Bool
+    @Binding var newFolderName: String
+    @Binding var renameFolderTarget: BoardFolder?
+    @Binding var renameFolderText: String
+    @Binding var renameBoardTarget: BoardMeta?
+    @Binding var renameBoardText: String
+    @Binding var showEmptyTrashAlert: Bool
+    @Binding var permanentDeleteTarget: TrashEntry?
+    @Binding var showingExporter: Bool
+    let exportDocument: ExportDocument
+    let exportType: UTType
+    let exportName: String
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Folder", isPresented: $showNewFolderAlert) {
+                TextField("Folder name", text: $newFolderName)
+                Button("Cancel", role: .cancel) { newFolderName = "" }
+                Button("Create") {
+                    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        model.createFolder(name: trimmed)
+                    }
+                    newFolderName = ""
+                }
+            }
+            .alert("Rename Folder", isPresented: Binding(
+                get: { renameFolderTarget != nil },
+                set: { if !$0 { renameFolderTarget = nil } }
+            )) {
+                TextField("Folder name", text: $renameFolderText)
+                Button("Cancel", role: .cancel) { renameFolderTarget = nil }
+                Button("Rename") {
+                    if let folder = renameFolderTarget {
+                        let trimmed = renameFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            model.renameFolder(id: folder.id, to: trimmed)
+                        }
+                    }
+                    renameFolderTarget = nil
+                }
+            }
+            .alert("Rename Item", isPresented: Binding(
+                get: { renameBoardTarget != nil },
+                set: { if !$0 { renameBoardTarget = nil } }
+            )) {
+                TextField("Title", text: $renameBoardText)
+                Button("Cancel", role: .cancel) { renameBoardTarget = nil }
+                Button("Rename") {
+                    if let board = renameBoardTarget {
+                        let trimmed = renameBoardText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            model.renameBoard(id: board.id, to: trimmed)
+                        }
+                    }
+                    renameBoardTarget = nil
+                }
+            }
+            .alert("Empty Recently Deleted?", isPresented: $showEmptyTrashAlert) {
+                Button("Cancel", role: .cancel) {}
+                Button("Empty Trash", role: .destructive) {
+                    model.selectedTabbedTrashId = nil
+                    model.emptyTrash()
+                }
+            } message: {
+                Text("This permanently deletes \(model.trashedBoards.count) item(s) and cannot be undone.")
+            }
+            .alert("Delete Permanently?", isPresented: Binding(
+                get: { permanentDeleteTarget != nil },
+                set: { if !$0 { permanentDeleteTarget = nil } }
+            )) {
+                Button("Cancel", role: .cancel) { permanentDeleteTarget = nil }
+                Button("Delete", role: .destructive) {
+                    if let entry = permanentDeleteTarget {
+                        if model.selectedTabbedTrashId == entry.id {
+                            model.selectedTabbedTrashId = nil
+                        }
+                        model.permanentlyDeleteTrashedBoard(id: entry.id)
+                    }
+                    permanentDeleteTarget = nil
+                }
+            } message: {
+                if let entry = permanentDeleteTarget {
+                    Text("\"\(entry.name)\" will be permanently deleted.")
+                }
+            }
+            .fileExporter(
+                isPresented: $showingExporter,
+                document: exportDocument,
+                contentType: exportType,
+                defaultFilename: exportName
+            ) { result in
+                if case .failure(let error) = result {
+                    model.lastErrorMessage = "Export failed: \(error.localizedDescription)"
+                }
+            }
     }
 }
