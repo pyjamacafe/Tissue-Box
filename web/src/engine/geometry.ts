@@ -203,20 +203,25 @@ export function fillContainsPoint(fill: FillShape, point: Point): boolean {
 /** 2D uniform-grid spatial hash backed by the shared Rust `tissue-core` WASM grid. */
 export class SpatialHashGrid {
   readonly cellSize: number;
-  private wasmGrid: WasmSpatialHashGrid;
+  private wasmGrid: WasmSpatialHashGrid | null = null;
   private indexedCount = 0;
   private firstId: string | null = null;
   private lastId: string | null = null;
 
   constructor(cellSize = 256) {
-    ensureTissueCoreSync();
-    const clamped = Math.max(cellSize, 32);
-    this.cellSize = clamped;
-    this.wasmGrid = new WasmSpatialHashGrid(clamped);
+    this.cellSize = Math.max(cellSize, 32);
+  }
+
+  private ensureWasmGrid(): WasmSpatialHashGrid {
+    if (!this.wasmGrid) {
+      ensureTissueCoreSync();
+      this.wasmGrid = new WasmSpatialHashGrid(this.cellSize);
+    }
+    return this.wasmGrid;
   }
 
   getBounds(index: number): Rect | null {
-    if (index < 0 || index >= this.indexedCount) return null;
+    if (index < 0 || index >= this.indexedCount || !this.wasmGrid) return null;
     const arr = this.wasmGrid.bounds_at(index);
     if (arr.length < 4) return null;
     return { x: arr[0], y: arr[1], width: arr[2], height: arr[3] };
@@ -247,7 +252,7 @@ export class SpatialHashGrid {
           flat[off + 3] = b.height;
         }
       }
-      this.wasmGrid.append_flat(flat);
+      this.ensureWasmGrid().append_flat(flat);
       this.indexedCount = strokes.length;
       this.lastId = last;
       return;
@@ -257,6 +262,13 @@ export class SpatialHashGrid {
   }
 
   rebuild(strokes: Stroke[]): void {
+    if (strokes.length === 0) {
+      this.wasmGrid?.invalidate();
+      this.indexedCount = 0;
+      this.firstId = null;
+      this.lastId = null;
+      return;
+    }
     const flat = new Float64Array(strokes.length * 4);
     for (let i = 0; i < strokes.length; i++) {
       const b = strokeBounds(strokes[i]);
@@ -268,14 +280,14 @@ export class SpatialHashGrid {
         flat[off + 3] = b.height;
       }
     }
-    this.wasmGrid.rebuild_flat(flat);
+    this.ensureWasmGrid().rebuild_flat(flat);
     this.indexedCount = strokes.length;
     this.firstId = strokes[0]?.id ?? null;
     this.lastId = strokes[strokes.length - 1]?.id ?? null;
   }
 
   invalidate(): void {
-    this.wasmGrid.invalidate();
+    this.wasmGrid?.invalidate();
     this.indexedCount = 0;
     this.firstId = null;
     this.lastId = null;
@@ -287,7 +299,8 @@ export class SpatialHashGrid {
       rect.height <= 0 ||
       !Number.isFinite(rect.x) ||
       !Number.isFinite(rect.y) ||
-      this.indexedCount === 0
+      this.indexedCount === 0 ||
+      !this.wasmGrid
     ) {
       return [];
     }
@@ -297,7 +310,7 @@ export class SpatialHashGrid {
 
   /** @internal */
   getWasmGrid(): WasmSpatialHashGrid {
-    return this.wasmGrid;
+    return this.ensureWasmGrid();
   }
 }
 

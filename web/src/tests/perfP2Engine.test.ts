@@ -105,6 +105,25 @@ describe('P2 Engine — Generation-Stamped SpatialHashGrid', () => {
     grid.invalidate();
     expect(grid.queryIndices({ x: 0, y: 0, width: 250, height: 250 })).toEqual([]);
   });
+
+  it('constructs lazily without eagerly allocating WASM until strokes are indexed', () => {
+    const grid = new SpatialHashGrid(256);
+    expect((grid as unknown as { wasmGrid: unknown }).wasmGrid).toBeNull();
+    expect(grid.queryIndices({ x: 0, y: 0, width: 100, height: 100 })).toEqual([]);
+    expect(grid.getBounds(0)).toBeNull();
+    grid.invalidate();
+    grid.sync([]);
+    grid.rebuild([]);
+    expect((grid as unknown as { wasmGrid: unknown }).wasmGrid).toBeNull();
+
+    const s = makeStroke([
+      { x: 10, y: 10 },
+      { x: 40, y: 40 },
+    ]);
+    grid.sync([s]);
+    expect((grid as unknown as { wasmGrid: unknown }).wasmGrid).not.toBeNull();
+    expect(grid.queryIndices({ x: 0, y: 0, width: 60, height: 60 })).toEqual([0]);
+  });
 });
 
 describe('P2 Engine — BinaryWriter.finish() Guardrail & TBWB v2 Parity', () => {
