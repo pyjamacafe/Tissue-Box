@@ -3316,6 +3316,12 @@ private struct ContentViewObserversModifier: ViewModifier {
                 if newPhase != .active {
                     model.flushLastLocations()
                     model.flushAutoSave()
+                    model.setAppSceneActive(false)
+                    if newPhase == .background {
+                        model.handleMemoryPressure(level: .background)
+                    }
+                } else {
+                    model.setAppSceneActive(true)
                 }
             }
             .onChange(of: model.pendingAction) { _, newValue in

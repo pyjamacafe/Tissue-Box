@@ -2290,7 +2290,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 }
             }
             if !pdfRef.assetName.isEmpty,
-               let raw = try? Data(contentsOf: pdfAssetURL(named: pdfRef.assetName)),
+               let raw = try? Data(contentsOf: pdfAssetURL(named: pdfRef.assetName), options: .mappedIfSafe),
                !raw.isEmpty {
                 return Self.sha256Hex(raw)
             }
@@ -2531,7 +2531,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
             images.reserveCapacity(binary.imageRefs.count)
             for ref in binary.imageRefs {
                 let url = assetURL(for: ref.id)
-                if let imgData = try? Data(contentsOf: url) {
+                if let imgData = try? Data(contentsOf: url, options: .mappedIfSafe) {
                     images.append(PlacedImage(
                         id: ref.id,
                         position: ref.position.cgPoint,
@@ -2564,7 +2564,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     pdfDocument = doc
                 } else if !pdfRef.assetName.isEmpty {
                     let pdfURL = pdfAssetURL(named: pdfRef.assetName)
-                    if let rawPDF = try? Data(contentsOf: pdfURL) {
+                    if let rawPDF = try? Data(contentsOf: pdfURL, options: .mappedIfSafe) {
                         var doc = PDFCanvasDocument(
                             pdfData: rawPDF,
                             pageSizes: pdfRef.pageSizes,
@@ -2583,7 +2583,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                 if let assetRefs = mdRef.embeddedAssetRefs, !assetRefs.isEmpty {
                     for (key, assetName) in assetRefs {
                         let url = markdownAssetURL(named: assetName)
-                        if let raw = try? Data(contentsOf: url),
+                        if let raw = try? Data(contentsOf: url, options: .mappedIfSafe),
                            let str = String(data: raw, encoding: .utf8) {
                             resolvedAssets[key] = str
                             hashCacheLock.lock()
@@ -2635,14 +2635,14 @@ nonisolated final class BoardStore: @unchecked Sendable {
             if let resolved {
                 let didStart = resolved.startAccessingSecurityScopedResource()
                 defer { if didStart { resolved.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: resolved), !data.isEmpty {
+                if let data = try? Data(contentsOf: resolved, options: .mappedIfSafe), !data.isEmpty {
                     return data
                 }
             }
         }
         if let filePath, !filePath.isEmpty {
             let url = URL(fileURLWithPath: filePath)
-            if let data = try? Data(contentsOf: url), !data.isEmpty {
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty {
                 return data
             }
         }
@@ -2755,7 +2755,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
             throw BoardStoreError.boardNotFound(id)
         }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             return try decodeBoardData(data)
         } catch {
             throw BoardStoreError.ioFailure("Failed to open board", error)
@@ -2817,7 +2817,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
     func loadDiskThumbnail(for boardId: String, isDark: Bool) -> Data? {
         let url = thumbnailURL(for: boardId, isDark: isDark)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
-        return try? Data(contentsOf: url)
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
     }
 
     func saveDiskThumbnail(for boardId: String, isDark: Bool, pngData: Data) {
@@ -2946,7 +2946,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         let data: Data
         let decoded: SaveData
         do {
-            data = try Data(contentsOf: sourceURL)
+            data = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
             decoded = try decodeBoardData(data)
             ensureDirectoryExists(baseDirectory)
             try data.write(to: boardURL(for: newBoardId), options: .atomic)

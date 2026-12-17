@@ -1,0 +1,4 @@
+module TissueCore {
+    umbrella header "tissue_core.h"
+    export *
+}

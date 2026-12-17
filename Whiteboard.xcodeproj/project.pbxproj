@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		4BA8AC013011E84500B0088F /* TissueCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4BA8AC023011E84500B0088F /* TissueCore.xcframework */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		4BA8AB993011E84500B0088F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -19,6 +23,7 @@
 /* Begin PBXFileReference section */
 		4BA8AB753011E84500B0088F /* Tissue Box.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Tissue Box.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		4BA8AB953011E84500B0088F /* WhiteboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WhiteboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4BA8AC023011E84500B0088F /* TissueCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TissueCore.xcframework; path = Frameworks/TissueCore.xcframework; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -39,6 +44,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4BA8AC013011E84500B0088F /* TissueCore.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -58,6 +64,7 @@
 				4BA8AB773011E84500B0088F /* Whiteboard */,
 				4BA8AB973011E84500B0088F /* WhiteboardTests */,
 				4BA8AB763011E84500B0088F /* Products */,
+				4BA8AC023011E84500B0088F /* TissueCore.xcframework */,
 			);
 			sourceTree = "<group>";
 		};

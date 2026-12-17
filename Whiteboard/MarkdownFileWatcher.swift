@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 
 /// Live file watcher and security-scoped disk sync helper for linked `.md` / `.markdown` files.
-/// Combines kernel `DispatchSource.makeFileSystemObjectSource` monitoring with a lightweight
-/// 1-second `mtime`/size fallback poll to reliably detect atomic rename-saves (VS Code, Xcode, vim).
+/// Uses kernel `DispatchSource.makeFileSystemObjectSource` monitoring on both the file and its parent
+/// directory (to catch atomic rename-saves immediately without polling), plus a low-frequency 10-second
+/// safety-net fallback poll that suspends completely while the app is inactive/backgrounded.
 @MainActor
 final class MarkdownFileWatcher {
 
@@ -50,11 +51,14 @@ final class MarkdownFileWatcher {
         private var watchedURL: URL?
         private var securityScopedURL: URL?
         private var fsSource: DispatchSourceFileSystemObject?
+        private var parentDirSource: DispatchSourceFileSystemObject?
         private var pollTimer: DispatchSourceTimer?
         private var debounceWorkItem: DispatchWorkItem?
         private var pendingReattach: Bool = false
+        private var isAppActive: Bool = true
         private var lastKnownMTime: Date?
         private var lastKnownSize: UInt64 = 0
+        private var lastKnownInode: UInt64?
         private var lastKnownHash: String = ""
         private var suppressUntil: Date = .distantPast
         private var onChange: (@Sendable (UInt64, String) -> Void)?
@@ -82,7 +86,10 @@ final class MarkdownFileWatcher {
 
             captureFileAttributes(for: url)
             attachFileSystemSource(for: url)
-            startFallbackPollTimer()
+            attachParentDirectorySource(for: url)
+            if isAppActive {
+                startFallbackPollTimer()
+            }
         }
 
         func stop() {
@@ -92,6 +99,8 @@ final class MarkdownFileWatcher {
             debounceWorkItem = nil
             fsSource?.cancel()
             fsSource = nil
+            parentDirSource?.cancel()
+            parentDirSource = nil
             pollTimer?.cancel()
             pollTimer = nil
             if let scoped = securityScopedURL {
@@ -101,9 +110,23 @@ final class MarkdownFileWatcher {
             watchedURL = nil
             lastKnownMTime = nil
             lastKnownSize = 0
+            lastKnownInode = nil
             lastKnownHash = ""
             suppressUntil = .distantPast
             onChange = nil
+        }
+
+        func setAppActive(_ active: Bool) {
+            guard isAppActive != active else { return }
+            isAppActive = active
+            guard isActive else { return }
+            if active {
+                startFallbackPollTimer()
+                checkDiskForChanges(reattachIfNeeded: true)
+            } else {
+                pollTimer?.cancel()
+                pollTimer = nil
+            }
         }
 
         func recordSelfWrite(generation: UInt64, content: String, suppressUntil: Date) {
@@ -127,6 +150,7 @@ final class MarkdownFileWatcher {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
                 lastKnownMTime = attrs[.modificationDate] as? Date
                 lastKnownSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                lastKnownInode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
             }
         }
 
@@ -158,10 +182,38 @@ final class MarkdownFileWatcher {
             source.resume()
         }
 
+        private func attachParentDirectorySource(for url: URL) {
+            parentDirSource?.cancel()
+            parentDirSource = nil
+
+            let dirPath = url.deletingLastPathComponent().path
+            guard !dirPath.isEmpty else { return }
+            let fd = open(dirPath, O_EVTONLY)
+            guard fd >= 0 else { return }
+
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write],
+                queue: queue
+            )
+
+            source.setEventHandler { [weak self] in
+                guard let self, self.isActive else { return }
+                self.scheduleCheck(reattach: true)
+            }
+
+            source.setCancelHandler {
+                close(fd)
+            }
+
+            parentDirSource = source
+            source.resume()
+        }
+
         private func startFallbackPollTimer() {
             pollTimer?.cancel()
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(200))
+            timer.schedule(deadline: .now() + 10.0, repeating: 10.0, leeway: .seconds(2))
             timer.setEventHandler { [weak self] in
                 guard let self, self.isActive else { return }
                 self.checkDiskForChanges(reattachIfNeeded: false)
@@ -186,20 +238,22 @@ final class MarkdownFileWatcher {
         private func checkDiskForChanges(reattachIfNeeded: Bool) {
             guard isActive, let url = watchedURL else { return }
 
-            if reattachIfNeeded {
-                // Re-attach kernel watcher to the newly renamed/replaced file descriptor
-                attachFileSystemSource(for: url)
-            }
-
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return }
             let mtime = attrs[.modificationDate] as? Date
             let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
 
-            let metadataChanged = (mtime != lastKnownMTime) || (size != lastKnownSize)
-            guard metadataChanged || reattachIfNeeded else { return }
+            let metadataChanged = (mtime != lastKnownMTime) || (size != lastKnownSize) || (inode != lastKnownInode)
+            let inodeReplaced = (inode != nil && inode != lastKnownInode)
+            if reattachIfNeeded && (fsSource == nil || inodeReplaced) {
+                // Re-attach kernel watcher to the newly renamed/replaced file descriptor
+                attachFileSystemSource(for: url)
+            }
+            guard metadataChanged else { return }
 
             lastKnownMTime = mtime
             lastKnownSize = size
+            lastKnownInode = inode
 
             guard let diskText = MarkdownFileWatcher.readText(at: url) else { return }
             let newHash = MarkdownFileWatcher.contentHash(diskText)
@@ -358,6 +412,14 @@ final class MarkdownFileWatcher {
         let worker = self.worker
         watchQueue.async {
             worker.recordSelfWrite(generation: gen, content: content, suppressUntil: suppressUntil)
+        }
+    }
+
+    /// Suspends/resumes fallback polling cleanly when the app enters/leaves inactive/background states.
+    func setAppActive(_ active: Bool) {
+        let worker = self.worker
+        watchQueue.async {
+            worker.setAppActive(active)
         }
     }
 

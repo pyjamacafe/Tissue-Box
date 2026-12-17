@@ -2618,6 +2618,11 @@ final class DrawingModel {
         var totalCostLimit: Int { cache.totalCostLimit }
         var countLimit: Int { cache.countLimit }
 
+        func updateLimits(totalCostLimit: Int, countLimit: Int) {
+            cache.totalCostLimit = totalCostLimit
+            cache.countLimit = countLimit
+        }
+
         subscript(_ id: UUID) -> PlatformImage? {
             get {
                 cache.object(forKey: id as NSUUID)
@@ -2671,11 +2676,10 @@ final class DrawingModel {
     }
 
     @ObservationIgnored var needsDefaultSceneCapture: Bool = false
-    #if os(iOS)
-    @ObservationIgnored let imageCache = BoundedImageCache(totalCostLimit: 96 * 1024 * 1024, countLimit: 64)
-    #else
-    @ObservationIgnored let imageCache = BoundedImageCache(totalCostLimit: 192 * 1024 * 1024, countLimit: 128)
-    #endif
+    @ObservationIgnored let imageCache = BoundedImageCache(
+        totalCostLimit: MemoryBudget.imageCacheLimitBytes(),
+        countLimit: 64
+    )
     @ObservationIgnored let spatialGrid = SpatialHashGrid(cellSize: 256)
 
     @ObservationIgnored var openFileURL: URL? {
@@ -2687,7 +2691,17 @@ final class DrawingModel {
     @ObservationIgnored let store: BoardStore
     @ObservationIgnored let fileLocationStore: FileLocationStore
     @ObservationIgnored private let userDefaults: UserDefaults
-    @ObservationIgnored private var history = CanvasHistory(maxSnapshots: 100)
+    #if os(iOS)
+    @ObservationIgnored private var history = CanvasHistory(
+        maxSnapshots: 60,
+        maxRetainedBytes: 48 * 1024 * 1024
+    )
+    #else
+    @ObservationIgnored private var history = CanvasHistory(
+        maxSnapshots: 100,
+        maxRetainedBytes: 128 * 1024 * 1024
+    )
+    #endif
     @ObservationIgnored private var isInitializing = true
 
     @ObservationIgnored private let recentKey = "recentFiles"
@@ -2720,6 +2734,7 @@ final class DrawingModel {
     static let boardContentDidSaveNotification = Notification.Name("com.tissuebox.boardContentDidSave")
     static let recentsDidChangeNotification = Notification.Name("com.tissuebox.recentsDidChange")
     static let appSettingsDidChangeNotification = Notification.Name("com.tissuebox.appSettingsDidChange")
+    static let trimCanvasCachesNotification = Notification.Name("com.tissuebox.trimCanvasCaches")
 
     // Async thumbnail cache + in-flight deduplication
     @ObservationIgnored private let thumbnailCache = NSCache<NSString, PlatformImage>()
@@ -2793,15 +2808,15 @@ final class DrawingModel {
             ? .shared
             : FileLocationStore(userDefaults: userDefaults)
         thumbnailCache.countLimit = 128
+        thumbnailCache.totalCostLimit = MemoryBudget.thumbnailCacheLimitBytes()
+        sceneThumbnailCache.countLimit = 48
+        sceneThumbnailCache.totalCostLimit = MemoryBudget.sceneThumbnailCacheLimitBytes()
         #if os(iOS)
-        thumbnailCache.totalCostLimit = 32 * 1024 * 1024
-        sceneThumbnailCache.countLimit = 48
-        sceneThumbnailCache.totalCostLimit = 24 * 1024 * 1024
+        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(), countLimit: 64)
         #else
-        thumbnailCache.totalCostLimit = 64 * 1024 * 1024
-        sceneThumbnailCache.countLimit = 48
-        sceneThumbnailCache.totalCostLimit = 48 * 1024 * 1024
+        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(), countLimit: 128)
         #endif
+        MemoryPressureCoordinator.shared.register(self)
 
         loadDefaults()
         loadToolbarLayout()
@@ -2884,6 +2899,33 @@ final class DrawingModel {
             DistributedNotificationCenter.default().removeObserver(observer)
         }
         #endif
+    }
+
+    /// Updates background watcher polling and active-state behavior when the app scene changes.
+    func setAppSceneActive(_ active: Bool) {
+        markdownWatcher.setAppActive(active)
+    }
+
+    /// Releases non-essential caches and backing stores in response to OS memory pressure or backgrounding.
+    func handleMemoryPressure(level: MemoryPressureLevel) {
+        thumbnailCache.removeAllObjects()
+        thumbnailKeys.removeAll()
+        sceneThumbnailCache.removeAllObjects()
+        PDFCanvasCache.clearMetadataDocumentCache()
+        PDFTextEngine.clearSearchLaneCache()
+        pdfCache?.trimForMemoryPressure(keepVisiblePages: false)
+
+        if level == .warning || level == .critical {
+            imageCache.removeAll()
+            PDFTextEngine.clearCache()
+            pdfCache?.clearCaches()
+            StrokeRenderer.clearFeatheredImageCache()
+        }
+        if level == .critical {
+            history.trimForMemoryPressure(keepCount: 10)
+            updateUndoRedo()
+        }
+        NotificationCenter.default.post(name: Self.trimCanvasCachesNotification, object: self)
     }
 
     func setThemeMode(_ mode: ThemeMode) {
@@ -8484,7 +8526,7 @@ final class DrawingModel {
 
     @discardableResult
     func addImage(url: URL, at centerPoint: CGPoint? = nil, staggerIndex: Int = 0) -> Bool {
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
             reportError("Could not read image file \(url.lastPathComponent).")
             return false
         }
@@ -9422,6 +9464,7 @@ final class DrawingModel {
         pdfActiveSearchMatchIndex = 0
         isPDFSearching = false
         pdfSearchToken = UUID()
+        PDFTextEngine.clearSearchLaneCache()
     }
 
     func runPDFSearch(_ query: String) {
@@ -10159,7 +10202,7 @@ final class DrawingModel {
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
 
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let name = url.deletingPathExtension().lastPathComponent
             return importPDFFile(
                 data: data,
@@ -10838,7 +10881,7 @@ final class DrawingModel {
         }
 
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let name = url.deletingPathExtension().lastPathComponent
             _ = importWBFile(data: data, suggestedName: name, folderId: folderId, sourceURL: url)
         } catch {
@@ -10880,7 +10923,7 @@ final class DrawingModel {
             let shouldStop = url.startAccessingSecurityScopedResource()
             defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
             do {
-                let data = try Data(contentsOf: url)
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
                 let name = url.deletingPathExtension().lastPathComponent
                 return openDoubleClickedPDFData(data, suggestedName: name, sourceURL: url)
             } catch {
@@ -11085,7 +11128,7 @@ final class DrawingModel {
     @discardableResult
     private func openDoubleClickedWBURL(_ url: URL) -> Bool {
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let save = try Self.decodeWBData(data)
             let wbHash = BoardStore.sha256Hex(data)
             let normalizedPath = url.standardizedFileURL.path
@@ -11225,7 +11268,7 @@ final class DrawingModel {
                 let shouldStop = url.startAccessingSecurityScopedResource()
                 defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    let data = try Data(contentsOf: url)
+                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
                     let name = url.deletingPathExtension().lastPathComponent
                     if importWBFile(data: data, suggestedName: name, folderId: folderId, sourceURL: url) {
                         handledDocs += 1

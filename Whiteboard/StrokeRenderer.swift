@@ -823,14 +823,14 @@ enum StrokeRenderer {
 
         let cgImage: CGImage?
         #if os(iOS)
-        let uiImage = cachedImage ?? UIImage(data: img.imageData)
+        let uiImage = cachedImage ?? ImageDecodeHelper.decodeForCanvas(img)
         cgImage = uiImage?.cgImage
         #else
         let decodedKey = "\(img.id.uuidString)-\(img.imageData.count)"
         if let hit = decodedCGImageCache.object(forKey: decodedKey) {
             cgImage = hit
         } else {
-            let nsImage = cachedImage ?? NSImage(data: img.imageData)
+            let nsImage = cachedImage ?? ImageDecodeHelper.decodeForCanvas(img)
             var proposed = NSRect(origin: .zero, size: rect.size)
             if let decoded = nsImage?.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
                 let cost = max(1, decoded.bytesPerRow * decoded.height)

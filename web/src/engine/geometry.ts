@@ -28,6 +28,43 @@ import {
   parseMarkdown,
   type MarkdownLine,
 } from './markdown';
+import {
+  ensureTissueCoreSync,
+  WasmSpatialHashGrid,
+  wasm_constrain_shape_end,
+  wasm_erase_fills_kept_indices,
+  wasm_erase_strokes_ops,
+  wasm_erase_strokes_ops_with_grid,
+  wasm_normalize_angle,
+  wasm_point_in_polygon,
+  wasm_point_segment_distance_squared,
+  wasm_recognize_shape,
+  wasm_resized_free_rect,
+  wasm_resized_rect,
+  wasm_rotate_point,
+  wasm_segment_segment_distance_squared,
+  wasm_simplify_rdp,
+  wasm_snap_rotation_angle,
+  wasm_stroke_bounds,
+} from '../wasm/tissueCore';
+
+function flattenPoints(points: Point[]): Float64Array {
+  const flat = new Float64Array(points.length * 2);
+  for (let i = 0; i < points.length; i++) {
+    flat[i * 2] = points[i].x;
+    flat[i * 2 + 1] = points[i].y;
+  }
+  return flat;
+}
+
+function unflattenPoints(flat: Float64Array): Point[] {
+  const count = flat.length >>> 1;
+  const out: Point[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = { x: flat[i * 2], y: flat[i * 2 + 1] };
+  }
+  return out;
+}
 
 export function rectsIntersect(a: Rect, b: Rect): boolean {
   return !(
@@ -163,45 +200,26 @@ export function fillContainsPoint(fill: FillShape, point: Point): boolean {
   return inside;
 }
 
-const SPATIAL_CELL_BIAS = 0x2000000; // 2^25 = 33,554,432 (supports +/-8.5B px at cellSize=256)
-const SPATIAL_CELL_STRIDE = 0x4000000; // 2^26 = 67,108,864 (max key = 2^52 - 1 < MAX_SAFE_INTEGER)
-const SPATIAL_CELL_MIN = -SPATIAL_CELL_BIAS;
-const SPATIAL_CELL_MAX = SPATIAL_CELL_BIAS - 1;
-
-/** 2D uniform-grid spatial hash for O(1)-bucket queries over dense boards with zero per-query Set/string churn. */
+/** 2D uniform-grid spatial hash backed by the shared Rust `tissue-core` WASM grid. */
 export class SpatialHashGrid {
   readonly cellSize: number;
-  private buckets = new Map<number, number[]>();
-  private oversizedIndices: number[] = [];
-  private boundsByIndex: (Rect | null)[] = [];
-  private seenStamp = new Uint32Array(0);
-  private queryGen = 0;
+  private wasmGrid: WasmSpatialHashGrid;
   private indexedCount = 0;
   private firstId: string | null = null;
   private lastId: string | null = null;
 
   constructor(cellSize = 256) {
-    this.cellSize = Math.max(cellSize, 32);
-  }
-
-  private cellKey(cx: number, cy: number): number {
-    const bx =
-      cx < SPATIAL_CELL_MIN ? 0 : cx > SPATIAL_CELL_MAX ? SPATIAL_CELL_STRIDE - 1 : cx + SPATIAL_CELL_BIAS;
-    const by =
-      cy < SPATIAL_CELL_MIN ? 0 : cy > SPATIAL_CELL_MAX ? SPATIAL_CELL_STRIDE - 1 : cy + SPATIAL_CELL_BIAS;
-    return bx * SPATIAL_CELL_STRIDE + by;
-  }
-
-  private ensureStampCapacity(count: number): void {
-    if (this.seenStamp.length >= count) return;
-    let next = Math.max(64, this.seenStamp.length * 2);
-    while (next < count) next *= 2;
-    this.seenStamp = new Uint32Array(next);
-    this.queryGen = 0;
+    ensureTissueCoreSync();
+    const clamped = Math.max(cellSize, 32);
+    this.cellSize = clamped;
+    this.wasmGrid = new WasmSpatialHashGrid(clamped);
   }
 
   getBounds(index: number): Rect | null {
-    return this.boundsByIndex[index] ?? null;
+    if (index < 0 || index >= this.indexedCount) return null;
+    const arr = this.wasmGrid.bounds_at(index);
+    if (arr.length < 4) return null;
+    return { x: arr[0], y: arr[1], width: arr[2], height: arr[3] };
   }
 
   sync(strokes: Stroke[]): void {
@@ -212,16 +230,24 @@ export class SpatialHashGrid {
     }
 
     if (
-      strokes.length === this.indexedCount + 1 &&
+      strokes.length > this.indexedCount &&
       this.indexedCount > 0 &&
       first === this.firstId &&
       strokes[this.indexedCount - 1].id === this.lastId
     ) {
-      const idx = this.indexedCount;
-      const b = strokeBounds(strokes[idx]);
-      this.boundsByIndex.push(b);
-      this.ensureStampCapacity(strokes.length);
-      if (b) this.insert(idx, b);
+      const added = strokes.length - this.indexedCount;
+      const flat = new Float64Array(added * 4);
+      for (let i = 0; i < added; i++) {
+        const b = strokeBounds(strokes[this.indexedCount + i]);
+        const off = i * 4;
+        if (b) {
+          flat[off] = b.x;
+          flat[off + 1] = b.y;
+          flat[off + 2] = b.width;
+          flat[off + 3] = b.height;
+        }
+      }
+      this.wasmGrid.append_flat(flat);
       this.indexedCount = strokes.length;
       this.lastId = last;
       return;
@@ -231,24 +257,25 @@ export class SpatialHashGrid {
   }
 
   rebuild(strokes: Stroke[]): void {
-    this.buckets.clear();
-    this.oversizedIndices.length = 0;
-    this.boundsByIndex = new Array(strokes.length);
-    this.ensureStampCapacity(strokes.length);
-    for (let idx = 0; idx < strokes.length; idx++) {
-      const b = strokeBounds(strokes[idx]);
-      this.boundsByIndex[idx] = b;
-      if (b) this.insert(idx, b);
+    const flat = new Float64Array(strokes.length * 4);
+    for (let i = 0; i < strokes.length; i++) {
+      const b = strokeBounds(strokes[i]);
+      const off = i * 4;
+      if (b) {
+        flat[off] = b.x;
+        flat[off + 1] = b.y;
+        flat[off + 2] = b.width;
+        flat[off + 3] = b.height;
+      }
     }
+    this.wasmGrid.rebuild_flat(flat);
     this.indexedCount = strokes.length;
     this.firstId = strokes[0]?.id ?? null;
     this.lastId = strokes[strokes.length - 1]?.id ?? null;
   }
 
   invalidate(): void {
-    this.buckets.clear();
-    this.oversizedIndices.length = 0;
-    this.boundsByIndex = [];
+    this.wasmGrid.invalidate();
     this.indexedCount = 0;
     this.firstId = null;
     this.lastId = null;
@@ -264,135 +291,20 @@ export class SpatialHashGrid {
     ) {
       return [];
     }
-    const minCX = Math.floor(rect.x / this.cellSize);
-    const maxCX = Math.floor((rect.x + rect.width) / this.cellSize);
-    const minCY = Math.floor(rect.y / this.cellSize);
-    const maxCY = Math.floor((rect.y + rect.height) / this.cellSize);
-    if (minCX > maxCX || minCY > maxCY) return [];
-
-    const spanX = maxCX - minCX + 1;
-    const spanY = maxCY - minCY + 1;
-    if (spanX > 64 || spanY > 64 || spanX * spanY > 2048) {
-      const result: number[] = [];
-      for (let i = 0; i < this.boundsByIndex.length; i++) {
-        const b = this.boundsByIndex[i];
-        if (b && rectsIntersect(b, rect)) result.push(i);
-      }
-      return result;
-    }
-
-    let gen = (this.queryGen + 1) >>> 0;
-    if (gen === 0) {
-      this.seenStamp.fill(0);
-      gen = 1;
-    }
-    this.queryGen = gen;
-    const stamps = this.seenStamp;
-    const result: number[] = [];
-
-    for (let cx = minCX; cx <= maxCX; cx++) {
-      const bx =
-        cx < SPATIAL_CELL_MIN
-          ? 0
-          : cx > SPATIAL_CELL_MAX
-            ? SPATIAL_CELL_STRIDE - 1
-            : cx + SPATIAL_CELL_BIAS;
-      const rowBase = bx * SPATIAL_CELL_STRIDE;
-      for (let cy = minCY; cy <= maxCY; cy++) {
-        const by =
-          cy < SPATIAL_CELL_MIN
-            ? 0
-            : cy > SPATIAL_CELL_MAX
-              ? SPATIAL_CELL_STRIDE - 1
-              : cy + SPATIAL_CELL_BIAS;
-        const list = this.buckets.get(rowBase + by);
-        if (!list) continue;
-        for (let k = 0; k < list.length; k++) {
-          const idx = list[k];
-          if (stamps[idx] !== gen) {
-            stamps[idx] = gen;
-            const b = this.boundsByIndex[idx];
-            if (b && rectsIntersect(b, rect)) result.push(idx);
-          }
-        }
-      }
-    }
-
-    for (let k = 0; k < this.oversizedIndices.length; k++) {
-      const idx = this.oversizedIndices[k];
-      if (stamps[idx] !== gen) {
-        stamps[idx] = gen;
-        const b = this.boundsByIndex[idx];
-        if (b && rectsIntersect(b, rect)) result.push(idx);
-      }
-    }
-
-    if (result.length > 1) {
-      result.sort((a, b) => a - b);
-    }
-    return result;
+    const indices = this.wasmGrid.query_indices(rect.x, rect.y, rect.width, rect.height);
+    return Array.from(indices);
   }
 
-  private insert(index: number, bounds: Rect): void {
-    if (bounds.width <= 0 || bounds.height <= 0) return;
-    const minCX = Math.floor(bounds.x / this.cellSize);
-    const maxCX = Math.floor((bounds.x + bounds.width) / this.cellSize);
-    const minCY = Math.floor(bounds.y / this.cellSize);
-    const maxCY = Math.floor((bounds.y + bounds.height) / this.cellSize);
-    if (minCX > maxCX || minCY > maxCY) return;
-
-    if (maxCX - minCX > 64 || maxCY - minCY > 64) {
-      this.oversizedIndices.push(index);
-      return;
-    }
-
-    for (let cx = minCX; cx <= maxCX; cx++) {
-      for (let cy = minCY; cy <= maxCY; cy++) {
-        const k = this.cellKey(cx, cy);
-        let arr = this.buckets.get(k);
-        if (!arr) {
-          arr = [];
-          this.buckets.set(k, arr);
-        }
-        arr.push(index);
-      }
-    }
+  /** @internal */
+  getWasmGrid(): WasmSpatialHashGrid {
+    return this.wasmGrid;
   }
 }
 
 export function simplifyRDP(points: Point[], tolerance = 0.3): Point[] {
   if (points.length <= 2 || tolerance <= 0) return points;
-  const tolSq = tolerance * tolerance;
-  const keep = new Uint8Array(points.length);
-  keep[0] = 1;
-  keep[points.length - 1] = 1;
-
-  const stack: [number, number][] = [[0, points.length - 1]];
-  while (stack.length > 0) {
-    const [start, end] = stack.pop()!;
-    if (end - start <= 1) continue;
-    const a = points[start];
-    const b = points[end];
-    let maxDistSq = 0;
-    let maxIdx = start;
-    for (let i = start + 1; i < end; i++) {
-      const dSq = pointSegmentDistanceSquared(points[i], a, b);
-      if (dSq > maxDistSq) {
-        maxDistSq = dSq;
-        maxIdx = i;
-      }
-    }
-    if (maxDistSq > tolSq) {
-      keep[maxIdx] = 1;
-      stack.push([start, maxIdx], [maxIdx, end]);
-    }
-  }
-
-  const result: Point[] = [];
-  for (let i = 0; i < points.length; i++) {
-    if (keep[i]) result.push(points[i]);
-  }
-  return result;
+  ensureTissueCoreSync();
+  return unflattenPoints(wasm_simplify_rdp(flattenPoints(points), tolerance));
 }
 
 /**
@@ -540,24 +452,10 @@ export function strokeBounds(stroke: Stroke): Rect | null {
   ) {
     return cached.bounds;
   }
-  let minX = pts[0].x;
-  let maxX = minX;
-  let minY = pts[0].y;
-  let maxY = minY;
-  for (let i = 1; i < len; i++) {
-    const p = pts[i];
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  }
-  const margin = (stroke.isSharpie ? stroke.lineWidth + 3 : stroke.lineWidth) / 2 + 2;
-  const bounds: Rect = {
-    x: minX - margin,
-    y: minY - margin,
-    width: maxX - minX + margin * 2,
-    height: maxY - minY + margin * 2,
-  };
+  ensureTissueCoreSync();
+  const arr = wasm_stroke_bounds(flattenPoints(pts), stroke.lineWidth, Boolean(stroke.isSharpie));
+  if (arr.length < 4) return null;
+  const bounds: Rect = { x: arr[0], y: arr[1], width: arr[2], height: arr[3] };
   strokeBoundsCache.set(pts, {
     len,
     lineWidth: stroke.lineWidth,
@@ -1124,20 +1022,9 @@ export function shapeContainsPoint(shape: CanvasShape, point: Point, tolerance =
 }
 
 export function constrainShapeEnd(start: Point, end: Point, kind: ShapeKind): Point {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  if (isLineLikeShape(kind)) {
-    const len = Math.hypot(dx, dy);
-    if (len <= 0.001) return end;
-    const angle = Math.atan2(dy, dx);
-    const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
-    return { x: start.x + Math.cos(snapped) * len, y: start.y + Math.sin(snapped) * len };
-  }
-  const side = Math.max(Math.abs(dx), Math.abs(dy));
-  return {
-    x: start.x + (dx >= 0 ? side : -side),
-    y: start.y + (dy >= 0 ? side : -side),
-  };
+  ensureTissueCoreSync();
+  const out = wasm_constrain_shape_end(start.x, start.y, end.x, end.y, isLineLikeShape(kind));
+  return { x: out[0], y: out[1] };
 }
 
 export function resizedFreeRect(
@@ -1147,33 +1034,20 @@ export function resizedFreeRect(
   minSize = 10,
   lockAspect = false
 ): Rect | null {
-  if (lockAspect) return resizedRect(start, corner, offset, minSize);
-  if (!Number.isFinite(start.width) || !Number.isFinite(start.height)) return null;
-  let minX = start.x;
-  let maxX = start.x + start.width;
-  let minY = start.y;
-  let maxY = start.y + start.height;
-  switch (corner) {
-    case 0:
-      minX = Math.min(maxX - minSize, minX + offset.width);
-      minY = Math.min(maxY - minSize, minY + offset.height);
-      break;
-    case 1:
-      maxX = Math.max(minX + minSize, maxX + offset.width);
-      minY = Math.min(maxY - minSize, minY + offset.height);
-      break;
-    case 2:
-      maxX = Math.max(minX + minSize, maxX + offset.width);
-      maxY = Math.max(minY + minSize, maxY + offset.height);
-      break;
-    case 3:
-      minX = Math.min(maxX - minSize, minX + offset.width);
-      maxY = Math.max(minY + minSize, maxY + offset.height);
-      break;
-    default:
-      return null;
-  }
-  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  ensureTissueCoreSync();
+  const out = wasm_resized_free_rect(
+    start.x,
+    start.y,
+    start.width,
+    start.height,
+    corner,
+    offset.width,
+    offset.height,
+    minSize,
+    lockAspect
+  );
+  if (out.length < 4) return null;
+  return { x: out[0], y: out[1], width: out[2], height: out[3] };
 }
 
 const MAX_PARSED_MARKDOWN_CACHE = 256;
@@ -1452,57 +1326,18 @@ export function distanceSquared(a: Point, b: Point): number {
 
 export function pointInPolygon(point: Point, polygon: Point[]): boolean {
   if (polygon.length < 3) return false;
-  let inside = false;
-  let j = polygon.length - 1;
-  for (let i = 0; i < polygon.length; i++) {
-    const pi = polygon[i];
-    const pj = polygon[j];
-    if (
-      pi.y > point.y !== pj.y > point.y &&
-      point.x < ((pj.x - pi.x) * (point.y - pi.y)) / (pj.y - pi.y) + pi.x
-    ) {
-      inside = !inside;
-    }
-    j = i;
-  }
-  return inside;
+  ensureTissueCoreSync();
+  return wasm_point_in_polygon(point.x, point.y, flattenPoints(polygon));
 }
 
 export function pointSegmentDistanceSquared(p: Point, a: Point, b: Point): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 0) {
-    const px = p.x - a.x;
-    const py = p.y - a.y;
-    return px * px + py * py;
-  }
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
-  const projX = a.x + t * dx;
-  const projY = a.y + t * dy;
-  const rx = p.x - projX;
-  const ry = p.y - projY;
-  return rx * rx + ry * ry;
-}
-
-function segmentsIntersect(a: Point, b: Point, c: Point, d: Point): boolean {
-  const cross = (o: Point, u: Point, v: Point) =>
-    (u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x);
-  const d1 = cross(a, b, c);
-  const d2 = cross(a, b, d);
-  const d3 = cross(c, d, a);
-  const d4 = cross(c, d, b);
-  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  ensureTissueCoreSync();
+  return wasm_point_segment_distance_squared(p.x, p.y, a.x, a.y, b.x, b.y);
 }
 
 export function segmentSegmentDistanceSquared(a: Point, b: Point, c: Point, d: Point): number {
-  if (segmentsIntersect(a, b, c, d)) return 0;
-  return Math.min(
-    pointSegmentDistanceSquared(a, c, d),
-    pointSegmentDistanceSquared(b, c, d),
-    pointSegmentDistanceSquared(c, a, b),
-    pointSegmentDistanceSquared(d, a, b)
-  );
+  ensureTissueCoreSync();
+  return wasm_segment_segment_distance_squared(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y);
 }
 
 export function eraseStrokes(
@@ -1514,134 +1349,85 @@ export function eraseStrokes(
   spatialGrid?: SpatialHashGrid
 ): Stroke[] {
   if (eraser.points.length === 0 || target === 'fill') return strokes;
-  const radius = Math.max(eraser.lineWidth / 2, 0.5);
-  const radiusSq = radius * radius;
-  const eb = strokeBounds(eraser);
-  if (!eb) return strokes;
-  const eraserBounds = rectInset(eb, -radius, -radius);
+  ensureTissueCoreSync();
 
-  let candidates: Set<number> | null = null;
   if (spatialGrid) {
     spatialGrid.sync(strokes);
-    candidates = new Set(spatialGrid.queryIndices(eraserBounds));
   }
 
-  const isTargeted = (s: Stroke) => {
-    if (target === 'all') return true;
-    if (target === 'pen') return !s.isSharpie && !s.isHighlighter;
-    if (target === 'sharpie') return s.isSharpie;
-    if (target === 'highlighter') return Boolean(s.isHighlighter);
-    return false;
-  };
-
-  const eraserSegments: { a: Point; b: Point; minX: number; maxX: number; minY: number; maxY: number }[] =
-    eraser.points.length >= 2
-      ? eraser.points.slice(0, -1).map((pt, i) => {
-          const next = eraser.points[i + 1];
-          return {
-            a: pt,
-            b: next,
-            minX: Math.min(pt.x, next.x) - radius,
-            maxX: Math.max(pt.x, next.x) + radius,
-            minY: Math.min(pt.y, next.y) - radius,
-            maxY: Math.max(pt.y, next.y) + radius,
-          };
-        })
-      : [
-          {
-            a: eraser.points[0],
-            b: eraser.points[0],
-            minX: eraser.points[0].x - radius,
-            maxX: eraser.points[0].x + radius,
-            minY: eraser.points[0].y - radius,
-            maxY: eraser.points[0].y + radius,
-          },
-        ];
-
-  const ebMinX = eraserBounds.x;
-  const ebMaxX = eraserBounds.x + eraserBounds.width;
-  const ebMinY = eraserBounds.y;
-  const ebMaxY = eraserBounds.y + eraserBounds.height;
-
-  const pointHit = (p: Point): boolean => {
-    if (p.x < ebMinX || p.x > ebMaxX || p.y < ebMinY || p.y > ebMaxY) return false;
-    for (let i = 0; i < eraserSegments.length; i++) {
-      const seg = eraserSegments[i];
-      if (p.x < seg.minX || p.x > seg.maxX || p.y < seg.minY || p.y > seg.maxY) continue;
-      if (pointSegmentDistanceSquared(p, seg.a, seg.b) < radiusSq) return true;
+  let totalPts = 0;
+  for (let i = 0; i < strokes.length; i++) totalPts += strokes[i].points.length;
+  const flatPts = new Float64Array(totalPts * 2);
+  const ptCounts = new Uint32Array(strokes.length);
+  const widths = new Float64Array(strokes.length);
+  const flags = new Uint8Array(strokes.length);
+  let ptr = 0;
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    ptCounts[i] = s.points.length;
+    widths[i] = s.lineWidth;
+    let f = 0;
+    if (s.isEraser) f |= 1;
+    if (s.isSharpie) f |= 2;
+    if (s.isHighlighter) f |= 4;
+    flags[i] = f;
+    for (let p = 0; p < s.points.length; p++) {
+      flatPts[ptr++] = s.points[p].x;
+      flatPts[ptr++] = s.points[p].y;
     }
-    return false;
-  };
-
-  const edgeHit = (pa: Point, pb: Point): boolean => {
-    const sMinX = pa.x < pb.x ? pa.x : pb.x;
-    const sMaxX = pa.x > pb.x ? pa.x : pb.x;
-    if (sMaxX < ebMinX || sMinX > ebMaxX) return false;
-    const sMinY = pa.y < pb.y ? pa.y : pb.y;
-    const sMaxY = pa.y > pb.y ? pa.y : pb.y;
-    if (sMaxY < ebMinY || sMinY > ebMaxY) return false;
-    for (let i = 0; i < eraserSegments.length; i++) {
-      const seg = eraserSegments[i];
-      if (sMaxX < seg.minX || sMinX > seg.maxX || sMaxY < seg.minY || sMinY > seg.maxY) continue;
-      if (segmentSegmentDistanceSquared(pa, pb, seg.a, seg.b) < radiusSq) return true;
-    }
-    return false;
-  };
-
-  const strokeHit = (pen: Stroke): boolean => {
-    const sb = strokeBounds(pen);
-    if (!sb || !rectsIntersect(sb, eraserBounds)) return false;
-    if (pen.points.length === 1) return pointHit(pen.points[0]);
-    for (let i = 0; i < pen.points.length - 1; i++) {
-      if (edgeHit(pen.points[i], pen.points[i + 1])) return true;
-    }
-    return false;
-  };
-
-  if (mode === 'full') {
-    const kept: Stroke[] = [];
-    for (let idx = 0; idx < strokes.length; idx++) {
-      const pen = strokes[idx];
-      if (candidates && !candidates.has(idx)) {
-        kept.push(pen);
-        continue;
-      }
-      if (pen.isEraser || !isTargeted(pen) || !strokeHit(pen)) {
-        kept.push(pen);
-      }
-    }
-    return kept;
   }
+
+  const eraserFlat = flattenPoints(eraser.points);
+  const modeCode = mode === 'full' ? 1 : 0;
+  const targetCode =
+    target === 'pen'
+      ? 1
+      : target === 'sharpie'
+        ? 2
+        : target === 'highlighter'
+          ? 3
+          : 0;
+
+  const ops = spatialGrid
+    ? wasm_erase_strokes_ops_with_grid(
+        flatPts,
+        ptCounts,
+        widths,
+        flags,
+        eraserFlat,
+        eraser.lineWidth,
+        modeCode,
+        targetCode,
+        spatialGrid.getWasmGrid()
+      )
+    : wasm_erase_strokes_ops(
+        flatPts,
+        ptCounts,
+        widths,
+        flags,
+        eraserFlat,
+        eraser.lineWidth,
+        modeCode,
+        targetCode
+      );
 
   const result: Stroke[] = [];
-  for (let idx = 0; idx < strokes.length; idx++) {
-    const pen = strokes[idx];
-    if (candidates && !candidates.has(idx)) {
-      result.push(pen);
-      continue;
-    }
-    const sb = strokeBounds(pen);
-    if (pen.isEraser || !isTargeted(pen) || !sb || !rectsIntersect(sb, eraserBounds)) {
-      result.push(pen);
-      continue;
-    }
-
-    let segment: Point[] = [];
-    for (let i = 0; i < pen.points.length; i++) {
-      const pp = pen.points[i];
-      const erasedPoint = pointHit(pp);
-      const erasedEdge = i > 0 && !erasedPoint && segment.length > 0 && edgeHit(pen.points[i - 1], pp);
-      if (erasedPoint || erasedEdge) {
-        if (segment.length >= 2) {
-          result.push({ ...pen, id: generateNewId(), points: segment, isEraser: false });
-        }
-        segment = erasedPoint ? [] : [pp];
-      } else {
-        segment.push(pp);
+  let cursor = 0;
+  while (cursor + 1 < ops.length) {
+    const origIdx = ops[cursor] | 0;
+    const opType = ops[cursor + 1] | 0;
+    cursor += 2;
+    const orig = strokes[origIdx];
+    if (!orig) break;
+    if (opType === 0) {
+      result.push(orig);
+    } else {
+      const count = ops[cursor++] | 0;
+      const pts: Point[] = new Array(count);
+      for (let i = 0; i < count; i++) {
+        pts[i] = { x: ops[cursor++], y: ops[cursor++] };
       }
-    }
-    if (segment.length >= 2) {
-      result.push({ ...pen, id: generateNewId(), points: segment, isEraser: false });
+      result.push({ ...orig, id: generateNewId(), points: pts, isEraser: false });
     }
   }
   return result;
@@ -1653,39 +1439,48 @@ export function eraseFills(
   target: EraseTarget
 ): FillShape[] {
   if (eraser.points.length === 0 || (target !== 'all' && target !== 'fill')) return fills;
-  const radius = Math.max(eraser.lineWidth / 2, 0.5);
-  const radiusSq = radius * radius;
-  const eb = strokeBounds(eraser);
-  if (!eb) return fills;
-  const eraserBounds = rectInset(eb, -radius, -radius);
+  ensureTissueCoreSync();
 
-  return fills.filter((fill) => {
-    const fb = fillBoundingBox(fill);
-    if (!fb || !rectsIntersect(fb, eraserBounds)) return true;
-    const fMinX = fb.x - radius;
-    const fMaxX = fb.x + fb.width + radius;
-    const fMinY = fb.y - radius;
-    const fMaxY = fb.y + fb.height + radius;
-    // Hit if any eraser point falls inside the fill or near any contour edge
-    for (const ep of eraser.points) {
-      if (ep.x < fMinX || ep.x > fMaxX || ep.y < fMinY || ep.y > fMaxY) continue;
-      if (rectContainsPoint(fb, ep)) {
-        let inside = false;
-        for (const loop of fill.contours) {
-          if (loop.length >= 3 && pointInPolygon(ep, loop)) inside = !inside;
-        }
-        if (inside) return false;
-      }
-      for (const loop of fill.contours) {
-        for (let i = 0; i < loop.length; i++) {
-          const a = loop[i];
-          const b = loop[(i + 1) % loop.length];
-          if (pointSegmentDistanceSquared(ep, a, b) < radiusSq) return false;
-        }
+  const fillContourCounts = new Uint32Array(fills.length);
+  let totalContours = 0;
+  let totalPts = 0;
+  for (let i = 0; i < fills.length; i++) {
+    const contours = fills[i].contours;
+    fillContourCounts[i] = contours.length;
+    totalContours += contours.length;
+    for (let c = 0; c < contours.length; c++) totalPts += contours[c].length;
+  }
+
+  const contourPtCounts = new Uint32Array(totalContours);
+  const flatPts = new Float64Array(totalPts * 2);
+  let cOff = 0;
+  let pOff = 0;
+  for (let i = 0; i < fills.length; i++) {
+    const contours = fills[i].contours;
+    for (let c = 0; c < contours.length; c++) {
+      const loop = contours[c];
+      contourPtCounts[cOff++] = loop.length;
+      for (let p = 0; p < loop.length; p++) {
+        flatPts[pOff++] = loop[p].x;
+        flatPts[pOff++] = loop[p].y;
       }
     }
-    return true;
-  });
+  }
+
+  const targetCode = target === 'fill' ? 4 : 0;
+  const keptIndices = wasm_erase_fills_kept_indices(
+    flatPts,
+    contourPtCounts,
+    fillContourCounts,
+    flattenPoints(eraser.points),
+    eraser.lineWidth,
+    targetCode
+  );
+  const out: FillShape[] = new Array(keptIndices.length);
+  for (let i = 0; i < keptIndices.length; i++) {
+    out[i] = fills[keptIndices[i]];
+  }
+  return out;
 }
 
 export function resizedRect(
@@ -1694,100 +1489,31 @@ export function resizedRect(
   offset: { width: number; height: number },
   minSize = 10
 ): Rect | null {
-  if (
-    start.width <= 0 ||
-    start.height <= 0 ||
-    !Number.isFinite(start.width) ||
-    !Number.isFinite(start.height) ||
-    !Number.isFinite(offset.width) ||
-    !Number.isFinite(offset.height)
-  ) {
-    return null;
-  }
-  const aspect = start.width / start.height;
-  const dragX = Math.abs(offset.width) >= Math.abs(offset.height);
-  const maxX = start.x + start.width;
-  const maxY = start.y + start.height;
-  let newRect = start;
-
-  switch (corner) {
-    case 0:
-      if (dragX) {
-        const newW = Math.max(minSize, start.width - offset.width);
-        const newH = newW / aspect;
-        newRect = { x: maxX - newW, y: maxY - newH, width: newW, height: newH };
-      } else {
-        const newH = Math.max(minSize, start.height - offset.height);
-        const newW = newH * aspect;
-        newRect = { x: maxX - newW, y: maxY - newH, width: newW, height: newH };
-      }
-      break;
-    case 1:
-      if (dragX) {
-        const newW = Math.max(minSize, start.width + offset.width);
-        const newH = newW / aspect;
-        newRect = { x: start.x, y: maxY - newH, width: newW, height: newH };
-      } else {
-        const newH = Math.max(minSize, start.height - offset.height);
-        const newW = newH * aspect;
-        newRect = { x: start.x, y: maxY - newH, width: newW, height: newH };
-      }
-      break;
-    case 2:
-      if (dragX) {
-        const newW = Math.max(minSize, start.width + offset.width);
-        const newH = newW / aspect;
-        newRect = { x: start.x, y: start.y, width: newW, height: newH };
-      } else {
-        const newH = Math.max(minSize, start.height + offset.height);
-        const newW = newH * aspect;
-        newRect = { x: start.x, y: start.y, width: newW, height: newH };
-      }
-      break;
-    case 3:
-      if (dragX) {
-        const newW = Math.max(minSize, start.width - offset.width);
-        const newH = newW / aspect;
-        newRect = { x: maxX - newW, y: start.y, width: newW, height: newH };
-      } else {
-        const newH = Math.max(minSize, start.height + offset.height);
-        const newW = newH * aspect;
-        newRect = { x: maxX - newW, y: start.y, width: newW, height: newH };
-      }
-      break;
-    default:
-      return null;
-  }
-
-  if (
-    newRect.width < minSize ||
-    newRect.height < minSize ||
-    !Number.isFinite(newRect.x) ||
-    !Number.isFinite(newRect.y)
-  ) {
-    return null;
-  }
-  return newRect;
+  ensureTissueCoreSync();
+  const out = wasm_resized_rect(
+    start.x,
+    start.y,
+    start.width,
+    start.height,
+    corner,
+    offset.width,
+    offset.height,
+    minSize
+  );
+  if (out.length < 4) return null;
+  return { x: out[0], y: out[1], width: out[2], height: out[3] };
 }
 
 export function normalizeAngle(radians: number): number {
-  let a = radians % (2 * Math.PI);
-  if (a <= -Math.PI) a += 2 * Math.PI;
-  if (a > Math.PI) a -= 2 * Math.PI;
-  if (Math.abs(a) < 1e-6) return 0;
-  return a;
+  ensureTissueCoreSync();
+  return wasm_normalize_angle(radians);
 }
 
 export function rotatePoint(point: Point, pivot: Point, radians: number): Point {
   if (radians === 0) return point;
-  const dx = point.x - pivot.x;
-  const dy = point.y - pivot.y;
-  const cosA = Math.cos(radians);
-  const sinA = Math.sin(radians);
-  return {
-    x: pivot.x + dx * cosA - dy * sinA,
-    y: pivot.y + dx * sinA + dy * cosA,
-  };
+  ensureTissueCoreSync();
+  const out = wasm_rotate_point(point.x, point.y, pivot.x, pivot.y, radians);
+  return { x: out[0], y: out[1] };
 }
 
 export function snapRotationAngle(
@@ -1796,138 +1522,16 @@ export function snapRotationAngle(
   stepRadians = Math.PI / 12,
   cardinalThreshold = (4 * Math.PI) / 180
 ): { angle: number; snapped: boolean } {
-  const normalized = normalizeAngle(radians);
-  if (snapToStep && stepRadians > 0) {
-    const stepped = Math.round(normalized / stepRadians) * stepRadians;
-    return { angle: normalizeAngle(stepped), snapped: true };
-  }
-  const cardinals = [-Math.PI, -Math.PI / 2, 0, Math.PI / 2, Math.PI];
-  for (const c of cardinals) {
-    if (Math.abs(normalized - c) <= cardinalThreshold) {
-      return { angle: normalizeAngle(c), snapped: true };
-    }
-  }
-  return { angle: normalized, snapped: false };
+  ensureTissueCoreSync();
+  const out = wasm_snap_rotation_angle(radians, snapToStep, stepRadians, cardinalThreshold);
+  return { angle: out[0], snapped: out[1] !== 0 };
 }
 
 export function recognizeShape(points: Point[]): Point[] | null {
   if (points.length < 6) return null;
-  const first = points[0];
-  const last = points[points.length - 1];
-
-  let minX = first.x;
-  let maxX = first.x;
-  let minY = first.y;
-  let maxY = first.y;
-  let totalLength = 0;
-
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i];
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-    totalLength += Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y);
-  }
-
-  const width = maxX - minX;
-  const height = maxY - minY;
-  const diag = Math.hypot(width, height);
-  if (diag < 28 || totalLength < 28) return null;
-
-  const endDist = Math.hypot(last.x - first.x, last.y - first.y);
-
-  // 1. Straight line check
-  if (endDist >= 28 && totalLength <= endDist * 1.18) {
-    const ldx = last.x - first.x;
-    const ldy = last.y - first.y;
-    const lenSq = Math.max(ldx * ldx + ldy * ldy, 1e-6);
-    let maxDev = 0;
-    for (const p of points) {
-      const t = Math.min(Math.max(((p.x - first.x) * ldx + (p.y - first.y) * ldy) / lenSq, 0), 1);
-      const projX = first.x + t * ldx;
-      const projY = first.y + t * ldy;
-      const d = Math.hypot(p.x - projX, p.y - projY);
-      if (d > maxDev) maxDev = d;
-    }
-    if (maxDev / endDist < 0.085) {
-      const steps = 16;
-      const out: Point[] = [];
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        out.push({ x: first.x + (last.x - first.x) * t, y: first.y + (last.y - first.y) * t });
-      }
-      return out;
-    }
-  }
-
-  // Closed shape threshold
-  const isClosed = endDist <= Math.max(36, diag * 0.28);
-  if (!isClosed || width < 18 || height < 18) return null;
-
-  // 2. Circle / Ellipse check
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const rx = width / 2;
-  const ry = height / 2;
-  let radialErrSum = 0;
-  for (const p of points) {
-    const nx = (p.x - cx) / rx;
-    const ny = (p.y - cy) / ry;
-    radialErrSum += Math.abs(Math.hypot(nx, ny) - 1.0);
-  }
-  if (radialErrSum / points.length < 0.14) {
-    const aspect = rx / ry;
-    const finalRx = aspect > 0.85 && aspect < 1.18 ? (rx + ry) / 2 : rx;
-    const finalRy = aspect > 0.85 && aspect < 1.18 ? (rx + ry) / 2 : ry;
-    const segments = 64;
-    const out: Point[] = [];
-    for (let i = 0; i <= segments; i++) {
-      const angle = (i / segments) * Math.PI * 2;
-      out.push({ x: cx + Math.cos(angle) * finalRx, y: cy + Math.sin(angle) * finalRy });
-    }
-    return out;
-  }
-
-  // 3. Axis-aligned Rectangle check
-  let edgeErrSum = 0;
-  for (const p of points) {
-    const dMin = Math.min(
-      Math.abs(p.x - minX),
-      Math.abs(p.x - maxX),
-      Math.abs(p.y - minY),
-      Math.abs(p.y - maxY)
-    );
-    edgeErrSum += dMin;
-  }
-  const perimeter = 2 * (width + height);
-  if (
-    edgeErrSum / points.length / diag < 0.085 &&
-    totalLength >= perimeter * 0.78 &&
-    totalLength <= perimeter * 1.35
-  ) {
-    const corners: Point[] = [
-      { x: minX, y: minY },
-      { x: maxX, y: minY },
-      { x: maxX, y: maxY },
-      { x: minX, y: maxY },
-      { x: minX, y: minY },
-    ];
-    const dense: Point[] = [];
-    const stepsPerEdge = 8;
-    for (let e = 0; e < 4; e++) {
-      const a = corners[e];
-      const b = corners[e + 1];
-      for (let s = 0; s < stepsPerEdge; s++) {
-        const t = s / stepsPerEdge;
-        dense.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-      }
-    }
-    dense.push(corners[0]);
-    return dense;
-  }
-
-  return null;
+  ensureTissueCoreSync();
+  const out = wasm_recognize_shape(flattenPoints(points));
+  return out.length > 0 ? unflattenPoints(out) : null;
 }
 
 export function paddedBoundingPolygon(rect: Rect): Point[] {

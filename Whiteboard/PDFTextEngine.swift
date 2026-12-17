@@ -146,9 +146,13 @@ nonisolated enum PDFTextEngine {
 
     private static let pageMetadataStore = PageMetadataStore()
     /// Isolated `PDFDocument` lane for interactive selection, link extraction, and pre-warming.
+    #if os(iOS)
+    private static let interactiveDocCache = PDFDocumentLaneCache(maxEntries: 1)
+    #else
     private static let interactiveDocCache = PDFDocumentLaneCache(maxEntries: 2)
+    #endif
     /// Dedicated isolated `PDFDocument` lane for full-text search (never contends with render or interactive lanes).
-    private static let searchDocCache = PDFDocumentLaneCache(maxEntries: 2)
+    private static let searchDocCache = PDFDocumentLaneCache(maxEntries: 1)
     private static let prewarmQueue = DispatchQueue(label: "com.whiteboard.pdftext.prewarm", qos: .userInitiated)
 
     /// Releases cached `PDFDocument`s and extracted page metadata for a closed PDF.
@@ -156,6 +160,11 @@ nonisolated enum PDFTextEngine {
         pageMetadataStore.remove(for: fingerprint)
         interactiveDocCache.remove(for: fingerprint)
         searchDocCache.remove(for: fingerprint)
+    }
+
+    /// Releases only the search lane `PDFDocument` cache (called when search closes or entering background).
+    static func clearSearchLaneCache() {
+        searchDocCache.removeAll()
     }
 
     /// Releases all cached `PDFDocument`s and extracted page metadata across both interactive and search lanes.

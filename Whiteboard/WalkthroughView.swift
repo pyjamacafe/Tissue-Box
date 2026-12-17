@@ -449,9 +449,10 @@ private struct SpotlightBackdropShape: Shape {
 private struct WalkthroughMiniDemoView: View {
     let kind: WalkthroughDemoKind
     let isDark: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 let bg = isDark ? Color(white: 0.11) : Color(red: 0.985, green: 0.978, blue: 0.962)

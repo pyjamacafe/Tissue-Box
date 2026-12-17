@@ -112,18 +112,17 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     static let maxCachedTiles: Int = 48
     static let maxCachedThumbs: Int = 120
     static let thumbnailTargetWidthPt: CGFloat = 120
-    #if os(iOS)
-    static let maxTileCacheBytes: Int = 96 * 1024 * 1024
-    static let maxThumbCacheBytes: Int = 24 * 1024 * 1024
-    #else
-    static let maxTileCacheBytes: Int = 128 * 1024 * 1024
-    static let maxThumbCacheBytes: Int = 32 * 1024 * 1024
-    #endif
+    static var maxTileCacheBytes: Int { MemoryBudget.pdfTileCacheLimitBytes() }
+    static var maxThumbCacheBytes: Int { MemoryBudget.pdfThumbCacheLimitBytes() }
 
     private static let sharedCIContext = CIContext(options: nil)
     /// Shared metadata/outline/widget `PDFDocument` lane so opening a PDF reuses one parsed document
     /// across page-size extraction, outline extraction, and signature widget inspection.
-    private static let metadataDocumentCache = PDFDocumentLaneCache(maxEntries: 2)
+    private static let metadataDocumentCache = PDFDocumentLaneCache(maxEntries: 1)
+
+    static func clearMetadataDocumentCache() {
+        metadataDocumentCache.removeAll()
+    }
 
     static func withSharedMetadataDocument<T>(for data: Data, _ body: (PDFKit.PDFDocument) -> T) -> T? {
         metadataDocumentCache.withDocument(for: data, body)
@@ -167,7 +166,8 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     private let pdfData: Data
     private let dataFingerprint: PDFDataFingerprint
     private let pageSizes: [CodablePoint]
-    private let pdfDocument: CGPDFDocument?
+    private var _cgPDFDocument: CGPDFDocument?
+    private var cgPDFDocumentLoaded: Bool = false
     /// Accessed strictly on the serial `renderQueue` to preserve PDFKit thread-safety.
     private var pdfKitDocument: PDFKit.PDFDocument?
     private var pdfKitDocumentLoaded: Bool = false
@@ -203,7 +203,25 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         self.pdfData = pdfData
         self.dataFingerprint = PDFDataFingerprint(pdfData)
         self.pageSizes = pageSizes
-        self.pdfDocument = Self.openUnlockedCGPDFDocument(from: pdfData)
+    }
+
+    private func resolvedCGPDFDocument() -> CGPDFDocument? {
+        lock.lock()
+        if cgPDFDocumentLoaded {
+            let doc = _cgPDFDocument
+            lock.unlock()
+            return doc
+        }
+        lock.unlock()
+        let opened = Self.openUnlockedCGPDFDocument(from: pdfData)
+        lock.lock()
+        if !cgPDFDocumentLoaded {
+            cgPDFDocumentLoaded = true
+            _cgPDFDocument = opened
+        }
+        let result = _cgPDFDocument
+        lock.unlock()
+        return result
     }
 
     /// Must ONLY be called on `renderQueue`.
@@ -217,7 +235,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
 
     var pageCount: Int {
         if !pageSizes.isEmpty { return pageSizes.count }
-        return pdfDocument?.numberOfPages ?? 0
+        return resolvedCGPDFDocument()?.numberOfPages ?? 0
     }
 
     // MARK: - Unlocked PDF Document Loaders
@@ -748,7 +766,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                             pixelHeight: pxH,
                             smartInvert: key.smartInvert
                         )
-                    } else if let doc = self.pdfDocument,
+                    } else if let doc = self.resolvedCGPDFDocument(),
                               let page = doc.page(at: key.pageIndex + 1) {
                         let ptSize: CGSize
                         if self.pageSizes.indices.contains(key.pageIndex) {
@@ -801,7 +819,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                             pixelHeight: pxH,
                             smartInvert: key.smartInvert
                         )
-                    } else if let doc = self.pdfDocument,
+                    } else if let doc = self.resolvedCGPDFDocument(),
                               let page = doc.page(at: key.pageIndex + 1) {
                         let ptSize = Self.effectivePageSize(for: page)
                         let aspect = ptSize.height / max(ptSize.width, 1)
@@ -853,10 +871,60 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         inFlightThumbs.removeAll()
         for item in debouncedWorkItems.values { item.cancel() }
         debouncedWorkItems.removeAll()
+        _cgPDFDocument = nil
+        cgPDFDocumentLoaded = false
         lock.unlock()
+
+        renderQueue.async { [weak self] in
+            self?.pdfKitDocument = nil
+            self?.pdfKitDocumentLoaded = false
+        }
 
         Self.metadataDocumentCache.remove(for: dataFingerprint)
         PDFTextEngine.clearCache(for: dataFingerprint)
+    }
+
+    /// Trims cached PDF tiles, thumbnails, and optionally parsed `PDFDocument` instances under
+    /// OS memory pressure or when entering the background.
+    func trimForMemoryPressure(keepVisiblePages: Bool) {
+        lock.lock()
+        thumbCGImages.removeAll()
+        thumbByteCosts.removeAll()
+        thumbCacheBytes = 0
+        thumbLRUOrder.removeAll()
+
+        if !keepVisiblePages {
+            cacheGeneration &+= 1
+            tileCache.removeAll()
+            tileByteCosts.removeAll()
+            tileCacheBytes = 0
+            tileLRUOrder.removeAll()
+            pendingJobs.removeAll()
+            inFlightTiles.removeAll()
+            inFlightThumbs.removeAll()
+            for item in debouncedWorkItems.values { item.cancel() }
+            debouncedWorkItems.removeAll()
+            _cgPDFDocument = nil
+            cgPDFDocumentLoaded = false
+            lock.unlock()
+
+            renderQueue.async { [weak self] in
+                self?.pdfKitDocument = nil
+                self?.pdfKitDocumentLoaded = false
+            }
+            return
+        }
+
+        let keepPages = activeVisiblePages
+        let dropKeys = tileCache.keys.filter { !keepPages.contains($0.pageIndex) }
+        for k in dropKeys {
+            tileCache.removeValue(forKey: k)
+            if let cost = tileByteCosts.removeValue(forKey: k) {
+                tileCacheBytes = max(0, tileCacheBytes - cost)
+            }
+        }
+        tileLRUOrder.removeAll { !keepPages.contains($0.pageIndex) }
+        lock.unlock()
     }
 
     // MARK: - Byte-Budgeted LRU Maintenance (Lock Held)
@@ -1287,7 +1355,7 @@ enum PDFCanvasRenderer {
                 visibleRect: pageRect,
                 imageLookup: { img in
                     if let hit = model.imageCache[img.id] { return hit }
-                    if let decoded = PlatformImage(data: img.imageData) {
+                    if let decoded = ImageDecodeHelper.decodeForCanvas(img) {
                         model.imageCache[img.id] = decoded
                         return decoded
                     }

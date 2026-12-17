@@ -726,7 +726,11 @@ private final class OffscreenMarkdownPDFExporter: NSObject, WKNavigationDelegate
         timeoutTask = nil
         let cont = continuation
         continuation = nil
-        webView?.navigationDelegate = nil
+        if let wv = webView {
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.loadHTMLString("", baseURL: nil)
+        }
         webView = nil
         cont?.resume(returning: data)
     }
@@ -994,8 +998,13 @@ private struct MarkdownWebPreview: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         coordinator.controller.onFileDragHover?(false)
+        nsView.stopLoading()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "tissueMarkdown")
         nsView.navigationDelegate = nil
+        nsView.loadHTMLString("", baseURL: nil)
+        if coordinator.controller.webView === nsView {
+            coordinator.controller.webView = nil
+        }
     }
 
     @MainActor
@@ -1326,8 +1335,13 @@ private struct MarkdownWebPreview: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "tissueMarkdown")
         uiView.navigationDelegate = nil
+        uiView.loadHTMLString("", baseURL: nil)
+        if coordinator.controller.webView === uiView {
+            coordinator.controller.webView = nil
+        }
     }
 
     @MainActor

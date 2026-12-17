@@ -25,6 +25,14 @@ import type {
   TextLabel,
 } from '../types/model';
 import { CONNECTOR_ARROWHEADS, generateId, STROKE_DASH_STYLES } from '../types/model';
+import {
+  ensureTissueCoreSync,
+  initTissueCoreWasm,
+  isTissueCoreInitialized,
+  wasm_decode_wb,
+  wasm_encode_wb,
+  wasm_is_binary_wb,
+} from '../wasm/tissueCore';
 
 /**
  * Portable `.wb` JSON codec 100% compatible with macOS & iPadOS Tissue Box (`SaveData`).
@@ -510,29 +518,28 @@ export function imageBase64ToDataUrl(b64: string): string {
 // ============================================================================
 
 const TBWB_MAGIC = [0x54, 0x42, 0x57, 0x42] as const; // "TBWB"
-const TBWB_VERSION = 2;
-const TBWB_HEADER_SIZE = 16;
-const TBWB_FLAG_VECTOR_DEFLATE = 0x0001;
-const TBWB_FLAG_IMAGE_STYLES = 0x0002;
-const TBWB_FLAG_PDF_DOCUMENT = 0x0004;
-const TBWB_FLAG_PDF_EXTRAS = 0x0008;
 export const TBWB_FLAG_MARKDOWN_DOCUMENT = 0x0010;
 export const TBWB_FLAG_Z_ORDER = 0x0020;
-const TBWB_Z_ORDER_NONE = -2147483648; // Int32.min sentinel matching Swift WBBinaryCodec
-const TBWB_EMPTY_BLOB_INDEX = 0xffffffff;
-const TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES = 256 * 1024 * 1024;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 export function isBinaryWB(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 4 &&
-    bytes[0] === TBWB_MAGIC[0] &&
-    bytes[1] === TBWB_MAGIC[1] &&
-    bytes[2] === TBWB_MAGIC[2] &&
-    bytes[3] === TBWB_MAGIC[3]
-  );
+  if (isTissueCoreInitialized()) {
+    return wasm_is_binary_wb(bytes);
+  }
+  try {
+    ensureTissueCoreSync();
+    return wasm_is_binary_wb(bytes);
+  } catch {
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === TBWB_MAGIC[0] &&
+      bytes[1] === TBWB_MAGIC[1] &&
+      bytes[2] === TBWB_MAGIC[2] &&
+      bytes[3] === TBWB_MAGIC[3]
+    );
+  }
 }
 
 function shapeKindToCode(kind: ShapeKind): number {
@@ -725,100 +732,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
     parts.push(String.fromCharCode.apply(null, sub as unknown as number[]));
   }
   return btoa(parts.join(''));
-}
-
-function fnv1aKey(bytes: Uint8Array): string {
-  // Fast deterministic hash + length bucket; exact byte comparison resolves any collision.
-  const len = bytes.length;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  if (len <= 65536) {
-    for (let i = 0; i < len; i++) {
-      const b = bytes[i];
-      h1 ^= b;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= b;
-      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
-    }
-  } else {
-    // Sample head + tail + strided interior so multi-MB PDFs bucket in <0.1ms (exact bytesEqual resolves collisions)
-    const edge = 4096;
-    for (let i = 0; i < edge; i++) {
-      const b = bytes[i];
-      h1 ^= b;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= b;
-      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
-    }
-    const step = Math.max(1, Math.floor((len - edge * 2) / 4096));
-    for (let i = edge; i < len - edge; i += step) {
-      const b = bytes[i];
-      h1 ^= b;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= b;
-      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
-    }
-    for (let i = len - edge; i < len; i++) {
-      const b = bytes[i];
-      h1 ^= b;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= b;
-      h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff);
-    }
-  }
-  return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  const len = a.length;
-  if (len !== b.length) return false;
-  let i = 0;
-  if (len >= 16) {
-    const viewA = new DataView(a.buffer, a.byteOffset, len);
-    const viewB = new DataView(b.buffer, b.byteOffset, len);
-    const wordEnd = len & ~3;
-    for (; i < wordEnd; i += 4) {
-      if (viewA.getUint32(i, true) !== viewB.getUint32(i, true)) return false;
-    }
-  }
-  for (; i < len; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-async function deflateRaw(input: Uint8Array): Promise<Uint8Array | null> {
-  if (typeof CompressionStream === 'undefined') return null;
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const chunk =
-      input.buffer instanceof ArrayBuffer
-        ? (input as Uint8Array<ArrayBuffer>)
-        : input.slice();
-    const writePromise = writer.write(chunk).then(() => writer.close());
-    const resp = new Response(cs.readable);
-    const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
-    return new Uint8Array(buf);
-  } catch {
-    return null;
-  }
-}
-
-async function inflateRaw(input: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('This browser does not support DecompressionStream for compressed .wb files.');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const chunk =
-    input.buffer instanceof ArrayBuffer
-      ? (input as Uint8Array<ArrayBuffer>)
-      : input.slice();
-  const writePromise = writer.write(chunk).then(() => writer.close());
-  const resp = new Response(ds.readable);
-  const [buf] = await Promise.all([resp.arrayBuffer(), writePromise]);
-  return new Uint8Array(buf);
 }
 
 export class BinaryWriter {
@@ -1050,6 +963,8 @@ export class BinaryReader {
  * - Image payloads are stored as exact lossless raw bytes, deduplicated, uncompressed (no Base64 bloat).
  */
 export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
+  await initTissueCoreWasm();
+
   const strokes = data.strokes ?? [];
   const placedImages = data.placedImages ?? [];
   const fills = data.fills ?? [];
@@ -1057,201 +972,130 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
   const shapes = data.shapes ?? [];
   const textLabels = data.textLabels ?? [];
 
-  // 1. Deduplicate raw image & PDF blobs losslessly.
-  const uniqueBlobs: Uint8Array[] = [];
-  const bucketMap = new Map<string, number[]>();
-  const addBlob = (b64: string): number => {
-    const raw = base64ToBytes(b64);
-    if (raw.length === 0) return TBWB_EMPTY_BLOB_INDEX;
-    const key = fnv1aKey(raw);
-    const candidates = bucketMap.get(key);
-    if (candidates) {
-      for (const idx of candidates) {
-        if (bytesEqual(uniqueBlobs[idx], raw)) {
-          return idx;
-        }
+  const floats: number[] = [];
+  const rawBlobs: Uint8Array[] = [];
+
+  const pushColor = (c: CodableColor) => {
+    floats.push(c.r, c.g, c.b, c.a);
+  };
+  const pushZ = (z?: number): number | null =>
+    typeof z === 'number' && Number.isFinite(z)
+      ? Math.max(-2147483647, Math.min(2147483647, Math.trunc(z)))
+      : null;
+
+  const strokeMeta = strokes.map((s) => {
+    pushColor(s.color);
+    floats.push(s.lineWidth);
+    for (let i = 0; i < s.points.length; i++) {
+      floats.push(s.points[i].x, s.points[i].y);
+    }
+    return {
+      id: s.id,
+      presetIndex: s.presetIndex | 0,
+      isEraser: Boolean(s.isEraser),
+      isCatmullRom: Boolean(s.isCatmullRom),
+      isSharpie: Boolean(s.isSharpie),
+      isHighlighter: Boolean(s.isHighlighter),
+      pointCount: s.points.length,
+      zOrder: pushZ(s.zOrder),
+    };
+  });
+
+  const imageMeta = placedImages.map((img) => {
+    floats.push(img.position.x, img.position.y, img.size.width, img.size.height, img.rotation || 0);
+    const raw = base64ToBytes(img.imageDataBase64);
+    let blobIndex: number | null = null;
+    if (raw.length > 0) {
+      blobIndex = rawBlobs.length;
+      rawBlobs.push(raw);
+    }
+    return {
+      id: img.id,
+      blobIndex,
+      hasBorder: Boolean(img.hasBorder),
+      blurEdges: Boolean(img.blurEdges),
+      caption: img.caption?.trim() ?? '',
+      zOrder: pushZ(img.zOrder),
+    };
+  });
+
+  const fillMeta = fills.map((f) => {
+    pushColor(f.color);
+    floats.push(f.opacity);
+    const contourPointCounts: number[] = [];
+    for (let c = 0; c < f.contours.length; c++) {
+      const loop = f.contours[c];
+      contourPointCounts.push(loop.length);
+      for (let p = 0; p < loop.length; p++) {
+        floats.push(loop[p].x, loop[p].y);
       }
     }
-    const nextIdx = uniqueBlobs.length;
-    uniqueBlobs.push(raw);
-    if (candidates) {
-      candidates.push(nextIdx);
-    } else {
-      bucketMap.set(key, [nextIdx]);
-    }
-    return nextIdx;
-  };
+    return {
+      id: f.id,
+      presetIndex: f.presetIndex | 0,
+      contourPointCounts,
+      zOrder: pushZ(f.zOrder),
+    };
+  });
 
-  const imageBlobIndices: number[] = new Array(placedImages.length);
-  for (let i = 0; i < placedImages.length; i++) {
-    imageBlobIndices[i] = addBlob(placedImages[i].imageDataBase64);
-  }
-  const pdfDoc = data.pdfDocument ?? null;
-  const pdfBlobIndex = pdfDoc ? addBlob(pdfDoc.pdfDataBase64) : TBWB_EMPTY_BLOB_INDEX;
+  const sceneMeta = scenes.map((sc) => {
+    floats.push(sc.centerX, sc.centerY, sc.scale);
+    return { id: sc.id, name: sc.name };
+  });
 
-  // 2. Pack vector & metadata section losslessly (pre-estimate capacity to avoid repeated doublings).
-  let estimatedPointCount = 0;
-  for (let i = 0; i < strokes.length; i++) estimatedPointCount += strokes[i].points.length;
-  for (let i = 0; i < fills.length; i++) {
-    const contours = fills[i].contours;
-    for (let c = 0; c < contours.length; c++) estimatedPointCount += contours[c].length;
-  }
-  const estimatedVectorCapacity = Math.max(
-    4096,
-    64 +
-      estimatedPointCount * 16 +
-      strokes.length * 96 +
-      placedImages.length * 96 +
-      fills.length * 96 +
-      scenes.length * 80 +
-      shapes.length * 144 +
-      textLabels.length * 144
-  );
-  const writer = new BinaryWriter(estimatedVectorCapacity);
-  writer.writeUInt32(strokes.length);
-  writer.writeUInt32(placedImages.length);
-  writer.writeUInt32(fills.length);
-  writer.writeUInt32(scenes.length);
-  writer.writeUInt32(shapes.length);
-  writer.writeUInt32(textLabels.length);
-
-  for (const s of strokes) {
-    writer.writeString(s.id);
-    writer.writeColor(s.color);
-    writer.writeFloat64(s.lineWidth);
-    writer.writeInt32(s.presetIndex);
-    let flags = 0;
-    if (s.isEraser) flags |= 1 << 0;
-    if (s.isCatmullRom) flags |= 1 << 1;
-    if (s.isSharpie) flags |= 1 << 2;
-    if (s.isHighlighter) flags |= 1 << 3;
-    writer.writeUInt8(flags);
-    writer.writePointArray(s.points);
-  }
-
-  for (let i = 0; i < placedImages.length; i++) {
-    const img = placedImages[i];
-    writer.writeString(img.id);
-    writer.writeFloat64(img.position.x);
-    writer.writeFloat64(img.position.y);
-    writer.writeFloat64(img.size.width);
-    writer.writeFloat64(img.size.height);
-    writer.writeFloat64(img.rotation || 0);
-    writer.writeUInt32(imageBlobIndices[i]);
-  }
-
-  for (const f of fills) {
-    writer.writeString(f.id);
-    writer.writeColor(f.color);
-    writer.writeFloat64(f.opacity);
-    writer.writeInt32(f.presetIndex);
-    writer.writeUInt32(f.contours.length);
-    for (const loop of f.contours) {
-      writer.writePointArray(loop);
-    }
-  }
-
-  for (const sc of scenes) {
-    writer.writeString(sc.id);
-    writer.writeString(sc.name);
-    writer.writeFloat64(sc.centerX);
-    writer.writeFloat64(sc.centerY);
-    writer.writeFloat64(sc.scale);
-  }
-
-  for (const sh of shapes) {
-    writer.writeString(sh.id);
-    writer.writeUInt8(shapeKindToCode(sh.kind));
-    writer.writeFloat64(sh.start.x);
-    writer.writeFloat64(sh.start.y);
-    writer.writeFloat64(sh.end.x);
-    writer.writeFloat64(sh.end.y);
-    writer.writeColor(sh.color);
-    writer.writeInt32(sh.presetIndex);
-    writer.writeFloat64(sh.lineWidth);
-    const startArrow: ConnectorArrowhead = sh.startArrowhead ?? 'none';
+  const shapeMeta = shapes.map((sh) => {
+    floats.push(sh.start.x, sh.start.y, sh.end.x, sh.end.y);
+    pushColor(sh.color);
+    floats.push(sh.lineWidth, sh.rotation || 0);
     const defaultEnd: ConnectorArrowhead = sh.kind === 'arrow' ? 'arrow' : 'none';
-    const endArrow: ConnectorArrowhead = sh.endArrowhead ?? defaultEnd;
-    const dash: StrokeDashStyle = sh.strokeDash ?? 'solid';
-    const trimmedLabel = sh.label?.trim() ?? '';
-    const hasConnectorExtras =
-      startArrow !== 'none' || endArrow !== defaultEnd || dash !== 'solid';
-    const hasLabel = trimmedLabel.length > 0;
-    let flags = sh.isFilled ? 1 : 0;
-    if (sh.startBinding) flags |= 1 << 1;
-    if (sh.endBinding) flags |= 1 << 2;
-    flags |= (connectorStyleToCode(sh.connectorStyle) & 0x03) << 3;
-    if (hasConnectorExtras) flags |= 1 << 5;
-    if (hasLabel) flags |= 1 << 6;
-    writer.writeUInt8(flags);
-    writer.writeFloat64(sh.rotation || 0);
-    if (sh.startBinding) {
-      writer.writeString(sh.startBinding.shapeId);
-      writer.writeUInt8(connectorAnchorToCode(sh.startBinding.anchor));
-    }
-    if (sh.endBinding) {
-      writer.writeString(sh.endBinding.shapeId);
-      writer.writeUInt8(connectorAnchorToCode(sh.endBinding.anchor));
-    }
-    if (hasConnectorExtras) {
-      const arrowByte =
-        (arrowheadToCode(startArrow) & 0x0f) | ((arrowheadToCode(endArrow) & 0x0f) << 4);
-      writer.writeUInt8(arrowByte);
-      writer.writeUInt8(strokeDashToCode(dash));
-    }
-    if (hasLabel) {
-      writer.writeString(trimmedLabel);
-    }
-  }
+    const startArrow = sh.startArrowhead ?? 'none';
+    const endArrow = sh.endArrowhead ?? defaultEnd;
+    const dash = sh.strokeDash ?? 'solid';
+    return {
+      id: sh.id,
+      kind: shapeKindToCode(sh.kind),
+      presetIndex: sh.presetIndex | 0,
+      isFilled: Boolean(sh.isFilled),
+      startBinding: sh.startBinding
+        ? { shapeId: sh.startBinding.shapeId, anchor: connectorAnchorToCode(sh.startBinding.anchor) }
+        : null,
+      endBinding: sh.endBinding
+        ? { shapeId: sh.endBinding.shapeId, anchor: connectorAnchorToCode(sh.endBinding.anchor) }
+        : null,
+      connectorStyle: connectorStyleToCode(sh.connectorStyle),
+      startArrowHead: arrowheadToCode(startArrow),
+      endArrowHead: arrowheadToCode(endArrow),
+      dashStyle: strokeDashToCode(dash),
+      label: sh.label?.trim() ?? '',
+      zOrder: pushZ(sh.zOrder),
+    };
+  });
 
-  for (const t of textLabels) {
-    writer.writeString(t.id);
-    writer.writeString(t.text);
-    writer.writeFloat64(t.position.x);
-    writer.writeFloat64(t.position.y);
-    writer.writeFloat64(t.fontSize);
-    writer.writeColor(t.color);
-    writer.writeInt32(t.presetIndex);
-    writer.writeUInt8(t.isBold ? 1 : 0);
-    writer.writeFloat64(t.rotation || 0);
-  }
+  const textLabelMeta = textLabels.map((lbl) => {
+    floats.push(lbl.position.x, lbl.position.y, lbl.fontSize);
+    pushColor(lbl.color);
+    floats.push(lbl.rotation || 0);
+    return {
+      id: lbl.id,
+      text: lbl.text,
+      presetIndex: lbl.presetIndex | 0,
+      isBold: Boolean(lbl.isBold),
+      zOrder: pushZ(lbl.zOrder),
+    };
+  });
 
-  // Optional trailing image styles section (only emitted when any image uses border/blur/caption)
-  const hasImageStyles = data.placedImages.some(
-    (img) => Boolean(img.hasBorder || img.blurEdges || (img.caption && img.caption.trim().length > 0))
-  );
-  if (hasImageStyles) {
-    for (const img of data.placedImages) {
-      let imgFlags = 0;
-      if (img.hasBorder) imgFlags |= 1 << 0;
-      if (img.blurEdges) imgFlags |= 1 << 1;
-      writer.writeUInt8(imgFlags);
-      writer.writeString(img.caption?.trim() ?? '');
-    }
-  }
-
-  // Optional trailing PDF document canvas section (immediately after imageStyles)
-  const hasPDFDocument = pdfDoc !== null;
-  let hasPDFExtras = false;
+  let pdfDocumentMeta: Record<string, unknown> | null = null;
+  const pdfDoc = data.pdfDocument ?? null;
   if (pdfDoc) {
-    writer.writeUInt32(pdfBlobIndex);
-    writer.writeFloat64(pdfDoc.pageGap);
-    writer.writeUInt8(
-      pdfDoc.scrollMode === 'singlePage'
-        ? 1
-        : pdfDoc.scrollMode === 'twoPage'
-          ? 2
-          : pdfDoc.scrollMode === 'continuousHorizontal'
-            ? 3
-            : 0
-    );
-    writer.writeUInt8(
-      pdfDoc.appearance === 'dim' ? 1 : pdfDoc.appearance === 'smartInvert' ? 2 : 0
-    );
-    writer.writeUInt32(pdfDoc.pageSizes.length);
-    for (const ps of pdfDoc.pageSizes) {
-      writer.writeFloat64(ps.width);
-      writer.writeFloat64(ps.height);
+    floats.push(pdfDoc.pageGap);
+    for (let i = 0; i < pdfDoc.pageSizes.length; i++) {
+      floats.push(pdfDoc.pageSizes[i].width, pdfDoc.pageSizes[i].height);
+    }
+    const pdfRaw = base64ToBytes(pdfDoc.pdfDataBase64);
+    let pdfBlobIndex: number | null = null;
+    if (pdfRaw.length > 0) {
+      pdfBlobIndex = rawBlobs.length;
+      rawBlobs.push(pdfRaw);
     }
     const meta = pdfDoc.metadata;
     const hasMeta = Boolean(meta && (meta.title || meta.author || meta.subject || meta.keywords));
@@ -1264,9 +1108,8 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
         (pdfDoc.formFields && pdfDoc.formFields.length > 0) ||
         hasMeta
     );
-    if (hasAnyExtras) {
-      writer.writeString(
-        JSON.stringify({
+    const extrasJson = hasAnyExtras
+      ? JSON.stringify({
           textMarkups: pdfDoc.textMarkups ?? [],
           stickyNotes: pdfDoc.stickyNotes ?? [],
           bookmarks: pdfDoc.bookmarks ?? [],
@@ -1275,424 +1118,392 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
           formFields: pdfDoc.formFields ?? [],
           ...(hasMeta ? { metadata: meta } : {}),
         })
-      );
-      hasPDFExtras = true;
-    }
-  }
+      : null;
 
-  // Optional trailing Markdown document section (immediately after PDF section)
-  const mdDoc = data.markdownDocument ?? null;
-  const hasMarkdownDocument = mdDoc !== null;
-  if (mdDoc) {
-    writer.writeString(JSON.stringify(toPortableMarkdownDocument(mdDoc)));
-  }
-
-  // Optional trailing Z-order section (immediately after Markdown section)
-  const hasZOrder =
-    strokes.some((s) => typeof s.zOrder === 'number') ||
-    placedImages.some((i) => typeof i.zOrder === 'number') ||
-    fills.some((f) => typeof f.zOrder === 'number') ||
-    shapes.some((sh) => typeof sh.zOrder === 'number') ||
-    textLabels.some((t) => typeof t.zOrder === 'number');
-  if (hasZOrder) {
-    const writeZ = (z?: number) => {
-      if (typeof z === 'number' && Number.isFinite(z)) {
-        const clamped = Math.max(-2147483647, Math.min(2147483647, Math.trunc(z)));
-        writer.writeInt32(clamped);
-      } else {
-        writer.writeInt32(TBWB_Z_ORDER_NONE);
-      }
+    pdfDocumentMeta = {
+      pdfBlobIndex,
+      scrollMode:
+        pdfDoc.scrollMode === 'singlePage'
+          ? 1
+          : pdfDoc.scrollMode === 'twoPage'
+            ? 2
+            : pdfDoc.scrollMode === 'continuousHorizontal'
+              ? 3
+              : 0,
+      appearanceMode:
+        pdfDoc.appearance === 'dim' ? 1 : pdfDoc.appearance === 'smartInvert' ? 2 : 0,
+      pageCount: pdfDoc.pageSizes.length,
+      extrasJson,
     };
-    for (const s of strokes) writeZ(s.zOrder);
-    for (const img of placedImages) writeZ(img.zOrder);
-    for (const f of fills) writeZ(f.zOrder);
-    for (const sh of shapes) writeZ(sh.zOrder);
-    for (const t of textLabels) writeZ(t.zOrder);
   }
 
-  const uncompressedVector = writer.finish();
-  const uncompressedLen = uncompressedVector.length;
+  const mdDoc = data.markdownDocument ?? null;
+  const markdownJson = mdDoc ? JSON.stringify(toPortableMarkdownDocument(mdDoc)) : null;
 
-  // 3. Compress vector section with raw RFC 1951 deflate if it shrinks the payload.
-  let headerFlags =
-    (hasImageStyles ? TBWB_FLAG_IMAGE_STYLES : 0) |
-    (hasPDFDocument ? TBWB_FLAG_PDF_DOCUMENT : 0) |
-    (hasPDFExtras ? TBWB_FLAG_PDF_EXTRAS : 0) |
-    (hasMarkdownDocument ? TBWB_FLAG_MARKDOWN_DOCUMENT : 0) |
-    (hasZOrder ? TBWB_FLAG_Z_ORDER : 0);
-  let vectorPayload = uncompressedVector;
-  if (uncompressedLen > 0) {
-    const compressed = await deflateRaw(uncompressedVector);
-    if (compressed && compressed.length < uncompressedLen) {
-      headerFlags |= TBWB_FLAG_VECTOR_DEFLATE;
-      vectorPayload = compressed;
-    }
+  let totalBlobBytes = 0;
+  const blobLens = new Uint32Array(rawBlobs.length);
+  for (let i = 0; i < rawBlobs.length; i++) {
+    blobLens[i] = rawBlobs[i].length;
+    totalBlobBytes += rawBlobs[i].length;
+  }
+  const packedBlobs = new Uint8Array(totalBlobBytes);
+  let blobOffset = 0;
+  for (let i = 0; i < rawBlobs.length; i++) {
+    packedBlobs.set(rawBlobs[i], blobOffset);
+    blobOffset += rawBlobs[i].length;
   }
 
-  // 4. Assemble container: [Header] + [Vector Payload] + [Uncompressed Image Blob Table]
-  let blobTableSize = 4;
-  for (const blob of uniqueBlobs) {
-    blobTableSize += 4 + blob.length;
-  }
-  const out = new BinaryWriter(TBWB_HEADER_SIZE + vectorPayload.length + blobTableSize);
-  out.writeBytes(TBWB_MAGIC);
-  out.writeUInt16(TBWB_VERSION);
-  out.writeUInt16(headerFlags);
-  out.writeUInt32(vectorPayload.length);
-  out.writeUInt32(uncompressedLen);
-  out.writeBytes(vectorPayload);
+  const metaJson = JSON.stringify({
+    strokes: strokeMeta,
+    images: imageMeta,
+    fills: fillMeta,
+    scenes: sceneMeta,
+    shapes: shapeMeta,
+    textLabels: textLabelMeta,
+    pdfDocument: pdfDocumentMeta,
+    markdownJson,
+  });
 
-  out.writeUInt32(uniqueBlobs.length);
-  for (const blob of uniqueBlobs) {
-    out.writeUInt32(blob.length);
-    out.writeBytes(blob);
-  }
-
-  return out.finish();
+  const encoded = wasm_encode_wb(metaJson, new Float64Array(floats), packedBlobs, blobLens);
+  return encoded.byteLength === encoded.buffer.byteLength && encoded.byteOffset === 0
+    ? encoded
+    : encoded.slice();
 }
 
 /**
  * Decodes a `TBWB` v2 binary `.wb` file into `SaveData`.
  */
+interface DecodedWbMeta {
+  strokes: Array<{
+    id: string;
+    presetIndex: number;
+    isEraser: boolean;
+    isCatmullRom: boolean;
+    isSharpie: boolean;
+    isHighlighter: boolean;
+    pointCount: number;
+    zOrder?: number | null;
+  }>;
+  images: Array<{
+    id: string;
+    blobIndex?: number | null;
+    hasBorder: boolean;
+    blurEdges: boolean;
+    caption: string;
+    zOrder?: number | null;
+  }>;
+  fills: Array<{
+    id: string;
+    presetIndex: number;
+    contourPointCounts: number[];
+    zOrder?: number | null;
+  }>;
+  scenes: Array<{
+    id: string;
+    name: string;
+  }>;
+  shapes: Array<{
+    id: string;
+    kind: number;
+    presetIndex: number;
+    isFilled: boolean;
+    startBinding?: { shapeId: string; anchor: number } | null;
+    endBinding?: { shapeId: string; anchor: number } | null;
+    connectorStyle: number;
+    startArrowHead: number;
+    endArrowHead: number;
+    dashStyle: number;
+    label: string;
+    zOrder?: number | null;
+  }>;
+  textLabels: Array<{
+    id: string;
+    text: string;
+    presetIndex: number;
+    isBold: boolean;
+    zOrder?: number | null;
+  }>;
+  pdfDocument?: {
+    pdfBlobIndex?: number | null;
+    scrollMode: number;
+    appearanceMode: number;
+    pageCount: number;
+    extrasJson?: string | null;
+  } | null;
+  markdownJson?: string | null;
+}
+
 export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
   if (!isBinaryWB(bytes)) {
     throw new Error('Not a binary Tissue Box (.wb) file.');
   }
 
-  const container = new BinaryReader(bytes);
-  container.skip(4); // magic
-  const version = container.readUInt16();
-  if (version !== TBWB_VERSION) {
-    throw new Error(`Unsupported binary .wb version ${version}.`);
-  }
-  const headerFlags = container.readUInt16();
-  const vectorPayloadLen = container.readUInt32();
-  const vectorUncompressedLen = container.readUInt32();
+  await initTissueCoreWasm();
+  const decoded = wasm_decode_wb(bytes);
+  try {
+    const meta = JSON.parse(decoded.meta_json) as DecodedWbMeta;
+    const floats = decoded.floats;
+    const blobOffsets = decoded.blob_offsets;
+    const blobLens = decoded.blob_lens;
 
-  if (vectorUncompressedLen > TBWB_MAX_UNCOMPRESSED_VECTOR_BYTES) {
-    throw new Error('The .wb file contains an invalid section size.');
-  }
-
-  const vectorPayload = container.readSlice(vectorPayloadLen);
-
-  // Read trailing uncompressed image blob table & convert unique blobs to Base64 once.
-  const blobCount = container.readUInt32();
-  const blobBase64: string[] = new Array(blobCount);
-  for (let i = 0; i < blobCount; i++) {
-    const blobLen = container.readUInt32();
-    const rawBlob = container.readSlice(blobLen);
-    blobBase64[i] = bytesToBase64(rawBlob);
-  }
-
-  let vectorBytes: Uint8Array;
-  if ((headerFlags & TBWB_FLAG_VECTOR_DEFLATE) !== 0) {
-    vectorBytes = await inflateRaw(vectorPayload);
-    if (vectorBytes.length !== vectorUncompressedLen) {
-      throw new Error('Failed to decompress vector data in .wb file.');
+    const blobBase64: string[] = new Array(blobOffsets.length);
+    for (let i = 0; i < blobOffsets.length; i++) {
+      const off = blobOffsets[i];
+      const len = blobLens[i];
+      blobBase64[i] = bytesToBase64(bytes.subarray(off, off + len));
     }
-  } else {
-    if (vectorPayload.length !== vectorUncompressedLen) {
-      throw new Error('The .wb file contains an invalid section size.');
-    }
-    vectorBytes = vectorPayload;
-  }
 
-  const reader = new BinaryReader(vectorBytes);
-  const strokeCount = reader.readUInt32();
-  const imageCount = reader.readUInt32();
-  const fillCount = reader.readUInt32();
-  const sceneCount = reader.readUInt32();
-  const shapeCount = reader.readUInt32();
-  const textLabelCount = reader.readUInt32();
-
-  const strokes: Stroke[] = new Array(strokeCount);
-  for (let i = 0; i < strokeCount; i++) {
-    const id = reader.readString() || generateId();
-    const color = reader.readColor();
-    const lineWidth = reader.readFloat64();
-    const presetIndex = reader.readInt32();
-    const flags = reader.readUInt8();
-    const pointCount = reader.readUInt32();
-    const points = reader.readPointArray(pointCount);
-    const isHighlighter = (flags & (1 << 3)) !== 0;
-    strokes[i] = {
-      id,
-      points,
-      color,
-      lineWidth,
-      isEraser: (flags & (1 << 0)) !== 0,
-      presetIndex,
-      isCatmullRom: (flags & (1 << 1)) !== 0,
-      isSharpie: (flags & (1 << 2)) !== 0,
-      ...(isHighlighter ? { isHighlighter: true } : {}),
-    };
-  }
-
-  const placedImages: PlacedImage[] = new Array(imageCount);
-  for (let i = 0; i < imageCount; i++) {
-    const id = reader.readString() || generateId();
-    const x = reader.readFloat64();
-    const y = reader.readFloat64();
-    const width = reader.readFloat64();
-    const height = reader.readFloat64();
-    const rotation = reader.readFloat64();
-    const blobIndex = reader.readUInt32();
-    let imageDataBase64 = '';
-    if (blobIndex !== TBWB_EMPTY_BLOB_INDEX) {
-      if (blobIndex >= blobBase64.length) {
-        throw new Error('The .wb file references a missing image blob.');
+    let cursor = 0;
+    const nextFloat = (): number => {
+      if (cursor >= floats.length) {
+        throw new Error('The .wb file contains a truncated float stream.');
       }
-      imageDataBase64 = blobBase64[blobIndex];
-    }
-    placedImages[i] = {
-      id,
-      position: { x, y },
-      size: { width, height },
-      imageDataBase64,
-      rotation: Number.isFinite(rotation) ? rotation : 0,
+      return floats[cursor++];
     };
-  }
+    const nextPoint = (): Point => ({ x: nextFloat(), y: nextFloat() });
+    const nextColor = (): CodableColor => ({
+      r: nextFloat(),
+      g: nextFloat(),
+      b: nextFloat(),
+      a: nextFloat(),
+    });
 
-  const fills: FillShape[] = new Array(fillCount);
-  for (let i = 0; i < fillCount; i++) {
-    const id = reader.readString() || generateId();
-    const color = reader.readColor();
-    const opacity = reader.readFloat64();
-    const presetIndex = reader.readInt32();
-    const contourCount = reader.readUInt32();
-    const contours: Point[][] = new Array(contourCount);
-    for (let c = 0; c < contourCount; c++) {
-      const ptCount = reader.readUInt32();
-      contours[c] = reader.readPointArray(ptCount);
-    }
-    fills[i] = { id, contours, color, opacity, presetIndex };
-  }
-
-  const scenes: CanvasScene[] = new Array(sceneCount);
-  for (let i = 0; i < sceneCount; i++) {
-    const id = reader.readString() || generateId();
-    const name = reader.readString() || 'Scene';
-    const centerX = reader.readFloat64();
-    const centerY = reader.readFloat64();
-    const rawScale = reader.readFloat64();
-    scenes[i] = {
-      id,
-      name,
-      centerX,
-      centerY,
-      scale: rawScale > 0 ? rawScale : 1,
-    };
-  }
-
-  const shapes: CanvasShape[] = new Array(shapeCount);
-  for (let i = 0; i < shapeCount; i++) {
-    const id = reader.readString() || generateId();
-    const kind = codeToShapeKind(reader.readUInt8());
-    const start = { x: reader.readFloat64(), y: reader.readFloat64() };
-    const end = { x: reader.readFloat64(), y: reader.readFloat64() };
-    const color = reader.readColor();
-    const presetIndex = reader.readInt32();
-    const lineWidth = reader.readFloat64();
-    const flags = reader.readUInt8();
-    const hasStartBinding = (flags & (1 << 1)) !== 0;
-    const hasEndBinding = (flags & (1 << 2)) !== 0;
-    const connectorStyle = codeToConnectorStyle((flags >> 3) & 0x03);
-    const hasConnectorExtras = (flags & (1 << 5)) !== 0;
-    const hasLabel = (flags & (1 << 6)) !== 0;
-    const rotation = reader.readFloat64();
-    let startBinding: ConnectorBinding | undefined;
-    if (hasStartBinding) {
-      const targetId = reader.readString();
-      const anchor = codeToConnectorAnchor(reader.readUInt8());
-      if (targetId) startBinding = { shapeId: targetId, anchor };
-    }
-    let endBinding: ConnectorBinding | undefined;
-    if (hasEndBinding) {
-      const targetId = reader.readString();
-      const anchor = codeToConnectorAnchor(reader.readUInt8());
-      if (targetId) endBinding = { shapeId: targetId, anchor };
-    }
-    const defaultEnd: ConnectorArrowhead = kind === 'arrow' ? 'arrow' : 'none';
-    let startArrowhead: ConnectorArrowhead | undefined;
-    let endArrowhead: ConnectorArrowhead | undefined;
-    let strokeDash: StrokeDashStyle | undefined;
-    if (hasConnectorExtras) {
-      const arrowByte = reader.readUInt8();
-      const dashByte = reader.readUInt8();
-      const decStart = codeToArrowhead(arrowByte & 0x0f);
-      const decEnd = codeToArrowhead((arrowByte >> 4) & 0x0f);
-      const decDash = codeToStrokeDash(dashByte);
-      if (decStart !== 'none') startArrowhead = decStart;
-      if (decEnd !== defaultEnd) endArrowhead = decEnd;
-      if (decDash !== 'solid') strokeDash = decDash;
-    }
-    let label: string | undefined;
-    if (hasLabel) {
-      const trimmed = reader.readString().trim();
-      if (trimmed.length > 0) label = trimmed;
-    }
-    shapes[i] = {
-      id,
-      kind,
-      start,
-      end,
-      color,
-      presetIndex,
-      lineWidth,
-      isFilled: (flags & 1) !== 0,
-      rotation: Number.isFinite(rotation) ? rotation : 0,
-      ...(connectorStyle !== 'straight' ? { connectorStyle } : {}),
-      ...(startBinding ? { startBinding } : {}),
-      ...(endBinding ? { endBinding } : {}),
-      ...(startArrowhead !== undefined ? { startArrowhead } : {}),
-      ...(endArrowhead !== undefined ? { endArrowhead } : {}),
-      ...(strokeDash !== undefined ? { strokeDash } : {}),
-      ...(label !== undefined ? { label } : {}),
-    };
-  }
-
-  const textLabels: TextLabel[] = new Array(textLabelCount);
-  for (let i = 0; i < textLabelCount; i++) {
-    const id = reader.readString() || generateId();
-    const text = reader.readString();
-    const position = { x: reader.readFloat64(), y: reader.readFloat64() };
-    const rawFontSize = reader.readFloat64();
-    const color = reader.readColor();
-    const presetIndex = reader.readInt32();
-    const flags = reader.readUInt8();
-    const rotation = reader.readFloat64();
-    textLabels[i] = {
-      id,
-      text,
-      position,
-      fontSize: rawFontSize > 0 ? rawFontSize : 22,
-      color,
-      presetIndex,
-      isBold: (flags & 1) !== 0,
-      rotation: Number.isFinite(rotation) ? rotation : 0,
-    };
-  }
-
-  if ((headerFlags & TBWB_FLAG_IMAGE_STYLES) !== 0) {
-    for (let i = 0; i < imageCount; i++) {
-      const imgFlags = reader.readUInt8();
-      const rawCaption = reader.readString().trim();
-      if ((imgFlags & (1 << 0)) !== 0) placedImages[i].hasBorder = true;
-      if ((imgFlags & (1 << 1)) !== 0) placedImages[i].blurEdges = true;
-      if (rawCaption.length > 0) placedImages[i].caption = rawCaption;
-    }
-  }
-
-  let pdfDocument: PDFCanvasDocument | undefined;
-  if ((headerFlags & TBWB_FLAG_PDF_DOCUMENT) !== 0) {
-    const pdfBlobIndex = reader.readUInt32();
-    const pageGap = reader.readFloat64();
-    const scrollModeCode = reader.readUInt8();
-    const appearanceCode = reader.readUInt8();
-    const pageCount = reader.readUInt32();
-    const pageSizes: PDFPageSize[] = new Array(pageCount);
-    for (let i = 0; i < pageCount; i++) {
-      pageSizes[i] = {
-        width: reader.readFloat64(),
-        height: reader.readFloat64(),
+    const strokes: Stroke[] = meta.strokes.map((s) => {
+      const color = nextColor();
+      const lineWidth = nextFloat();
+      const points: Point[] = new Array(s.pointCount);
+      for (let i = 0; i < s.pointCount; i++) {
+        points[i] = nextPoint();
+      }
+      return {
+        id: s.id || generateId(),
+        points,
+        color,
+        lineWidth,
+        isEraser: s.isEraser,
+        presetIndex: s.presetIndex,
+        isCatmullRom: s.isCatmullRom,
+        isSharpie: s.isSharpie,
+        ...(s.isHighlighter ? { isHighlighter: true } : {}),
+        ...(s.zOrder !== null && s.zOrder !== undefined ? { zOrder: s.zOrder } : {}),
       };
-    }
-    let pdfDataBase64 = '';
-    if (pdfBlobIndex !== TBWB_EMPTY_BLOB_INDEX) {
-      if (pdfBlobIndex >= blobBase64.length) {
-        throw new Error('The .wb file references a missing PDF blob.');
+    });
+
+    const placedImages: PlacedImage[] = meta.images.map((img) => {
+      const position = nextPoint();
+      const width = nextFloat();
+      const height = nextFloat();
+      const rotation = nextFloat();
+      let imageDataBase64 = '';
+      if (img.blobIndex !== null && img.blobIndex !== undefined) {
+        if (img.blobIndex < 0 || img.blobIndex >= blobBase64.length) {
+          throw new Error('The .wb file references a missing image blob.');
+        }
+        imageDataBase64 = blobBase64[img.blobIndex];
       }
-      pdfDataBase64 = blobBase64[pdfBlobIndex];
+      const trimmedCaption = img.caption.trim();
+      return {
+        id: img.id || generateId(),
+        position,
+        size: { width, height },
+        imageDataBase64,
+        rotation: Number.isFinite(rotation) ? rotation : 0,
+        ...(img.hasBorder ? { hasBorder: true } : {}),
+        ...(img.blurEdges ? { blurEdges: true } : {}),
+        ...(trimmedCaption.length > 0 ? { caption: trimmedCaption } : {}),
+        ...(img.zOrder !== null && img.zOrder !== undefined ? { zOrder: img.zOrder } : {}),
+      };
+    });
+
+    const fills: FillShape[] = meta.fills.map((f) => {
+      const color = nextColor();
+      const opacity = nextFloat();
+      const contours: Point[][] = f.contourPointCounts.map((ptCount) => {
+        const loop: Point[] = new Array(ptCount);
+        for (let i = 0; i < ptCount; i++) {
+          loop[i] = nextPoint();
+        }
+        return loop;
+      });
+      return {
+        id: f.id || generateId(),
+        contours,
+        color,
+        opacity,
+        presetIndex: f.presetIndex,
+        ...(f.zOrder !== null && f.zOrder !== undefined ? { zOrder: f.zOrder } : {}),
+      };
+    });
+
+    const scenes: CanvasScene[] = meta.scenes.map((sc) => {
+      const centerX = nextFloat();
+      const centerY = nextFloat();
+      const rawScale = nextFloat();
+      return {
+        id: sc.id || generateId(),
+        name: sc.name || 'Scene',
+        centerX,
+        centerY,
+        scale: rawScale > 0 ? rawScale : 1,
+      };
+    });
+
+    const shapes: CanvasShape[] = meta.shapes.map((sh) => {
+      const kind = codeToShapeKind(sh.kind);
+      const start = nextPoint();
+      const end = nextPoint();
+      const color = nextColor();
+      const lineWidth = nextFloat();
+      const rotation = nextFloat();
+      const startBinding: ConnectorBinding | undefined =
+        sh.startBinding && sh.startBinding.shapeId
+          ? {
+              shapeId: sh.startBinding.shapeId,
+              anchor: codeToConnectorAnchor(sh.startBinding.anchor),
+            }
+          : undefined;
+      const endBinding: ConnectorBinding | undefined =
+        sh.endBinding && sh.endBinding.shapeId
+          ? {
+              shapeId: sh.endBinding.shapeId,
+              anchor: codeToConnectorAnchor(sh.endBinding.anchor),
+            }
+          : undefined;
+      const connectorStyle = codeToConnectorStyle(sh.connectorStyle);
+      const defaultEnd: ConnectorArrowhead = kind === 'arrow' ? 'arrow' : 'none';
+      const decStart = codeToArrowhead(sh.startArrowHead);
+      const decEnd = codeToArrowhead(sh.endArrowHead);
+      const decDash = codeToStrokeDash(sh.dashStyle);
+      const startArrowhead = decStart !== 'none' ? decStart : undefined;
+      const endArrowhead = decEnd !== defaultEnd ? decEnd : undefined;
+      const strokeDash = decDash !== 'solid' ? decDash : undefined;
+      const trimmedLabel = sh.label.trim();
+      const label = trimmedLabel.length > 0 ? trimmedLabel : undefined;
+
+      return {
+        id: sh.id || generateId(),
+        kind,
+        start,
+        end,
+        color,
+        presetIndex: sh.presetIndex,
+        lineWidth,
+        isFilled: sh.isFilled,
+        rotation: Number.isFinite(rotation) ? rotation : 0,
+        ...(connectorStyle !== 'straight' ? { connectorStyle } : {}),
+        ...(startBinding ? { startBinding } : {}),
+        ...(endBinding ? { endBinding } : {}),
+        ...(startArrowhead !== undefined ? { startArrowhead } : {}),
+        ...(endArrowhead !== undefined ? { endArrowhead } : {}),
+        ...(strokeDash !== undefined ? { strokeDash } : {}),
+        ...(label !== undefined ? { label } : {}),
+        ...(sh.zOrder !== null && sh.zOrder !== undefined ? { zOrder: sh.zOrder } : {}),
+      };
+    });
+
+    const textLabels: TextLabel[] = meta.textLabels.map((lbl) => {
+      const position = nextPoint();
+      const rawFontSize = nextFloat();
+      const color = nextColor();
+      const rotation = nextFloat();
+      return {
+        id: lbl.id || generateId(),
+        text: lbl.text,
+        position,
+        fontSize: rawFontSize > 0 ? rawFontSize : 22,
+        color,
+        presetIndex: lbl.presetIndex,
+        isBold: lbl.isBold,
+        rotation: Number.isFinite(rotation) ? rotation : 0,
+        ...(lbl.zOrder !== null && lbl.zOrder !== undefined ? { zOrder: lbl.zOrder } : {}),
+      };
+    });
+
+    let pdfDocument: PDFCanvasDocument | undefined;
+    if (meta.pdfDocument) {
+      const pdfMeta = meta.pdfDocument;
+      const pageGap = nextFloat();
+      const pageSizes: PDFPageSize[] = new Array(pdfMeta.pageCount);
+      for (let i = 0; i < pdfMeta.pageCount; i++) {
+        pageSizes[i] = {
+          width: nextFloat(),
+          height: nextFloat(),
+        };
+      }
+      let pdfDataBase64 = '';
+      if (pdfMeta.pdfBlobIndex !== null && pdfMeta.pdfBlobIndex !== undefined) {
+        if (pdfMeta.pdfBlobIndex < 0 || pdfMeta.pdfBlobIndex >= blobBase64.length) {
+          throw new Error('The .wb file references a missing PDF blob.');
+        }
+        pdfDataBase64 = blobBase64[pdfMeta.pdfBlobIndex];
+      }
+      const scrollMode: PDFScrollMode =
+        pdfMeta.scrollMode === 1
+          ? 'singlePage'
+          : pdfMeta.scrollMode === 2
+            ? 'twoPage'
+            : pdfMeta.scrollMode === 3
+              ? 'continuousHorizontal'
+              : 'continuous';
+      const appearance: PDFPageAppearance =
+        pdfMeta.appearanceMode === 1
+          ? 'dim'
+          : pdfMeta.appearanceMode === 2
+            ? 'smartInvert'
+            : 'original';
+      pdfDocument = {
+        pdfDataBase64,
+        pageSizes,
+        pageGap: Number.isFinite(pageGap) ? pageGap : 24,
+        scrollMode,
+        appearance,
+      };
+      if (pdfMeta.extrasJson) {
+        try {
+          const parsed = JSON.parse(pdfMeta.extrasJson) as Partial<{
+            textMarkups: PDFCanvasDocument['textMarkups'];
+            stickyNotes: PDFCanvasDocument['stickyNotes'];
+            bookmarks: PDFCanvasDocument['bookmarks'];
+            redactions: PDFCanvasDocument['redactions'];
+            loupes: PDFCanvasDocument['loupes'];
+            formFields: PDFCanvasDocument['formFields'];
+            metadata: PDFCanvasDocument['metadata'];
+          }>;
+          if (parsed.textMarkups?.length) pdfDocument.textMarkups = parsed.textMarkups;
+          if (parsed.stickyNotes?.length) pdfDocument.stickyNotes = parsed.stickyNotes;
+          if (parsed.bookmarks?.length) pdfDocument.bookmarks = parsed.bookmarks;
+          if (parsed.redactions?.length) pdfDocument.redactions = parsed.redactions;
+          if (parsed.loupes?.length) pdfDocument.loupes = parsed.loupes;
+          if (parsed.formFields?.length) pdfDocument.formFields = parsed.formFields;
+          if (parsed.metadata) pdfDocument.metadata = parsed.metadata;
+        } catch {
+          // Ignore malformed optional PDF extras payload
+        }
+      }
     }
-    const scrollMode: PDFScrollMode =
-      scrollModeCode === 1
-        ? 'singlePage'
-        : scrollModeCode === 2
-          ? 'twoPage'
-          : scrollModeCode === 3
-            ? 'continuousHorizontal'
-            : 'continuous';
-    const appearance: PDFPageAppearance =
-      appearanceCode === 1 ? 'dim' : appearanceCode === 2 ? 'smartInvert' : 'original';
-    pdfDocument = {
-      pdfDataBase64,
-      pageSizes,
-      pageGap: Number.isFinite(pageGap) ? pageGap : 24,
-      scrollMode,
-      appearance,
-    };
-    if ((headerFlags & TBWB_FLAG_PDF_EXTRAS) !== 0) {
+
+    let markdownDocument: MarkdownDocument | undefined;
+    if (meta.markdownJson !== null && meta.markdownJson !== undefined) {
       try {
-        const extrasStr = reader.readString();
-        const parsed = JSON.parse(extrasStr) as Partial<{
-          textMarkups: PDFCanvasDocument['textMarkups'];
-          stickyNotes: PDFCanvasDocument['stickyNotes'];
-          bookmarks: PDFCanvasDocument['bookmarks'];
-          redactions: PDFCanvasDocument['redactions'];
-          loupes: PDFCanvasDocument['loupes'];
-          formFields: PDFCanvasDocument['formFields'];
-          metadata: PDFCanvasDocument['metadata'];
-        }>;
-        if (parsed.textMarkups?.length) pdfDocument.textMarkups = parsed.textMarkups;
-        if (parsed.stickyNotes?.length) pdfDocument.stickyNotes = parsed.stickyNotes;
-        if (parsed.bookmarks?.length) pdfDocument.bookmarks = parsed.bookmarks;
-        if (parsed.redactions?.length) pdfDocument.redactions = parsed.redactions;
-        if (parsed.loupes?.length) pdfDocument.loupes = parsed.loupes;
-        if (parsed.formFields?.length) pdfDocument.formFields = parsed.formFields;
-        if (parsed.metadata) pdfDocument.metadata = parsed.metadata;
+        markdownDocument = decodeMarkdownDocument(JSON.parse(meta.markdownJson));
       } catch {
-        // Ignore malformed optional PDF extras payload
+        // Ignore malformed optional Markdown document payload
       }
     }
-  }
 
-  let markdownDocument: MarkdownDocument | undefined;
-  if ((headerFlags & TBWB_FLAG_MARKDOWN_DOCUMENT) !== 0) {
-    try {
-      const mdStr = reader.readString();
-      markdownDocument = decodeMarkdownDocument(JSON.parse(mdStr));
-    } catch {
-      // Ignore malformed optional Markdown document payload
-    }
-  }
-
-  if ((headerFlags & TBWB_FLAG_Z_ORDER) !== 0) {
-    const readZ = (): number | undefined => {
-      const raw = reader.readInt32();
-      return raw === TBWB_Z_ORDER_NONE ? undefined : raw;
+    return {
+      strokes,
+      placedImages,
+      fills,
+      scenes,
+      shapes,
+      textLabels,
+      ...(pdfDocument ? { pdfDocument } : {}),
+      ...(markdownDocument ? { markdownDocument } : {}),
     };
-    for (let i = 0; i < strokeCount; i++) {
-      const z = readZ();
-      if (z !== undefined) strokes[i].zOrder = z;
-    }
-    for (let i = 0; i < imageCount; i++) {
-      const z = readZ();
-      if (z !== undefined) placedImages[i].zOrder = z;
-    }
-    for (let i = 0; i < fillCount; i++) {
-      const z = readZ();
-      if (z !== undefined) fills[i].zOrder = z;
-    }
-    for (let i = 0; i < shapeCount; i++) {
-      const z = readZ();
-      if (z !== undefined) shapes[i].zOrder = z;
-    }
-    for (let i = 0; i < textLabelCount; i++) {
-      const z = readZ();
-      if (z !== undefined) textLabels[i].zOrder = z;
-    }
+  } finally {
+    decoded.free();
   }
-
-  return {
-    strokes,
-    placedImages,
-    fills,
-    scenes,
-    shapes,
-    textLabels,
-    ...(pdfDocument ? { pdfDocument } : {}),
-    ...(markdownDocument ? { markdownDocument } : {}),
-  };
 }
 
 /**
