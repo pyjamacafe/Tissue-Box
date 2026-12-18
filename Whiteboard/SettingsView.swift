@@ -566,6 +566,23 @@ struct SettingsView: View {
                     Label("Reset Toolbar Layout", systemImage: "arrow.counterclockwise")
                 }
         }
+
+        #if os(iOS)
+        Section {
+            Picker("Touch Pan Gesture", selection: $model.appSettings.touchPanMode) {
+                ForEach(CanvasTouchPanMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("Canvas Touch Pan")
+        } footer: {
+            Text("Choose 1 Finger or 2 Fingers to pan the canvas with touch. Two-finger pan also works whenever zoom is locked.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -986,6 +1003,7 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 22, height: 22)
                     .opacity(0.02)
+                    .clipped()
                     .clipShape(Circle())
                     .overlay {
                         Circle()

@@ -1072,6 +1072,36 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             </button>
           </>
         ) : null}
+
+        {!props.isCustomizing && (() => {
+          const tuckIcon: IconName =
+            state.appSettings.toolbarDockEdge === 'top'
+              ? 'chevronUp'
+              : state.appSettings.toolbarDockEdge === 'bottom'
+              ? 'chevronDown'
+              : state.appSettings.toolbarDockEdge === 'left'
+              ? 'chevronLeft'
+              : 'chevronRight';
+          return (
+            <>
+              <div className="toolbar-divider" />
+              <button
+                type="button"
+                className="toolbar-btn toolbar-tuck-btn"
+                data-tooltip="Tuck Toolbar"
+                aria-label="Tuck Toolbar"
+                onClick={() => {
+                  props.setSettingsTool(null);
+                  props.setShowScenes(false);
+                  props.setShowMore(false);
+                  drawingStore.setToolbarTucked(true);
+                }}
+              >
+                <Icon name={tuckIcon} size={15} />
+              </button>
+            </>
+          );
+        })()}
       </div>
 
       {/* Pages Sub-Toolbar */}
@@ -1296,12 +1326,6 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       })()}
 
       {(() => {
-        const isImageOnlySelection = state.isImageOnlySelection;
-        const hasInlineSelectionPill =
-          isSelectionTool(state.currentTool) &&
-          state.hasSelection &&
-          !state.isEditingText &&
-          !isImageOnlySelection;
         const hasToolSettingsPill = Boolean(
           props.settingsTool &&
             props.settingsTool !== 'text' &&
@@ -1314,7 +1338,6 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
           props.isCustomizing ||
           activeSubBar !== 'none' ||
           props.showPDFSearch ||
-          hasInlineSelectionPill ||
           hasToolSettingsPill
         ) {
           return null;

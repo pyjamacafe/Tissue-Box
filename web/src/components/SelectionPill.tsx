@@ -26,7 +26,7 @@ const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
 };
 
 interface SelectionPillProps {
-  mode?: 'docked' | 'floatingImage';
+  mode?: 'docked' | 'floating';
   onEditImageCaption?: () => void;
 }
 
@@ -47,14 +47,10 @@ export const SelectionPill: React.FC<SelectionPillProps> = React.memo(({
       if (!isSelectionTool(s.currentTool) || !hasSelection || s.isEditingText) {
         return HIDDEN_SELECTION_PILL;
       }
-      const isImageOnlySelection =
-        s.selectedImageIds.length > 0 &&
-        s.selectedStrokeIds.length === 0 &&
-        s.selectedFillIds.length === 0 &&
-        s.selectedShapeIds.length === 0 &&
-        s.selectedTextIds.length === 0;
-      if (mode === 'docked' && isImageOnlySelection) return HIDDEN_SELECTION_PILL;
-      if (mode === 'floatingImage' && !isImageOnlySelection) return HIDDEN_SELECTION_PILL;
+      if (mode === 'docked') return HIDDEN_SELECTION_PILL;
+      if (mode === 'floating' && s.isActivelyTransformingSelection) {
+        return HIDDEN_SELECTION_PILL;
+      }
       return {
         visible: true as const,
         hasClipboardContent: s.hasClipboardContent,

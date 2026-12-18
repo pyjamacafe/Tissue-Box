@@ -796,16 +796,22 @@ struct ToolSettingsView: View {
 
             Divider().frame(height: 24)
 
-            // Single icon-only cycle button for Erase Target: All -> Pen -> Sharpie -> Fill
+            // Cycle pill for Erase Target: All -> Pen -> Sharpie -> Highlighter -> Fill
             Button(action: cycleEraseTarget) {
-                Image(systemName: eraseTargetIcon)
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 32, height: 32)
-                    .background(model.eraserSettings.eraseTarget == .all ? Color.primary.opacity(0.08) : Color.accentColor)
-                    .foregroundColor(model.eraserSettings.eraseTarget == .all ? .primary : .white)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect(cornerRadius: 6)
+                HStack(spacing: 5) {
+                    Image(systemName: eraseTargetIcon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(model.eraserSettings.eraseTarget.rawValue)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 32)
+                .background(model.eraserSettings.eraseTarget == .all ? Color.primary.opacity(0.08) : Color.accentColor)
+                .foregroundColor(model.eraserSettings.eraseTarget == .all ? .primary : .white)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .pencilHoverEffect(cornerRadius: 8)
             }
             .buttonStyle(.plain)
             .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle All / Pen / Sharpie / Highlighter / Fill)")

@@ -1158,7 +1158,6 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
       'fill',
       'eraser',
       'pointer',
-      'select',
       'scenes',
     ]);
     expect(dest.getSnapshot().appSettings.themeMode).toBe('light');
@@ -3814,7 +3813,7 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(clamped.x).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
     expect(clamped.y).toBeGreaterThanOrEqual(RADIAL_SHELL_SIZE / 2 + 14);
 
-    // 5. Ring tool order mirrors visible pinnedToolbarItems (Highlighter, Pointer & Scenes by default, no Shapes/Text unless pinned)
+    // 5. Ring tool order mirrors visible pinnedToolbarItems (7-item default without Lasso/Select)
     const store = new DrawingStore(false);
     expect(resolveRadialToolbarItems(store.getSnapshot().pinnedToolbarItems, false)).toEqual([
       'pen',
@@ -3823,7 +3822,6 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
       'fill',
       'eraser',
       'pointer',
-      'select',
       'scenes',
     ]);
     // Excludes scenes in PDF mode and respects custom toolbar ordering & hidden items

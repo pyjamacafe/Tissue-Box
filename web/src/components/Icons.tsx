@@ -122,6 +122,7 @@ export type IconName =
   | 'themeSystem'
   | 'sidebarLeft'
   | 'chevronDown'
+  | 'chevronUp'
   | 'returnBack'
   | 'returnForward'
   | 'lockOpen'
@@ -750,6 +751,12 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className }) => {
       return (
         <svg {...common}>
           <path d="M6 9L12 15L18 9" />
+        </svg>
+      );
+    case 'chevronUp':
+      return (
+        <svg {...common}>
+          <path d="M6 15L12 9L18 15" />
         </svg>
       );
     case 'sidebarLeft':

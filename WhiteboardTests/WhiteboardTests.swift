@@ -520,16 +520,18 @@ final class WhiteboardTests: XCTestCase {
 
     func testPencilDoubleTapTogglesEraserAndRestoresPreviousTool() {
         let model = DrawingModel(store: store, userDefaults: testDefaults)
+        XCTAssertEqual(model.eraserSettings.eraseTarget, .all)
 
-        // Pen -> Eraser (targets .pen) -> Pen
+        // Pen -> Eraser (preserves .all) -> Pen
         model.selectTool(.pen)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .eraser)
-        XCTAssertEqual(model.eraserSettings.eraseTarget, .pen)
+        XCTAssertEqual(model.eraserSettings.eraseTarget, .all)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .pen)
 
-        // Sharpie -> Eraser (targets .sharpie) -> Sharpie
+        // User-chosen eraseTarget (.sharpie) is preserved across tool switches and toggles
+        model.eraserSettings.eraseTarget = .sharpie
         model.selectTool(.sharpie)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .eraser)
@@ -537,19 +539,17 @@ final class WhiteboardTests: XCTestCase {
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .sharpie)
 
-        // Fill -> Eraser (targets .fill) -> Fill
         model.selectTool(.fill)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .eraser)
-        XCTAssertEqual(model.eraserSettings.eraseTarget, .fill)
+        XCTAssertEqual(model.eraserSettings.eraseTarget, .sharpie)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .fill)
 
-        // Highlighter -> Eraser (targets .highlighter) -> Highlighter
         model.selectTool(.highlighter)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .eraser)
-        XCTAssertEqual(model.eraserSettings.eraseTarget, .highlighter)
+        XCTAssertEqual(model.eraserSettings.eraseTarget, .sharpie)
         model.toggleEraserFromPencil()
         XCTAssertEqual(model.currentTool, .highlighter)
 
@@ -1460,7 +1460,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(CodableColor(fresh.presetColors(for: .shape, dark: true)[1]), CodableColor(ShapeSettings().darkPresets[1]))
 
         // Default toolbar layout and 3-way theme cycle (Light -> Dark -> System -> Light)
-        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes])
+        XCTAssertEqual(fresh.pinnedToolbarItems, [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .scenes])
         XCTAssertEqual(fresh.appSettings.themeMode, .light)
         fresh.cycleThemeMode()
         XCTAssertEqual(fresh.appSettings.themeMode, .dark)
@@ -2429,10 +2429,10 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertNil(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: 0, sectors: toolSectors))
         XCTAssertEqual(PencilSqueezePaletteView.hitTestSector(dx: 0, dy: -90, sectors: toolSectors), 0)
 
-        // 7. Ring tool order mirrors visible pinnedToolbarItems (Highlighter, Pointer & Scenes by default)
+        // 7. Ring tool order mirrors visible pinnedToolbarItems (7-item default without .select)
         XCTAssertEqual(
             PencilSqueezePaletteView.resolveRadialToolbarItems(from: ToolbarItemID.defaultPinned, isPDFMode: false),
-            [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes]
+            [.pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .scenes]
         )
         XCTAssertEqual(
             PencilSqueezePaletteView.resolveRadialToolbarItems(from: [.eraser, .pen, .undo, .scenes, .pointer], isPDFMode: true),

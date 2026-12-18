@@ -147,7 +147,7 @@ final class IncrementalStrokePath {
     func path(for stroke: Stroke) -> CGPath? {
         let pts = stroke.points
         let n = pts.count
-        guard n >= 2 else { return nil }
+        guard n >= 1 else { return nil }
 
         let p0 = pts[0]
         let pLast = pts[n - 1]
@@ -168,6 +168,16 @@ final class IncrementalStrokePath {
             strokeId = stroke.id
             isCatmullRom = stroke.isCatmullRom
             firstPoint = p0
+        }
+
+        if let dot = GeometryEngine.singleDotCenter(for: pts) {
+            let p = CGMutablePath()
+            p.move(to: dot)
+            p.addLine(to: dot)
+            pointCount = n
+            lastPoint = pLast
+            cachedPath = p
+            return p
         }
 
         // Exact 2-point fallback when Catmull-Rom is enabled (matches GeometryEngine.makeCGPath)
@@ -288,11 +298,29 @@ nonisolated enum GeometryEngine {
         return TissueCoreBridge.smoothCatmullRom(points)
     }
 
+    /// Returns the center point when `points` represents a single-point tap or
+    /// zero-length stroke (all vertices within sub-pixel tolerance).
+    static func singleDotCenter(for points: [CGPoint]) -> CGPoint? {
+        guard let first = points.first else { return nil }
+        if points.count == 1 { return first }
+        for i in 1..<points.count {
+            let dx = points[i].x - first.x
+            let dy = points[i].y - first.y
+            if dx * dx + dy * dy > 1e-8 { return nil }
+        }
+        return first
+    }
+
     /// Builds a `CGPath` in canvas coordinates for a stroke, applying Catmull-Rom
-    /// smoothing when enabled and falling back cleanly for 2-point strokes.
+    /// smoothing when enabled and falling back cleanly for 1-point dots and 2-point strokes.
     static func makeCGPath(for stroke: Stroke) -> CGPath? {
-        guard stroke.points.count >= 2 else { return nil }
+        guard !stroke.points.isEmpty else { return nil }
         let path = CGMutablePath()
+        if let dot = singleDotCenter(for: stroke.points) {
+            path.move(to: dot)
+            path.addLine(to: dot)
+            return path
+        }
 
         if stroke.isCatmullRom {
             let smoothed = smoothCatmullRom(stroke.points)

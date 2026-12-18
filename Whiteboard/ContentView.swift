@@ -373,7 +373,7 @@ struct ContentView: View {
                             windowHeight: windowHeight,
                             toolbarTooltipEdge: toolbarTooltipEdge,
                             showZoomPill: showZoomPill,
-                            selectedImageOverlayRect: selectedImageOverlayRect,
+                            selectedObjectOverlayRect: selectedObjectOverlayRect,
                             showScenes: $showScenes,
                             showSettingsSidebar: $showSettingsSidebar,
                             showImageImporter: $showImageImporter,
@@ -735,6 +735,33 @@ struct ContentView: View {
         }
     }
 
+    private var toolbarTransitionEdge: Edge {
+        switch model.appSettings.toolbarDockEdge {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .left: return .leading
+        case .right: return .trailing
+        }
+    }
+
+    private func tuckToolbar() {
+        showSettings = false
+        showScenes = false
+        isCustomizingToolbar = false
+        settingsTool = nil
+        activePDFSubBar = .none
+        cancelPDFPageNumberInput()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            model.isToolbarTucked = true
+        }
+    }
+
+    private func untuckToolbar() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            model.isToolbarTucked = false
+        }
+    }
+
     private func toolButton(systemName: String, tool: Tool) -> some View {
         ContentToolButton(
             model: model,
@@ -753,28 +780,24 @@ struct ContentView: View {
         model.hasSelectedItems
     }
 
-    private var selectedImageOverlayRect: CGRect? {
+    private var selectedObjectOverlayRect: CGRect? {
         _ = model.imageOverlayRevision
         guard model.isToolbarVisible,
               !isCustomizingToolbar,
+              (!model.isPDFMode || model.isPDFAnnotationMode),
               model.currentTool.isSelectionTool,
-              model.isImageOnlySelection,
-              !model.isEditingText else { return nil }
+              model.hasSelectedItems,
+              !model.isEditingText,
+              !model.isActivelyTransformingSelection,
+              let box = model.currentSelectionBoundsRect else { return nil }
         let safeScale = max(model.currentViewportScale, 0.01)
         let offset = model.currentViewportOffset
-        var minX = CGFloat.infinity
-        var minY = CGFloat.infinity
-        var maxX = -CGFloat.infinity
-        var maxY = -CGFloat.infinity
-        for img in model.placedImages where model.selectedImageIds.contains(img.id) {
-            let box = img.rotatedBoundingBox()
-            minX = min(minX, box.minX * safeScale + offset.width)
-            minY = min(minY, box.minY * safeScale + offset.height)
-            maxX = max(maxX, box.maxX * safeScale + offset.width)
-            maxY = max(maxY, box.maxY * safeScale + offset.height)
-        }
-        guard minX.isFinite, minY.isFinite else { return nil }
-        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+        return CGRect(
+            x: box.minX * safeScale + offset.width,
+            y: box.minY * safeScale + offset.height,
+            width: max(0, box.width * safeScale),
+            height: max(0, box.height * safeScale)
+        )
     }
 
     @ViewBuilder
@@ -812,7 +835,7 @@ struct ContentView: View {
             } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .viewOptions {
                 pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && !model.isImageOnlySelection && !model.isEditingText {
+            } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && selectedObjectOverlayRect == nil && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, !tool.isSelectionTool, tool != .text {
@@ -831,36 +854,56 @@ struct ContentView: View {
         let containerLayout = edge.isVertical
             ? AnyLayout(HStackLayout(alignment: .center, spacing: 8))
             : AnyLayout(VStackLayout(spacing: 6))
+        let showToolbarChrome = model.isToolbarVisible && !model.isToolbarTucked
+        let showUntuckPill = model.isToolbarVisible && model.isToolbarTucked
+        let transitionEdge = toolbarTransitionEdge
 
-        return LiquidGlassContainer(spacing: 8) {
-            containerLayout {
-                if isReversed {
-                    Spacer()
-                    Group {
-                        if edge.isVertical {
-                            VStack { dockedSecondaryPanel; Spacer() }.padding(.top, 12)
+        return ZStack {
+            if showToolbarChrome {
+                LiquidGlassContainer(spacing: 8) {
+                    containerLayout {
+                        if isReversed {
+                            Spacer()
+                            Group {
+                                if edge.isVertical {
+                                    VStack { dockedSecondaryPanel; Spacer() }.padding(.top, 12)
+                                } else {
+                                    dockedSecondaryPanel
+                                }
+                            }
+                            toolbar
                         } else {
-                            dockedSecondaryPanel
+                            toolbar
+                            Group {
+                                if edge.isVertical {
+                                    VStack { dockedSecondaryPanel; Spacer() }.padding(.top, 12)
+                                } else {
+                                    dockedSecondaryPanel
+                                }
+                            }
+                            Spacer()
                         }
                     }
-                    if model.isToolbarVisible { toolbar }
-                } else {
-                    if model.isToolbarVisible { toolbar }
-                    Group {
-                        if edge.isVertical {
-                            VStack { dockedSecondaryPanel; Spacer() }.padding(.top, 12)
-                        } else {
-                            dockedSecondaryPanel
-                        }
-                    }
-                    Spacer()
                 }
+                .padding(.top, edge == .top ? 12 : 0)
+                .padding(.bottom, edge == .bottom ? 14 : 0)
+                .padding(.leading, edge == .left ? 12 : 0)
+                .padding(.trailing, edge == .right ? 12 : 0)
+                .transition(.move(edge: transitionEdge).combined(with: .opacity))
+            }
+
+            if showUntuckPill {
+                ToolbarUntuckPill(
+                    dockEdge: edge,
+                    isDark: model.appSettings.isDarkMode,
+                    avoidLeftSidebarPill: isTabbedMode && !model.isTabbedSidebarVisible,
+                    onUntuck: untuckToolbar
+                )
+                .transition(.move(edge: transitionEdge).combined(with: .opacity))
             }
         }
-        .padding(.top, edge == .top ? 12 : 0)
-        .padding(.bottom, edge == .bottom ? 14 : 0)
-        .padding(.leading, edge == .left ? 12 : 0)
-        .padding(.trailing, edge == .right ? 12 : 0)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.isToolbarTucked)
+        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: model.isToolbarVisible)
     }
 
     private var selectionActionPill: some View {
@@ -935,6 +978,18 @@ struct ContentView: View {
                         .walkthroughAnchor(.canvasHomeMore)
                 }
             }
+
+            if !isCustomizingToolbar {
+                ToolbarTuckButton(
+                    dockEdge: model.appSettings.toolbarDockEdge,
+                    toolbarNavBtnW: toolbarNavBtnW,
+                    toolbarBtnMinW: toolbarBtnMinW,
+                    toolbarBtnMinH: toolbarBtnMinH,
+                    tooltipEdge: toolbarTooltipEdge,
+                    isDark: model.appSettings.isDarkMode,
+                    action: tuckToolbar
+                )
+            }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, isVertical ? toolbarPadV : toolbarPadH)
@@ -994,6 +1049,12 @@ struct ContentView: View {
                         }
                     }
                 }
+            }
+
+            Button {
+                tuckToolbar()
+            } label: {
+                Label("Tuck Toolbar", systemImage: "chevron.up.square")
             }
 
             if !model.isPDFMode {
@@ -1218,7 +1279,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfReaderZoomCluster(isVertical: Bool) -> some View {
-        let isZoomLocked = model.isPDFZoomLocked
+        let isZoomLocked = model.isCanvasZoomLocked
         let zoomPct = Int((model.zoomDisplayScale * 100).rounded())
         let zoomModeTooltip: String = {
             if isZoomLocked { return "Zoom is locked (⌘L to unlock)" }
@@ -1325,7 +1386,7 @@ struct ContentView: View {
         ToolbarHoverTracker { isHovered in
             Button(action: {
                 showSettings = false
-                model.togglePDFZoomLock()
+                model.toggleZoomLock()
             }) {
                 Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
                     .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
@@ -1338,6 +1399,12 @@ struct ContentView: View {
                     .foregroundColor(isZoomLocked ? .accentColor : .primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
+                    .freeformToolbarToolDepth(
+                        isActive: isZoomLocked,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: model.appSettings.isDarkMode
+                    )
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
@@ -1485,8 +1552,12 @@ struct ContentView: View {
                     .foregroundColor(model.showPDFSidebar ? .accentColor : .primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
-                    .scaleEffect(isHovered ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .freeformToolbarToolDepth(
+                        isActive: model.showPDFSidebar,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: model.appSettings.isDarkMode
+                    )
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
@@ -1518,8 +1589,13 @@ struct ContentView: View {
                         .foregroundColor(canPrev ? .primary : .secondary.opacity(0.45))
                         .clipShape(Capsule())
                         .contentShape(Capsule())
-                        .scaleEffect(isHovered ? 1.07 : 1.0)
-                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .freeformToolbarToolDepth(
+                            isActive: false,
+                            isHovered: isHovered,
+                            activeColor: nil,
+                            isDark: model.appSettings.isDarkMode,
+                            isDisabled: !canPrev
+                        )
                         .pencilHoverEffect()
                 }
                 .buttonStyle(.plain)
@@ -1543,8 +1619,13 @@ struct ContentView: View {
                         .foregroundColor(canNext ? .primary : .secondary.opacity(0.45))
                         .clipShape(Capsule())
                         .contentShape(Capsule())
-                        .scaleEffect(isHovered ? 1.07 : 1.0)
-                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .freeformToolbarToolDepth(
+                            isActive: false,
+                            isHovered: isHovered,
+                            activeColor: nil,
+                            isDark: model.appSettings.isDarkMode,
+                            isDisabled: !canNext
+                        )
                         .pencilHoverEffect()
                 }
                 .buttonStyle(.plain)
@@ -1652,8 +1733,13 @@ struct ContentView: View {
                         .foregroundColor(hasScenes ? .primary : .secondary.opacity(0.45))
                         .clipShape(Capsule())
                         .contentShape(Capsule())
-                        .scaleEffect(isHovered ? 1.07 : 1.0)
-                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .freeformToolbarToolDepth(
+                            isActive: false,
+                            isHovered: isHovered,
+                            activeColor: nil,
+                            isDark: model.appSettings.isDarkMode,
+                            isDisabled: !hasScenes
+                        )
                         .pencilHoverEffect()
                 }
                 .buttonStyle(.plain)
@@ -1676,8 +1762,13 @@ struct ContentView: View {
                         .foregroundColor(hasScenes ? .primary : .secondary.opacity(0.45))
                         .clipShape(Capsule())
                         .contentShape(Capsule())
-                        .scaleEffect(isHovered ? 1.07 : 1.0)
-                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .freeformToolbarToolDepth(
+                            isActive: false,
+                            isHovered: isHovered,
+                            activeColor: nil,
+                            isDark: model.appSettings.isDarkMode,
+                            isDisabled: !hasScenes
+                        )
                         .pencilHoverEffect()
                 }
                 .buttonStyle(.plain)
@@ -1714,8 +1805,13 @@ struct ContentView: View {
                     )
                     .clipShape(Capsule())
                     .contentShape(Capsule())
-                    .scaleEffect(isHovered ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .freeformToolbarToolDepth(
+                        isActive: isActive,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: model.appSettings.isDarkMode,
+                        isDisabled: isDisabled
+                    )
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
@@ -2036,8 +2132,12 @@ struct ContentView: View {
                         .foregroundColor(showScenes ? .accentColor : .primary)
                         .clipShape(Capsule())
                         .contentShape(Capsule())
-                        .scaleEffect(isHovered ? 1.07 : 1.0)
-                        .animation(.easeOut(duration: 0.12), value: isHovered)
+                        .freeformToolbarToolDepth(
+                            isActive: showScenes,
+                            isHovered: isHovered,
+                            activeColor: .accentColor,
+                            isDark: model.appSettings.isDarkMode
+                        )
                         .pencilHoverEffect()
 
                     if !model.scenes.isEmpty {
@@ -2385,8 +2485,12 @@ struct ContentView: View {
                     .foregroundColor(showSettings ? .accentColor : .primary)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
-                    .scaleEffect(isHovered ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .freeformToolbarToolDepth(
+                        isActive: showSettings,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: model.appSettings.isDarkMode
+                    )
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
@@ -3353,13 +3457,10 @@ private struct ContentViewObserversModifier: ViewModifier {
                 }
             }
             .onChange(of: model.zoomDisplayScale) { _, _ in
-                withAnimation(.easeOut(duration: 0.16)) { showZoomPill = true }
-                zoomHideWorkItem?.cancel()
-                let item = DispatchWorkItem {
-                    withAnimation(.easeOut(duration: 0.25)) { showZoomPill = false }
-                }
-                zoomHideWorkItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
+                triggerZoomHUD()
+            }
+            .onChange(of: model.zoomHUDTriggerCount) { _, _ in
+                triggerZoomHUD()
             }
             .onChange(of: model.pdfPageInputFocusTrigger) { _, _ in
                 if model.isPDFMode && !model.showWelcome {
@@ -3400,6 +3501,16 @@ private struct ContentViewObserversModifier: ViewModifier {
                 shapeLabelText = shape.label ?? ""
                 showShapeLabelPrompt = true
             }
+    }
+
+    private func triggerZoomHUD() {
+        withAnimation(.easeOut(duration: 0.16)) { showZoomPill = true }
+        zoomHideWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.25)) { showZoomPill = false }
+        }
+        zoomHideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
     }
 }
 
@@ -3929,8 +4040,8 @@ private struct ContentIOSShortcutsView: View {
             }
                 .keyboardShortcut("]", modifiers: [.command, .option])
             Button("") {
-                if model.isPDFMode && !model.showWelcome {
-                    model.togglePDFZoomLock()
+                if !model.showWelcome && !model.isMarkdownMode {
+                    model.toggleZoomLock()
                 }
             }
                 .keyboardShortcut("l", modifiers: .command)
@@ -3953,15 +4064,7 @@ private struct ContentIOSShortcutsView: View {
             }
                 .keyboardShortcut("0", modifiers: .command)
             Button("") {
-                let prior = model.currentTool
                 model.selectTool(.eraser)
-                switch prior {
-                case .pen: model.eraserSettings.eraseTarget = .pen
-                case .sharpie: model.eraserSettings.eraseTarget = .sharpie
-                case .highlighter: model.eraserSettings.eraseTarget = .highlighter
-                case .fill: model.eraserSettings.eraseTarget = .fill
-                default: model.eraserSettings.eraseTarget = .all
-                }
             }
             .keyboardShortcut("e", modifiers: [])
             Button("") {
@@ -4140,9 +4243,30 @@ private struct ContentSelectionActionPillView: View {
                     supportsOpacity: false
                 )
                 .labelsHidden()
-                .frame(width: 22, height: 22)
+                .frame(width: 20, height: 20)
+                .opacity(0.02)
+                .clipped()
+                .clipShape(Circle())
+                .overlay {
+                    Circle()
+                        .fill(selectionCustomColor)
+                        .frame(width: 15, height: 15)
+                        .overlay(
+                            Circle().strokeBorder(
+                                AngularGradient(
+                                    colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
+                                    center: .center
+                                ),
+                                lineWidth: 1.5
+                            )
+                        )
+                        .allowsHitTesting(false)
+                }
+                .frame(width: 20, height: 20)
+                .contentShape(Circle())
                 .help("Custom Recolor…")
                 .pointingHand()
+                .pencilHoverEffectCircle()
             }
         }
     }
@@ -5350,6 +5474,7 @@ private struct ContentMoreConfigBgChip: View {
 }
 
 private struct ContentMoreSubBarIconButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let systemImage: String
     let tooltip: String
     var shortcut: String? = nil
@@ -5382,6 +5507,13 @@ private struct ContentMoreSubBarIconButton: View {
                     )
                     .clipShape(Capsule())
                     .contentShape(Capsule())
+                    .freeformToolbarToolDepth(
+                        isActive: isActive,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: colorScheme == .dark,
+                        isDisabled: isDisabled
+                    )
                     .pencilHoverEffect()
             }
             .buttonStyle(.plain)
@@ -5422,8 +5554,12 @@ private struct ContentToolButton: View {
                     .foregroundColor(fg)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
-                    .scaleEffect(isHovered ? 1.07 : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: isHovered)
+                    .freeformToolbarToolDepth(
+                        isActive: isSelected,
+                        isHovered: isHovered,
+                        activeColor: isSelected ? selectedBg : nil,
+                        isDark: model.appSettings.isDarkMode
+                    )
                     .pencilHoverEffect()
             }
             .fastTooltip(tip.name, shortcut: tip.shortcut, edge: toolbarTooltipEdge)
@@ -5665,7 +5801,8 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     let windowHeight: CGFloat
     let toolbarTooltipEdge: Edge
     let showZoomPill: Bool
-    let selectedImageOverlayRect: CGRect?
+    let selectedObjectOverlayRect: CGRect?
+    @State private var selectionPillSize: CGSize = CGSize(width: 370, height: 42)
     @Binding var showScenes: Bool
     @Binding var showSettingsSidebar: Bool
     @Binding var showImageImporter: Bool
@@ -5683,7 +5820,7 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     var body: some View {
         ZStack {
             textEditingBarOverlay
-            selectedImageBarOverlay
+            selectedObjectBarOverlay
             pdfJumpHistoryOverlay
             pdfFeatureOverlays
             zoomIndicatorOverlay
@@ -5721,22 +5858,24 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     }
 
     @ViewBuilder
-    private var selectedImageBarOverlay: some View {
-        if let imgRect = selectedImageOverlayRect {
-            let pillHalfW: CGFloat = 185
-            let pillHalfH: CGFloat = 22
+    private var selectedObjectBarOverlay: some View {
+        if let selRect = selectedObjectOverlayRect {
+            let pillHalfW = min(max(selectionPillSize.width * 0.5, 90), max(90, windowWidth * 0.5 - 12))
+            let pillHalfH = max(selectionPillSize.height * 0.5, 20)
+            let topClearance: CGFloat = (model.appSettings.toolbarDockEdge == .top && !model.isToolbarTucked) ? 68 : 14
+            let bottomClearance: CGFloat = (model.appSettings.toolbarDockEdge == .bottom && !model.isToolbarTucked) ? 68 : 14
             let clampedX = min(
-                max(imgRect.midX, pillHalfW + 12),
+                max(selRect.midX, pillHalfW + 12),
                 max(pillHalfW + 12, windowWidth - pillHalfW - 12)
             )
-            let showBelow = imgRect.minY < (pillHalfH * 2 + 56)
+            let neededAbove = pillHalfH * 2 + 28 + topClearance
+            let showBelow = selRect.minY < neededAbove
             let rawY = showBelow
-                ? imgRect.maxY + pillHalfH + 14
-                : imgRect.minY - pillHalfH - 38
-            let clampedY = min(
-                max(rawY, pillHalfH + 12),
-                max(pillHalfH + 12, windowHeight - pillHalfH - 12)
-            )
+                ? selRect.maxY + pillHalfH + 16
+                : selRect.minY - pillHalfH - 34
+            let minYBound = pillHalfH + topClearance
+            let maxYBound = max(minYBound, windowHeight - pillHalfH - bottomClearance)
+            let clampedY = min(max(rawY, minYBound), maxYBound)
             ContentSelectionActionPillView(
                 model: model,
                 toolbarTooltipEdge: toolbarTooltipEdge,
@@ -5751,6 +5890,14 @@ private struct ContentCanvasHUDAndOverlaysView: View {
                     showImageCaptionPrompt = true
                 }
             )
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                if newSize.width > 10, newSize.height > 10,
+                   abs(newSize.width - selectionPillSize.width) > 1 || abs(newSize.height - selectionPillSize.height) > 1 {
+                    selectionPillSize = newSize
+                }
+            }
             .position(x: clampedX, y: clampedY)
             .zIndex(28)
             .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -5778,14 +5925,14 @@ private struct ContentCanvasHUDAndOverlaysView: View {
 
     @ViewBuilder
     private var zoomIndicatorOverlay: some View {
-        if showZoomPill && model.isToolbarVisible {
+        if showZoomPill && (model.isToolbarVisible || model.isToolbarTucked) {
             VStack {
                 Spacer()
                 HStack {
                     Spacer()
                     zoomIndicatorPill
                         .padding(.trailing, 16)
-                        .padding(.bottom, model.appSettings.toolbarDockEdge == .bottom ? 76 : 16)
+                        .padding(.bottom, (model.appSettings.toolbarDockEdge == .bottom && !model.isToolbarTucked) ? 76 : 16)
                 }
             }
             .transition(.opacity.combined(with: .scale(scale: 0.92)))
@@ -5793,8 +5940,8 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     }
 
     private var zoomIndicatorPill: some View {
-        let isZoomLocked = model.isPDFMode && model.isPDFZoomLocked
-        return HStack(spacing: 6) {
+        let isZoomLocked = model.isCanvasZoomLocked
+        return HStack(spacing: 4) {
             Button(action: {
                 guard !isZoomLocked else { return }
                 model.needsResetZoom = true
@@ -5810,6 +5957,29 @@ private struct ContentCanvasHUDAndOverlaysView: View {
             .opacity(isZoomLocked ? 0.42 : 1.0)
             .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Reset Zoom to 100%")
             .pointingHand()
+
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    model.toggleZoomLock()
+                }) {
+                    Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            isZoomLocked
+                                ? Color.accentColor.opacity(0.18)
+                                : (isHovered ? Color.primary.opacity(0.12) : .clear)
+                        )
+                        .foregroundColor(isZoomLocked ? .accentColor : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .help(isZoomLocked ? "Unlock Zoom (⌘L)" : "Lock Zoom (⌘L)")
+                .accessibilityLabel(isZoomLocked ? "Unlock Zoom" : "Lock Zoom")
+                .pointingHand()
+            }
 
             Divider().frame(height: 16)
 
@@ -6086,6 +6256,155 @@ private struct ContentCanvasHUDAndOverlaysView: View {
                 onUpdateField: { field in model.updatePDFFormField(field) }
             )
             .zIndex(18)
+        }
+    }
+}
+
+private struct ToolbarTuckButton: View {
+    let dockEdge: ToolbarDockEdge
+    let toolbarNavBtnW: CGFloat
+    let toolbarBtnMinW: CGFloat
+    let toolbarBtnMinH: CGFloat
+    let tooltipEdge: Edge
+    let isDark: Bool
+    let action: () -> Void
+
+    private var chevronName: String {
+        switch dockEdge {
+        case .top: return "chevron.up"
+        case .bottom: return "chevron.down"
+        case .left: return "chevron.left"
+        case .right: return "chevron.right"
+        }
+    }
+
+    var body: some View {
+        let isVertical = dockEdge.isVertical
+        let w: CGFloat = isVertical ? toolbarBtnMinW : (toolbarNavBtnW + 2)
+        let h: CGFloat = isVertical ? (toolbarNavBtnW + 2) : toolbarBtnMinH
+        ToolbarHoverTracker { isHovered in
+            Button(action: action) {
+                Image(systemName: chevronName)
+                    .font(.system(size: toolbarNavBtnW > 30 ? 13 : 11.5, weight: .semibold))
+                    .frame(width: w, height: h)
+                    .background(isHovered ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06))
+                    .foregroundColor(isHovered ? .primary : .secondary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .freeformToolbarToolDepth(
+                        isActive: false,
+                        isHovered: isHovered,
+                        activeColor: nil,
+                        isDark: isDark
+                    )
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip("Tuck Toolbar", edge: tooltipEdge)
+            .accessibilityLabel("Tuck Toolbar")
+            .pointingHand()
+        }
+    }
+}
+
+private struct ToolbarUntuckPill: View {
+    let dockEdge: ToolbarDockEdge
+    let isDark: Bool
+    let avoidLeftSidebarPill: Bool
+    let onUntuck: () -> Void
+    @State private var isHovering: Bool = false
+
+    private var chevronName: String {
+        switch dockEdge {
+        case .top: return "chevron.down"
+        case .bottom: return "chevron.up"
+        case .left: return "chevron.right"
+        case .right: return "chevron.left"
+        }
+    }
+
+    private var tabShape: UnevenRoundedRectangle {
+        let r: CGFloat = 10
+        switch dockEdge {
+        case .top:
+            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: r, bottomTrailingRadius: r, topTrailingRadius: 0)
+        case .bottom:
+            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: r)
+        case .left:
+            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: r, topTrailingRadius: r)
+        case .right:
+            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: 0, topTrailingRadius: 0)
+        }
+    }
+
+    private var tabWidth: CGFloat {
+        #if os(iOS)
+        let short: CGFloat = isHovering ? 24 : 22
+        let long: CGFloat = 54
+        #else
+        let short: CGFloat = isHovering ? 20 : 18
+        let long: CGFloat = 46
+        #endif
+        return dockEdge.isVertical ? short : long
+    }
+
+    private var tabHeight: CGFloat {
+        #if os(iOS)
+        let short: CGFloat = isHovering ? 24 : 22
+        let long: CGFloat = 54
+        #else
+        let short: CGFloat = isHovering ? 20 : 18
+        let long: CGFloat = 46
+        #endif
+        return dockEdge.isVertical ? long : short
+    }
+
+    private var pillButton: some View {
+        Button(action: onUntuck) {
+            Image(systemName: chevronName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(isHovering ? .primary : .secondary)
+                .frame(width: tabWidth, height: tabHeight)
+                .liquidGlassShape(tabShape, interactive: true)
+                .contentShape(tabShape)
+                .pencilHoverEffect(shape: tabShape)
+                .shadow(color: .black.opacity(isDark ? 0.35 : 0.14), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { isHovering = $0 }
+        .help("Show Toolbar")
+        .accessibilityLabel("Show Toolbar")
+        .pointingHand()
+    }
+
+    var body: some View {
+        switch dockEdge {
+        case .top:
+            VStack(spacing: 0) {
+                pillButton
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .bottom:
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                pillButton
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .left:
+            HStack(spacing: 0) {
+                pillButton
+                    .offset(y: avoidLeftSidebarPill ? -64 : 0)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .right:
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                pillButton
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

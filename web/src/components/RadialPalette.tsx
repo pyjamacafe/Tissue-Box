@@ -27,21 +27,29 @@ export interface RadialPaletteProps {
   onClose: () => void;
 }
 
-type RingMode =
-  | { kind: 'tools' }
-  | { kind: 'toolOptions'; tool: Tool }
+type OuterRingMode =
+  | { kind: 'toolOptions'; showSelectionActions?: boolean }
   | { kind: 'shapeStyle' }
-  | { kind: 'colors'; returnTo: Exclude<RingMode, { kind: 'colors' }> };
+  | { kind: 'colors'; returnTo: Exclude<OuterRingMode, { kind: 'colors' }> };
 
-export const RADIAL_RING_DIAMETER = 224;
-export const RADIAL_RING_RADIUS = 78;
-export const RADIAL_INNER_RADIUS = 43;
-export const RADIAL_OUTER_RADIUS = 112;
-export const RADIAL_SHELL_SIZE = 292;
+export const RADIAL_RING_DIAMETER = 172;
+export const RADIAL_RING_RADIUS = 62;
+export const RADIAL_INNER_RADIUS = 38;
+export const RADIAL_OUTER_RADIUS = 86;
+export const RADIAL_SUBMENU_RING_DIAMETER = 296;
+export const RADIAL_SUBMENU_RING_RADIUS = 120;
+export const RADIAL_SUBMENU_INNER_RADIUS = 92;
+export const RADIAL_SUBMENU_OUTER_RADIUS = 148;
+export const RADIAL_SHELL_SIZE = 352;
 export const RADIAL_CENTER = RADIAL_SHELL_SIZE / 2;
-export const RADIAL_FLICK_DEADZONE = 42;
+export const RADIAL_FLICK_DEADZONE = 36;
 /** Fixed 10:30 clock position (-135 deg) for Colors / Recolor / Eyedropper muscle memory. */
 export const RADIAL_COLOR_SLOT_ANGLE = (-3 * Math.PI) / 4;
+
+export interface ConcentricRadialHit {
+  ring: 'inner' | 'outer';
+  index: number;
+}
 
 export interface RadialSector {
   startAngle: number;
@@ -153,6 +161,27 @@ export function hitTestRadialSector(
     if (diff <= width + 1e-6) return i;
   }
   return 0;
+}
+
+/**
+ * Hit-tests a pointer offset `(dx, dy)` across two concentric radial rings:
+ * inner Tools ring (`RADIAL_FLICK_DEADZONE`..midpoint) and outer Submenu ring (midpoint..∞).
+ */
+export function hitTestConcentricRadial(
+  dx: number,
+  dy: number,
+  innerSectors: RadialSector[],
+  outerSectors: RadialSector[]
+): ConcentricRadialHit | null {
+  const dist = Math.hypot(dx, dy);
+  if (dist < RADIAL_FLICK_DEADZONE) return null;
+  const ringMidBoundary = (RADIAL_OUTER_RADIUS + RADIAL_SUBMENU_INNER_RADIUS) / 2;
+  if (dist < ringMidBoundary || outerSectors.length === 0) {
+    const idx = hitTestRadialSector(dx, dy, innerSectors, RADIAL_FLICK_DEADZONE);
+    return idx >= 0 ? { ring: 'inner', index: idx } : null;
+  }
+  const outerIdx = hitTestRadialSector(dx, dy, outerSectors, ringMidBoundary);
+  return outerIdx >= 0 ? { ring: 'outer', index: outerIdx } : null;
 }
 
 /** SVG path for an annular pie wedge. */
@@ -314,10 +343,13 @@ const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
 const TEXT_SIZE_LABELS = ['S', 'M', 'L', 'XL'];
 const ERASER_SIZES = [10, 20, 30, 40, 60];
 
-function backLabel(mode: Exclude<RingMode, { kind: 'colors' }>): string {
-  if (mode.kind === 'tools') return 'Tools';
+function backLabel(
+  mode: Exclude<OuterRingMode, { kind: 'colors' }>,
+  activeTool: Tool
+): string {
   if (mode.kind === 'shapeStyle') return 'Style';
-  switch (mode.tool) {
+  if (mode.showSelectionActions) return 'Selection';
+  switch (activeTool) {
     case 'pen':
       return 'Pen';
     case 'sharpie':
@@ -339,11 +371,10 @@ function backLabel(mode: Exclude<RingMode, { kind: 'colors' }>): string {
   }
 }
 
-function ringModeKey(mode: RingMode): string {
-  if (mode.kind === 'tools') return 'tools';
+function outerModeKey(mode: OuterRingMode): string {
   if (mode.kind === 'shapeStyle') return 'shapeStyle';
-  if (mode.kind === 'colors') return `colors:${ringModeKey(mode.returnTo)}`;
-  return `toolOptions:${mode.tool}`;
+  if (mode.kind === 'colors') return `colors:${outerModeKey(mode.returnTo)}`;
+  return mode.showSelectionActions ? 'toolOptions:selection' : 'toolOptions';
 }
 
 interface SlotDescriptor {
@@ -426,7 +457,11 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
   const onOpenScenesRef = useRef(onOpenScenes);
   onOpenScenesRef.current = onOpenScenes;
   const stableOpenScenes = useCallback(() => onOpenScenesRef.current?.(), []);
-  const lastSlotsRef = useRef<{ slots: SlotDescriptor[]; pinLastToColorSlot: boolean }>({
+  const lastInnerRef = useRef<{ slots: SlotDescriptor[]; pinLastToColorSlot: boolean }>({
+    slots: [],
+    pinLastToColorSlot: false,
+  });
+  const lastOuterRef = useRef<{ slots: SlotDescriptor[]; pinLastToColorSlot: boolean }>({
     slots: [],
     pinLastToColorSlot: false,
   });
@@ -438,18 +473,18 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
   const longPressFiredRef = useRef(false);
   const scrubTimerRef = useRef<number | null>(null);
 
-  const [ringMode, setRingMode] = useState<RingMode>({ kind: 'tools' });
+  const [outerMode, setOuterMode] = useState<OuterRingMode>({ kind: 'toolOptions' });
   const [navDir, setNavDir] = useState<'forward' | 'back' | 'none'>('none');
   const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [hoveredSlotIdx, setHoveredSlotIdx] = useState<number | null>(null);
+  const [hoveredHit, setHoveredHit] = useState<ConcentricRadialHit | null>(null);
   const [hoveredSatellite, setHoveredSatellite] = useState<'undo' | 'redo' | null>(null);
   const [scrubReadout, setScrubReadout] = useState<ScrubReadout | null>(null);
   const [flickActive, setFlickActive] = useState(false);
 
-  const navigateRing = useCallback((next: RingMode, dir: 'forward' | 'back') => {
+  const navigateOuter = useCallback((next: OuterRingMode, dir: 'forward' | 'back') => {
     setNavDir(dir);
-    setHoveredSlotIdx(null);
-    setRingMode(next);
+    setHoveredHit(null);
+    setOuterMode(next);
   }, []);
 
   const clearLongPress = useCallback(() => {
@@ -505,12 +540,17 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       : { width: 1024, height: 768 };
   const clamped = clampRadialCenter(anchor, viewport);
 
+  const outerEffectiveTool: Tool =
+    outerMode.kind === 'toolOptions' && outerMode.showSelectionActions
+      ? 'select'
+      : outerMode.kind === 'colors' &&
+        outerMode.returnTo.kind === 'toolOptions' &&
+        outerMode.returnTo.showSelectionActions
+      ? 'select'
+      : state.currentTool;
+
   const isRecoloringSelection =
-    drawingStore.hasSelection &&
-    (isSelectionTool(state.currentTool) ||
-      (ringMode.kind === 'colors' &&
-        ringMode.returnTo.kind === 'toolOptions' &&
-        isSelectionTool(ringMode.returnTo.tool)));
+    drawingStore.hasSelection && isSelectionTool(outerEffectiveTool);
 
   const recolorPalettePresets: CodableColor[] = useMemo(() => {
     if (!open) return drawingStore.penPresets;
@@ -731,23 +771,122 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     }, 950);
   }, []);
 
-  // Build current ring's slots + sector layout (short-circuited when closed, keeping last slots for native Popover exit transitions)
-  const { slots, pinLastToColorSlot } = useMemo((): {
+  // Build inner Tools ring (persistent across submenu transitions)
+  const innerRing = useMemo((): {
     slots: SlotDescriptor[];
     pinLastToColorSlot: boolean;
   } => {
-    if (!open) return lastSlotsRef.current;
-    const colorSlot = (
-      returnTo: Exclude<RingMode, { kind: 'colors' }>,
-      tooltip: string
-    ): SlotDescriptor => ({
+    if (!open) return lastInnerRef.current;
+
+    const toolDetail = (itemId: RadialToolbarItem): string => {
+      switch (itemId) {
+        case 'pen':
+          return `${state.penSettings.thickness} pt`;
+        case 'sharpie':
+          return `${state.sharpieSettings.thickness} pt`;
+        case 'highlighter':
+          return `${state.highlighterSettings.thickness} pt`;
+        case 'fill':
+          return `${Math.round(state.fillSettings.opacity * 100)}%`;
+        case 'shape':
+          return SHAPE_OPTIONS.find((s) => s.kind === state.shapeSettings.kind)?.label ?? 'Shape';
+        case 'text':
+          return `${drawingStore.activeTextFontSize} pt`;
+        case 'eraser':
+          return `${Math.round(state.eraserSettings.size)} px`;
+        case 'pointer':
+          return drawingStore.hasSelection ? 'Selected' : 'Marquee';
+        case 'select':
+          return drawingStore.hasSelection ? 'Selected' : 'Lasso';
+        case 'scenes':
+          return `${state.scenes.length} ${state.scenes.length === 1 ? 'scene' : 'scenes'}`;
+      }
+    };
+
+    const visibleRingItems = resolveRadialToolbarItems(
+      state.pinnedToolbarItems,
+      Boolean(state.pdfDocument)
+    );
+
+    const items: SlotDescriptor[] = [];
+
+    if (state.hasClipboardContent) {
+      items.push({
+        key: 'paste',
+        label: 'Paste',
+        detail: 'Clipboard',
+        tooltip: 'Paste from Clipboard',
+        accent: true,
+        onActivate: () => {
+          drawingStore.pasteInternal();
+          requestDismiss();
+        },
+        renderContent: () => <Icon name="paste" size={16} />,
+      });
+    }
+
+    for (const itemId of visibleRingItems) {
+      const meta = RING_TOOLBAR_META[itemId];
+      if (itemId === 'scenes') {
+        items.push({
+          key: 'scenes',
+          label: meta.title,
+          detail: toolDetail('scenes'),
+          tooltip: 'Open Scenes',
+          active: false,
+          onActivate: () => {
+            requestDismiss();
+            stableOpenScenes();
+          },
+          renderContent: () => <Icon name={meta.icon} size={16} />,
+        });
+        continue;
+      }
+
+      const tool = meta.tool!;
+      const isSelected = state.currentTool === tool;
+      items.push({
+        key: itemId,
+        label: meta.title,
+        detail: isSelected ? 'Tap to close' : toolDetail(itemId),
+        tooltip: isSelected ? `${meta.title} (active)` : `Switch to ${meta.title}`,
+        active: isSelected,
+        opensSubRing: !isSelected,
+        onActivate: () => {
+          if (state.currentTool !== tool) {
+            drawingStore.selectTool(tool);
+            navigateOuter({ kind: 'toolOptions' }, 'forward');
+          } else if (outerMode.kind !== 'toolOptions' || outerMode.showSelectionActions) {
+            navigateOuter({ kind: 'toolOptions' }, 'back');
+          } else {
+            requestDismiss();
+          }
+        },
+        onLongPress: () => {
+          if (state.currentTool !== tool) {
+            drawingStore.selectTool(tool);
+          }
+          navigateOuter({ kind: 'toolOptions' }, 'forward');
+        },
+        renderContent: () => <Icon name={meta.icon} size={16} />,
+      });
+    }
+
+    items.push({
       key: 'color-trigger',
       label: isRecoloringSelection ? 'Recolor' : 'Colors',
-      detail: 'Swatches',
-      tooltip,
+      detail: outerMode.kind === 'colors' ? 'Back' : 'Swatches',
+      tooltip: isRecoloringSelection ? 'Recolor Selection' : 'Colors',
       previewColor: colorToCss(activeToolColor),
+      active: outerMode.kind === 'colors',
       opensSubRing: true,
-      onActivate: () => navigateRing({ kind: 'colors', returnTo }, 'forward'),
+      onActivate: () => {
+        if (outerMode.kind === 'colors') {
+          navigateOuter(outerMode.returnTo, 'back');
+        } else {
+          navigateOuter({ kind: 'colors', returnTo: outerMode }, 'forward');
+        }
+      },
       renderContent: () => (
         <span className="radial-color-rainbow">
           <span
@@ -758,121 +897,39 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       ),
     });
 
-    if (ringMode.kind === 'tools') {
-      const toolDetail = (itemId: RadialToolbarItem): string => {
-        switch (itemId) {
-          case 'pen':
-            return `${state.penSettings.thickness} pt`;
-          case 'sharpie':
-            return `${state.sharpieSettings.thickness} pt`;
-          case 'highlighter':
-            return `${state.highlighterSettings.thickness} pt`;
-          case 'fill':
-            return `${Math.round(state.fillSettings.opacity * 100)}%`;
-          case 'shape':
-            return SHAPE_OPTIONS.find((s) => s.kind === state.shapeSettings.kind)?.label ?? 'Shape';
-          case 'text':
-            return `${drawingStore.activeTextFontSize} pt`;
-          case 'eraser':
-            return `${Math.round(state.eraserSettings.size)} px`;
-          case 'pointer':
-            return drawingStore.hasSelection ? 'Selected' : 'Marquee';
-          case 'select':
-            return drawingStore.hasSelection ? 'Selected' : 'Lasso';
-          case 'scenes':
-            return `${state.scenes.length} ${state.scenes.length === 1 ? 'scene' : 'scenes'}`;
-        }
-      };
+    return { slots: items, pinLastToColorSlot: true };
+  }, [
+    activeToolColor,
+    isRecoloringSelection,
+    navigateOuter,
+    open,
+    outerMode,
+    requestDismiss,
+    stableOpenScenes,
+    state.currentTool,
+    state.eraserSettings.size,
+    state.fillSettings.opacity,
+    state.hasClipboardContent,
+    state.highlighterSettings.thickness,
+    state.pdfDocument,
+    state.penSettings.thickness,
+    state.pinnedToolbarItems,
+    state.scenes.length,
+    state.shapeSettings.kind,
+    state.sharpieSettings.thickness,
+  ]);
+  if (open) {
+    lastInnerRef.current = innerRing;
+  }
 
-      const visibleRingItems = resolveRadialToolbarItems(
-        state.pinnedToolbarItems,
-        Boolean(state.pdfDocument)
-      );
+  // Build outer Submenu ring (tracks active tool / colors / shape style)
+  const outerRing = useMemo((): {
+    slots: SlotDescriptor[];
+    pinLastToColorSlot: boolean;
+  } => {
+    if (!open) return lastOuterRef.current;
 
-      const items: SlotDescriptor[] = [];
-
-      if (state.hasClipboardContent) {
-        items.push({
-          key: 'paste',
-          label: 'Paste',
-          detail: 'Clipboard',
-          tooltip: 'Paste from Clipboard',
-          accent: true,
-          onActivate: () => {
-            drawingStore.pasteInternal();
-            requestDismiss();
-          },
-          renderContent: () => <Icon name="paste" size={17} />,
-        });
-      }
-
-      for (const itemId of visibleRingItems) {
-        const meta = RING_TOOLBAR_META[itemId];
-        if (itemId === 'scenes') {
-          items.push({
-            key: 'scenes',
-            label: meta.title,
-            detail: toolDetail('scenes'),
-            tooltip: 'Open Scenes',
-            active: false,
-            onActivate: () => {
-              requestDismiss();
-              stableOpenScenes();
-            },
-            renderContent: () => <Icon name={meta.icon} size={17} />,
-          });
-          continue;
-        }
-
-        const tool = meta.tool!;
-        const isSelected = state.currentTool === tool;
-        items.push({
-          key: itemId,
-          label: meta.title,
-          detail: isSelected ? 'Tap for options' : toolDetail(itemId),
-          tooltip: isSelected
-            ? `${meta.title} (tap again for options)`
-            : `${meta.title} (hold for options)`,
-          active: isSelected,
-          opensSubRing: isSelected,
-          hasOptionsBadge: isSelected,
-          onActivate: () => {
-            if (state.currentTool === tool) {
-              navigateRing({ kind: 'toolOptions', tool }, 'forward');
-            } else {
-              drawingStore.selectTool(tool);
-              requestDismiss();
-            }
-          },
-          onLongPress: () => {
-            if (state.currentTool !== tool) {
-              drawingStore.selectTool(tool);
-            }
-            navigateRing({ kind: 'toolOptions', tool }, 'forward');
-          },
-          renderContent: () => (
-            <>
-              <Icon name={meta.icon} size={17} />
-              {isSelected && (
-                <span className="radial-options-chevron" aria-hidden="true">
-                  <Icon name="chevronRight" size={8} />
-                </span>
-              )}
-            </>
-          ),
-        });
-      }
-
-      items.push(
-        colorSlot(
-          { kind: 'tools' },
-          isRecoloringSelection ? 'Recolor Selection' : 'Colors'
-        )
-      );
-      return { slots: items, pinLastToColorSlot: true };
-    }
-
-    if (ringMode.kind === 'colors') {
+    if (outerMode.kind === 'colors') {
       const presets = activeToolPresets.slice(0, 9);
       const items: SlotDescriptor[] = presets.map((c, idx) => {
         const isSelected = !isRecoloringSelection && activePresetIndex === idx;
@@ -889,10 +946,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           active: isSelected,
           onActivate: () => {
             selectPreset(idx);
-            if (ringMode.returnTo.kind === 'tools' || isRecoloringSelection) {
+            if (isRecoloringSelection) {
               requestDismiss();
             } else {
-              navigateRing(ringMode.returnTo, 'back');
+              navigateOuter(outerMode.returnTo, 'back');
             }
           },
           onLongPress: () => openColorPickerForSwatch(idx),
@@ -934,7 +991,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       return { slots: items, pinLastToColorSlot: true };
     }
 
-    if (ringMode.kind === 'shapeStyle') {
+    if (outerMode.kind === 'shapeStyle') {
       if (isLineLikeShape(state.shapeSettings.kind)) {
         const startCap = state.shapeSettings.startArrowhead ?? 'none';
         const endCap = state.shapeSettings.endArrowhead ?? 'arrow';
@@ -1067,11 +1124,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           <Icon name={state.shapeSettings.isFilled ? 'shapeFillOn' : 'shapeFillOff'} size={17} />
         ),
       });
-      items.push(colorSlot({ kind: 'shapeStyle' }, 'Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
-    const tool = ringMode.tool;
+    const tool = outerMode.showSelectionActions ? 'select' : state.currentTool;
 
     if (tool === 'pen' || tool === 'sharpie') {
       const widths =
@@ -1098,8 +1154,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           ),
         };
       });
-      items.push(colorSlot({ kind: 'toolOptions', tool }, 'Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
     if (tool === 'highlighter') {
@@ -1145,8 +1200,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           </span>
         ),
       });
-      items.push(colorSlot({ kind: 'toolOptions', tool: 'highlighter' }, 'Highlighter Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
     if (tool === 'fill') {
@@ -1210,8 +1264,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         renderContent: () => <Icon name={isBlend ? 'blend' : 'replace'} size={17} />,
       });
 
-      items.push(colorSlot({ kind: 'toolOptions', tool: 'fill' }, 'Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
     if (tool === 'shape') {
@@ -1233,12 +1286,11 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           ? 'Connector Style & Caps'
           : 'Stroke Width & Fill',
         opensSubRing: true,
-        onActivate: () => navigateRing({ kind: 'shapeStyle' }, 'forward'),
+        onActivate: () => navigateOuter({ kind: 'shapeStyle' }, 'forward'),
         renderContent: () => <Icon name="sliders" size={17} />,
       });
 
-      items.push(colorSlot({ kind: 'toolOptions', tool: 'shape' }, 'Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
     if (tool === 'text') {
@@ -1285,8 +1337,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         onActivate: () => drawingStore.applyTextMarkdownFormat('<u>', '</u>'),
         renderContent: () => <Icon name="underline" size={17} />,
       });
-      items.push(colorSlot({ kind: 'toolOptions', tool: 'text' }, 'Text Colors'));
-      return { slots: items, pinLastToColorSlot: true };
+      return { slots: items, pinLastToColorSlot: false };
     }
 
     if (tool === 'eraser') {
@@ -1477,8 +1528,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         enabled: canRecolor,
         opensSubRing: true,
         onActivate: () =>
-          navigateRing(
-            { kind: 'colors', returnTo: { kind: 'toolOptions', tool: 'select' } },
+          navigateOuter(
+            { kind: 'colors', returnTo: outerMode },
             'forward'
           ),
         renderContent: () => <Icon name="palette" size={17} />,
@@ -1490,10 +1541,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     activeToolColor,
     activeToolPresets,
     isRecoloringSelection,
-    navigateRing,
+    navigateOuter,
     openColorPickerForSwatch,
     requestDismiss,
-    ringMode,
+    outerMode,
     selectPreset,
     state.currentTool,
     state.editingTextSelection.end,
@@ -1505,15 +1556,11 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     state.fillSettings.opacity,
     state.fillSettings.opacityOptions,
     state.fillSettings.overlapMode,
-    state.hasClipboardContent,
     state.highlighterSettings.opacity,
     state.highlighterSettings.thickness,
     state.highlighterSettings.widthOptions,
-    state.pdfDocument,
     state.penSettings.thickness,
     state.penSettings.widthOptions,
-    state.pinnedToolbarItems,
-    state.scenes.length,
     state.selectedFillIds.length,
     state.selectedShapeIds.length,
     state.selectedStrokeIds.length,
@@ -1531,15 +1578,29 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     state.textSettings.sizeOptions,
     triggerEyedropperOrPicker,
     open,
-    stableOpenScenes,
   ]);
   if (open) {
-    lastSlotsRef.current = { slots, pinLastToColorSlot };
+    lastOuterRef.current = outerRing;
   }
 
-  const sectors = useMemo(
-    () => computeRadialSectors(slots.length, pinLastToColorSlot),
-    [slots.length, pinLastToColorSlot]
+  const innerSectors = useMemo(
+    () =>
+      computeRadialSectors(
+        innerRing.slots.length,
+        innerRing.pinLastToColorSlot,
+        RADIAL_RING_RADIUS
+      ),
+    [innerRing.slots.length, innerRing.pinLastToColorSlot]
+  );
+
+  const outerSectors = useMemo(
+    () =>
+      computeRadialSectors(
+        outerRing.slots.length,
+        outerRing.pinLastToColorSlot,
+        RADIAL_SUBMENU_RING_RADIUS
+      ),
+    [outerRing.slots.length, outerRing.pinLastToColorSlot]
   );
 
   // Sync React `open` prop with the native Popover top-layer element (`popover="manual"`)
@@ -1548,13 +1609,13 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     if (!el) return;
 
     if (open) {
-      // Selection-aware opening: if items are selected, jump straight into Select actions
-      const initialMode: RingMode = drawingStore.hasSelection
-        ? { kind: 'toolOptions', tool: 'select' }
-        : { kind: 'tools' };
+      // Selection-aware opening: if items are selected, show Select actions on the outer ring
+      const initialMode: OuterRingMode = drawingStore.hasSelection
+        ? { kind: 'toolOptions', showSelectionActions: true }
+        : { kind: 'toolOptions' };
       setNavDir('none');
-      setRingMode(initialMode);
-      setHoveredSlotIdx(null);
+      setOuterMode(initialMode);
+      setHoveredHit(null);
       setHoveredSatellite(null);
       setScrubReadout(null);
       setFlickActive(flickGesture);
@@ -1583,29 +1644,32 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     }
   }, [open, anchor.x, anchor.y, flickGesture, closePopoverAnimated]);
 
-  // Marking-menu press-and-flick tracking while right-click is held
+  // Marking-menu press-and-flick tracking across concentric inner & outer rings while right-click is held
   useEffect(() => {
     if (!open || !flickActive) return;
 
     const onPointerMove = (e: PointerEvent) => {
       const dx = e.clientX - clamped.x;
       const dy = e.clientY - clamped.y;
-      const idx = hitTestRadialSector(dx, dy, sectors, RADIAL_FLICK_DEADZONE);
-      setHoveredSlotIdx(idx >= 0 ? idx : null);
+      setHoveredHit(hitTestConcentricRadial(dx, dy, innerSectors, outerSectors));
     };
 
     const onPointerUp = (e: PointerEvent) => {
       const dx = e.clientX - clamped.x;
       const dy = e.clientY - clamped.y;
-      const idx = hitTestRadialSector(dx, dy, sectors, RADIAL_FLICK_DEADZONE);
+      const hit = hitTestConcentricRadial(dx, dy, innerSectors, outerSectors);
       setFlickActive(false);
 
-      if (idx >= 0 && slots[idx] && (slots[idx].enabled ?? true)) {
-        e.preventDefault();
-        e.stopPropagation();
-        slots[idx].onActivate();
+      if (hit) {
+        const targetSlots = hit.ring === 'inner' ? innerRing.slots : outerRing.slots;
+        const target = targetSlots[hit.index];
+        if (target && (target.enabled ?? true)) {
+          e.preventDefault();
+          e.stopPropagation();
+          target.onActivate();
+        }
       }
-      // If released inside the center dead-zone (idx === -1), stay open in click/tap mode!
+      // If released inside the center dead-zone (hit === null), stay open in click/tap mode!
     };
 
     window.addEventListener('pointermove', onPointerMove, true);
@@ -1614,7 +1678,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
     };
-  }, [open, flickActive, clamped.x, clamped.y, sectors, slots]);
+  }, [open, flickActive, clamped.x, clamped.y, innerSectors, outerSectors, innerRing.slots, outerRing.slots]);
 
   // Outside click dismiss (allows draw-through to canvas!) + Keyboard shortcuts while open
   useEffect(() => {
@@ -1636,14 +1700,12 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       }
       if (e.key === 'Backspace' || e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (ringMode.kind === 'tools') {
-          requestDismiss();
-        } else if (ringMode.kind === 'colors') {
-          navigateRing(ringMode.returnTo, 'back');
-        } else if (ringMode.kind === 'shapeStyle') {
-          navigateRing({ kind: 'toolOptions', tool: 'shape' }, 'back');
+        if (outerMode.kind === 'colors') {
+          navigateOuter(outerMode.returnTo, 'back');
+        } else if (outerMode.kind === 'shapeStyle' || outerMode.showSelectionActions) {
+          navigateOuter({ kind: 'toolOptions' }, 'back');
         } else {
-          navigateRing({ kind: 'tools' }, 'back');
+          requestDismiss();
         }
         return;
       }
@@ -1655,9 +1717,10 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       }
       if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '9') {
         const idx = parseInt(e.key, 10) - 1;
-        if (idx >= 0 && idx < slots.length && (slots[idx].enabled ?? true)) {
+        const candidate = outerRing.slots[idx] ?? innerRing.slots[idx];
+        if (candidate && (candidate.enabled ?? true)) {
           e.preventDefault();
-          slots[idx].onActivate();
+          candidate.onActivate();
         }
       }
     };
@@ -1668,7 +1731,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, ringMode, slots, navigateRing, requestDismiss]);
+  }, [open, outerMode, innerRing.slots, outerRing.slots, navigateOuter, requestDismiss]);
 
   // Scroll-wheel / trackpad scrubbing for active tool's primary parameter
   const handleWheel = useCallback(
@@ -1772,28 +1835,28 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
   );
 
   // Center Hub back/dismiss action & live readout content
+  const centerBackText =
+    outerMode.kind === 'colors'
+      ? backLabel(outerMode.returnTo, state.currentTool)
+      : outerMode.kind === 'shapeStyle'
+      ? 'Shapes'
+      : outerMode.showSelectionActions
+      ? RING_TOOLBAR_META[state.currentTool]?.title ?? 'Tools'
+      : null;
+
   const handleCenterClick = () => {
-    if (ringMode.kind === 'tools') {
-      requestDismiss();
-    } else if (ringMode.kind === 'colors') {
-      navigateRing(ringMode.returnTo, 'back');
-    } else if (ringMode.kind === 'shapeStyle') {
-      navigateRing({ kind: 'toolOptions', tool: 'shape' }, 'back');
+    if (outerMode.kind === 'colors') {
+      navigateOuter(outerMode.returnTo, 'back');
+    } else if (outerMode.kind === 'shapeStyle' || outerMode.showSelectionActions) {
+      navigateOuter({ kind: 'toolOptions' }, 'back');
     } else {
-      navigateRing({ kind: 'tools' }, 'back');
+      requestDismiss();
     }
   };
 
-  const centerBackText =
-    ringMode.kind === 'tools'
-      ? null
-      : ringMode.kind === 'colors'
-      ? backLabel(ringMode.returnTo)
-      : ringMode.kind === 'shapeStyle'
-      ? 'Shapes'
-      : 'Tools';
-
-  const hoveredSlot = hoveredSlotIdx !== null ? slots[hoveredSlotIdx] ?? null : null;
+  const hoveredSlot = hoveredHit
+    ? (hoveredHit.ring === 'inner' ? innerRing.slots : outerRing.slots)[hoveredHit.index] ?? null
+    : null;
 
   const renderCenterHubContent = () => {
     if (scrubReadout) {
@@ -1875,8 +1938,8 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     return <Icon name="close" size={15} />;
   };
 
-  // Satellite arc icon coordinates (radius 130, midpoints 135 deg [bottom-left] and 45 deg [bottom-right])
-  const satRadius = 130;
+  // Satellite arc icon coordinates outside the outer submenu ring (radius 164, midpoints 135 deg & 45 deg)
+  const satRadius = RADIAL_SUBMENU_OUTER_RADIUS + 16;
   const undoAngle = (135 * Math.PI) / 180;
   const redoAngle = (45 * Math.PI) / 180;
   const undoPos = {
@@ -1983,119 +2046,156 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           <Icon name="redo" size={14} />
         </button>
 
-        {/* Main Liquid Glass Donut Ring */}
+        {/* Concentric Liquid Glass Two-Ring Palette: Inner Tools Ring + Outer Submenu Ring */}
         <div className="radial-ring">
           <div className="radial-donut-backdrop" aria-hidden="true" />
           <div className="radial-donut-rim outer" aria-hidden="true" />
+          <div className="radial-donut-rim submenu-inner" aria-hidden="true" />
+          <div className="radial-donut-rim tools-outer" aria-hidden="true" />
           <div className="radial-donut-rim inner" aria-hidden="true" />
 
-          {/* Pie-Wedge Hit Targets & Sector Highlights */}
-          <div key={ringModeKey(ringMode)} className={`radial-slots-layer ${animClass}`}>
-            <svg
-              className="radial-wedges-svg"
-              width={RADIAL_RING_DIAMETER}
-              height={RADIAL_RING_DIAMETER}
-              viewBox={`0 0 ${RADIAL_RING_DIAMETER} ${RADIAL_RING_DIAMETER}`}
-            >
-              {slots.map((slot, idx) => {
-                const sec = sectors[idx];
+          {(() => {
+            const bindSlotHandlers = (
+              ringKind: 'inner' | 'outer',
+              idx: number,
+              slot: SlotDescriptor,
+              enabled: boolean
+            ) => ({
+              onPointerEnter: () => setHoveredHit({ ring: ringKind, index: idx }),
+              onPointerLeave: () =>
+                setHoveredHit((h) =>
+                  h && h.ring === ringKind && h.index === idx ? null : h
+                ),
+              onPointerDown: (e: React.PointerEvent) => {
+                if (!enabled || e.button !== 0) return;
+                longPressFiredRef.current = false;
+                if (slot.onLongPress) {
+                  clearLongPress();
+                  longPressTimerRef.current = window.setTimeout(() => {
+                    longPressFiredRef.current = true;
+                    slot.onLongPress?.();
+                  }, 320);
+                }
+              },
+              onPointerUp: () => clearLongPress(),
+              onPointerCancel: () => clearLongPress(),
+              onClick: () => {
+                if (!enabled) return;
+                if (longPressFiredRef.current) {
+                  longPressFiredRef.current = false;
+                  return;
+                }
+                slot.onActivate();
+              },
+              onContextMenu: slot.onContextMenu,
+            });
+
+            const renderWedges = (
+              ringKind: 'inner' | 'outer',
+              ringSlots: SlotDescriptor[],
+              ringSectors: RadialSector[],
+              rInner: number,
+              rOuter: number
+            ) =>
+              ringSlots.map((slot, idx) => {
+                const sec = ringSectors[idx];
                 if (!sec) return null;
                 const enabled = slot.enabled ?? true;
-                const isHovered = hoveredSlotIdx === idx;
+                const isHovered =
+                  hoveredHit?.ring === ringKind && hoveredHit.index === idx;
                 const pathD = annularWedgePath(
-                  RADIAL_OUTER_RADIUS,
-                  RADIAL_OUTER_RADIUS,
-                  RADIAL_INNER_RADIUS + 2,
-                  RADIAL_OUTER_RADIUS - 2,
+                  RADIAL_SUBMENU_OUTER_RADIUS,
+                  RADIAL_SUBMENU_OUTER_RADIUS,
+                  rInner + 2,
+                  rOuter - 2,
                   sec.startAngle,
                   sec.endAngle
                 );
                 return (
                   <path
-                    key={`wedge-${slot.key}`}
+                    key={`${ringKind}-wedge-${slot.key}`}
                     d={pathD}
                     className={`radial-wedge ${slot.active ? 'active' : ''} ${
                       slot.accent ? 'accent' : ''
                     } ${isHovered ? 'hovered' : ''} ${slot.destructive ? 'destructive' : ''} ${
                       !enabled ? 'disabled' : ''
                     }`}
-                    onPointerEnter={() => setHoveredSlotIdx(idx)}
-                    onPointerLeave={() => setHoveredSlotIdx((h) => (h === idx ? null : h))}
-                    onPointerDown={(e) => {
-                      if (!enabled || e.button !== 0) return;
-                      longPressFiredRef.current = false;
-                      if (slot.onLongPress) {
-                        clearLongPress();
-                        longPressTimerRef.current = window.setTimeout(() => {
-                          longPressFiredRef.current = true;
-                          slot.onLongPress?.();
-                        }, 320);
-                      }
-                    }}
-                    onPointerUp={() => clearLongPress()}
-                    onPointerCancel={() => clearLongPress()}
-                    onClick={() => {
-                      if (!enabled) return;
-                      if (longPressFiredRef.current) {
-                        longPressFiredRef.current = false;
-                        return;
-                      }
-                      slot.onActivate();
-                    }}
-                    onContextMenu={slot.onContextMenu}
+                    {...bindSlotHandlers(ringKind, idx, slot, enabled)}
                   />
                 );
-              })}
-            </svg>
+              });
 
-            {/* Accessible Slot Buttons positioned at each wedge's centroid */}
-            {slots.map((slot, idx) => {
-              const sec = sectors[idx];
-              if (!sec) return null;
-              const enabled = slot.enabled ?? true;
-              const isHovered = hoveredSlotIdx === idx;
-              return (
-                <button
-                  key={slot.key}
-                  type="button"
-                  disabled={!enabled}
-                  className={`radial-slot ${slot.active ? 'active' : ''} ${
-                    slot.accent ? 'accent' : ''
-                  } ${isHovered ? 'hovered' : ''} ${slot.destructive ? 'destructive' : ''}`}
-                  style={{ transform: `translate(${sec.x}px, ${sec.y}px)` }}
-                  data-tooltip={slot.tooltip}
-                  aria-label={slot.tooltip}
-                  aria-pressed={slot.active ? true : undefined}
-                  onPointerEnter={() => setHoveredSlotIdx(idx)}
-                  onPointerLeave={() => setHoveredSlotIdx((h) => (h === idx ? null : h))}
-                  onPointerDown={(e) => {
-                    if (!enabled || e.button !== 0) return;
-                    longPressFiredRef.current = false;
-                    if (slot.onLongPress) {
-                      clearLongPress();
-                      longPressTimerRef.current = window.setTimeout(() => {
-                        longPressFiredRef.current = true;
-                        slot.onLongPress?.();
-                      }, 320);
-                    }
-                  }}
-                  onPointerUp={() => clearLongPress()}
-                  onPointerCancel={() => clearLongPress()}
-                  onClick={() => {
-                    if (!enabled) return;
-                    if (longPressFiredRef.current) {
-                      longPressFiredRef.current = false;
-                      return;
-                    }
-                    slot.onActivate();
-                  }}
-                  onContextMenu={slot.onContextMenu}
+            const renderButtons = (
+              ringKind: 'inner' | 'outer',
+              ringSlots: SlotDescriptor[],
+              ringSectors: RadialSector[]
+            ) =>
+              ringSlots.map((slot, idx) => {
+                const sec = ringSectors[idx];
+                if (!sec) return null;
+                const enabled = slot.enabled ?? true;
+                const isHovered =
+                  hoveredHit?.ring === ringKind && hoveredHit.index === idx;
+                return (
+                  <button
+                    key={`${ringKind}-${slot.key}`}
+                    type="button"
+                    disabled={!enabled}
+                    className={`radial-slot ${ringKind} ${slot.active ? 'active' : ''} ${
+                      slot.accent ? 'accent' : ''
+                    } ${isHovered ? 'hovered' : ''} ${slot.destructive ? 'destructive' : ''}`}
+                    style={{ transform: `translate(${sec.x}px, ${sec.y}px)` }}
+                    data-tooltip={slot.tooltip}
+                    aria-label={slot.tooltip}
+                    aria-pressed={slot.active ? true : undefined}
+                    {...bindSlotHandlers(ringKind, idx, slot, enabled)}
+                  >
+                    {slot.renderContent()}
+                  </button>
+                );
+              });
+
+            return (
+              <>
+                <svg
+                  className="radial-wedges-svg"
+                  width={RADIAL_SUBMENU_RING_DIAMETER}
+                  height={RADIAL_SUBMENU_RING_DIAMETER}
+                  viewBox={`0 0 ${RADIAL_SUBMENU_RING_DIAMETER} ${RADIAL_SUBMENU_RING_DIAMETER}`}
                 >
-                  {slot.renderContent()}
-                </button>
-              );
-            })}
-          </div>
+                  <g className="radial-inner-wedges">
+                    {renderWedges(
+                      'inner',
+                      innerRing.slots,
+                      innerSectors,
+                      RADIAL_INNER_RADIUS,
+                      RADIAL_OUTER_RADIUS
+                    )}
+                  </g>
+                  <g key={`w-${outerModeKey(outerMode)}`} className="radial-outer-wedges">
+                    {renderWedges(
+                      'outer',
+                      outerRing.slots,
+                      outerSectors,
+                      RADIAL_SUBMENU_INNER_RADIUS,
+                      RADIAL_SUBMENU_OUTER_RADIUS
+                    )}
+                  </g>
+                </svg>
+
+                <div className="radial-slots-layer radial-inner-ring">
+                  {renderButtons('inner', innerRing.slots, innerSectors)}
+                </div>
+
+                <div
+                  key={outerModeKey(outerMode)}
+                  className={`radial-slots-layer radial-outer-ring ${animClass}`}
+                >
+                  {renderButtons('outer', outerRing.slots, outerSectors)}
+                </div>
+              </>
+            );
+          })()}
 
           {/* Live Context-Aware Center Hub */}
           <button

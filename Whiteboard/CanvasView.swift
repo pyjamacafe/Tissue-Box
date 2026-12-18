@@ -26,7 +26,7 @@ final class StrokePathCache {
 
     func entry(for stroke: Stroke) -> Entry? {
         let count = stroke.points.count
-        guard count >= 2 else { return nil }
+        guard count >= 1 else { return nil }
         let first = stroke.points[0]
         let mid = stroke.points[count / 2]
         let last = stroke.points[count - 1]
@@ -390,7 +390,7 @@ final class LiveHighlighterSnapshotCache {
 
         // 2. Composite ONLY the trailing same-opacity batch + active live highlighter using incremental path.
         var activeBatch = trailingHighlighters
-        if liveHighlighter.points.count >= 2 {
+        if !liveHighlighter.points.isEmpty {
             activeBatch.append(liveHighlighter)
         }
         guard !activeBatch.isEmpty else { return true }
@@ -809,9 +809,12 @@ struct CanvasView: UIViewRepresentable {
         uiView.onBeginDraw = onBeginDraw
         uiView.isAppSceneActive = (scenePhase == .active)
         let _ = model.committedRevision
+        let _ = model.currentTool
+        let _ = model.eraserSettings.size
         let _ = model.appSettings.isDarkMode
         let _ = model.appSettings.isWarmPaper
         let _ = model.appSettings.canvasBackground
+        let _ = model.appSettings.touchPanMode
         let _ = model.selectionBoundary.count
         let _ = model.selectionLasso.count
         let _ = model.selectedImageIds.count
@@ -841,6 +844,9 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.pendingPDFZoomStep?.id
         let _ = model.pdfZoomModeRevision
         let _ = model.needsPDFFit
+        let _ = model.isPDFAnnotationMode
+        let _ = model.activePDFOverlayTool
+        let _ = model.isCanvasZoomLocked
         let _ = model.liveTransformActive
         let _ = model.liveSelectionTransform
         uiView.refresh()
@@ -1207,20 +1213,49 @@ class LiveOverlayView: UIView {
             if let pageRect = model.activePDFPageRect() {
                 ctx.clip(to: pageRect)
             }
-            if current.isSharpie && model.isPDFMode {
+            let singleDot = GeometryEngine.singleDotCenter(for: current.points)
+            if current.isEraser {
+                let diameter = max(model.eraserSettings.size, 12)
+                let trailAlpha: CGFloat = model.appSettings.isDarkMode ? 0.24 : 0.20
+                let trailColor = UIColor.systemRed.withAlphaComponent(1.0).cgColor
+                ctx.setAlpha(trailAlpha)
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                ctx.setBlendMode(.normal)
+                if let dot = singleDot {
+                    let r = diameter / 2
+                    ctx.setFillColor(trailColor)
+                    ctx.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: diameter, height: diameter))
+                } else {
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.setStrokeColor(trailColor)
+                    ctx.setLineWidth(diameter)
+                    ctx.addPath(path)
+                    ctx.strokePath()
+                }
+                ctx.endTransparencyLayer()
+            } else if current.isSharpie && model.isPDFMode {
                 let highlightColor = StrokeRenderer.resolveDisplayColor(
                     for: current,
                     penPresets: model.penPresets,
                     sharpiePresets: model.sharpiePresets,
                     highlighterPresets: model.highlighterPresets
                 )
+                let highlightWidth = max(current.lineWidth * 3.2, 10)
+                let colorCG = StrokeRenderer.cgColor(from: highlightColor.opacity(0.36))
                 ctx.setBlendMode(.normal)
-                ctx.setLineCap(.round)
-                ctx.setLineJoin(.round)
-                ctx.setStrokeColor(StrokeRenderer.cgColor(from: highlightColor.opacity(0.36)))
-                ctx.setLineWidth(max(current.lineWidth * 3.2, 10))
-                ctx.addPath(path)
-                ctx.strokePath()
+                if let dot = singleDot {
+                    let r = highlightWidth / 2
+                    ctx.setFillColor(colorCG)
+                    ctx.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: highlightWidth, height: highlightWidth))
+                } else {
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.setStrokeColor(colorCG)
+                    ctx.setLineWidth(highlightWidth)
+                    ctx.addPath(path)
+                    ctx.strokePath()
+                }
             } else {
                 StrokeRenderer.drawStroke(
                     current,
@@ -1229,7 +1264,6 @@ class LiveOverlayView: UIView {
                     sharpiePresets: model.sharpiePresets,
                     highlighterPresets: model.highlighterPresets,
                     isDarkMode: model.appSettings.isDarkMode,
-                    eraserWidthOverride: current.isEraser ? (model.eraserSettings.size / scale) : nil,
                     cachedPath: path
                 )
             }
@@ -1546,6 +1580,7 @@ class DrawingCanvasView: UIView {
             liveOverlay.offset = offset
             positionInlineTextEditor()
             syncDashAnimationState()
+            syncEraserPointerAfterViewportChange()
             reportViewport()
         }
     }
@@ -1559,6 +1594,7 @@ class DrawingCanvasView: UIView {
             }
             positionInlineTextEditor()
             syncDashAnimationState()
+            syncEraserPointerAfterViewportChange()
             reportViewport()
         }
     }
@@ -1657,7 +1693,7 @@ class DrawingCanvasView: UIView {
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
         model.recordCurrentViewportLocation(immediate: false)
-        if model.isImageOnlySelection || model.activePDFTextSelection != nil {
+        if model.hasSelectedItems || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
         if model.needsDefaultSceneCapture, window != nil, !pendingDefaultSceneCaptureScheduled {
@@ -1882,6 +1918,15 @@ class DrawingCanvasView: UIView {
     private var lastDirtyStrokePointCount: Int = 0
     nonisolated(unsafe) private var trimCachesObserver: NSObjectProtocol?
 
+    private let eraserPointerOuterLayer: CAShapeLayer = {
+        let layer = CAShapeLayer()
+        layer.fillColor = nil
+        return layer
+    }()
+    private let eraserPointerInnerLayer: CAShapeLayer = {
+        let layer = CAShapeLayer()
+        return layer
+    }()
     private let hoverIndicatorLayer: CALayer = {
         let layer = CALayer()
         layer.isHidden = true
@@ -1917,8 +1962,15 @@ class DrawingCanvasView: UIView {
         return g
     }()
 
+    private var pinchCumulativeScale: CGFloat = 1.0
+    private var pinchDidExceedZoomThreshold: Bool = false
+
     private lazy var pinchGesture: UIPinchGestureRecognizer = {
         let g = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        g.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
         g.delegate = self
         return g
     }()
@@ -1927,6 +1979,10 @@ class DrawingCanvasView: UIView {
         let g = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         g.minimumNumberOfTouches = 2
         g.maximumNumberOfTouches = 2
+        g.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
         g.delegate = self
         return g
     }()
@@ -2038,7 +2094,7 @@ class DrawingCanvasView: UIView {
         let safeScale = max(scale, 0.01)
         let canvasStrokeWidth: CGFloat
         if stroke.isEraser {
-            canvasStrokeWidth = (model?.eraserSettings.size ?? 24) / safeScale
+            canvasStrokeWidth = max(model?.eraserSettings.size ?? 24, 12)
         } else if stroke.isSharpie {
             canvasStrokeWidth = max(stroke.lineWidth * 3.2, stroke.lineWidth + 6)
         } else {
@@ -2105,6 +2161,8 @@ class DrawingCanvasView: UIView {
         antsLayers.attach(to: layer)
         addSubview(inlineTextView)
 
+        hoverIndicatorLayer.addSublayer(eraserPointerOuterLayer)
+        hoverIndicatorLayer.addSublayer(eraserPointerInnerLayer)
         layer.addSublayer(hoverIndicatorLayer)
 
         trimCachesObserver = NotificationCenter.default.addObserver(
@@ -2119,9 +2177,32 @@ class DrawingCanvasView: UIView {
             self.committedLayer.fillPathCache.removeAll()
         }
 
-        if #available(iOS 17.0, *) {
-            let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
-            addGestureRecognizer(hover)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    private func shouldShowEraserPointer(for model: DrawingModel) -> Bool {
+        model.currentTool == .eraser
+            && (!model.isPDFMode || model.isPDFAnnotationMode)
+            && model.activePDFOverlayTool == .none
+            && !model.isEditingText
+    }
+
+    private func isDarkSurface(atCanvasPoint canvasPt: CGPoint, model: DrawingModel) -> Bool {
+        if let pdf = model.pdfDocument,
+           pdf.pageIndex(at: canvasPt, activeSinglePage: model.currentPDFPageIndex) != nil {
+            return pdf.appearance == .smartInvert
+        }
+        return model.appSettings.isDarkMode
+    }
+
+    private func syncEraserPointerAfterViewportChange() {
+        guard let model, !hoverIndicatorLayer.isHidden, shouldShowEraserPointer(for: model) else { return }
+        if isTouchActive && model.currentStroke?.isEraser == true {
+            showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
+        } else if let cp = model.eraserHoverCanvasPoint {
+            let vp = CGPoint(x: cp.x * scale + offset.width, y: cp.y * scale + offset.height)
+            showEraserPointer(atViewPoint: vp, isErasing: false)
         }
     }
 
@@ -2132,11 +2213,22 @@ class DrawingCanvasView: UIView {
             let loc = gesture.location(in: self)
             model?.lastPencilHoverScreenPoint = loc
             if !isTouchActive {
-                showHoverIndicator(at: loc)
+                if let model, shouldShowEraserPointer(for: model) {
+                    model.eraserHoverCanvasPoint = toCanvas(loc)
+                    showEraserPointer(atViewPoint: loc, isErasing: false)
+                } else {
+                    if model?.eraserHoverCanvasPoint != nil {
+                        model?.eraserHoverCanvasPoint = nil
+                    }
+                    hideHoverIndicator()
+                }
             }
         case .ended, .cancelled:
             isPencilHovering = false
             if !isTouchActive {
+                if model?.eraserHoverCanvasPoint != nil {
+                    model?.eraserHoverCanvasPoint = nil
+                }
                 hideHoverIndicator()
             }
         default:
@@ -2144,8 +2236,44 @@ class DrawingCanvasView: UIView {
         }
     }
 
-    private func showHoverIndicator(at point: CGPoint) {
-        hideHoverIndicator()
+    private func showEraserPointer(atViewPoint point: CGPoint, isErasing: Bool) {
+        guard let model, shouldShowEraserPointer(for: model) else {
+            hideHoverIndicator()
+            return
+        }
+        let safeScale = max(scale, 0.01)
+        let diameter = max(model.eraserSettings.size, 12) * safeScale
+        let pad: CGFloat = 4
+        let boxSize = diameter + pad * 2
+        let circleRect = CGRect(x: pad, y: pad, width: diameter, height: diameter)
+        let circlePath = UIBezierPath(ovalIn: circleRect).cgPath
+        let darkSurface = isDarkSurface(atCanvasPoint: toCanvas(point), model: model)
+
+        let outerColor = darkSurface
+            ? UIColor.black.withAlphaComponent(0.60)
+            : UIColor.white.withAlphaComponent(0.88)
+        let innerColor = darkSurface
+            ? UIColor.white.withAlphaComponent(0.92)
+            : UIColor.black.withAlphaComponent(0.72)
+        let fillColor: UIColor = isErasing
+            ? UIColor.systemRed.withAlphaComponent(darkSurface ? 0.14 : 0.10)
+            : (darkSurface ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.06))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverIndicatorLayer.bounds = CGRect(x: 0, y: 0, width: boxSize, height: boxSize)
+        hoverIndicatorLayer.position = point
+        eraserPointerOuterLayer.frame = hoverIndicatorLayer.bounds
+        eraserPointerOuterLayer.path = circlePath
+        eraserPointerOuterLayer.lineWidth = 2.4
+        eraserPointerOuterLayer.strokeColor = outerColor.cgColor
+        eraserPointerInnerLayer.frame = hoverIndicatorLayer.bounds
+        eraserPointerInnerLayer.path = circlePath
+        eraserPointerInnerLayer.lineWidth = 1.3
+        eraserPointerInnerLayer.strokeColor = innerColor.cgColor
+        eraserPointerInnerLayer.fillColor = fillColor.cgColor
+        hoverIndicatorLayer.isHidden = false
+        CATransaction.commit()
     }
 
     private func hideHoverIndicator() {
@@ -2279,18 +2407,18 @@ class DrawingCanvasView: UIView {
         }
         if let model = model, model.needsResetZoom {
             model.needsResetZoom = false
-            if let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
-                if !model.isPDFZoomLocked {
+            if !model.isCanvasZoomLocked {
+                if let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
                     let rawOff = CGSize(
                         width: bounds.width / 2 - model.currentViewportCenter.x * 1.0,
                         height: bounds.height / 2 - model.currentViewportCenter.y * 1.0
                     )
                     let clamped = pdf.clampedViewport(offset: rawOff, scale: 1.0, viewportSize: bounds.size, currentPageIndex: model.currentPDFPageIndex)
                     animateToViewport(offset: clamped.offset, scale: clamped.scale)
+                } else {
+                    let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
+                    animateToScene(target)
                 }
-            } else {
-                let target = CanvasScene(name: "Reset", center: model.currentViewportCenter, scale: 1.0)
-                animateToScene(target)
             }
         }
         if let model = model, model.needsFitToContent {
@@ -2307,6 +2435,17 @@ class DrawingCanvasView: UIView {
         gridView.model = model
         syncInlineTextEditor()
         syncDashAnimationState()
+
+        if let model, shouldShowEraserPointer(for: model) {
+            if isTouchActive && model.currentStroke?.isEraser == true {
+                showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
+            } else if isPencilHovering {
+                let hp = model.lastPencilHoverScreenPoint ?? lastTouchPoint
+                showEraserPointer(atViewPoint: hp, isErasing: false)
+            }
+        } else {
+            hideHoverIndicator()
+        }
 
         guard let model else {
             markGridNeedsDisplay()
@@ -2516,9 +2655,8 @@ class DrawingCanvasView: UIView {
     }
 
     private func fitContentToViewport() {
-        guard let model, bounds.width > 0, bounds.height > 0 else { return }
+        guard let model, !model.isCanvasZoomLocked, bounds.width > 0, bounds.height > 0 else { return }
         if let pdf = model.pdfDocument {
-            guard !model.isPDFZoomLocked else { return }
             let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: bounds.size)
             animateToViewport(offset: target.offset, scale: target.scale)
             return
@@ -2890,7 +3028,6 @@ class DrawingCanvasView: UIView {
         guard let touch = pencilTouch ?? touches.first else { return }
         stopSceneAnimation()
         isTouchActive = true
-        hideHoverIndicator()
         model.showDeleteMenu = false
         lastTouchPoint = touch.location(in: self)
         let tapCanvasPt = toCanvas(touch.location(in: self))
@@ -3238,10 +3375,16 @@ class DrawingCanvasView: UIView {
             return
         }
 
-        if model.currentTool == .eraser {
-            showHoverIndicator(at: lastTouchPoint)
-        }
         let startPt = toCanvas(touch.location(in: self))
+        if model.currentTool == .eraser {
+            model.eraserHoverCanvasPoint = startPt
+            showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
+        } else {
+            if model.eraserHoverCanvasPoint != nil {
+                model.eraserHoverCanvasPoint = nil
+            }
+            hideHoverIndicator()
+        }
         model.beginStroke(at: startPt, isEraser: model.currentTool == .eraser)
         if model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter {
             scheduleShapeHoldCheck(at: lastTouchPoint)
@@ -3322,7 +3465,9 @@ class DrawingCanvasView: UIView {
         if touch.type == .pencil {
             hasUsedPencil = true
         }
-        let pencilModeActive = model.appSettings.pencilOnly || hasUsedPencil
+        let pencilModeActive = model.isPDFMode
+            ? hasUsedPencil
+            : (model.appSettings.pencilOnly || hasUsedPencil)
         guard !pencilModeActive || touch.type == .pencil || model.currentTool.isSelectionTool || model.currentTool == .text else { return }
         #endif
 
@@ -3417,7 +3562,8 @@ class DrawingCanvasView: UIView {
         guard model.currentStroke != nil else { return }
 
         if model.currentTool == .eraser {
-            showHoverIndicator(at: lastTouchPoint)
+            model.eraserHoverCanvasPoint = toCanvas(lastTouchPoint)
+            showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
         }
 
         if model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter {
@@ -3521,7 +3667,16 @@ class DrawingCanvasView: UIView {
             return
         }
         model?.endStroke()
-        hideHoverIndicator()
+        if isPencilHovering, let model, shouldShowEraserPointer(for: model) {
+            let hp = model.lastPencilHoverScreenPoint ?? lastTouchPoint
+            model.eraserHoverCanvasPoint = toCanvas(hp)
+            showEraserPointer(atViewPoint: hp, isErasing: false)
+        } else {
+            if model?.eraserHoverCanvasPoint != nil {
+                model?.eraserHoverCanvasPoint = nil
+            }
+            hideHoverIndicator()
+        }
         committedLayer.setNeedsDisplay()
         markLiveOverlayNeedsDisplay()
     }
@@ -3582,8 +3737,26 @@ class DrawingCanvasView: UIView {
             markLiveOverlayNeedsDisplay()
             return
         }
-        model?.endStroke()
-        hideHoverIndicator()
+        let gestureCancelled = pinchGesture.state == .began || pinchGesture.state == .changed
+            || panGesture.state == .began || panGesture.state == .changed
+            || fingerPanGesture.state == .began || fingerPanGesture.state == .changed
+        if let stroke = model?.currentStroke,
+           stroke.points.count <= 1 || (gestureCancelled && stroke.points.count <= 4) {
+            model?.currentStroke = nil
+            model?.activeDrawingPDFPageIndex = nil
+        } else {
+            model?.endStroke()
+        }
+        if isPencilHovering, let model, shouldShowEraserPointer(for: model) {
+            let hp = model.lastPencilHoverScreenPoint ?? lastTouchPoint
+            model.eraserHoverCanvasPoint = toCanvas(hp)
+            showEraserPointer(atViewPoint: hp, isErasing: false)
+        } else {
+            if model?.eraserHoverCanvasPoint != nil {
+                model?.eraserHoverCanvasPoint = nil
+            }
+            hideHoverIndicator()
+        }
         committedLayer.setNeedsDisplay()
         markLiveOverlayNeedsDisplay()
     }
@@ -3591,8 +3764,30 @@ class DrawingCanvasView: UIView {
     // MARK: - Gestures
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began {
+            pinchCumulativeScale = 1.0
+            pinchDidExceedZoomThreshold = false
+            gesture.scale = 1.0
+            return
+        }
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            pinchCumulativeScale = 1.0
+            pinchDidExceedZoomThreshold = false
+            return
+        }
         guard gesture.state == .changed else { return }
-        if model?.isPDFMode == true && model?.isPDFZoomLocked == true {
+        pinchCumulativeScale *= gesture.scale
+        if !pinchDidExceedZoomThreshold {
+            guard DrawingModel.isIntentionalPinchZoom(cumulativeScale: pinchCumulativeScale) else {
+                gesture.scale = 1.0
+                return
+            }
+            pinchDidExceedZoomThreshold = true
+            model?.notifyZoomInteraction()
+        } else if abs(gesture.scale - 1.0) > 0.002 || model?.isCanvasZoomLocked == true {
+            model?.notifyZoomInteraction()
+        }
+        if model?.isCanvasZoomLocked == true {
             gesture.scale = 1
             return
         }
@@ -3643,7 +3838,9 @@ class DrawingCanvasView: UIView {
                 return
             }
             guard gesture.state == .changed else { return }
-            if isPencilActive || isPencilHovering || (CACurrentMediaTime() - lastPencilEndTime) < 0.35 {
+            if isPencilActive || isPencilHovering || (CACurrentMediaTime() - lastPencilEndTime) < 0.35
+                || panGesture.state == .began || panGesture.state == .changed
+                || pinchGesture.state == .began || pinchGesture.state == .changed {
                 gesture.isEnabled = false
                 gesture.isEnabled = true
                 return
@@ -3702,6 +3899,9 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === pinchGesture || gestureRecognizer === panGesture {
+            if touch.type == .pencil { return false }
+        }
         if gestureRecognizer === fingerPanGesture {
             guard touch.type == .direct else { return false }
             // Reject large palm contacts (fingertips are typically 15–28 pt; palms are 35–90+ pt)
@@ -3713,14 +3913,16 @@ extension DrawingCanvasView: UIGestureRecognizerDelegate {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === pinchGesture {
-            if model?.isPDFMode == true && model?.isPDFZoomLocked == true {
-                return false
-            }
+            return true
+        }
+        if gestureRecognizer === panGesture {
             return true
         }
         if gestureRecognizer === fingerPanGesture {
             guard let model else { return false }
+            guard model.appSettings.touchPanMode == .singleFinger else { return false }
             guard !isPencilRecentlyActive else { return false }
+            guard panGesture.state == .possible && pinchGesture.state == .possible else { return false }
             if model.isPDFMode && !model.isPDFAnnotationMode {
                 return true
             }
@@ -4254,36 +4456,55 @@ private struct LiveInteractionCanvas: View {
                         layerCtx.clip(to: Path(pageRect))
                     }
                     let path = Path(cgPath)
+                    let singleDot = GeometryEngine.singleDotCenter(for: current.points)
+
+                    @inline(__always)
+                    func drawPathOrDot(color: Color, width: CGFloat) {
+                        if let dot = singleDot {
+                            let r = width / 2
+                            layerCtx.fill(
+                                Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: width, height: width)),
+                                with: .color(color)
+                            )
+                        } else {
+                            layerCtx.stroke(
+                                path,
+                                with: .color(color),
+                                style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+                            )
+                        }
+                    }
+
                     if current.isEraser {
-                        layerCtx.stroke(
-                            path,
-                            with: .color(.red.opacity(0.25)),
-                            style: StrokeStyle(lineWidth: model.eraserSettings.size / safeScale, lineCap: .round, lineJoin: .round)
-                        )
+                        let diameter = max(model.eraserSettings.size, 12)
+                        let trailOpacity: Double = model.appSettings.isDarkMode ? 0.24 : 0.20
+                        layerCtx.drawLayer { trailCtx in
+                            trailCtx.opacity = trailOpacity
+                            if let dot = singleDot {
+                                let r = diameter / 2
+                                trailCtx.fill(
+                                    Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: diameter, height: diameter)),
+                                    with: .color(.red)
+                                )
+                            } else {
+                                trailCtx.stroke(
+                                    path,
+                                    with: .color(.red),
+                                    style: StrokeStyle(lineWidth: diameter, lineCap: .round, lineJoin: .round)
+                                )
+                            }
+                        }
                     } else if current.isSharpie && model.isPDFMode {
-                        layerCtx.stroke(
-                            path,
-                            with: .color(current.displayColor(for: model).opacity(0.36)),
-                            style: StrokeStyle(lineWidth: max(current.lineWidth * 3.2, 10), lineCap: .round, lineJoin: .round)
+                        drawPathOrDot(
+                            color: current.displayColor(for: model).opacity(0.36),
+                            width: max(current.lineWidth * 3.2, 10)
                         )
                     } else if current.isSharpie {
-                        layerCtx.stroke(
-                            path,
-                            with: .color(current.displayColor(for: model)),
-                            style: StrokeStyle(lineWidth: current.lineWidth + 3, lineCap: .round, lineJoin: .round)
-                        )
+                        drawPathOrDot(color: current.displayColor(for: model), width: current.lineWidth + 3)
                         let baseColor = model.appSettings.isDarkMode ? Color.black : Color.white
-                        layerCtx.stroke(
-                            path,
-                            with: .color(baseColor),
-                            style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
-                        )
+                        drawPathOrDot(color: baseColor, width: current.lineWidth)
                     } else {
-                        layerCtx.stroke(
-                            path,
-                            with: .color(current.displayColor(for: model)),
-                            style: StrokeStyle(lineWidth: current.lineWidth, lineCap: .round, lineJoin: .round)
-                        )
+                        drawPathOrDot(color: current.displayColor(for: model), width: current.lineWidth)
                     }
                 }
             }
@@ -4532,6 +4753,43 @@ private struct LiveInteractionCanvas: View {
                     context.fill(Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2), with: .color(pillBg))
                     context.draw(label, at: badgeCenter, anchor: .center)
                 }
+            }
+
+            // Crisp circular eraser pointer (hover + active erase)
+            if model.currentTool == .eraser,
+               (!model.isPDFMode || model.isPDFAnnotationMode),
+               model.activePDFOverlayTool == .none,
+               !model.isEditingText,
+               let pointerCanvasPt = (model.currentStroke?.isEraser == true ? (model.currentStroke?.points.last ?? model.eraserHoverCanvasPoint) : model.eraserHoverCanvasPoint) {
+                let center = CGPoint(
+                    x: pointerCanvasPt.x * safeScale + offset.width,
+                    y: pointerCanvasPt.y * safeScale + offset.height
+                )
+                let diameter = max(model.eraserSettings.size, 12) * safeScale
+                let radius = diameter / 2
+                let circleRect = CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: diameter,
+                    height: diameter
+                )
+                let circlePath = Path(ellipseIn: circleRect)
+                let isDarkSurface: Bool = {
+                    if let pdf = model.pdfDocument,
+                       pdf.pageIndex(at: pointerCanvasPt, activeSinglePage: model.currentPDFPageIndex) != nil {
+                        return pdf.appearance == .smartInvert
+                    }
+                    return model.appSettings.isDarkMode
+                }()
+                let isActivelyErasing = model.currentStroke?.isEraser == true
+                let fillColor: Color = isActivelyErasing
+                    ? Color.red.opacity(isDarkSurface ? 0.14 : 0.10)
+                    : (isDarkSurface ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+                let outerRingColor: Color = isDarkSurface ? Color.black.opacity(0.60) : Color.white.opacity(0.88)
+                let innerRingColor: Color = isDarkSurface ? Color.white.opacity(0.92) : Color.black.opacity(0.72)
+                context.fill(circlePath, with: .color(fillColor))
+                context.stroke(circlePath, with: .color(outerRingColor), lineWidth: 2.4)
+                context.stroke(circlePath, with: .color(innerRingColor), lineWidth: 1.3)
             }
         }
     }
@@ -5091,8 +5349,8 @@ struct CanvasView: View {
         .onChange(of: model.needsResetZoom) { _, needs in
             if needs {
                 model.needsResetZoom = false
+                guard !model.isCanvasZoomLocked else { return }
                 if let pdf = model.pdfDocument, let size = viewSize {
-                    guard !model.isPDFZoomLocked else { return }
                     let rawOff = CGSize(
                         width: size.width / 2 - model.currentViewportCenter.x,
                         height: size.height / 2 - model.currentViewportCenter.y
@@ -5463,15 +5721,7 @@ struct CanvasView: View {
                     model.selectTool(.highlighter)
                     return nil
                 case "e":
-                    let prior = model.currentTool
                     model.selectTool(.eraser)
-                    switch prior {
-                    case .pen: model.eraserSettings.eraseTarget = .pen
-                    case .sharpie: model.eraserSettings.eraseTarget = .sharpie
-                    case .highlighter: model.eraserSettings.eraseTarget = .highlighter
-                    case .fill: model.eraserSettings.eraseTarget = .fill
-                    default: model.eraserSettings.eraseTarget = .all
-                    }
                     return nil
                 case "x" where hasShift:
                     if !model.isPDFMode {
@@ -5579,7 +5829,8 @@ struct CanvasView: View {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if flags.contains(.command) || flags.contains(.control) {
                 // Pinch-equivalent zoom via Cmd+scroll or Ctrl+scroll around cursor
-                if model.isPDFMode && model.isPDFZoomLocked {
+                model.notifyZoomInteraction()
+                if model.isCanvasZoomLocked {
                     return nil
                 }
                 let factor = max(0.5, min(2.0, 1.0 + event.scrollingDeltaY * 0.01))
@@ -5654,7 +5905,10 @@ struct CanvasView: View {
             } else if model.showPDFSidebar && event.locationInWindow.x < 252 {
                 return event
             }
-            if model.isPDFMode && model.isPDFZoomLocked {
+            if abs(event.magnification) > 0.004 {
+                model.notifyZoomInteraction()
+            }
+            if model.isCanvasZoomLocked {
                 return nil
             }
             let factor = max(0.5, min(2.0, 1.0 + event.magnification))
@@ -5704,7 +5958,7 @@ struct CanvasView: View {
     }
 
     private func applyMacZoom(factor: CGFloat, anchorInView: CGPoint) {
-        if model.isPDFMode && model.isPDFZoomLocked { return }
+        if model.isCanvasZoomLocked { return }
         sceneAnimator.stop()
         let oldScale = max(scale, 0.01)
         let canvasX = (anchorInView.x - offset.width) / oldScale
@@ -5891,16 +6145,16 @@ struct CanvasView: View {
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
         model.recordCurrentViewportLocation(immediate: false)
-        if model.isImageOnlySelection || model.activePDFTextSelection != nil {
+        if model.hasSelectedItems || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
         model.captureDefaultSceneIfNeeded()
     }
 
     private func fitMacContentToViewport() {
+        guard !model.isCanvasZoomLocked else { return }
         let size = viewSize ?? CGSize(width: 1000, height: 700)
         if let pdf = model.pdfDocument {
-            guard !model.isPDFZoomLocked else { return }
             let target = pdf.viewportForPage(model.currentPDFPageIndex, viewportSize: size)
             animateMacToViewport(offset: target.offset, scale: target.scale)
             return
@@ -5973,7 +6227,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
         if nsView.lastCursorSignature != cursorSignature {
             nsView.lastCursorSignature = cursorSignature
             nsView.lastHoverCheckPoint = nil
-            nsView.refreshCursorIfOverCanvas()
+            DispatchQueue.main.async { [weak nsView] in
+                nsView?.refreshCursorIfOverCanvas()
+            }
         }
     }
 
@@ -6083,18 +6339,35 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
         }
 
+        private func syncEraserHover(atViewPoint point: CGPoint?) {
+            guard let h = handler else { return }
+            let model = h.model
+            if let point,
+               !isFingerPanning,
+               model.currentTool == .eraser,
+               (!model.isPDFMode || model.isPDFAnnotationMode),
+               model.activePDFOverlayTool == .none,
+               !model.isEditingText {
+                model.eraserHoverCanvasPoint = canvasPoint(forViewPoint: point)
+            } else if model.eraserHoverCanvasPoint != nil {
+                model.eraserHoverCanvasPoint = nil
+            }
+        }
+
         func refreshCursorIfOverCanvas() {
             guard let window else { return }
             let winPt = window.mouseLocationOutsideOfEventStream
             guard isWindowPointOverCanvas(winPt) else {
                 wasOverCanvas = false
                 lastAppliedCursor = nil
+                syncEraserHover(atViewPoint: nil)
                 return
             }
             let localPt = convert(winPt, from: nil)
             lastHoverPoint = localPt
             lastHoverCheckPoint = localPt
             handler?.model.lastPencilHoverScreenPoint = localPt
+            syncEraserHover(atViewPoint: localPt)
             wasOverCanvas = true
             applyCursor(activeCanvasCursor(at: localPt))
         }
@@ -6243,6 +6516,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if let point {
                 handler?.model.lastPencilHoverScreenPoint = point
             }
+            syncEraserHover(atViewPoint: point)
             guard let point else {
                 if wasOverCanvas {
                     wasOverCanvas = false
@@ -6270,6 +6544,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 lastHoverPoint = p
                 lastHoverCheckPoint = p
                 handler?.model.lastPencilHoverScreenPoint = p
+                syncEraserHover(atViewPoint: p)
                 wasOverCanvas = true
                 let cur = activeCanvasCursor(at: p)
                 lastAppliedCursor = cur
@@ -6277,6 +6552,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             } else {
                 wasOverCanvas = false
                 lastAppliedCursor = nil
+                syncEraserHover(atViewPoint: nil)
                 super.cursorUpdate(with: event)
             }
         }
@@ -6477,6 +6753,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 h.onBeginDraw?()
                 isFingerPanning = true
                 lastPanPoint = loc
+                syncEraserHover(atViewPoint: nil)
                 applyCursor(NSCursor.closedHand)
                 return
             }
@@ -6563,6 +6840,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             if isActiveDrawDrag {
                 lastHoverPoint = loc
                 h.model.lastPencilHoverScreenPoint = loc
+                syncEraserHover(atViewPoint: loc)
             } else {
                 updateHoverDot(at: loc)
             }
@@ -6666,6 +6944,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 updateHoverDot(at: convert(event.locationInWindow, from: nil))
             } else {
                 wasOverCanvas = false
+                syncEraserHover(atViewPoint: nil)
             }
         }
 

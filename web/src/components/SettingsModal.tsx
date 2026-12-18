@@ -13,6 +13,7 @@ import {
   diagnosticsLogger,
 } from '../utils/diagnosticsLogger';
 import {
+  CANVAS_TOUCH_PAN_MODES,
   colorToHex,
   hexToColor,
   TABBED_SWIPE_ACTION_OPTIONS,
@@ -819,6 +820,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         onChange={(e) => drawingStore.setAppSettings({ pencilOnly: e.target.checked })}
                       />
                     </label>
+
+                    <div className="settings-row">
+                      <span>
+                        Touch Pan Gesture
+                        <small className="settings-row-sub">
+                          Choose whether one or two fingers pan the canvas. Two fingers always pan when zoom is locked.
+                        </small>
+                      </span>
+                      <div className="settings-segmented">
+                        {CANVAS_TOUCH_PAN_MODES.map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            className={`settings-seg-btn ${
+                              state.appSettings.touchPanMode === mode ? 'active' : ''
+                            }`}
+                            onClick={() => drawingStore.setAppSettings({ touchPanMode: mode })}
+                          >
+                            {mode === 'singleFinger' ? '1 Finger' : '2 Fingers'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
                     <label className="settings-row">
                       <span>Pen Width</span>

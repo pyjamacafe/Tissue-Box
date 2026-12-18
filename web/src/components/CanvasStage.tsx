@@ -26,6 +26,7 @@ import {
   CONNECTOR_EDGE_ANCHORS,
   distanceSquared,
   imageRotatedCorners,
+  isIntentionalPinchZoom,
   isLineLikeShape,
   normalizeAngle,
   rotatePoint,
@@ -492,12 +493,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           s.activePDFRedactionDrag ||
           s.activeSnapTarget
       ),
+      isActivelyTransformingSelection: s.isActivelyTransformingSelection,
       isEditingText: s.isEditingText,
       isMovingSelection: s.isMovingSelection,
       isPDFAnnotationMode: s.isPDFAnnotationMode,
       isPDFZoomLocked: s.isPDFZoomLocked,
       isQuickConnecting: s.isQuickConnecting,
       isRotating: s.isRotating,
+      isToolbarTucked: s.isToolbarTucked,
       isToolbarVisible: s.isToolbarVisible,
       needsFitToContent: s.needsFitToContent,
       needsRecenter: s.needsRecenter,
@@ -591,8 +594,53 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   pdfDocRef.current = state.pdfDocument;
   const pdfZoomModeRef = useRef(state.pdfZoomMode);
   pdfZoomModeRef.current = state.pdfZoomMode;
-  const pdfZoomLockedRef = useRef(Boolean(state.pdfDocument && state.isPDFZoomLocked));
-  pdfZoomLockedRef.current = Boolean(state.pdfDocument && state.isPDFZoomLocked);
+  const pdfZoomLockedRef = useRef(Boolean(state.isPDFZoomLocked));
+  pdfZoomLockedRef.current = Boolean(state.isPDFZoomLocked);
+  const lastZoomHudNotifyRef = useRef(0);
+  const notifyZoomHudThrottled = () => {
+    const now = performance.now();
+    if (now - lastZoomHudNotifyRef.current >= 140) {
+      lastZoomHudNotifyRef.current = now;
+      drawingStore.notifyZoomInteraction();
+    }
+  };
+  const eraserPointerCanvasRef = useRef<Point | null>(null);
+  const [floatingSelSize, setFloatingSelSize] = useState({ width: 370, height: 42 });
+  const floatingSelAnchorRef = useRef<HTMLDivElement | null>(null);
+  const hasFloatingSel =
+    !state.isEditingText &&
+    !state.isActivelyTransformingSelection &&
+    isSelectionTool(state.currentTool) &&
+    (state.selectedStrokeIds.length > 0 ||
+      state.selectedFillIds.length > 0 ||
+      state.selectedImageIds.length > 0 ||
+      state.selectedShapeIds.length > 0 ||
+      state.selectedTextIds.length > 0);
+  useEffect(() => {
+    const el = floatingSelAnchorRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10) {
+        setFloatingSelSize((prev) =>
+          Math.abs(prev.width - r.width) > 1 || Math.abs(prev.height - r.height) > 1
+            ? { width: r.width, height: r.height }
+            : prev
+        );
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    hasFloatingSel,
+    state.selectedStrokeIds.length,
+    state.selectedFillIds.length,
+    state.selectedImageIds.length,
+    state.selectedShapeIds.length,
+    state.selectedTextIds.length,
+  ]);
   const showPDFSidebarRef = useRef(showPDFSidebar);
   showPDFSidebarRef.current = showPDFSidebar;
   const onAutoCollapsePDFSidebarRef = useRef(onAutoCollapsePDFSidebar);
@@ -1098,6 +1146,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   const touchPoints = useRef<Map<number, Point>>(new Map());
   const lastPinchDist = useRef<number | null>(null);
   const lastPinchCenter = useRef<Point | null>(null);
+  const pinchInitialDistRef = useRef<number | null>(null);
+  const pinchZoomAttemptedRef = useRef(false);
+  const resetPinchGestureState = useCallback(() => {
+    lastPinchDist.current = null;
+    lastPinchCenter.current = null;
+    pinchInitialDistRef.current = null;
+    pinchZoomAttemptedRef.current = false;
+  }, []);
   const shapeHoldTimer = useRef<number | null>(null);
   const shapeHoldAnchor = useRef<Point>({ x: 0, y: 0 });
   const lastSelectTapRef = useRef(0);
@@ -1193,8 +1249,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       isPenActiveRef.current = false;
       touchPoints.current.clear();
       ignoredTouchIdsRef.current.clear();
-      lastPinchDist.current = null;
-      lastPinchCenter.current = null;
+      resetPinchGestureState();
       if (activePointerId.current !== null || isPanning.current) {
         abortActiveGesture(false);
       }
@@ -2699,6 +2754,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           ctx.restore();
         }
       }
+
+      // Live circular eraser pointer + hover indicator
+      if (
+        s.currentTool === 'eraser' &&
+        eraserPointerCanvasRef.current &&
+        (!pdfDoc || s.isPDFAnnotationMode)
+      ) {
+        const ep = toScreen(eraserPointerCanvasRef.current);
+        const radius = Math.max(s.eraserSettings.size, 12) * 0.5;
+        const activelyErasing = Boolean(s.currentStroke?.isEraser);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(ep.x, ep.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = activelyErasing ? 'rgba(255, 59, 48, 0.14)' : 'rgba(255, 59, 48, 0.08)';
+        ctx.fill();
+        ctx.strokeStyle = s.appSettings.isDarkMode
+          ? 'rgba(0, 0, 0, 0.45)'
+          : 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = activelyErasing
+          ? 'rgba(255, 59, 48, 0.92)'
+          : s.appSettings.isDarkMode
+            ? 'rgba(255, 255, 255, 0.88)'
+            : 'rgba(20, 20, 24, 0.82)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
     },
     [lookupCachedImage]
   );
@@ -2849,6 +2933,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
         stopScrollInertia();
+        notifyZoomHudThrottled();
         if (pdfZoomLockedRef.current) return;
         if (pdfDocRef.current) {
           drawingStore.markPDFZoomFree();
@@ -3039,6 +3124,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   };
 
   const updateDynamicCursor = (clientX: number, clientY: number) => {
+    const snapCursor = drawingStore.getSnapshot();
+    const showEraserPtr =
+      snapCursor.currentTool === 'eraser' &&
+      !snapCursor.isEditingText &&
+      (!pdfDocRef.current || snapCursor.isPDFAnnotationMode);
+    if (showEraserPtr) {
+      eraserPointerCanvasRef.current = toCanvas(clientX, clientY);
+      if (liveChannelRafRef.current === null) {
+        liveChannelRafRef.current = requestAnimationFrame(() => {
+          liveChannelRafRef.current = null;
+          paintLiveRef.current(viewportRef.current);
+        });
+      }
+    } else if (eraserPointerCanvasRef.current !== null) {
+      eraserPointerCanvasRef.current = null;
+      if (liveChannelRafRef.current === null) {
+        liveChannelRafRef.current = requestAnimationFrame(() => {
+          liveChannelRafRef.current = null;
+          paintLiveRef.current(viewportRef.current);
+        });
+      }
+    }
+
     if (isPanning.current) {
       applyCursor('grabbing');
       return;
@@ -3231,8 +3339,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       // Clear any lingering touch points so a dropped palm touch can never cause phantom pinch-zoom later
       touchPoints.current.clear();
       ignoredTouchIdsRef.current.clear();
-      lastPinchDist.current = null;
-      lastPinchCenter.current = null;
+      resetPinchGestureState();
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
@@ -3250,8 +3357,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       if (e.isPrimary) {
         touchPoints.current.clear();
         ignoredTouchIdsRef.current.clear();
-        lastPinchDist.current = null;
-        lastPinchCenter.current = null;
+        resetPinchGestureState();
       }
 
       try {
@@ -3271,7 +3377,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           abortActiveGesture(true);
         }
         const pts = Array.from(touchPoints.current.values());
-        lastPinchDist.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const initialDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        lastPinchDist.current = initialDist;
+        pinchInitialDistRef.current = initialDist;
+        pinchZoomAttemptedRef.current = false;
         lastPinchCenter.current = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         return;
       }
@@ -3399,14 +3508,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       drawingStore.setPDFAnnotationMode(true);
       pdfReadingModeRef.current = false;
     }
+    const touchPanMode = state.appSettings.touchPanMode ?? 'singleFinger';
     const isPDFReadingPan =
       pdfReadingModeRef.current &&
-      (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey));
-    // In PDF Annotation Mode, Zoom Lock only locks pinch/wheel zoom without hijacking touch drawing.
+      ((e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey) ||
+        (e.pointerType === 'touch' && touchPanMode === 'singleFinger'));
+    if (
+      e.pointerType === 'touch' &&
+      touchPanMode === 'twoFingers' &&
+      (pdfReadingModeRef.current ||
+        (stylusModeActive && !isSelectionTool(state.currentTool) && state.currentTool !== 'text'))
+    ) {
+      return;
+    }
+    // When touchPanMode is 'singleFinger', stylus mode lets 1 finger pan canvas/PDF cleanly;
+    // when 'twoFingers', 1-finger touch pan is disabled and 2-finger pan handles movement.
     const isPDFSingleFingerScroll = isPDFReadingPan;
     const isFingerPan =
       isPDFSingleFingerScroll ||
       (stylusModeActive &&
+        touchPanMode === 'singleFinger' &&
         e.pointerType === 'touch' &&
         !isSelectionTool(state.currentTool) &&
         state.currentTool !== 'text');
@@ -3695,6 +3816,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       return;
     }
 
+    if (state.currentTool === 'eraser') {
+      eraserPointerCanvasRef.current = cp;
+    }
     drawingStore.beginStroke(cp, state.currentTool === 'eraser');
     if (
       (state.currentTool === 'pen' || state.currentTool === 'sharpie' || state.currentTool === 'highlighter') &&
@@ -3755,16 +3879,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         if (lastPinchDist.current && lastPinchCenter.current && rect) {
           const factor = dist / Math.max(lastPinchDist.current, 1);
+          const cumulativeRatio = pinchInitialDistRef.current
+            ? dist / Math.max(pinchInitialDistRef.current, 1)
+            : factor;
+          if (!pinchZoomAttemptedRef.current && isIntentionalPinchZoom(cumulativeRatio)) {
+            pinchZoomAttemptedRef.current = true;
+          }
           const dx = center.x - lastPinchCenter.current.x;
           const dy = center.y - lastPinchCenter.current.y;
           const mx = center.x - rect.left;
           const my = center.y - rect.top;
-          if (pdfDocRef.current && !pdfZoomLockedRef.current && Math.abs(factor - 1) > 0.005) {
+          if (
+            pinchZoomAttemptedRef.current &&
+            (Math.abs(factor - 1) > 0.004 || pdfZoomLockedRef.current)
+          ) {
+            notifyZoomHudThrottled();
+          }
+          const allowZoomScale = pinchZoomAttemptedRef.current && !pdfZoomLockedRef.current;
+          if (pdfDocRef.current && allowZoomScale && Math.abs(factor - 1) > 0.004) {
             drawingStore.markPDFZoomFree();
           }
           const v = viewportRef.current;
           const next = clampViewportForMode(
-            pdfZoomLockedRef.current
+            !allowZoomScale
               ? { offsetX: v.offsetX + dx, offsetY: v.offsetY + dy, scale: v.scale }
               : (() => {
                   const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
@@ -3976,6 +4113,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           scheduleShapeHold(lastPt);
         }
       }
+      if (batchPts.length > 0 && snap.currentTool === 'eraser') {
+        eraserPointerCanvasRef.current = batchPts[batchPts.length - 1];
+      }
       drawingStore.addStrokePoints(batchPts);
     }
   };
@@ -3996,8 +4136,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       ignoredTouchIdsRef.current.delete(e.pointerId);
       touchPoints.current.delete(e.pointerId);
       if (touchPoints.current.size < 2) {
-        lastPinchDist.current = null;
-        lastPinchCenter.current = null;
+        resetPinchGestureState();
       }
     }
     if (activePointerId.current !== e.pointerId) return;
@@ -4087,8 +4226,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       ignoredTouchIdsRef.current.delete(e.pointerId);
       touchPoints.current.delete(e.pointerId);
       if (touchPoints.current.size < 2) {
-        lastPinchDist.current = null;
-        lastPinchCenter.current = null;
+        resetPinchGestureState();
       }
     }
     if (activePointerId.current === e.pointerId) {
@@ -4136,8 +4274,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           ignoredTouchIdsRef.current.delete(e.pointerId);
           touchPoints.current.delete(e.pointerId);
           if (touchPoints.current.size < 2) {
-            lastPinchDist.current = null;
-            lastPinchCenter.current = null;
+            resetPinchGestureState();
           }
           if (activePointerId.current === e.pointerId) {
             abortActiveGesture(false);
@@ -4149,6 +4286,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       onPointerLeave={(e) => {
         if (e.pointerType === 'pen') {
           isPenActiveRef.current = false;
+        }
+        if (eraserPointerCanvasRef.current !== null) {
+          eraserPointerCanvasRef.current = null;
+          paintLiveRef.current(viewportRef.current);
         }
         applyCursor(defaultToolCursorRef.current);
       }}
@@ -4226,49 +4367,42 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         );
       })()}
       {state.isToolbarVisible &&
-        isSelectionTool(state.currentTool) &&
-        !state.isEditingText &&
-        state.selectedImageIds.length > 0 &&
-        state.selectedStrokeIds.length === 0 &&
-        state.selectedFillIds.length === 0 &&
-        state.selectedShapeIds.length === 0 &&
-        state.selectedTextIds.length === 0 &&
+        hasFloatingSel &&
         (() => {
+          const bounds = drawingStore.getSelectionBoundsRect(6);
+          if (!bounds) return null;
           const safeScale = Math.max(viewport.scale, 0.1);
-          const selSet = new Set(state.selectedImageIds);
-          let minX = Infinity;
-          let minY = Infinity;
-          let maxX = -Infinity;
-          let maxY = -Infinity;
-          for (const img of state.placedImages) {
-            if (!selSet.has(img.id)) continue;
-            for (const pt of imageRotatedCorners(img)) {
-              const sx = pt.x * safeScale + viewport.offsetX;
-              const sy = pt.y * safeScale + viewport.offsetY;
-              if (sx < minX) minX = sx;
-              if (sy < minY) minY = sy;
-              if (sx > maxX) maxX = sx;
-              if (sy > maxY) maxY = sy;
-            }
-          }
+          const minX = bounds.x * safeScale + viewport.offsetX;
+          const minY = bounds.y * safeScale + viewport.offsetY;
+          const maxX = (bounds.x + bounds.width) * safeScale + viewport.offsetX;
+          const maxY = (bounds.y + bounds.height) * safeScale + viewport.offsetY;
           if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
-          const approxHalfW = 185;
-          const centerX = Math.max(
-            approxHalfW + 12,
-            Math.min((minX + maxX) / 2, canvasSize.width - approxHalfW - 12)
+          const pillHalfW = Math.min(
+            Math.max(floatingSelSize.width * 0.5, 90),
+            Math.max(90, canvasSize.width * 0.5 - 12)
           );
-          // Clear rotation handle (~30px above image top)
-          const showBelow = minY < 104;
+          const pillH = Math.max(floatingSelSize.height, 40);
+          const topClearance =
+            !state.isToolbarTucked && state.appSettings.toolbarDockEdge === 'top' ? 68 : 14;
+          const bottomClearance =
+            !state.isToolbarTucked && state.appSettings.toolbarDockEdge === 'bottom' ? 68 : 14;
+          const centerX = Math.max(
+            pillHalfW + 12,
+            Math.min((minX + maxX) / 2, canvasSize.width - pillHalfW - 12)
+          );
+          // Clear top rotation handle (~34px above selection bounds)
+          const showBelow = minY < pillH + 34 + topClearance;
           const top = showBelow
-            ? Math.min(maxY + 14, canvasSize.height - 56)
-            : Math.max(52, minY - 40);
+            ? Math.min(maxY + 16, Math.max(topClearance, canvasSize.height - pillH - bottomClearance))
+            : Math.max(topClearance, minY - pillH - 34);
           return (
             <div
+              ref={floatingSelAnchorRef}
               className={`floating-text-toolbar-anchor ${showBelow ? 'below' : 'above'}`}
               style={{ left: centerX, top }}
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <SelectionPill mode="floatingImage" onEditImageCaption={onEditImageCaption} />
+              <SelectionPill mode="floating" onEditImageCaption={onEditImageCaption} />
             </div>
           );
         })()}

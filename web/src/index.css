@@ -229,7 +229,17 @@ body,
   background: transparent;
   color: var(--text);
   cursor: pointer;
-  transition: transform 0.12s ease, background-color 0.14s ease, color 0.14s ease;
+  transition: transform 0.12s ease, background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.toolbar-btn svg {
+  filter: drop-shadow(0 1.5px 2px rgba(0, 0, 0, 0.18))
+    drop-shadow(0 0.5px 0.75px rgba(0, 0, 0, 0.12));
+}
+
+.theme-dark .toolbar-btn svg {
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55))
+    drop-shadow(0 0.5px 1px rgba(0, 0, 0, 0.35));
 }
 
 .toolbar-btn:not(:disabled) * {
@@ -249,6 +259,73 @@ body,
 .toolbar-btn.active {
   background: var(--accent);
   color: #ffffff;
+  box-shadow: 0 3px 10px rgba(0, 122, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.16);
+  transform: translateY(-0.5px);
+}
+
+.theme-dark .toolbar-btn.active {
+  box-shadow: 0 4px 12px rgba(10, 132, 255, 0.36), 0 1px 4px rgba(0, 0, 0, 0.48);
+}
+
+.toolbar-tuck-btn {
+  min-width: 30px;
+  padding: 0 5px;
+  color: var(--text-secondary);
+}
+
+.toolbar-untuck-pill {
+  position: fixed;
+  z-index: 41;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--surface-border);
+  background: var(--surface);
+  color: var(--text);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.toolbar-untuck-pill:hover {
+  background: var(--hover-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.toolbar-untuck-pill.dock-top,
+.toolbar-untuck-pill.dock-bottom {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 56px;
+  height: 26px;
+  border-radius: 9999px;
+}
+
+.toolbar-untuck-pill.dock-top {
+  top: 8px;
+}
+
+.toolbar-untuck-pill.dock-bottom {
+  bottom: 8px;
+}
+
+.toolbar-untuck-pill.dock-left,
+.toolbar-untuck-pill.dock-right {
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 56px;
+  border-radius: 9999px;
+}
+
+.toolbar-untuck-pill.dock-left {
+  left: 8px;
+}
+
+.toolbar-untuck-pill.dock-right {
+  right: 8px;
 }
 
 .toolbar-btn.destructive {
@@ -480,6 +557,10 @@ body,
 .sel-swatch {
   width: 16px;
   height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
+  box-sizing: border-box;
   border-radius: 9999px;
   border: 1px solid rgba(128, 128, 128, 0.32);
   padding: 0;
@@ -492,6 +573,12 @@ body,
 }
 
 .sel-custom-color {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -812,6 +899,12 @@ body,
   color: var(--text);
   border-radius: 9999px;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.zoom-icon-btn.active {
+  background: var(--accent);
+  color: #ffffff;
 }
 
 /* Customizing Toolbar & More Popover */
@@ -3875,8 +3968,8 @@ body.is-col-resizing * {
 
 .radial-shell {
   position: relative;
-  width: 292px;
-  height: 292px;
+  width: 352px;
+  height: 352px;
   display: grid;
   place-items: center;
   user-select: none;
@@ -3949,8 +4042,8 @@ body.is-col-resizing * {
 
 .radial-ring {
   position: relative;
-  width: 224px;
-  height: 224px;
+  width: 296px;
+  height: 296px;
   display: grid;
   place-items: center;
   filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.18));
@@ -3967,8 +4060,26 @@ body.is-col-resizing * {
   background: var(--surface);
   backdrop-filter: blur(26px) saturate(190%);
   -webkit-backdrop-filter: blur(26px) saturate(190%);
-  mask-image: radial-gradient(circle, transparent 43px, #000 43.75px);
-  -webkit-mask-image: radial-gradient(circle, transparent 43px, #000 43.75px);
+  mask-image: radial-gradient(
+    circle,
+    transparent 38px,
+    #000 38.75px,
+    #000 86px,
+    transparent 86.75px,
+    transparent 91.25px,
+    #000 92px,
+    #000 148px
+  );
+  -webkit-mask-image: radial-gradient(
+    circle,
+    transparent 38px,
+    #000 38.75px,
+    #000 86px,
+    transparent 86.75px,
+    transparent 91.25px,
+    #000 92px,
+    #000 148px
+  );
   pointer-events: none;
 }
 
@@ -3984,9 +4095,21 @@ body.is-col-resizing * {
   box-shadow: inset 0 1px 0 var(--surface-highlight);
 }
 
+.radial-donut-rim.submenu-inner {
+  width: 184px;
+  height: 184px;
+  border: 1px solid var(--surface-border);
+}
+
+.radial-donut-rim.tools-outer {
+  width: 172px;
+  height: 172px;
+  border: 1px solid var(--surface-border);
+}
+
 .radial-donut-rim.inner {
-  width: 86px;
-  height: 86px;
+  width: 76px;
+  height: 76px;
   border: 1px solid var(--surface-border);
 }
 
@@ -3995,6 +4118,7 @@ body.is-col-resizing * {
   inset: 0;
   display: grid;
   place-items: center;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -4075,6 +4199,7 @@ body.is-col-resizing * {
 
 .radial-slot {
   position: absolute;
+  pointer-events: auto;
   width: 38px;
   height: 38px;
   min-width: 38px;
@@ -4090,6 +4215,26 @@ body.is-col-resizing * {
   justify-content: center;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease, filter 0.14s ease;
+}
+
+.radial-slot.inner {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+}
+
+.radial-slot.inner .radial-color-rainbow {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  flex: 0 0 26px;
+}
+
+.radial-slot.inner .radial-color-core {
+  width: 20px;
+  height: 20px;
 }
 
 .radial-slot:focus-visible {

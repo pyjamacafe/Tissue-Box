@@ -62,6 +62,21 @@ struct AnnularWedgeShape: Shape {
     }
 }
 
+/// Closed circular donut band shape used to clip Liquid Glass cleanly to each concentric ring.
+private struct AnnularRingShape: Shape {
+    let innerRadius: CGFloat
+    let outerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var p = Path()
+        p.addArc(center: center, radius: outerRadius, startAngle: .zero, endAngle: .degrees(360), clockwise: false)
+        p.addArc(center: center, radius: innerRadius, startAngle: .degrees(360), endAngle: .zero, clockwise: true)
+        p.closeSubpath()
+        return p
+    }
+}
+
 /// Curved satellite arc shape for the integrated Undo / Redo wings hugging the lower outer rim.
 struct SatelliteArcShape: Shape {
     let radius: CGFloat
@@ -151,6 +166,11 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
+    enum ConcentricRingHit: Equatable {
+        case inner(Int)
+        case outer(Int)
+    }
+
     private enum NavDirection {
         case none, forward, back
     }
@@ -165,18 +185,27 @@ struct PencilSqueezePaletteView: View {
     private struct SectorCacheKey: Hashable {
         let count: Int
         let pinLastToColorSlot: Bool
+        let radiusBits: UInt64
     }
 
     @MainActor
     private static var sectorCache: [SectorCacheKey: [RadialSectorSpec]] = [:]
 
     @MainActor
-    private static func cachedSectors(count: Int, pinLastToColorSlot: Bool) -> [RadialSectorSpec] {
-        let key = SectorCacheKey(count: max(count, 1), pinLastToColorSlot: pinLastToColorSlot)
+    private static func cachedSectors(
+        count: Int,
+        pinLastToColorSlot: Bool,
+        radius: CGFloat = ringRadius
+    ) -> [RadialSectorSpec] {
+        let key = SectorCacheKey(
+            count: max(count, 1),
+            pinLastToColorSlot: pinLastToColorSlot,
+            radiusBits: Double(radius).bitPattern
+        )
         if let cached = sectorCache[key] {
             return cached
         }
-        let computed = computeSectors(count: count, pinLastToColorSlot: pinLastToColorSlot)
+        let computed = computeSectors(count: count, pinLastToColorSlot: pinLastToColorSlot, radius: radius)
         sectorCache[key] = computed
         return computed
     }
@@ -228,7 +257,7 @@ struct PencilSqueezePaletteView: View {
             case .colorTrigger(let color):
                 Circle()
                     .fill(color)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 19, height: 19)
                     .overlay(
                         Circle()
                             .strokeBorder(
@@ -236,9 +265,9 @@ struct PencilSqueezePaletteView: View {
                                     colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
                                     center: .center
                                 ),
-                                lineWidth: 2.5
+                                lineWidth: 2
                             )
-                            .frame(width: 32, height: 32)
+                            .frame(width: 26, height: 26)
                     )
 
             case .systemImage(let name, let size, let weight, let color):
@@ -252,21 +281,9 @@ struct PencilSqueezePaletteView: View {
                 }
 
             case .toolIcon(let name, let isSelected):
-                ZStack {
-                    Image(systemName: name)
-                        .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
-                        .foregroundColor(isSelected ? .white : .primary)
-                    if isSelected {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundColor(.accentColor)
-                            .frame(width: 13, height: 13)
-                            .background(Color.white.opacity(0.95))
-                            .clipShape(Circle())
-                            .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
-                            .offset(x: 12, y: 12)
-                    }
-                }
+                Image(systemName: name)
+                    .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                    .foregroundColor(isSelected ? .white : .primary)
 
             case .colorSwatch(let color, let isSelected):
                 Circle()
@@ -327,11 +344,12 @@ struct PencilSqueezePaletteView: View {
 
     /// Isolated observer for `model.radialDragOffset` and `model.radialDragCommitNonce` so 1px
     /// right-click flick deltas never invalidate `PencilSqueezePaletteView.body` unless the
-    /// hit-tested sector index actually changes.
+    /// hit-tested concentric ring sector actually changes.
     private struct RadialDragObserver: View {
         var model: DrawingModel
-        let sectors: [RadialSectorSpec]
-        let onSectorChanged: (Int?) -> Void
+        let innerSectors: [RadialSectorSpec]
+        let outerSectors: [RadialSectorSpec]
+        let onHitChanged: (ConcentricRingHit?) -> Void
         let onCommitOffset: (CGSize) -> Void
 
         var body: some View {
@@ -340,15 +358,16 @@ struct PencilSqueezePaletteView: View {
                 .allowsHitTesting(false)
                 .onChange(of: model.radialDragOffset) { _, newOffset in
                     guard let off = newOffset else {
-                        onSectorChanged(nil)
+                        onHitChanged(nil)
                         return
                     }
-                    let idx = PencilSqueezePaletteView.hitTestSector(
+                    let hit = PencilSqueezePaletteView.hitTestConcentric(
                         dx: off.width,
                         dy: off.height,
-                        sectors: sectors
+                        innerSectors: innerSectors,
+                        outerSectors: outerSectors
                     )
-                    onSectorChanged(idx)
+                    onHitChanged(hit)
                 }
                 .onChange(of: model.radialDragCommitNonce) { _, _ in
                     guard let off = model.radialDragOffset else { return }
@@ -358,37 +377,145 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
-    private struct RadialDonutBackdropView: View, Equatable {
+    #if !os(iOS)
+    private struct ConcentricRingsBackdropView: View, Equatable {
         let isDark: Bool
-        let ringDiameter: CGFloat
+        let showOuterRing: Bool
+
+        var body: some View {
+            let innerRing = AnnularRingShape(
+                innerRadius: PencilSqueezePaletteView.innerRadius,
+                outerRadius: PencilSqueezePaletteView.outerRadius
+            )
+            let outerRing = AnnularRingShape(
+                innerRadius: PencilSqueezePaletteView.submenuInnerRadius,
+                outerRadius: PencilSqueezePaletteView.submenuOuterRadius
+            )
+            let size = PencilSqueezePaletteView.submenuRingDiameter
+            let strokeColorOuter = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)
+            let strokeColorInner = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+
+            ZStack {
+                if showOuterRing {
+                    Color.clear
+                        .frame(width: size, height: size)
+                        .liquidGlassShape(outerRing)
+                        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.14), radius: 18, x: 0, y: 7)
+
+                    Circle()
+                        .stroke(strokeColorOuter, lineWidth: 0.75)
+                        .frame(width: size, height: size)
+                    Circle()
+                        .stroke(strokeColorInner, lineWidth: 0.75)
+                        .frame(width: PencilSqueezePaletteView.submenuInnerRadius * 2, height: PencilSqueezePaletteView.submenuInnerRadius * 2)
+                }
+
+                Color.clear
+                    .frame(width: size, height: size)
+                    .liquidGlassShape(innerRing)
+                    .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.12), radius: 12, x: 0, y: 4)
+
+                Circle()
+                    .stroke(strokeColorOuter, lineWidth: 0.75)
+                    .frame(width: PencilSqueezePaletteView.ringDiameter, height: PencilSqueezePaletteView.ringDiameter)
+                Circle()
+                    .stroke(strokeColorInner, lineWidth: 0.75)
+                    .frame(width: PencilSqueezePaletteView.innerRadius * 2, height: PencilSqueezePaletteView.innerRadius * 2)
+            }
+            .frame(width: size, height: size)
+            .allowsHitTesting(false)
+        }
+    }
+    #endif
+
+    private struct RadialWedgeRingLayer: View {
+        let slots: [SlotSpec]
+        let sectors: [RadialSectorSpec]
+        let innerRadius: CGFloat
+        let outerRadius: CGFloat
+        let iconSize: CGFloat
+        let highlightedIndex: Int?
+        let isDark: Bool
 
         var body: some View {
             ZStack {
-                Circle()
-                    .fill(.clear)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                    .liquidGlassSurface(cornerRadius: ringDiameter / 2)
-                    .mask(
-                        ZStack {
-                            Circle()
-                                .frame(width: ringDiameter, height: ringDiameter)
-                            Circle()
-                                .frame(width: 86, height: 86)
-                                .blendMode(.destinationOut)
-                        }
-                        .compositingGroup()
-                    )
-                    .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
+                ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
+                    if idx < sectors.count {
+                        let sec = sectors[idx]
+                        let isHighlighted = highlightedIndex == idx
+                        let wedge = AnnularWedgeShape(
+                            innerRadius: innerRadius + 2,
+                            outerRadius: outerRadius - 2,
+                            startAngle: sec.startAngle,
+                            endAngle: sec.endAngle
+                        )
 
-                // Crisp outer & inner hairlines for glass definition
-                Circle()
-                    .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                Circle()
-                    .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07), lineWidth: 0.75)
-                    .frame(width: 86, height: 86)
+                        ZStack {
+                            wedge
+                                .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
+                                .overlay(
+                                    wedge.stroke(
+                                        isHighlighted && slot.isEnabled
+                                            ? Color.primary.opacity(isDark ? 0.22 : 0.14)
+                                            : Color.clear,
+                                        lineWidth: 1
+                                    )
+                                )
+                                .contentShape(wedge)
+                                .onTapGesture {
+                                    guard slot.isEnabled else { return }
+                                    slot.onActivate()
+                                }
+                                .onLongPressGesture(minimumDuration: 0.32) {
+                                    guard slot.isEnabled, let lp = slot.onLongPress else { return }
+                                    lp()
+                                }
+                                .help(slot.tooltip)
+
+                            SlotIconView(icon: slot.icon)
+                                .frame(width: iconSize, height: iconSize)
+                                .foregroundColor(
+                                    !slot.isEnabled
+                                        ? .secondary.opacity(0.35)
+                                        : (slot.isDestructive
+                                            ? .red
+                                            : (slot.isActive
+                                                ? .white
+                                                : (slot.isAccent ? .accentColor : .primary)))
+                                )
+                                .background(
+                                    slot.isDestructive && slot.isEnabled
+                                        ? Color.red.opacity(0.12)
+                                        : (slot.isActive && slot.isEnabled
+                                            ? Color.accentColor
+                                            : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
+                                )
+                                .clipShape(Circle())
+                                .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
+                                .animation(.easeOut(duration: 0.12), value: isHighlighted)
+                                .offset(sec.offset)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
             }
-            .allowsHitTesting(false)
+        }
+
+        private func wedgeFillColor(slot: SlotSpec, isHighlighted: Bool) -> Color {
+            guard slot.isEnabled else { return .clear }
+            if slot.isDestructive && isHighlighted {
+                return Color.red.opacity(0.18)
+            }
+            if slot.isActive {
+                return Color.accentColor.opacity(isHighlighted ? 0.26 : 0.14)
+            }
+            if slot.isAccent {
+                return Color.accentColor.opacity(isHighlighted ? 0.22 : 0.08)
+            }
+            if isHighlighted {
+                return Color.primary.opacity(isDark ? 0.18 : 0.11)
+            }
+            return .clear
         }
     }
 
@@ -408,9 +535,9 @@ struct PencilSqueezePaletteView: View {
         let icon: SlotIcon
     }
 
-    @State private var ringMode: RingMode = .tools
+    @State private var submenuMode: RingMode = .toolOptions(.pen)
     @State private var navDir: NavDirection = .none
-    @State private var hoveredSlotIndex: Int? = nil
+    @State private var hoveredHit: ConcentricRingHit? = nil
     @State private var hoveredSatellite: String? = nil
     @State private var scrubReadout: ScrubReadout? = nil
     @State private var scrubClearWorkItem: DispatchWorkItem? = nil
@@ -422,13 +549,19 @@ struct PencilSqueezePaletteView: View {
     @State private var macEventMonitor: Any? = nil
     #endif
 
-    /// Outer ring diameter (pt) and symmetric orbital bounding box including Undo/Redo satellite arcs.
-    static let ringDiameter: CGFloat = 224
-    static let ringRadius: CGFloat = 78
-    static let innerRadius: CGFloat = 43
-    static let outerRadius: CGFloat = 112
-    static let shellSize: CGFloat = 292
-    static let flickDeadzone: CGFloat = 42
+    /// Two concentric rings: inner ring for tools (38...86 pt) and outer ring for the active tool's submenu (92...148 pt).
+    static let innerRadius: CGFloat = 38
+    static let outerRadius: CGFloat = 86
+    static let ringRadius: CGFloat = 62
+    static let ringDiameter: CGFloat = 172
+
+    static let submenuInnerRadius: CGFloat = 92
+    static let submenuOuterRadius: CGFloat = 148
+    static let submenuRingRadius: CGFloat = 120
+    static let submenuRingDiameter: CGFloat = 296
+
+    static let shellSize: CGFloat = 352
+    static let flickDeadzone: CGFloat = 36
     static let colorSlotAngle: CGFloat = -3 * .pi / 4 // 10:30 clock position (-135 deg)
     static let estimatedSize = CGSize(width: shellSize, height: shellSize)
 
@@ -533,6 +666,26 @@ struct PencilSqueezePaletteView: View {
         return 0
     }
 
+    /// Hit-tests across the two concentric rings (inner tools ring and outer submenu ring), returning `nil` inside the center dead-zone.
+    static func hitTestConcentric(
+        dx: CGFloat,
+        dy: CGFloat,
+        innerSectors: [RadialSectorSpec],
+        outerSectors: [RadialSectorSpec]
+    ) -> ConcentricRingHit? {
+        let dist = hypot(dx, dy)
+        guard dist >= flickDeadzone else { return nil }
+        if dist >= submenuInnerRadius,
+           !outerSectors.isEmpty,
+           let idx = hitTestSector(dx: dx, dy: dy, sectors: outerSectors, minRadius: submenuInnerRadius) {
+            return .outer(idx)
+        }
+        if let idx = hitTestSector(dx: dx, dy: dy, sectors: innerSectors, minRadius: flickDeadzone) {
+            return .inner(idx)
+        }
+        return nil
+    }
+
     /// Index of the 9th (custom / eyedropper) color preset slot (keyboard shortcut 9).
     static let customColorPresetIndex: Int = 8
 
@@ -555,9 +708,12 @@ struct PencilSqueezePaletteView: View {
     private var isRecoloringSelection: Bool {
         guard model.hasSelectedItems else { return false }
         if model.currentTool.isSelectionTool { return true }
-        if case .colors(let ret) = ringMode,
+        if case .colors(let ret) = submenuMode,
            case .toolOptions(let t) = ret,
            t.isSelectionTool {
+            return true
+        }
+        if case .toolOptions(let t) = submenuMode, t.isSelectionTool {
             return true
         }
         return false
@@ -653,10 +809,12 @@ struct PencilSqueezePaletteView: View {
 
     private func navigate(to next: RingMode, direction: NavDirection) {
         navDir = direction
-        hoveredSlotIndex = nil
+        if case .outer = hoveredHit {
+            hoveredHit = nil
+        }
         RadialHaptics.tick()
         withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-            ringMode = next
+            submenuMode = next
         }
     }
 
@@ -763,130 +921,156 @@ struct PencilSqueezePaletteView: View {
 
     // MARK: - Build Current Ring Slots
 
-    private var currentRingSpec: (slots: [SlotSpec], pinLastToColorSlot: Bool) {
-        func colorTriggerSlot(returnTo: RingMode, tooltip: String) -> SlotSpec {
-            SlotSpec(
-                id: "color-trigger",
-                label: isRecoloringSelection ? "Recolor" : "Colors",
-                detail: "Swatches",
-                tooltip: tooltip,
-                previewColor: activeToolColor,
-                previewDotSize: nil,
-                isActive: false,
-                isEnabled: true,
-                isDestructive: false,
-                onActivate: { navigate(to: .colors(returnTo: returnTo), direction: .forward) },
-                onLongPress: nil,
-                icon: .colorTrigger(activeToolColor)
-            )
+    private func colorTriggerSlot(returnTo: RingMode, tooltip: String) -> SlotSpec {
+        let isColorsActive: Bool = {
+            if case .colors = submenuMode { return true }
+            return false
+        }()
+        return SlotSpec(
+            id: "color-trigger",
+            label: isRecoloringSelection ? "Recolor" : "Colors",
+            detail: "Swatches",
+            tooltip: tooltip,
+            previewColor: activeToolColor,
+            previewDotSize: nil,
+            isActive: false,
+            isAccent: isColorsActive,
+            isEnabled: true,
+            isDestructive: false,
+            onActivate: {
+                if case .colors(let ret) = submenuMode {
+                    navigate(to: ret, direction: .back)
+                } else {
+                    navigate(to: .colors(returnTo: returnTo), direction: .forward)
+                }
+            },
+            onLongPress: nil,
+            icon: .colorTrigger(activeToolColor)
+        )
+    }
+
+    private var rootSubmenuMode: RingMode {
+        model.hasSelectedItems ? .toolOptions(.select) : .toolOptions(model.currentTool)
+    }
+
+    private var innerToolsSpec: (slots: [SlotSpec], pinLastToColorSlot: Bool) {
+        func itemDetail(_ item: ToolbarItemID) -> String {
+            switch item {
+            case .pen: return "\(String(format: "%g", model.penSettings.thickness)) pt"
+            case .sharpie: return "\(String(format: "%g", model.sharpieSettings.thickness)) pt"
+            case .highlighter: return "\(String(format: "%g", model.highlighterSettings.thickness)) pt · \(Int((model.highlighterSettings.opacity * 100).rounded()))%"
+            case .fill: return "\(Int((model.fillSettings.opacity * 100).rounded()))%"
+            case .shape: return model.shapeSettings.kind.title
+            case .text: return "\(Int(model.activeTextFontSize)) pt"
+            case .eraser: return "\(Int(model.eraserSettings.size)) px"
+            case .pointer: return model.hasSelectedItems ? "Selected" : "Marquee"
+            case .select: return model.hasSelectedItems ? "Selected" : "Lasso"
+            case .scenes: return "\(model.scenes.count) \(model.scenes.count == 1 ? "scene" : "scenes")"
+            default: return item.title
+            }
         }
 
-        switch ringMode {
-        case .tools:
-            func itemDetail(_ item: ToolbarItemID) -> String {
-                switch item {
-                case .pen: return "\(String(format: "%g", model.penSettings.thickness)) pt"
-                case .sharpie: return "\(String(format: "%g", model.sharpieSettings.thickness)) pt"
-                case .highlighter: return "\(String(format: "%g", model.highlighterSettings.thickness)) pt · \(Int((model.highlighterSettings.opacity * 100).rounded()))%"
-                case .fill: return "\(Int((model.fillSettings.opacity * 100).rounded()))%"
-                case .shape: return model.shapeSettings.kind.title
-                case .text: return "\(Int(model.activeTextFontSize)) pt"
-                case .eraser: return "\(Int(model.eraserSettings.size)) px"
-                case .pointer: return model.hasSelectedItems ? "Selected" : "Marquee"
-                case .select: return model.hasSelectedItems ? "Selected" : "Lasso"
-                case .scenes: return "\(model.scenes.count) \(model.scenes.count == 1 ? "scene" : "scenes")"
-                default: return item.title
-                }
-            }
+        let visibleItems = Self.resolveRadialToolbarItems(
+            from: model.pinnedToolbarItems,
+            isPDFMode: model.isPDFMode
+        )
 
-            let visibleItems = Self.resolveRadialToolbarItems(
-                from: model.pinnedToolbarItems,
-                isPDFMode: model.isPDFMode
-            )
-
-            var items: [SlotSpec] = []
-            if RadialPasteboardCache.canPaste(model: model) {
-                items.append(
-                    SlotSpec(
-                        id: "paste",
-                        label: "Paste",
-                        detail: "Clipboard",
-                        tooltip: "Paste from Clipboard (⌘V)",
-                        previewColor: nil,
-                        previewDotSize: nil,
-                        isActive: false,
-                        isAccent: true,
-                        isEnabled: true,
-                        isDestructive: false,
-                        onActivate: {
-                            model.paste()
-                            RadialHaptics.confirm()
-                            onDismiss()
-                        },
-                        onLongPress: nil,
-                        icon: .systemImage(name: "doc.on.clipboard", size: 16, weight: .semibold, color: nil)
-                    )
-                )
-            }
-            items.append(contentsOf: visibleItems.map { item in
-                if item == .scenes {
-                    return SlotSpec(
-                        id: item.rawValue,
-                        label: item.title,
-                        detail: itemDetail(item),
-                        tooltip: "Open Scenes",
-                        previewColor: nil,
-                        previewDotSize: nil,
-                        isActive: false,
-                        isEnabled: true,
-                        isDestructive: false,
-                        onActivate: {
-                            RadialHaptics.confirm()
-                            onDismiss()
-                            onOpenScenes?()
-                        },
-                        onLongPress: nil,
-                        icon: .systemImage(name: item.systemImage, size: 16, weight: .medium, color: .primary)
-                    )
-                }
-
-                let tool = item.associatedTool ?? .pen
-                let isSelected = model.currentTool == tool
-                return SlotSpec(
-                    id: item.rawValue,
-                    label: item.title,
-                    detail: isSelected ? "Tap for options" : itemDetail(item),
-                    tooltip: isSelected ? "\(item.title) (tap again for options)" : "\(item.title) (hold for options)",
+        var items: [SlotSpec] = []
+        if RadialPasteboardCache.canPaste(model: model) {
+            items.append(
+                SlotSpec(
+                    id: "paste",
+                    label: "Paste",
+                    detail: "Clipboard",
+                    tooltip: "Paste from Clipboard (⌘V)",
                     previewColor: nil,
                     previewDotSize: nil,
-                    isActive: isSelected,
+                    isActive: false,
+                    isAccent: true,
                     isEnabled: true,
                     isDestructive: false,
                     onActivate: {
-                        if model.currentTool == tool {
-                            navigate(to: .toolOptions(tool), direction: .forward)
-                        } else {
-                            model.selectTool(tool)
-                            RadialHaptics.confirm()
-                            onDismiss()
-                        }
+                        model.paste()
+                        RadialHaptics.confirm()
+                        onDismiss()
                     },
-                    onLongPress: {
-                        if model.currentTool != tool {
-                            model.selectTool(tool)
-                        }
-                        navigate(to: .toolOptions(tool), direction: .forward)
-                    },
-                    icon: .toolIcon(name: item.systemImage, isSelected: isSelected)
-                )
-            })
-            items.append(
-                colorTriggerSlot(
-                    returnTo: .tools,
-                    tooltip: isRecoloringSelection ? "Recolor Selection" : "Colors"
+                    onLongPress: nil,
+                    icon: .systemImage(name: "doc.on.clipboard", size: 15, weight: .semibold, color: nil)
                 )
             )
-            return (items, true)
+        }
+        items.append(contentsOf: visibleItems.map { item in
+            if item == .scenes {
+                return SlotSpec(
+                    id: item.rawValue,
+                    label: item.title,
+                    detail: itemDetail(item),
+                    tooltip: "Open Scenes",
+                    previewColor: nil,
+                    previewDotSize: nil,
+                    isActive: false,
+                    isEnabled: true,
+                    isDestructive: false,
+                    onActivate: {
+                        RadialHaptics.confirm()
+                        onDismiss()
+                        onOpenScenes?()
+                    },
+                    onLongPress: nil,
+                    icon: .systemImage(name: item.systemImage, size: 15, weight: .medium, color: .primary)
+                )
+            }
+
+            let tool = item.associatedTool ?? .pen
+            let isSelected = model.currentTool == tool
+            return SlotSpec(
+                id: item.rawValue,
+                label: item.title,
+                detail: isSelected ? "Active · Tap to close" : itemDetail(item),
+                tooltip: isSelected ? "\(item.title) (tap again to close)" : "Switch to \(item.title)",
+                previewColor: nil,
+                previewDotSize: nil,
+                isActive: isSelected,
+                isEnabled: true,
+                isDestructive: false,
+                onActivate: {
+                    if model.currentTool != tool {
+                        model.selectTool(tool)
+                        navigate(to: .toolOptions(tool), direction: .forward)
+                    } else if submenuMode != .toolOptions(tool) {
+                        navigate(to: .toolOptions(tool), direction: .back)
+                    } else {
+                        RadialHaptics.confirm()
+                        onDismiss()
+                    }
+                },
+                onLongPress: {
+                    if model.currentTool != tool {
+                        model.selectTool(tool)
+                    }
+                    navigate(to: .toolOptions(tool), direction: .forward)
+                },
+                icon: .toolIcon(name: item.systemImage, isSelected: isSelected)
+            )
+        })
+        let backTarget: RingMode = {
+            if case .colors(let ret) = submenuMode { return ret }
+            return submenuMode
+        }()
+        items.append(
+            colorTriggerSlot(
+                returnTo: backTarget,
+                tooltip: isRecoloringSelection ? "Recolor Selection" : "Colors"
+            )
+        )
+        return (items, true)
+    }
+
+    private var outerSubmenuSpec: (slots: [SlotSpec], pinLastToColorSlot: Bool) {
+        let resolvedMode: RingMode = (submenuMode == .tools) ? rootSubmenuMode : submenuMode
+        switch resolvedMode {
+        case .tools:
+            return ([], false)
 
         case .colors(let returnTo):
             let presets = Array(activeToolPresets.prefix(9))
@@ -1725,28 +1909,72 @@ struct PencilSqueezePaletteView: View {
     // MARK: - Body
 
     var body: some View {
-        let spec = currentRingSpec
-        let slots = spec.slots
-        let sectors = Self.cachedSectors(count: slots.count, pinLastToColorSlot: spec.pinLastToColorSlot)
-        let activeHighlightIdx = hoveredSlotIndex
+        let innerSpec = innerToolsSpec
+        let outerSpec = outerSubmenuSpec
+        let innerSlots = innerSpec.slots
+        let outerSlots = outerSpec.slots
+        let innerSectors = Self.cachedSectors(
+            count: innerSlots.count,
+            pinLastToColorSlot: innerSpec.pinLastToColorSlot,
+            radius: Self.ringRadius
+        )
+        let outerSectors = outerSlots.isEmpty
+            ? []
+            : Self.cachedSectors(
+                count: outerSlots.count,
+                pinLastToColorSlot: outerSpec.pinLastToColorSlot,
+                radius: Self.submenuRingRadius
+            )
+
+        let hoveredInnerIdx: Int? = {
+            if case .inner(let idx) = hoveredHit { return idx }
+            return nil
+        }()
+        let hoveredOuterIdx: Int? = {
+            if case .outer(let idx) = hoveredHit { return idx }
+            return nil
+        }()
+        let hoveredSlot: SlotSpec? = {
+            switch hoveredHit {
+            case .inner(let idx):
+                return innerSlots.indices.contains(idx) ? innerSlots[idx] : nil
+            case .outer(let idx):
+                return outerSlots.indices.contains(idx) ? outerSlots[idx] : nil
+            case nil:
+                return nil
+            }
+        }()
 
         LiquidGlassContainer(spacing: 12) {
             ZStack {
-                // Isolated drag observer so 1px right-click flick deltas never re-evaluate this body
+                // Isolated drag observer so 1px right-click flick deltas never invalidate this body
+                // unless the hit-tested sector across inner or outer concentric rings actually changes.
                 RadialDragObserver(
                     model: model,
-                    sectors: sectors,
-                    onSectorChanged: { idx in
-                        if idx != hoveredSlotIndex {
-                            hoveredSlotIndex = idx
-                            if idx != nil { RadialHaptics.tick() }
+                    innerSectors: innerSectors,
+                    outerSectors: outerSectors,
+                    onHitChanged: { hit in
+                        if hit != hoveredHit {
+                            hoveredHit = hit
+                            if hit != nil { RadialHaptics.tick() }
                         }
                     },
                     onCommitOffset: { off in
-                        if let idx = Self.hitTestSector(dx: off.width, dy: off.height, sectors: sectors),
-                           slots.indices.contains(idx),
-                           slots[idx].isEnabled {
-                            slots[idx].onActivate()
+                        guard let hit = Self.hitTestConcentric(
+                            dx: off.width,
+                            dy: off.height,
+                            innerSectors: innerSectors,
+                            outerSectors: outerSectors
+                        ) else { return }
+                        switch hit {
+                        case .inner(let idx):
+                            if innerSlots.indices.contains(idx), innerSlots[idx].isEnabled {
+                                innerSlots[idx].onActivate()
+                            }
+                        case .outer(let idx):
+                            if outerSlots.indices.contains(idx), outerSlots[idx].isEnabled {
+                                outerSlots[idx].onActivate()
+                            }
                         }
                     }
                 )
@@ -1754,77 +1982,16 @@ struct PencilSqueezePaletteView: View {
                 // Integrated Curved Satellite Undo & Redo Wings
                 satelliteWings
 
-                // Main Liquid Glass Donut Ring
-                #if os(iOS)
-                radialRingContent(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
-                    .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-                    .liquidGlassCircle()
-                    .shadow(color: Color.black.opacity(model.appSettings.isDarkMode ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
-                    .onContinuousHover(coordinateSpace: .local) { phase in
-                        switch phase {
-                        case .active(let pt):
-                            let dx = pt.x - Self.outerRadius
-                            let dy = pt.y - Self.outerRadius
-                            let dist = hypot(dx, dy)
-                            if dist >= Self.innerRadius && dist <= Self.outerRadius {
-                                let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
-                                if nextIdx != hoveredSlotIndex {
-                                    hoveredSlotIndex = nextIdx
-                                    if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
-                                        RadialHaptics.tick()
-                                    }
-                                }
-                            } else if hoveredSlotIndex != nil {
-                                hoveredSlotIndex = nil
-                            }
-                        case .ended:
-                            if hoveredSlotIndex != nil {
-                                hoveredSlotIndex = nil
-                            }
-                        }
-                    }
-                    .pointingHand()
-                #else
-                ZStack {
-                    RadialDonutBackdropView(
-                        isDark: model.appSettings.isDarkMode,
-                        ringDiameter: Self.ringDiameter
-                    )
-                    .equatable()
-
-                    radialWedgesLayer(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
-
-                    // Live Context-Aware Center Hub
-                    centerHub(
-                        hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
-                    )
-                }
-                .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-                .onContinuousHover(coordinateSpace: .local) { phase in
-                    switch phase {
-                    case .active(let pt):
-                        let dx = pt.x - Self.outerRadius
-                        let dy = pt.y - Self.outerRadius
-                        let dist = hypot(dx, dy)
-                        if dist >= Self.innerRadius && dist <= Self.outerRadius {
-                            let nextIdx = Self.hitTestSector(dx: dx, dy: dy, sectors: sectors, minRadius: Self.innerRadius)
-                            if nextIdx != hoveredSlotIndex {
-                                hoveredSlotIndex = nextIdx
-                                if let i = nextIdx, slots.indices.contains(i), slots[i].isEnabled {
-                                    RadialHaptics.tick()
-                                }
-                            }
-                        } else if hoveredSlotIndex != nil {
-                            hoveredSlotIndex = nil
-                        }
-                    case .ended:
-                        if hoveredSlotIndex != nil {
-                            hoveredSlotIndex = nil
-                        }
-                    }
-                }
-                .pointingHand()
-                #endif
+                // Two Concentric Liquid Glass Rings: Inner (Tools) + Outer (Submenu)
+                concentricRingsContent(
+                    innerSlots: innerSlots,
+                    innerSectors: innerSectors,
+                    hoveredInnerIdx: hoveredInnerIdx,
+                    outerSlots: outerSlots,
+                    outerSectors: outerSectors,
+                    hoveredOuterIdx: hoveredOuterIdx,
+                    hoveredSlot: hoveredSlot
+                )
             }
             .frame(width: Self.shellSize, height: Self.shellSize)
         }
@@ -1844,11 +2011,10 @@ struct PencilSqueezePaletteView: View {
             .padding(12)
         }
         .onAppear {
-            // Selection-aware opening: jump straight to Select actions when items are selected
-            ringMode = model.hasSelectedItems ? .toolOptions(.select) : .tools
+            submenuMode = model.hasSelectedItems ? .toolOptions(.select) : .toolOptions(model.currentTool)
             cachedRecolorKind = computeRecolorPaletteKind()
             navDir = .none
-            hoveredSlotIndex = nil
+            hoveredHit = nil
             hoveredSatellite = nil
             scrubReadout = nil
             installMacEventMonitor()
@@ -1874,13 +2040,13 @@ struct PencilSqueezePaletteView: View {
         switch navDir {
         case .forward:
             return .asymmetric(
-                insertion: .scale(scale: 0.84).combined(with: .opacity),
-                removal: .scale(scale: 1.12).combined(with: .opacity)
+                insertion: .scale(scale: 0.90).combined(with: .opacity),
+                removal: .scale(scale: 1.06).combined(with: .opacity)
             )
         case .back:
             return .asymmetric(
-                insertion: .scale(scale: 1.12).combined(with: .opacity),
-                removal: .scale(scale: 0.84).combined(with: .opacity)
+                insertion: .scale(scale: 1.06).combined(with: .opacity),
+                removal: .scale(scale: 0.90).combined(with: .opacity)
             )
         case .none:
             return .opacity
@@ -1888,139 +2054,191 @@ struct PencilSqueezePaletteView: View {
     }
 
     @ViewBuilder
-    private func radialRingContent(
-        slots: [SlotSpec],
-        sectors: [RadialSectorSpec],
-        activeHighlightIdx: Int?
+    private func concentricRingsContent(
+        innerSlots: [SlotSpec],
+        innerSectors: [RadialSectorSpec],
+        hoveredInnerIdx: Int?,
+        outerSlots: [SlotSpec],
+        outerSectors: [RadialSectorSpec],
+        hoveredOuterIdx: Int?,
+        hoveredSlot: SlotSpec?
     ) -> some View {
         let isDark = model.appSettings.isDarkMode
-        ZStack {
+        let hasOuter = !outerSlots.isEmpty
+        let activeDiameter = hasOuter ? Self.submenuRingDiameter : Self.ringDiameter
+        let activeRadius = activeDiameter / 2
+
+        let ringsContent = ZStack {
+            #if os(iOS)
+            let rimOuter = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)
+            let rimInner = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+
+            if hasOuter {
+                AnnularRingShape(
+                    innerRadius: Self.outerRadius,
+                    outerRadius: Self.submenuInnerRadius
+                )
+                .fill(Color.primary.opacity(isDark ? 0.14 : 0.06))
+                .frame(width: activeDiameter, height: activeDiameter)
+                .allowsHitTesting(false)
+
+                Circle()
+                    .stroke(rimOuter, lineWidth: 0.75)
+                    .frame(width: Self.submenuRingDiameter, height: Self.submenuRingDiameter)
+                    .allowsHitTesting(false)
+                Circle()
+                    .stroke(rimInner, lineWidth: 0.75)
+                    .frame(width: Self.submenuInnerRadius * 2, height: Self.submenuInnerRadius * 2)
+                    .allowsHitTesting(false)
+            }
+
             Circle()
-                .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
+                .stroke(rimOuter, lineWidth: 0.75)
                 .frame(width: Self.ringDiameter, height: Self.ringDiameter)
                 .allowsHitTesting(false)
             Circle()
-                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07), lineWidth: 0.75)
-                .frame(width: 86, height: 86)
+                .stroke(rimInner, lineWidth: 0.75)
+                .frame(width: Self.innerRadius * 2, height: Self.innerRadius * 2)
                 .allowsHitTesting(false)
+            #else
+            ConcentricRingsBackdropView(isDark: isDark, showOuterRing: hasOuter)
+                .equatable()
+            #endif
 
-            radialWedgesLayer(slots: slots, sectors: sectors, activeHighlightIdx: activeHighlightIdx)
+            if hasOuter {
+                RadialWedgeRingLayer(
+                    slots: outerSlots,
+                    sectors: outerSectors,
+                    innerRadius: Self.submenuInnerRadius,
+                    outerRadius: Self.submenuOuterRadius,
+                    iconSize: 38,
+                    highlightedIndex: hoveredOuterIdx,
+                    isDark: isDark
+                )
+                .id(submenuMode.key)
+                .transition(directionalTransition)
+            }
 
-            centerHub(
-                hoveredSlot: activeHighlightIdx.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
+            RadialWedgeRingLayer(
+                slots: innerSlots,
+                sectors: innerSectors,
+                innerRadius: Self.innerRadius,
+                outerRadius: Self.outerRadius,
+                iconSize: 32,
+                highlightedIndex: hoveredInnerIdx,
+                isDark: isDark
             )
+
+            centerHub(hoveredSlot: hoveredSlot)
         }
-    }
+        .frame(width: activeDiameter, height: activeDiameter)
 
-    @ViewBuilder
-    private func radialWedgesLayer(
-        slots: [SlotSpec],
-        sectors: [RadialSectorSpec],
-        activeHighlightIdx: Int?
-    ) -> some View {
-        ZStack {
-            ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
-                if idx < sectors.count {
-                    let sec = sectors[idx]
-                    let isHighlighted = activeHighlightIdx == idx
-                    let wedge = AnnularWedgeShape(
-                        innerRadius: Self.innerRadius + 2,
-                        outerRadius: Self.outerRadius - 2,
-                        startAngle: sec.startAngle,
-                        endAngle: sec.endAngle
-                    )
-
-                    ZStack {
-                        wedge
-                            .fill(wedgeFillColor(slot: slot, isHighlighted: isHighlighted))
-                            .overlay(
-                                wedge.stroke(
-                                    isHighlighted && slot.isEnabled
-                                        ? Color.primary.opacity(model.appSettings.isDarkMode ? 0.22 : 0.14)
-                                        : Color.clear,
-                                    lineWidth: 1
-                                )
-                            )
-                            .contentShape(wedge)
-                            .onTapGesture {
-                                guard slot.isEnabled else { return }
-                                slot.onActivate()
+        #if os(iOS)
+        ringsContent
+            .liquidGlassCircle()
+            .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let pt):
+                    let dx = pt.x - activeRadius
+                    let dy = pt.y - activeRadius
+                    let dist = hypot(dx, dy)
+                    if dist >= Self.innerRadius && dist <= activeRadius {
+                        let nextHit = Self.hitTestConcentric(
+                            dx: dx,
+                            dy: dy,
+                            innerSectors: innerSectors,
+                            outerSectors: outerSectors
+                        )
+                        if nextHit != hoveredHit {
+                            hoveredHit = nextHit
+                            switch nextHit {
+                            case .inner(let i):
+                                if innerSlots.indices.contains(i), innerSlots[i].isEnabled {
+                                    RadialHaptics.tick()
+                                }
+                            case .outer(let i):
+                                if outerSlots.indices.contains(i), outerSlots[i].isEnabled {
+                                    RadialHaptics.tick()
+                                }
+                            case nil:
+                                break
                             }
-                            .onLongPressGesture(minimumDuration: 0.32) {
-                                guard slot.isEnabled, let lp = slot.onLongPress else { return }
-                                lp()
-                            }
-                            .help(slot.tooltip)
-
-                        SlotIconView(icon: slot.icon)
-                            .frame(width: 38, height: 38)
-                            .foregroundColor(
-                                !slot.isEnabled
-                                    ? .secondary.opacity(0.35)
-                                    : (slot.isDestructive
-                                        ? .red
-                                        : (slot.isActive
-                                            ? .white
-                                            : (slot.isAccent ? .accentColor : .primary)))
-                            )
-                            .background(
-                                slot.isDestructive && slot.isEnabled
-                                    ? Color.red.opacity(0.12)
-                                    : (slot.isActive && slot.isEnabled
-                                        ? Color.accentColor
-                                        : (slot.isAccent && slot.isEnabled ? Color.accentColor.opacity(0.14) : Color.clear))
-                            )
-                            .clipShape(Circle())
-                            .scaleEffect(isHighlighted && slot.isEnabled ? 1.07 : 1.0)
-                            .animation(.easeOut(duration: 0.12), value: isHighlighted)
-                            .offset(sec.offset)
-                            .allowsHitTesting(false)
+                        }
+                    } else if hoveredHit != nil {
+                        hoveredHit = nil
+                    }
+                case .ended:
+                    if hoveredHit != nil {
+                        hoveredHit = nil
                     }
                 }
             }
-        }
-        .id(ringMode.key)
-        .transition(directionalTransition)
-    }
-
-    private func wedgeFillColor(slot: SlotSpec, isHighlighted: Bool) -> Color {
-        guard slot.isEnabled else { return .clear }
-        if slot.isDestructive && isHighlighted {
-            return Color.red.opacity(0.18)
-        }
-        if slot.isActive {
-            return Color.accentColor.opacity(isHighlighted ? 0.26 : 0.14)
-        }
-        if slot.isAccent {
-            return Color.accentColor.opacity(isHighlighted ? 0.22 : 0.08)
-        }
-        if isHighlighted {
-            return Color.primary.opacity(model.appSettings.isDarkMode ? 0.18 : 0.11)
-        }
-        return .clear
+            .pointingHand()
+        #else
+        ringsContent
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let pt):
+                    let dx = pt.x - activeRadius
+                    let dy = pt.y - activeRadius
+                    let dist = hypot(dx, dy)
+                    if dist >= Self.innerRadius && dist <= activeRadius {
+                        let nextHit = Self.hitTestConcentric(
+                            dx: dx,
+                            dy: dy,
+                            innerSectors: innerSectors,
+                            outerSectors: outerSectors
+                        )
+                        if nextHit != hoveredHit {
+                            hoveredHit = nextHit
+                            switch nextHit {
+                            case .inner(let i):
+                                if innerSlots.indices.contains(i), innerSlots[i].isEnabled {
+                                    RadialHaptics.tick()
+                                }
+                            case .outer(let i):
+                                if outerSlots.indices.contains(i), outerSlots[i].isEnabled {
+                                    RadialHaptics.tick()
+                                }
+                            case nil:
+                                break
+                            }
+                        }
+                    } else if hoveredHit != nil {
+                        hoveredHit = nil
+                    }
+                case .ended:
+                    if hoveredHit != nil {
+                        hoveredHit = nil
+                    }
+                }
+            }
+            .pointingHand()
+        #endif
     }
 
     // MARK: - Live Center Hub
 
     private var centerBackText: String? {
-        switch ringMode {
-        case .tools: return nil
-        case .colors(let ret): return backLabel(for: ret)
-        case .shapeStyle: return "Shapes"
-        case .toolOptions: return "Tools"
+        switch submenuMode {
+        case .tools, .toolOptions:
+            return nil
+        case .colors(let ret):
+            return backLabel(for: ret)
+        case .shapeStyle:
+            return "Shapes"
         }
     }
 
     private func handleCenterTap() {
-        switch ringMode {
-        case .tools:
-            onDismiss()
+        switch submenuMode {
         case .colors(let ret):
             navigate(to: ret, direction: .back)
         case .shapeStyle:
             navigate(to: .toolOptions(.shape), direction: .back)
-        case .toolOptions:
-            navigate(to: .tools, direction: .back)
+        case .tools, .toolOptions:
+            onDismiss()
         }
     }
 
@@ -2115,7 +2333,7 @@ struct PencilSqueezePaletteView: View {
         let redoAngle = 45.0 * .pi / 180.0
 
         #if os(iOS)
-        let satRadius: CGFloat = 136
+        let satRadius: CGFloat = Self.submenuOuterRadius + 16
         let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
         let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
 
@@ -2144,7 +2362,7 @@ struct PencilSqueezePaletteView: View {
         }
         .frame(width: Self.shellSize, height: Self.shellSize)
         #else
-        let satRadius: CGFloat = 130
+        let satRadius: CGFloat = Self.submenuOuterRadius + 16
         let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
         let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
 
@@ -2189,7 +2407,7 @@ struct PencilSqueezePaletteView: View {
                 let dx = pt.x - half
                 let dy = pt.y - half
                 let dist = hypot(dx, dy)
-                if dist >= 115 && dist <= 146 {
+                if dist >= Self.submenuOuterRadius + 2 && dist <= Self.submenuOuterRadius + 34 {
                     let deg = atan2(dy, dx) * 180.0 / .pi
                     let nextSat: String? = (deg >= 112 && deg <= 158)
                         ? "undo"
@@ -2319,10 +2537,15 @@ struct PencilSqueezePaletteView: View {
                     return nil
                 }
                 if flags.isEmpty, let ch = event.charactersIgnoringModifiers, let num = Int(ch), num >= 1, num <= 9 {
-                    let slots = currentRingSpec.slots
+                    let slots = outerSubmenuSpec.slots
                     let idx = num - 1
                     if slots.indices.contains(idx), slots[idx].isEnabled {
                         slots[idx].onActivate()
+                        return nil
+                    }
+                    let inner = innerToolsSpec.slots
+                    if inner.indices.contains(idx), inner[idx].isEnabled {
+                        inner[idx].onActivate()
                         return nil
                     }
                 }
@@ -2376,5 +2599,5 @@ struct PencilSqueezePaletteView: View {
         }
     }
 
-    // (Glass donut backdrop extracted to Equatable `RadialDonutBackdropView` above)
+    // (Glass concentric rings backdrop extracted to Equatable `ConcentricRingsBackdropView` above)
 }

@@ -35,6 +35,7 @@ import {
   shapeCenter,
   shapeRect,
   shapeRotatedBoundingBox,
+  singleDotCenter,
   strokeBounds,
   textLabelCenter,
   textLabelRotatedBoundingBox,
@@ -1209,9 +1210,10 @@ export function drawHighlighterBatch(
     targetCtx.lineWidth = s.lineWidth;
     targetCtx.lineCap = 'round';
     targetCtx.lineJoin = 'round';
-    if (s.points.length === 1) {
+    const dotCenter = singleDotCenter(s.points);
+    if (dotCenter) {
       targetCtx.beginPath();
-      targetCtx.arc(s.points[0].x, s.points[0].y, Math.max(0.5, s.lineWidth / 2), 0, Math.PI * 2);
+      targetCtx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, s.lineWidth / 2), 0, Math.PI * 2);
       targetCtx.fill();
     } else {
       const cachedPath = getCachedStrokePath2D(s);
@@ -1339,10 +1341,48 @@ export function drawStroke(
     });
     return;
   }
-  if (stroke.points.length < 2) return;
+  if (stroke.points.length === 0) return;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+
+  const dotCenter = singleDotCenter(stroke.points);
+  if (dotCenter) {
+    if (stroke.isEraser) {
+      const diameter = Math.max(12, eraserWidthOverride ?? stroke.lineWidth);
+      ctx.fillStyle = 'rgba(255, 59, 48, 0.28)';
+      ctx.beginPath();
+      ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, diameter / 2), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stroke.isSharpie) {
+      const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
+      if (pdfSharpieMode) {
+        ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
+        ctx.fillStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
+        ctx.beginPath();
+        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, (stroke.lineWidth * 3 + 6) / 2), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = colorToCss(glow);
+        ctx.beginPath();
+        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, (stroke.lineWidth + 3) / 2), 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = isDarkMode ? '#000000' : '#ffffff';
+        ctx.beginPath();
+        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, stroke.lineWidth / 2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      const c = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
+      ctx.fillStyle = colorToCss(c);
+      ctx.beginPath();
+      ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, stroke.lineWidth / 2), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
 
   const cachedPath = getCachedStrokePath2D(stroke);
   const strokeCurrent = () => {
@@ -1358,7 +1398,7 @@ export function drawStroke(
   }
 
   if (stroke.isEraser) {
-    ctx.strokeStyle = 'rgba(255, 59, 48, 0.25)';
+    ctx.strokeStyle = 'rgba(255, 59, 48, 0.28)';
     ctx.lineWidth = eraserWidthOverride ?? stroke.lineWidth;
     strokeCurrent();
   } else if (stroke.isSharpie) {

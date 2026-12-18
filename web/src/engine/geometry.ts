@@ -1547,6 +1547,22 @@ export function recognizeShape(points: Point[]): Point[] | null {
   return out.length > 0 ? unflattenPoints(out) : null;
 }
 
+/**
+ * Returns the dot center when `points` represents a single-point tap (or <0.5px micro-jitter),
+ * or `null` when it forms a multi-point path.
+ */
+export function singleDotCenter(points: Point[]): Point | null {
+  if (points.length === 0) return null;
+  if (points.length === 1) return points[0];
+  const first = points[0];
+  for (let i = 1; i < points.length; i++) {
+    const dx = points[i].x - first.x;
+    const dy = points[i].y - first.y;
+    if (dx * dx + dy * dy >= 0.25) return null;
+  }
+  return first;
+}
+
 export function paddedBoundingPolygon(rect: Rect): Point[] {
   if (rect.width <= 0 || rect.height <= 0) return [];
   const r = Math.min(8, rect.width * 0.25, rect.height * 0.25);
@@ -1565,4 +1581,11 @@ export function paddedBoundingPolygon(rect: Rect): Point[] {
     { x: minX, y: minY + r },
     { x: minX + r, y: minY },
   ];
+}
+
+export const PINCH_ZOOM_INTENT_THRESHOLD = 0.06;
+
+/** Returns true once a 2-finger pinch diverges enough from the initial span to indicate zoom intent rather than 2-finger pan. */
+export function isIntentionalPinchZoom(cumulativeRatio: number): boolean {
+  return Math.abs(cumulativeRatio - 1) >= PINCH_ZOOM_INTENT_THRESHOLD;
 }

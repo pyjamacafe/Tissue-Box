@@ -492,9 +492,15 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'fill',
   'eraser',
   'pointer',
-  'select',
   'scenes',
 ];
+
+export type CanvasTouchPanMode = 'singleFinger' | 'twoFingers';
+
+export const CANVAS_TOUCH_PAN_MODES: readonly CanvasTouchPanMode[] = [
+  'singleFinger',
+  'twoFingers',
+] as const;
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ExportThemeMode = 'matchTheme' | 'alwaysLight';
@@ -563,6 +569,7 @@ export interface AppSettings {
   tabbedSwipeLeftSecondaryAction?: TabbedSwipeAction;
   tabbedSwipeRightAction?: TabbedSwipeAction;
   tabbedSwipeRightSecondaryAction?: TabbedSwipeAction;
+  touchPanMode?: CanvasTouchPanMode;
   enableDiagnosticLogs?: boolean;
 }
 
@@ -866,6 +873,7 @@ export function defaultAppSettings(): AppSettings {
     tabbedSwipeLeftSecondaryAction: 'none',
     tabbedSwipeRightAction: 'pin',
     tabbedSwipeRightSecondaryAction: 'none',
+    touchPanMode: 'singleFinger',
     enableDiagnosticLogs: false,
   };
 }

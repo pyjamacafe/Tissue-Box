@@ -188,10 +188,17 @@ enum StrokeRenderer {
             } else {
                 opaqueColor = cgColor(from: item.stroke.color, alphaOverride: 1.0)
             }
-            ctx.setStrokeColor(opaqueColor)
-            ctx.setLineWidth(item.stroke.lineWidth)
-            ctx.addPath(item.path)
-            ctx.strokePath()
+            if let dot = GeometryEngine.singleDotCenter(for: item.stroke.points) {
+                let d = item.stroke.lineWidth
+                let r = d / 2
+                ctx.setFillColor(opaqueColor)
+                ctx.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: d, height: d))
+            } else {
+                ctx.setStrokeColor(opaqueColor)
+                ctx.setLineWidth(item.stroke.lineWidth)
+                ctx.addPath(item.path)
+                ctx.strokePath()
+            }
         }
 
         ctx.endTransparencyLayer()
@@ -933,49 +940,46 @@ enum StrokeRenderer {
             return
         }
         guard let path = cachedPath ?? GeometryEngine.makeCGPath(for: stroke) else { return }
+        let singleDot = GeometryEngine.singleDotCenter(for: stroke.points)
 
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
+        @inline(__always)
+        func strokeOrFillDot(color: CGColor?, width: CGFloat) {
+            if let dot = singleDot {
+                if let color { ctx.setFillColor(color) }
+                let r = width / 2
+                ctx.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: width, height: width))
+            } else {
+                if let color { ctx.setStrokeColor(color) }
+                ctx.setLineWidth(width)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+        }
+
         if stroke.isEraser {
             ctx.setBlendMode(.clear)
-            ctx.setLineWidth(eraserWidthOverride ?? stroke.lineWidth)
-            ctx.addPath(path)
-            ctx.strokePath()
+            strokeOrFillDot(color: CGColor(gray: 0, alpha: 1), width: eraserWidthOverride ?? stroke.lineWidth)
         } else if stroke.isSharpie, let pdfApp = pdfPageAppearance {
             let baseCG = preResolvedColor ?? cgColor(from: resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets))
             let highlightWidth = max(stroke.lineWidth * 3.2, 10)
-            if pdfApp == .smartInvert {
-                ctx.setBlendMode(.normal)
-                ctx.setStrokeColor(baseCG.copy(alpha: baseCG.alpha * 0.35) ?? baseCG)
-            } else {
-                ctx.setBlendMode(.multiply)
-                ctx.setStrokeColor(baseCG.copy(alpha: baseCG.alpha * 0.45) ?? baseCG)
-            }
-            ctx.setLineWidth(highlightWidth)
-            ctx.addPath(path)
-            ctx.strokePath()
+            let alphaFactor: CGFloat = pdfApp == .smartInvert ? 0.35 : 0.45
+            ctx.setBlendMode(pdfApp == .smartInvert ? .normal : .multiply)
+            strokeOrFillDot(color: baseCG.copy(alpha: baseCG.alpha * alphaFactor) ?? baseCG, width: highlightWidth)
         } else if stroke.isSharpie {
             ctx.setBlendMode(.normal)
             let glowCG = preResolvedColor ?? cgColor(from: resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets))
-            ctx.setStrokeColor(glowCG)
-            ctx.setLineWidth(stroke.lineWidth + 3)
-            ctx.addPath(path)
-            ctx.strokePath()
+            strokeOrFillDot(color: glowCG, width: stroke.lineWidth + 3)
 
             let baseColor = isDarkMode ? CGColor(gray: 0, alpha: 1) : CGColor(gray: 1, alpha: 1)
-            ctx.setStrokeColor(baseColor)
-            ctx.setLineWidth(stroke.lineWidth)
-            ctx.addPath(path)
-            ctx.strokePath()
+            strokeOrFillDot(color: baseColor, width: stroke.lineWidth)
         } else {
             ctx.setBlendMode(.normal)
             let strokeCG = preResolvedColor ?? cgColor(from: resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets))
-            ctx.setStrokeColor(strokeCG)
-            ctx.setLineWidth(stroke.lineWidth)
-            ctx.addPath(path)
-            ctx.strokePath()
+            strokeOrFillDot(color: strokeCG, width: stroke.lineWidth)
         }
 
         ctx.restoreGState()

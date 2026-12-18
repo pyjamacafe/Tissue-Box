@@ -249,7 +249,9 @@ const ZoomIndicatorPill: React.FC<{ showWelcome: boolean }> = React.memo(({ show
   const zoom = useDrawingSelector(
     (s) => ({
       zoomDisplayScale: s.zoomDisplayScale,
+      zoomHUDTriggerCount: s.zoomHUDTriggerCount,
       isToolbarVisible: s.isToolbarVisible,
+      isToolbarTucked: s.isToolbarTucked,
       hasPDF: s.pdfDocument !== null,
       isPDFZoomLocked: s.isPDFZoomLocked,
       toolbarDockEdge: s.appSettings.toolbarDockEdge,
@@ -263,22 +265,22 @@ const ZoomIndicatorPill: React.FC<{ showWelcome: boolean }> = React.memo(({ show
     if (showWelcome) return;
     setVisible(true);
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
-    hideTimerRef.current = window.setTimeout(() => setVisible(false), 2000);
+    hideTimerRef.current = window.setTimeout(() => setVisible(false), 2500);
     return () => {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     };
-  }, [zoom.zoomDisplayScale, showWelcome]);
+  }, [zoom.zoomDisplayScale, zoom.zoomHUDTriggerCount, showWelcome]);
 
-  if (!visible || !zoom.isToolbarVisible) return null;
+  if (!visible || (!zoom.isToolbarVisible && !zoom.isToolbarTucked)) return null;
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
   const lockedTip = `Zoom Locked (${isMac ? '⌘' : 'Ctrl+'}L to unlock)`;
-  const zoomLocked = Boolean(zoom.hasPDF && zoom.isPDFZoomLocked);
+  const zoomLocked = Boolean(zoom.isPDFZoomLocked);
 
   return (
     <div
-      className={`glass-capsule zoom-pill ${zoom.toolbarDockEdge === 'bottom' ? 'raised' : ''}`}
+      className={`glass-capsule zoom-pill ${zoom.toolbarDockEdge === 'bottom' && !zoom.isToolbarTucked ? 'raised' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <button
@@ -289,6 +291,16 @@ const ZoomIndicatorPill: React.FC<{ showWelcome: boolean }> = React.memo(({ show
         onClick={() => drawingStore.requestResetZoom()}
       >
         {Math.round(zoom.zoomDisplayScale * 100)}%
+      </button>
+      <button
+        type="button"
+        className={`zoom-icon-btn ${zoomLocked ? 'active' : ''}`}
+        title={zoomLocked ? `Unlock Zoom (${isMac ? '⌘' : 'Ctrl+'}L)` : `Lock Zoom (${isMac ? '⌘' : 'Ctrl+'}L)`}
+        aria-label={zoomLocked ? 'Unlock Zoom' : 'Lock Zoom'}
+        aria-pressed={zoomLocked}
+        onClick={() => drawingStore.toggleZoomLock()}
+      >
+        <Icon name={zoomLocked ? 'lock' : 'lockOpen'} size={13} />
       </button>
       <div className="pill-divider short" />
       <button
@@ -349,6 +361,7 @@ export const App: React.FC = () => {
       isEditingText: s.isEditingText,
       editingShapeLabelId: s.editingShapeLabelId,
       isToolbarVisible: s.isToolbarVisible,
+      isToolbarTucked: s.isToolbarTucked,
       pinnedToolbarItems: s.pinnedToolbarItems,
       lastErrorMessage: s.lastErrorMessage,
       showQuickMenu: s.showQuickMenu,
@@ -3712,20 +3725,7 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'e') {
-          const prior = snap.currentTool;
           selectToolWithMoreOptions('eraser');
-          drawingStore.setEraserSettings({
-            eraseTarget:
-              prior === 'pen'
-                ? 'pen'
-                : prior === 'sharpie'
-                ? 'sharpie'
-                : prior === 'highlighter'
-                ? 'highlighter'
-                : prior === 'fill'
-                ? 'fill'
-                : 'all',
-          });
           return;
         }
         if (key === 'x' && e.shiftKey) {
@@ -4016,7 +4016,7 @@ export const App: React.FC = () => {
                 }}
               />
 
-              {state.isToolbarVisible && (
+              {state.isToolbarVisible && !state.isToolbarTucked && (
                 <div className={`toolbar-overlay dock-${state.appSettings.toolbarDockEdge}`}>
                   <Toolbar
                     settingsTool={settingsTool}
@@ -4092,7 +4092,7 @@ export const App: React.FC = () => {
                       (state.isPDFAnnotationMode &&
                         activePDFSubBar === 'none' &&
                         !showPDFSearch)) && (
-                      <SelectionPill onEditImageCaption={() => setShowImageCaptionModal(true)} />
+                      <SelectionPill mode="docked" onEditImageCaption={() => setShowImageCaptionModal(true)} />
                     )}
                   {!isCustomizing &&
                     (!state.pdfDocument ||
@@ -4102,8 +4102,7 @@ export const App: React.FC = () => {
                     !(
                       isSelectionTool(state.currentTool) &&
                       state.hasAnySelection &&
-                      !state.isEditingText &&
-                      !state.hasOnlyImageSelection
+                      !state.isEditingText
                     ) &&
                     settingsTool &&
                     settingsTool !== 'text' && (
@@ -4117,6 +4116,30 @@ export const App: React.FC = () => {
                     />
                   )}
                 </div>
+              )}
+
+              {state.isToolbarVisible && state.isToolbarTucked && (
+                <button
+                  type="button"
+                  className={`glass-capsule toolbar-untuck-pill dock-${state.appSettings.toolbarDockEdge}`}
+                  aria-label="Show Toolbar"
+                  title="Show Toolbar"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => drawingStore.setToolbarTucked(false)}
+                >
+                  <Icon
+                    name={
+                      state.appSettings.toolbarDockEdge === 'top'
+                        ? 'chevronDown'
+                        : state.appSettings.toolbarDockEdge === 'bottom'
+                        ? 'chevronUp'
+                        : state.appSettings.toolbarDockEdge === 'left'
+                        ? 'chevronRight'
+                        : 'chevronLeft'
+                    }
+                    size={16}
+                  />
+                </button>
               )}
 
               {state.pdfDocument &&

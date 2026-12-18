@@ -1533,7 +1533,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
     var id: String { rawValue }
 
     static let defaultPinned: [ToolbarItemID] = [
-        .pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .select, .scenes
+        .pen, .sharpie, .highlighter, .fill, .eraser, .pointer, .scenes
     ]
 
     static var platformCases: [ToolbarItemID] {
@@ -1781,6 +1781,18 @@ enum TabbedSwipeAction: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+nonisolated enum CanvasTouchPanMode: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case singleFinger = "singleFinger"
+    case twoFingers = "twoFingers"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .singleFinger: return "1 Finger"
+        case .twoFingers: return "2 Fingers"
+        }
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     var canvasBackground: CanvasBackground = .grid
     var revealSettingsOnSingleTap: Bool = false
@@ -1791,6 +1803,7 @@ struct AppSettings: Codable, Equatable {
     #endif
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
+    var touchPanMode: CanvasTouchPanMode = .singleFinger
     var exportThemeMode: ExportThemeMode = .matchTheme
     var showPDFPageShadow: Bool = true
     var defaultPDFScrollMode: PDFScrollMode = .continuous
@@ -1814,7 +1827,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
-             toolbarDockEdge, exportThemeMode, showPDFPageShadow,
+             toolbarDockEdge, touchPanMode, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
              defaultMarkdownViewMode, markdownDoubleClickToEdit,
@@ -1837,6 +1850,7 @@ struct AppSettings: Codable, Equatable {
         pencilOnly = try c.decodeIfPresent(Bool.self, forKey: .pencilOnly) ?? defaultPencilOnly
         isWarmPaper = try c.decodeIfPresent(Bool.self, forKey: .isWarmPaper) ?? false
         toolbarDockEdge = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDockEdge) ?? .top
+        touchPanMode = try c.decodeIfPresent(CanvasTouchPanMode.self, forKey: .touchPanMode) ?? .singleFinger
         exportThemeMode = try c.decodeIfPresent(ExportThemeMode.self, forKey: .exportThemeMode) ?? .matchTheme
         showPDFPageShadow = try c.decodeIfPresent(Bool.self, forKey: .showPDFPageShadow) ?? true
         defaultPDFScrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .defaultPDFScrollMode) ?? .continuous
@@ -1862,6 +1876,7 @@ struct AppSettings: Codable, Equatable {
         try c.encode(pencilOnly, forKey: .pencilOnly)
         try c.encode(isWarmPaper, forKey: .isWarmPaper)
         try c.encode(toolbarDockEdge, forKey: .toolbarDockEdge)
+        try c.encode(touchPanMode, forKey: .touchPanMode)
         try c.encode(exportThemeMode, forKey: .exportThemeMode)
         try c.encode(showPDFPageShadow, forKey: .showPDFPageShadow)
         try c.encode(defaultPDFScrollMode, forKey: .defaultPDFScrollMode)
@@ -1885,6 +1900,7 @@ struct AppSettings: Codable, Equatable {
             && lhs.pencilOnly == rhs.pencilOnly
             && lhs.isWarmPaper == rhs.isWarmPaper
             && lhs.toolbarDockEdge == rhs.toolbarDockEdge
+            && lhs.touchPanMode == rhs.touchPanMode
             && lhs.exportThemeMode == rhs.exportThemeMode
             && lhs.showPDFPageShadow == rhs.showPDFPageShadow
             && lhs.defaultPDFScrollMode == rhs.defaultPDFScrollMode
@@ -2178,7 +2194,12 @@ final class DrawingModel {
         didSet { committedRevision &+= 1 }
     }
     var currentTool: Tool = .pen {
-        didSet { scheduleSettingsSave() }
+        didSet {
+            if currentTool != .eraser {
+                eraserHoverCanvasPoint = nil
+            }
+            scheduleSettingsSave()
+        }
     }
     var canUndo: Bool = false
     var canRedo: Bool = false
@@ -2333,6 +2354,11 @@ final class DrawingModel {
     var showPDFGoToPage: Bool = false
     var pdfPageInputFocusTrigger: Int = 0
     var isPDFZoomLocked: Bool = false
+    var isCanvasZoomLocked: Bool {
+        get { isPDFZoomLocked }
+        set { isPDFZoomLocked = newValue }
+    }
+    var zoomHUDTriggerCount: Int = 0
     var isPDFAnnotationMode: Bool = false
 
     // Phase 1–5 PDF Feature State
@@ -2462,6 +2488,7 @@ final class DrawingModel {
     }
 
     var isRotating: Bool = false
+    var isActivelyTransformingSelection: Bool = false
     var selectionRotationAngle: CGFloat = 0
     var isRotationSnapped: Bool = false
     /// GPU transform preview state during active selection move/rotate drags (avoids 120Hz full-board cloning).
@@ -2495,6 +2522,7 @@ final class DrawingModel {
     var radialDragOffset: CGSize? = nil
     var radialDragCommitNonce: Int = 0
     @ObservationIgnored var lastPencilHoverScreenPoint: CGPoint?
+    var eraserHoverCanvasPoint: CGPoint? = nil
     var showClearConfirmation: Bool = false
     var showHelp: Bool = false
     var showAbout: Bool = false
@@ -2504,6 +2532,7 @@ final class DrawingModel {
     var showCanvasWalkthrough: Bool = false
     var canvasWalkthroughStep: Int = 0
     var isToolbarVisible: Bool = true
+    var isToolbarTucked: Bool = false
     var showWelcome: Bool = true
     enum PendingExternalFileKind: Equatable {
         case wb
@@ -2583,7 +2612,7 @@ final class DrawingModel {
     private(set) var thumbnailRevision: Int = 0
     /// Bumped when background Scene thumbnail generation finishes.
     private(set) var sceneThumbnailRevision: Int = 0
-    /// Bumped on viewport pan/zoom ONLY while an image-only selection is active, so the floating image options bar tracks smoothly with zero overhead otherwise.
+    /// Bumped on viewport pan/zoom while any selection or PDF text selection is active so floating selection/image bars track smoothly.
     var imageOverlayRevision: Int = 0
 
     @ObservationIgnored var currentStroke: Stroke?
@@ -2705,6 +2734,7 @@ final class DrawingModel {
     @ObservationIgnored private var isInitializing = true
 
     @ObservationIgnored private let recentKey = "recentFiles"
+    @ObservationIgnored private let recentBoardIdsKey = "recentBoardIds"
     @ObservationIgnored private let maxRecent = 12
     @ObservationIgnored private let defaultsKey = "savedDefaults"
     @ObservationIgnored private let toolbarLayoutKey = "pinnedToolbarItems"
@@ -2849,6 +2879,7 @@ final class DrawingModel {
                 if let sender = note.object as AnyObject?, sender === self { return }
                 guard (note.userInfo?["baseDir"] as? String) == baseDirPath else { return }
                 self.loadBoards()
+                self.loadRecents()
                 self.trashedBoards = self.store.loadTrash()
                 if let trashId = self.selectedTabbedTrashId,
                    !self.trashedBoards.contains(where: { $0.id == trashId }) {
@@ -3027,14 +3058,47 @@ final class DrawingModel {
     // MARK: - Recents
 
     private func isManagedLibraryURL(_ url: URL) -> Bool {
-        let isManagedDir = url.deletingLastPathComponent().standardizedFileURL.path
-            == store.baseDirectory.standardizedFileURL.path
+        let isManagedDir = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+            == store.baseDirectory.resolvingSymlinksInPath().standardizedFileURL.path
         guard isManagedDir else { return false }
         let boardId = url.deletingPathExtension().lastPathComponent
         return !boardId.isEmpty && boards.contains(where: { $0.id == boardId })
     }
 
+    private func reboundManagedBoardURL(from url: URL, boardIds: Set<String>) -> URL? {
+        let boardId = url.deletingPathExtension().lastPathComponent
+        guard !boardId.isEmpty, boardIds.contains(boardId) else { return nil }
+        if isManagedLibraryURL(url) {
+            return store.boardURL(for: boardId)
+        }
+        // Recover entries from prior iOS sandbox container UUID rotations as long as they came
+        // from Tissue Box's library directory rather than an external document location.
+        let path = url.path
+        let parentName = url.deletingLastPathComponent().lastPathComponent
+        let isKnownLibraryContainer =
+            url.pathExtension.lowercased() == "wb"
+            && parentName == store.baseDirectory.lastPathComponent
+            && (path.contains("/Containers/Data/Application/")
+                || path.contains("/Documents/com.whiteboard.boards")
+                || path.contains("/Library/Application Support/Tissue Box"))
+        guard isKnownLibraryContainer else { return nil }
+        return store.boardURL(for: boardId)
+    }
+
     private func loadRecents() {
+        let validBoardIds = Set(boards.map(\.id))
+        if let idData = userDefaults.data(forKey: recentBoardIdsKey),
+           let decodedIds = try? JSONDecoder().decode([String].self, from: idData) {
+            var seen = Set<String>()
+            var resolved: [URL] = []
+            for id in decodedIds where !id.isEmpty && validBoardIds.contains(id) && seen.insert(id).inserted {
+                resolved.append(store.boardURL(for: id))
+                if resolved.count >= maxRecent { break }
+            }
+            recentFiles = resolved
+            return
+        }
+
         guard let data = userDefaults.data(forKey: recentKey) else {
             recentFiles = []
             return
@@ -3047,10 +3111,29 @@ final class DrawingModel {
         } else {
             decoded = []
         }
-        recentFiles = decoded.filter { isManagedLibraryURL($0) }
+        var seen = Set<String>()
+        var migrated: [URL] = []
+        for url in decoded {
+            guard let rebound = reboundManagedBoardURL(from: url, boardIds: validBoardIds) else { continue }
+            let boardId = rebound.deletingPathExtension().lastPathComponent
+            guard seen.insert(boardId).inserted else { continue }
+            migrated.append(rebound)
+            if migrated.count >= maxRecent { break }
+        }
+        recentFiles = migrated
+        if !migrated.isEmpty {
+            let ids = migrated.map { $0.deletingPathExtension().lastPathComponent }
+            if let encodedIds = try? JSONEncoder().encode(ids) {
+                userDefaults.set(encodedIds, forKey: recentBoardIdsKey)
+            }
+        }
     }
 
     private func saveRecents() {
+        let ids = recentFiles.map { $0.deletingPathExtension().lastPathComponent }
+        if let idData = try? JSONEncoder().encode(ids) {
+            userDefaults.set(idData, forKey: recentBoardIdsKey)
+        }
         let paths = recentFiles.map(\.path)
         if let data = try? JSONEncoder().encode(paths) {
             userDefaults.set(data, forKey: recentKey)
@@ -3114,6 +3197,7 @@ final class DrawingModel {
         var themeMode: String?
         var isWarmPaper: Bool?
         var toolbarDockEdge: String?
+        var touchPanMode: String?
         var revealSettingsOnSingleTap: Bool?
         var pencilOnly: Bool?
         var exportThemeMode: String?
@@ -3296,6 +3380,7 @@ final class DrawingModel {
                 themeMode: appSettings.themeMode.rawValue,
                 isWarmPaper: appSettings.isWarmPaper,
                 toolbarDockEdge: dockStr,
+                touchPanMode: appSettings.touchPanMode.rawValue,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
                 pencilOnly: appSettings.pencilOnly,
                 exportThemeMode: appSettings.exportThemeMode.rawValue,
@@ -3439,6 +3524,9 @@ final class DrawingModel {
             }
             if let edgeRaw = app.toolbarDockEdge, let edge = Self.parseDockEdge(edgeRaw) {
                 appSettings.toolbarDockEdge = edge
+            }
+            if let panRaw = app.touchPanMode, let panMode = CanvasTouchPanMode(rawValue: panRaw) {
+                appSettings.touchPanMode = panMode
             }
             if let tap = app.revealSettingsOnSingleTap {
                 appSettings.revealSettingsOnSingleTap = tap
@@ -3800,6 +3888,8 @@ final class DrawingModel {
         textPresetIndex = 0
         pinnedToolbarItems = ToolbarItemID.defaultPinned
         saveToolbarLayout()
+        isToolbarTucked = false
+        eraserHoverCanvasPoint = nil
         isInitializing = prevInitializing
         NotificationCenter.default.post(
             name: Self.appSettingsDidChangeNotification,
@@ -5082,6 +5172,7 @@ final class DrawingModel {
         showPDFSidebar = false
         showPDFGoToPage = false
         isPDFZoomLocked = false
+        eraserHoverCanvasPoint = nil
         isPDFAnnotationMode = false
         showPDFSearchBar = false
         pdfSearchQuery = ""
@@ -5736,7 +5827,7 @@ final class DrawingModel {
     @discardableResult
     func snapCurrentStrokeToShape() -> Bool {
         guard !isCurrentStrokeSnapped else { return false }
-        guard var stroke = currentStroke, !stroke.isEraser else { return false }
+        guard var stroke = currentStroke, !stroke.isEraser, stroke.points.count >= 3 else { return false }
         guard let snapped = GeometryEngine.recognizeShape(from: stroke.points) else { return false }
         stroke = Stroke(
             id: stroke.id,
@@ -5861,7 +5952,7 @@ final class DrawingModel {
             return
         }
 
-        guard stroke.points.count >= 2 else { return }
+        guard !stroke.points.isEmpty else { return }
         saveState()
         var committed = stroke
         committed.zOrder = nextZOrder()
@@ -6335,6 +6426,25 @@ final class DrawingModel {
             || selectedPDFLoupeId != nil
     }
 
+    /// Tight canvas-space bounding box enclosing all currently selected canvas objects (with 6pt padding), or `nil` when empty.
+    var currentSelectionBoundsRect: CGRect? {
+        guard !selectedStrokeIds.isEmpty
+                || !selectedImageIds.isEmpty
+                || !selectedFillIds.isEmpty
+                || !selectedShapeIds.isEmpty
+                || !selectedTextIds.isEmpty else {
+            return nil
+        }
+        return selectionBoundsRect(
+            strokeIds: selectedStrokeIds,
+            fillIds: selectedFillIds,
+            imageIds: selectedImageIds,
+            shapeIds: selectedShapeIds,
+            textIds: selectedTextIds,
+            padding: 6
+        )
+    }
+
     /// Clears the active lasso/pointer selection and any in-progress marquee/transform while
     /// keeping the active selection tool active.
     func clearLassoSelection() {
@@ -6358,6 +6468,7 @@ final class DrawingModel {
 
     func resetSelectionRotationTracking() {
         isRotating = false
+        isActivelyTransformingSelection = false
         selectionRotationAngle = 0
         isRotationSnapped = false
         selectionRotationPivot = nil
@@ -6604,6 +6715,7 @@ final class DrawingModel {
     func beginRotate(at point: CGPoint, scale: CGFloat = 1.0) {
         guard let geom = rotationHandleGeometry(scale: scale) else { return }
         isRotating = true
+        isActivelyTransformingSelection = true
         isMoving = false
         isResizing = false
         rotatePivot = geom.pivot
@@ -6806,6 +6918,7 @@ final class DrawingModel {
         let pivot = rotatePivot
 
         isRotating = false
+        isActivelyTransformingSelection = false
         isRotationSnapped = false
         liveTransformActive = false
         liveSelectionTransform = LiveSelectionTransform()
@@ -7146,7 +7259,13 @@ final class DrawingModel {
     func isPointOnSelectedItem(_ point: CGPoint) -> Bool {
         let thresholdSq: CGFloat = 15 * 15
         for s in strokes where selectedStrokeIds.contains(s.id) {
-            guard s.points.count >= 2 else { continue }
+            guard !s.points.isEmpty else { continue }
+            if s.points.count == 1 {
+                if GeometryEngine.distanceSquared(point, s.points[0]) < thresholdSq {
+                    return true
+                }
+                continue
+            }
             guard GeometryEngine.strokeBounds(s).insetBy(dx: -15, dy: -15).contains(point) else { continue }
             for i in 0..<(s.points.count - 1) {
                 if GeometryEngine.pointSegmentDistanceSquared(point, s.points[i], s.points[i + 1]) < thresholdSq {
@@ -7225,6 +7344,7 @@ final class DrawingModel {
         }
         if let hit = hitTestResizeHandle(point, scale: scale) {
             isResizing = true
+            isActivelyTransformingSelection = true
             resizeCorner = hit.corner
             resizeImageId = hit.imgId
             resizeShapeId = nil
@@ -7237,6 +7357,7 @@ final class DrawingModel {
         }
         if let hit = hitTestShapeHandle(point, scale: scale) {
             isResizing = true
+            isActivelyTransformingSelection = true
             resizeCorner = hit.handleIndex
             resizeShapeId = hit.shapeId
             resizeImageId = nil
@@ -7249,6 +7370,7 @@ final class DrawingModel {
         }
         if !selectionBoundary.isEmpty && GeometryEngine.pointInPolygon(point, selectionBoundary) {
             isMoving = true
+            isActivelyTransformingSelection = true
             lastMovePoint = point
             moveSnapshotTaken = false
             liveSelectionTransform = LiveSelectionTransform()
@@ -7262,6 +7384,7 @@ final class DrawingModel {
             return
         }
         isMoving = true
+        isActivelyTransformingSelection = true
         lastMovePoint = point
         moveSnapshotTaken = false
         liveSelectionTransform = LiveSelectionTransform()
@@ -7280,6 +7403,7 @@ final class DrawingModel {
         let totalOffset = liveSelectionTransform.translation
         isResizing = false
         isMoving = false
+        isActivelyTransformingSelection = false
         resizeImageId = nil
         resizeShapeId = nil
         moveSnapshotTaken = false
@@ -8689,6 +8813,9 @@ final class DrawingModel {
             previousTool = currentTool
         }
         currentTool = tool
+        if tool != .eraser {
+            eraserHoverCanvasPoint = nil
+        }
         activePDFOverlayTool = .none
         activePDFRedactionDrag = nil
         if isPDFMode && !isPDFAnnotationMode {
@@ -8708,15 +8835,7 @@ final class DrawingModel {
             let target = previousTool == .eraser ? .pen : previousTool
             selectTool(target)
         } else {
-            let prior = currentTool
             selectTool(.eraser)
-            switch prior {
-            case .pen: eraserSettings.eraseTarget = .pen
-            case .sharpie: eraserSettings.eraseTarget = .sharpie
-            case .highlighter: eraserSettings.eraseTarget = .highlighter
-            case .fill: eraserSettings.eraseTarget = .fill
-            default: eraserSettings.eraseTarget = .all
-            }
         }
     }
 
@@ -9190,8 +9309,23 @@ final class DrawingModel {
         showPDFJumpHistoryPill = false
     }
 
+    func toggleZoomLock() {
+        togglePDFZoomLock()
+    }
+
+    static let pinchZoomIntentThreshold: CGFloat = 0.06
+
+    static func isIntentionalPinchZoom(cumulativeScale: CGFloat) -> Bool {
+        abs(cumulativeScale - 1.0) >= pinchZoomIntentThreshold
+    }
+
+    func notifyZoomInteraction() {
+        zoomHUDTriggerCount += 1
+    }
+
     func togglePDFZoomLock() {
         isPDFZoomLocked.toggle()
+        zoomHUDTriggerCount += 1
         if isPDFZoomLocked {
             pendingPDFZoomStep = nil
             pendingPDFZoomModeApply = nil

@@ -280,6 +280,7 @@ export interface DrawingState {
   selectedShapeIds: string[];
   selectedTextIds: string[];
   isMovingSelection: boolean;
+  isActivelyTransformingSelection: boolean;
   isRotating: boolean;
   selectionRotationAngle: number;
   isRotationSnapped: boolean;
@@ -307,9 +308,11 @@ export interface DrawingState {
   hasClipboardContent: boolean;
   committedRevision: number;
   isToolbarVisible: boolean;
+  isToolbarTucked: boolean;
   sessionStylusMode: boolean;
   lastErrorMessage: string | null;
   zoomDisplayScale: number;
+  zoomHUDTriggerCount: number;
   currentViewportCenter: Point;
   currentViewportScale: number;
   showWelcomeWalkthrough: boolean;
@@ -441,6 +444,7 @@ export class DrawingStore {
       selectedShapeIds: [],
       selectedTextIds: [],
       isMovingSelection: false,
+      isActivelyTransformingSelection: false,
       isRotating: false,
       selectionRotationAngle: 0,
       isRotationSnapped: false,
@@ -466,9 +470,11 @@ export class DrawingStore {
       hasClipboardContent: false,
       committedRevision: 0,
       isToolbarVisible: true,
+      isToolbarTucked: false,
       sessionStylusMode: false,
       lastErrorMessage: null,
       zoomDisplayScale: 1,
+      zoomHUDTriggerCount: 0,
       currentViewportCenter: { x: 0, y: 0 },
       currentViewportScale: 1,
       showWelcomeWalkthrough: false,
@@ -1037,14 +1043,35 @@ export class DrawingStore {
     }
   }
 
+  get isCanvasZoomLocked(): boolean {
+    return this.state.isPDFZoomLocked;
+  }
+
+  toggleZoomLock(): void {
+    this.emit({
+      isPDFZoomLocked: !this.state.isPDFZoomLocked,
+      zoomHUDTriggerCount: this.state.zoomHUDTriggerCount + 1,
+    });
+  }
+
+  setCanvasZoomLocked(locked: boolean): void {
+    if (this.state.isPDFZoomLocked === locked) return;
+    this.emit({
+      isPDFZoomLocked: locked,
+      zoomHUDTriggerCount: this.state.zoomHUDTriggerCount + 1,
+    });
+  }
+
+  notifyZoomInteraction(): void {
+    this.emit({ zoomHUDTriggerCount: this.state.zoomHUDTriggerCount + 1 });
+  }
+
   togglePDFZoomLock(): void {
-    if (!this.state.pdfDocument) return;
-    this.emit({ isPDFZoomLocked: !this.state.isPDFZoomLocked });
+    this.toggleZoomLock();
   }
 
   setPDFZoomLocked(locked: boolean): void {
-    if (!this.state.pdfDocument || this.state.isPDFZoomLocked === locked) return;
-    this.emit({ isPDFZoomLocked: locked });
+    this.setCanvasZoomLocked(locked);
   }
 
   togglePDFAnnotationMode(): void {
@@ -1845,6 +1872,10 @@ export class DrawingStore {
     )
       ? raw.tabbedSwipeRightSecondaryAction
       : base.tabbedSwipeRightSecondaryAction;
+    merged.touchPanMode =
+      raw.touchPanMode === 'singleFinger' || raw.touchPanMode === 'twoFingers'
+        ? raw.touchPanMode
+        : base.touchPanMode;
     merged.enableDiagnosticLogs =
       typeof raw.enableDiagnosticLogs === 'boolean'
         ? raw.enableDiagnosticLogs
@@ -3548,6 +3579,7 @@ export class DrawingStore {
       selectionMarqueeRect: null,
       activePDFRedactionDrag: null,
       isMovingSelection: false,
+      isActivelyTransformingSelection: false,
       isRotating: false,
       selectionRotationAngle: 0,
       isRotationSnapped: false,
@@ -3883,6 +3915,7 @@ export class DrawingStore {
         tabbedSwipeLeftSecondaryAction: s.appSettings.tabbedSwipeLeftSecondaryAction ?? 'none',
         tabbedSwipeRightAction: s.appSettings.tabbedSwipeRightAction ?? 'pin',
         tabbedSwipeRightSecondaryAction: s.appSettings.tabbedSwipeRightSecondaryAction ?? 'none',
+        touchPanMode: s.appSettings.touchPanMode ?? 'singleFinger',
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
@@ -4104,6 +4137,9 @@ export class DrawingStore {
       }
       if (isValidTabbedSwipeAction(a.tabbedSwipeRightSecondaryAction)) {
         nextApp.tabbedSwipeRightSecondaryAction = a.tabbedSwipeRightSecondaryAction;
+      }
+      if (a.touchPanMode === 'singleFinger' || a.touchPanMode === 'twoFingers') {
+        nextApp.touchPanMode = a.touchPanMode;
       }
       if (typeof a.enableDiagnosticLogs === 'boolean') {
         nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;
@@ -4365,6 +4401,7 @@ export class DrawingStore {
         currentTool: 'pen',
         previousTool: 'pen',
         pinnedToolbarItems: [...DEFAULT_PINNED_TOOLBAR_ITEMS],
+        isToolbarTucked: false,
       },
       true
     );
@@ -4373,11 +4410,24 @@ export class DrawingStore {
   }
 
   toggleToolbarVisibility(): void {
-    this.emit({ isToolbarVisible: !this.state.isToolbarVisible });
+    const nextVisible = !this.state.isToolbarVisible;
+    this.emit({
+      isToolbarVisible: nextVisible,
+      ...(nextVisible ? { isToolbarTucked: false } : {}),
+    });
   }
 
   toggleToolbarVisible(): void {
     this.toggleToolbarVisibility();
+  }
+
+  toggleToolbarTucked(): void {
+    this.emit({ isToolbarTucked: !this.state.isToolbarTucked });
+  }
+
+  setToolbarTucked(tucked: boolean): void {
+    if (this.state.isToolbarTucked === tucked) return;
+    this.emit({ isToolbarTucked: tucked });
   }
 
   requestDefaultSceneCapture(): void {
@@ -4464,6 +4514,7 @@ export class DrawingStore {
     if (this.state.needsRecenter) this.emit({ needsRecenter: false });
   }
   requestFitToContent(): void {
+    if (this.state.isPDFZoomLocked) return;
     if (this.state.pdfDocument) {
       this.requestFitPDFPage();
       return;
@@ -4474,7 +4525,7 @@ export class DrawingStore {
     if (this.state.needsFitToContent) this.emit({ needsFitToContent: false });
   }
   requestResetZoom(): void {
-    if (this.state.pdfDocument && this.state.isPDFZoomLocked) return;
+    if (this.state.isPDFZoomLocked) return;
     this.emit({ needsResetZoom: true });
   }
   consumeResetZoom(): void {
@@ -4688,7 +4739,7 @@ export class DrawingStore {
       return;
     }
 
-    if (stroke.points.length < 2) {
+    if (stroke.points.length === 0) {
       this.emit({ currentStroke: null, activeDrawingPDFPageIndex: null });
       return;
     }
@@ -5081,6 +5132,31 @@ export class DrawingStore {
     };
   }
 
+  /**
+   * Tight canvas-space bounding box enclosing all currently selected canvas objects
+   * (with `padding` pt margin), or `null` when nothing is selected.
+   */
+  getSelectionBoundsRect(padding = 6): Rect | null {
+    const s = this.state;
+    if (
+      s.selectedStrokeIds.length === 0 &&
+      s.selectedFillIds.length === 0 &&
+      s.selectedImageIds.length === 0 &&
+      s.selectedShapeIds.length === 0 &&
+      s.selectedTextIds.length === 0
+    ) {
+      return null;
+    }
+    return this.selectionBoundsRect(
+      s.selectedStrokeIds,
+      s.selectedFillIds,
+      s.selectedImageIds,
+      s.selectedShapeIds,
+      s.selectedTextIds,
+      padding
+    );
+  }
+
   private hitTestStroke(point: Point, scale: number): Stroke | null {
     const baseRadius = Math.max(10, 12 / Math.max(scale, 0.1));
     const qR = baseRadius + 24;
@@ -5438,6 +5514,7 @@ export class DrawingStore {
       selectedPDFRedactionId: null,
       selectedPDFLoupeId: null,
       selectionBoundary: [],
+      isActivelyTransformingSelection: false,
       showQuickMenu: false,
     });
   }
@@ -5458,6 +5535,7 @@ export class DrawingStore {
       selectionBoundary: [],
       selectionLasso: [],
       selectionMarqueeRect: null,
+      isActivelyTransformingSelection: false,
       showQuickMenu: false,
     });
   }
@@ -5472,7 +5550,11 @@ export class DrawingStore {
       const thresh = 15;
       const threshSq = thresh * thresh;
       for (const s of this.state.strokes) {
-        if (!selS.has(s.id) || s.points.length < 2) continue;
+        if (!selS.has(s.id) || s.points.length === 0) continue;
+        if (s.points.length === 1) {
+          if (distanceSquared(point, s.points[0]) < threshSq) return true;
+          continue;
+        }
         const sb = strokeBounds(s);
         if (
           !sb ||
@@ -5776,6 +5858,7 @@ export class DrawingStore {
 
     this.emit({
       isMovingSelection: false,
+      isActivelyTransformingSelection: true,
       isRotating: true,
       selectionRotationAngle: this.rotateInitialSelectionAngle,
       isRotationSnapped: false,
@@ -5913,6 +5996,7 @@ export class DrawingStore {
           textLabels: nextTexts,
           selectionBoundary: nextBoundary,
           isRotating: false,
+          isActivelyTransformingSelection: false,
           isRotationSnapped: false,
           ...this.syncUndoFlags(),
         },
@@ -5920,10 +6004,10 @@ export class DrawingStore {
       );
       this.scheduleAutoSave();
     } else if (didMutate) {
-      this.emit({ isRotating: false, isRotationSnapped: false, ...this.syncUndoFlags() });
+      this.emit({ isRotating: false, isActivelyTransformingSelection: false, isRotationSnapped: false, ...this.syncUndoFlags() });
       this.scheduleAutoSave();
     } else {
-      this.emit({ isRotating: false, isRotationSnapped: false });
+      this.emit({ isRotating: false, isActivelyTransformingSelection: false, isRotationSnapped: false });
     }
   }
 
@@ -6089,7 +6173,7 @@ export class DrawingStore {
           height: img.size.height,
         };
       }
-      this.emit({ showQuickMenu: false });
+      this.emit({ isActivelyTransformingSelection: true, showQuickMenu: false });
       return;
     }
 
@@ -6106,7 +6190,7 @@ export class DrawingStore {
       if (sh) {
         this.resizeStartRect = shapeRect(sh);
       }
-      this.emit({ showQuickMenu: false });
+      this.emit({ isActivelyTransformingSelection: true, showQuickMenu: false });
       return;
     }
 
@@ -6116,7 +6200,7 @@ export class DrawingStore {
     this.moveSnapshotTaken = false;
     this.liveMoveDelta = { dx: 0, dy: 0 };
     this.liveBoundConnectorIds = this.computeLiveBoundConnectorIds();
-    this.emit({ isMovingSelection: true, showQuickMenu: false });
+    this.emit({ isMovingSelection: true, isActivelyTransformingSelection: true, showQuickMenu: false });
   }
 
   moveSelected(offset: { width: number; height: number }, lockAspect = false, scale = 1): void {
@@ -6403,6 +6487,7 @@ export class DrawingStore {
           textLabels: nextTexts,
           selectionBoundary: nextBoundary,
           isMovingSelection: false,
+          isActivelyTransformingSelection: false,
           activeSnapTarget: null,
           ...this.syncUndoFlags(),
         },
@@ -6411,10 +6496,10 @@ export class DrawingStore {
       this.scheduleAutoSave();
     } else if (didMutate) {
       this.spatialGrid.rebuild(this.state.strokes);
-      this.emit({ isMovingSelection: false, activeSnapTarget: null, ...this.syncUndoFlags() });
+      this.emit({ isMovingSelection: false, isActivelyTransformingSelection: false, activeSnapTarget: null, ...this.syncUndoFlags() });
       this.scheduleAutoSave();
-    } else if (wasMoving || hadSnap) {
-      this.emit({ isMovingSelection: false, activeSnapTarget: null });
+    } else if (wasMoving || hadSnap || this.state.isActivelyTransformingSelection) {
+      this.emit({ isMovingSelection: false, isActivelyTransformingSelection: false, activeSnapTarget: null });
     }
   }
 
