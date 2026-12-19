@@ -2459,31 +2459,8 @@ class DrawingCanvasView: UIView {
             if abs(snapped.width - offset.width) > 0.0001 || abs(snapped.height - offset.height) > 0.0001 {
                 offset = snapped
             }
-            let tf = ViewportZoomMath.layerTransform(
-                anchorOffset: panAnchorOffset,
-                anchorScale: panAnchorScale,
-                currentOffset: offset,
-                currentScale: scale,
-                viewSize: bounds.size
-            )
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            panSceneLayer.transform = tf
-            liveOverlay.layer.transform = hasVisibleLiveOverlayContent ? tf : CATransform3DIdentity
-            antsLayers.setTransform(tf)
-            CATransaction.commit()
-
-            reportViewport(isInteractivePan: false)
-            let settle = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.panIdleSettleWork = nil
-                self.endInteractivePan(redraw: true)
-            }
-            panIdleSettleWork = settle
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: settle)
-        } else {
-            endInteractivePan(redraw: true)
         }
+        endInteractivePan(redraw: true)
     }
 
     private func endInteractivePan(redraw: Bool = true) {
@@ -5989,28 +5966,13 @@ struct CanvasView: View {
         panSnapshotCache.invalidate()
     }
 
-    private func schedulePanSnapshotRelease(delay: TimeInterval = 1.8) {
-        panSnapshotReleaseWork?.cancel()
-        panSnapshotReleaseWork = nil
-        if model.isPDFMode {
-            releasePanSnapshotNow()
-            return
-        }
-        let work = DispatchWorkItem {
-            panSnapshotReleaseWork = nil
-            releasePanSnapshotNow()
-        }
-        panSnapshotReleaseWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
     private func schedulePanSettle(delay: TimeInterval = 0.10) {
         panSettleWork?.cancel()
         let work = DispatchWorkItem {
             panSettleWork = nil
             clampMacPDFViewportIfNeeded(updateCurrentPage: true)
             reportMacViewport(settled: true)
-            schedulePanSnapshotRelease(delay: 1.8)
+            releasePanSnapshotNow()
         }
         panSettleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -6022,7 +5984,7 @@ struct CanvasView: View {
         scrollCoalescer.flushImmediately()
         clampMacPDFViewportIfNeeded(updateCurrentPage: true)
         reportMacViewport(settled: true)
-        schedulePanSnapshotRelease(delay: 1.8)
+        releasePanSnapshotNow()
     }
 
     private func wireScrollCoalescer() {

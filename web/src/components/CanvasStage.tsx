@@ -804,20 +804,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     const isOneToOneNonPDFPan =
       !pdfDocRef.current &&
       Math.abs(next.scale - settledViewportRef.current.scale) < 1e-6;
-    if (isOneToOneNonPDFPan && panSnapshotCacheRef.current.hasSnapshot) {
-      if (panCacheIdleTimerRef.current !== null) {
-        window.clearTimeout(panCacheIdleTimerRef.current);
-      }
-      panCacheIdleTimerRef.current = window.setTimeout(() => {
-        panCacheIdleTimerRef.current = null;
-        panSnapshotCacheRef.current.invalidate();
-      }, 1800);
-    } else {
-      if (panCacheIdleTimerRef.current !== null) {
-        window.clearTimeout(panCacheIdleTimerRef.current);
-        panCacheIdleTimerRef.current = null;
-      }
-      panSnapshotCacheRef.current.invalidate();
+    if (panCacheIdleTimerRef.current !== null) {
+      window.clearTimeout(panCacheIdleTimerRef.current);
+      panCacheIdleTimerRef.current = null;
+    }
+    const hadPanSnapshot = panSnapshotCacheRef.current.hasSnapshot;
+    panSnapshotCacheRef.current.invalidate();
+    if (isOneToOneNonPDFPan && hadPanSnapshot) {
+      paintCommittedRef.current(next, { interactivePan: false });
     }
     viewportRef.current = next;
     drawingStore.updateCurrentViewport(next);
