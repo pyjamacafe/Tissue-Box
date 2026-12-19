@@ -1698,7 +1698,7 @@ class DrawingCanvasView: UIView {
                 positionInlineTextEditor()
                 syncDashAnimationState()
                 syncEraserPointerAfterViewportChange()
-                reportViewport(isInteractivePan: false)
+                reportViewport(isInteractivePan: isGestureViewportActive)
             }
         }
     }
@@ -1721,7 +1721,7 @@ class DrawingCanvasView: UIView {
                 positionInlineTextEditor()
                 syncDashAnimationState()
                 syncEraserPointerAfterViewportChange()
-                reportViewport(isInteractivePan: false)
+                reportViewport(isInteractivePan: isGestureViewportActive)
             }
         }
     }
@@ -2090,6 +2090,7 @@ class DrawingCanvasView: UIView {
     private var inertiaVelocity: CGPoint = .zero
     private var inertiaLastTime: CFTimeInterval = 0
     private var isInteractivePanActive: Bool = false
+    private var isGestureViewportActive: Bool = false
     private var panAnchorOffset: CGSize = .zero
     private var panAnchorScale: CGFloat = 1.0
     private var panOverscanLayout: PanOverscanLayout? = nil
@@ -2304,9 +2305,33 @@ class DrawingCanvasView: UIView {
         antsLayers.update(paths: paths, animate: canAnimate)
     }
 
+    private func shouldUseInteractivePanSnapshot(for model: DrawingModel) -> Bool {
+        if model.isPDFMode {
+            return true
+        }
+        let safeScale = max(scale, 0.01)
+        let visibleCanvasRect = CGRect(
+            x: -offset.width / safeScale,
+            y: -offset.height / safeScale,
+            width: bounds.width / safeScale,
+            height: bounds.height / safeScale
+        )
+        model.spatialGrid.sync(with: model.strokes)
+        let visibleStrokeCount = model.spatialGrid.queryIndices(in: visibleCanvasRect).count
+        return PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: visibleStrokeCount,
+            shapeCount: model.shapes.count,
+            fillCount: model.fills.count,
+            imageCount: model.placedImages.count,
+            textCount: model.textLabels.count,
+            isPDFMode: model.isPDFMode
+        )
+    }
+
     private func updateInteractiveViewportLayer() {
         panIdleSettleWork?.cancel()
         panIdleSettleWork = nil
+        isGestureViewportActive = true
         guard let model = model,
               bounds.width > 0, bounds.height > 0,
               !model.isEditingText else {
@@ -2319,7 +2344,26 @@ class DrawingCanvasView: UIView {
             return
         }
 
-        // Normalize `scale` in the snapshot key so smooth pinch-zooming inside [0.65x, 1.85x]
+        // Light/medium non-PDF boards stay 100% razor-sharp via live vector rendering.
+        if !shouldUseInteractivePanSnapshot(for: model) {
+            if isInteractivePanActive {
+                endInteractivePan(redraw: true)
+                isGestureViewportActive = true
+            }
+            gridView.offset = offset
+            gridView.scale = scale
+            committedLayer.offset = offset
+            committedLayer.scale = scale
+            liveOverlay.offset = offset
+            liveOverlay.scale = scale
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+            syncDashAnimationState()
+            return
+        }
+
+        // Normalize `scale` in the snapshot key so smooth pinch-zooming inside [0.65x, 1.25x]
         // reuses the cached GPU overscan snapshot without re-rasterizing every frame.
         let signature = OverscanPanSnapshotCache.Signature(
             committedRevision: model.committedRevision,
@@ -2369,12 +2413,28 @@ class DrawingCanvasView: UIView {
             return
         }
 
-        let tf = ViewportZoomMath.layerTransform(
+        let exactW = CGFloat(resolved.layout.pixelWidth) / resolved.layout.effectiveScale
+        let exactH = CGFloat(resolved.layout.pixelHeight) / resolved.layout.effectiveScale
+        let sceneCenter = CGPoint(
+            x: -resolved.layout.marginX + exactW * 0.5,
+            y: -resolved.layout.marginY + exactH * 0.5
+        )
+        let sceneTF = ViewportZoomMath.layerTransform(
             anchorOffset: resolved.anchorOffset,
             anchorScale: resolved.anchorScale,
             currentOffset: offset,
             currentScale: scale,
-            viewSize: bounds.size
+            viewSize: bounds.size,
+            anchorCenter: sceneCenter,
+            displayScale: contentScaleFactor
+        )
+        let overlayTF = ViewportZoomMath.layerTransform(
+            anchorOffset: resolved.anchorOffset,
+            anchorScale: resolved.anchorScale,
+            currentOffset: offset,
+            currentScale: scale,
+            viewSize: bounds.size,
+            displayScale: contentScaleFactor
         )
 
         CATransaction.begin()
@@ -2385,9 +2445,10 @@ class DrawingCanvasView: UIView {
             panAnchorScale = resolved.anchorScale
             panOverscanLayout = resolved.layout
 
-            // Reset transform before assigning frame (Core Animation requirement).
+            // Reset transform before assigning bounds/position so texture maps 1:1 to texels.
             panSceneLayer.transform = CATransform3DIdentity
-            panSceneLayer.frame = bounds.insetBy(dx: -resolved.layout.marginX, dy: -resolved.layout.marginY)
+            panSceneLayer.bounds = CGRect(x: 0, y: 0, width: exactW, height: exactH)
+            panSceneLayer.position = sceneCenter
             panSceneLayer.contents = resolved.image
             panSceneLayer.contentsScale = resolved.layout.effectiveScale
             panSceneLayer.isHidden = false
@@ -2434,15 +2495,16 @@ class DrawingCanvasView: UIView {
             )
         }
 
-        panSceneLayer.transform = tf
-        liveOverlay.layer.transform = hasVisibleLiveOverlayContent ? tf : CATransform3DIdentity
-        antsLayers.setTransform(tf)
+        panSceneLayer.transform = sceneTF
+        liveOverlay.layer.transform = hasVisibleLiveOverlayContent ? overlayTF : CATransform3DIdentity
+        antsLayers.setTransform(overlayTF)
         CATransaction.commit()
     }
 
     private func settleOrDeferInteractivePan() {
         panIdleSettleWork?.cancel()
         panIdleSettleWork = nil
+        isGestureViewportActive = false
         guard isInteractivePanActive else {
             reportViewport(isInteractivePan: false)
             syncDashAnimationState()
@@ -2466,6 +2528,7 @@ class DrawingCanvasView: UIView {
     private func endInteractivePan(redraw: Bool = true) {
         panIdleSettleWork?.cancel()
         panIdleSettleWork = nil
+        isGestureViewportActive = false
         guard isInteractivePanActive else { return }
         isInteractivePanActive = false
         panOverscanLayout = nil
@@ -4956,7 +5019,30 @@ private struct CommittedStrokesCanvas: View {
                 highlighterSnapshot.invalidate()
             }
 
-            if isPanning && liveHighlighter == nil && !liveTransformActive && !isEditingText {
+            let visibleCanvasRect = CGRect(
+                x: -offset.width / safeScale,
+                y: -offset.height / safeScale,
+                width: size.width / safeScale,
+                height: size.height / safeScale
+            )
+            let shouldUsePanSnapshot: Bool = {
+                guard isPanning, liveHighlighter == nil, !liveTransformActive, !isEditingText else {
+                    return false
+                }
+                if model.isPDFMode { return true }
+                model.spatialGrid.sync(with: model.strokes)
+                let visibleStrokeCount = model.spatialGrid.queryIndices(in: visibleCanvasRect).count
+                return PanOverscanLayout.shouldUseSnapshot(
+                    visibleStrokeCount: visibleStrokeCount,
+                    shapeCount: model.shapes.count,
+                    fillCount: model.fills.count,
+                    imageCount: model.placedImages.count,
+                    textCount: model.textLabels.count,
+                    isPDFMode: model.isPDFMode
+                )
+            }()
+
+            if shouldUsePanSnapshot {
                 let sig = OverscanPanSnapshotCache.Signature(
                     committedRevision: committedRevision,
                     pdfRenderRevision: pdfRenderRevision,
@@ -4998,13 +5084,6 @@ private struct CommittedStrokesCanvas: View {
             } else {
                 panSnapshotCache.invalidate()
             }
-
-            let visibleCanvasRect = CGRect(
-                x: -offset.width / safeScale,
-                y: -offset.height / safeScale,
-                width: size.width / safeScale,
-                height: size.height / safeScale
-            )
 
             // Apply viewport transform once on the GPU GraphicsContext
             context.translateBy(x: offset.width, y: offset.height)

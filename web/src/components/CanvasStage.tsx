@@ -11,7 +11,7 @@ import {
   drawFreeformToolShadow,
   supportsToolPointerShadow,
 } from '../engine/toolPointerShadow';
-import { PanSnapshotCache } from '../engine/panCache';
+import { PanSnapshotCache, shouldUsePanSnapshot } from '../engine/panCache';
 import {
   canvasBackgroundFill,
   clearSmartInvertTileCache,
@@ -1945,14 +1945,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const liveTransform = drawingStore.liveSelectionTransform;
       const pdfDoc = s.pdfDocument;
 
-      // Fast-path: blit overscanned offscreen snapshot during interactive pan, and reuse
-      // a warm 1:1 non-PDF snapshot across settled consecutive pans to eliminate flicker.
-      const canUsePanSnapshot =
+      // Adaptive fast-path: light/medium non-PDF boards draw razor-sharp live vectors on every
+      // frame, while dense scenes and PDFs blit from an overscanned offscreen snapshot.
+      const pad = 60 / safeScale;
+      const visibleRect = {
+        x: -vp.offsetX / safeScale - pad,
+        y: -vp.offsetY / safeScale - pad,
+        width: sz.width / safeScale + pad * 2,
+        height: sz.height / safeScale + pad * 2,
+      };
+      const baseCanUseSnapshot =
         !liveHighlighterStroke &&
         !liveTransform &&
         !s.isEditingText &&
         sz.width > 0 &&
         sz.height > 0;
+      const shouldUseSnapshot = (() => {
+        if (!baseCanUseSnapshot) return false;
+        if (pdfDoc) return true;
+        drawingStore.spatialGrid.sync(s.strokes);
+        const visibleStrokeCount = drawingStore.spatialGrid.queryIndices(visibleRect).length;
+        return shouldUsePanSnapshot({
+          visibleStrokeCount,
+          shapeCount: s.shapes.length,
+          fillCount: s.fills.length,
+          imageCount: s.placedImages.length,
+          textCount: s.textLabels.length,
+          isPDFMode: Boolean(pdfDoc),
+        });
+      })();
+      const canUsePanSnapshot = baseCanUseSnapshot && shouldUseSnapshot;
       const cache = panSnapshotCacheRef.current;
       const snapshotSig = canUsePanSnapshot
         ? [
@@ -2161,14 +2183,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, sz.width, sz.height);
-
-      const pad = 60 / safeScale;
-      const visibleRect = {
-        x: -vp.offsetX / safeScale - pad,
-        y: -vp.offsetY / safeScale - pad,
-        width: sz.width / safeScale + pad * 2,
-        height: sz.height / safeScale + pad * 2,
-      };
 
       ctx.save();
       ctx.translate(vp.offsetX, vp.offsetY);

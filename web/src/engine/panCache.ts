@@ -10,6 +10,28 @@ export interface PanOverscanLayout {
 
 const HARD_CANVAS_DIM_CAP = 8192;
 
+export function shouldUsePanSnapshot(opts: {
+  visibleStrokeCount: number;
+  shapeCount: number;
+  fillCount: number;
+  imageCount: number;
+  textCount: number;
+  isPDFMode: boolean;
+  threshold?: number;
+}): boolean {
+  if (opts.isPDFMode || opts.imageCount >= 6) {
+    return true;
+  }
+  const threshold = opts.threshold ?? 250;
+  const weightedCost =
+    opts.visibleStrokeCount +
+    opts.shapeCount * 2 +
+    opts.fillCount * 3 +
+    opts.textCount * 2 +
+    opts.imageCount * 25;
+  return weightedCost > threshold;
+}
+
 export function computePanOverscanLayout(
   viewWidth: number,
   viewHeight: number,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computePanOverscanLayout, PanSnapshotCache } from '../engine/panCache';
+import { computePanOverscanLayout, PanSnapshotCache, shouldUsePanSnapshot } from '../engine/panCache';
 import { drawBackgroundGrid } from '../engine/renderer';
 
 describe('Pan Performance Helpers', () => {
@@ -198,5 +198,62 @@ describe('Pan Performance Helpers', () => {
       expect(strokeCalls).toBe(1);
       expect(moveToCalls).toBeGreaterThan(5);
     }
+  });
+
+  it('uses adaptive live-vector panning for light/medium boards and snapshot fallback for heavy/PDF scenes', () => {
+    expect(
+      shouldUsePanSnapshot({
+        visibleStrokeCount: 120,
+        shapeCount: 10,
+        fillCount: 5,
+        imageCount: 1,
+        textCount: 8,
+        isPDFMode: false,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldUsePanSnapshot({
+        visibleStrokeCount: 260,
+        shapeCount: 0,
+        fillCount: 0,
+        imageCount: 0,
+        textCount: 0,
+        isPDFMode: false,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldUsePanSnapshot({
+        visibleStrokeCount: 50,
+        shapeCount: 0,
+        fillCount: 70,
+        imageCount: 0,
+        textCount: 0,
+        isPDFMode: false,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldUsePanSnapshot({
+        visibleStrokeCount: 10,
+        shapeCount: 0,
+        fillCount: 0,
+        imageCount: 6,
+        textCount: 0,
+        isPDFMode: false,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldUsePanSnapshot({
+        visibleStrokeCount: 0,
+        shapeCount: 0,
+        fillCount: 0,
+        imageCount: 0,
+        textCount: 0,
+        isPDFMode: true,
+      })
+    ).toBe(true);
   });
 });

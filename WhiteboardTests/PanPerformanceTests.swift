@@ -368,12 +368,12 @@ final class PanPerformanceTests: XCTestCase {
             layout: layout
         ))
 
-        // Zooming past 1.85x or below 0.65x re-anchors
+        // Zooming past 1.25x or below 0.65x re-anchors to keep text and ink sharp
         XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
             anchorOffset: anchorOffset,
             anchorScale: anchorScale,
             currentOffset: anchorOffset,
-            currentScale: 1.9,
+            currentScale: 1.3,
             viewSize: viewSize,
             layout: layout
         ))
@@ -386,7 +386,7 @@ final class PanPerformanceTests: XCTestCase {
             layout: layout
         ))
 
-        // Zooming out enough that viewport corners approach overscan edge re-anchors even inside [0.65, 1.85]
+        // Zooming out enough that viewport corners approach overscan edge re-anchors even inside [0.65, 1.25]
         XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
             anchorOffset: anchorOffset,
             anchorScale: anchorScale,
@@ -475,5 +475,63 @@ final class PanPerformanceTests: XCTestCase {
             XCTAssertEqual((panned.drawRect.origin.x * scale).rounded(), panned.drawRect.origin.x * scale, accuracy: 0.0001)
             XCTAssertEqual((panned.drawRect.origin.y * scale).rounded(), panned.drawRect.origin.y * scale, accuracy: 0.0001)
         }
+    }
+
+    func testAdaptiveSnapshotThresholdAndPixelSnappedPanTransform() {
+        // Light/medium non-PDF boards pan with crisp live vectors
+        XCTAssertFalse(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 120,
+            shapeCount: 10,
+            fillCount: 5,
+            imageCount: 1,
+            textCount: 8,
+            isPDFMode: false
+        ))
+        // Dense strokes, heavy fills, 6+ images, or PDF mode fall back to overscanned snapshot
+        XCTAssertTrue(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 260,
+            shapeCount: 0,
+            fillCount: 0,
+            imageCount: 0,
+            textCount: 0,
+            isPDFMode: false
+        ))
+        XCTAssertTrue(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 50,
+            shapeCount: 0,
+            fillCount: 70,
+            imageCount: 0,
+            textCount: 0,
+            isPDFMode: false
+        ))
+        XCTAssertTrue(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 10,
+            shapeCount: 0,
+            fillCount: 0,
+            imageCount: 6,
+            textCount: 0,
+            isPDFMode: false
+        ))
+        XCTAssertTrue(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 0,
+            shapeCount: 0,
+            fillCount: 0,
+            imageCount: 0,
+            textCount: 0,
+            isPDFMode: true
+        ))
+
+        // 1:1 pan transform snaps tx/ty to exact physical pixels when displayScale > 0
+        let tf = ViewportZoomMath.layerTransform(
+            anchorOffset: .zero,
+            anchorScale: 1.0,
+            currentOffset: CGSize(width: 12.3, height: -7.7),
+            currentScale: 1.0,
+            viewSize: CGSize(width: 1000, height: 800),
+            anchorCenter: CGPoint(x: 499.75, y: 400.25),
+            displayScale: 2.0
+        )
+        XCTAssertEqual(tf.m41, 12.5, accuracy: 0.0001)
+        XCTAssertEqual(tf.m42, -7.5, accuracy: 0.0001)
     }
 }

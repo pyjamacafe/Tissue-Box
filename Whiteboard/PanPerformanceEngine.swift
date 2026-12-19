@@ -27,22 +27,29 @@ enum ViewportZoomMath {
     }
 
     /// Computes the Core Animation transform applied to an anchor-centered layer
-    /// (whose anchorPoint sits at `(viewSize.width / 2, viewSize.height / 2)`)
+    /// (whose anchorPoint sits at `anchorCenter`, defaulting to `(viewSize.width / 2, viewSize.height / 2)`)
     /// so content rendered at `(anchorOffset, anchorScale)` maps exactly to
-    /// `(currentOffset, currentScale)`.
+    /// `(currentOffset, currentScale)`. When `displayScale > 0` and the zoom ratio is `1.0`,
+    /// translation is snapped to physical pixels to prevent bilinear blur during panning.
     static func layerTransform(
         anchorOffset: CGSize,
         anchorScale: CGFloat,
         currentOffset: CGSize,
         currentScale: CGFloat,
-        viewSize: CGSize
+        viewSize: CGSize,
+        anchorCenter: CGPoint? = nil,
+        displayScale: CGFloat = 0
     ) -> CATransform3D {
         let safeAnchorScale = max(anchorScale, 0.01)
         let ratio = currentScale / safeAnchorScale
-        let centerX = viewSize.width * 0.5
-        let centerY = viewSize.height * 0.5
-        let tx = currentOffset.width - ratio * anchorOffset.width + (ratio - 1.0) * centerX
-        let ty = currentOffset.height - ratio * anchorOffset.height + (ratio - 1.0) * centerY
+        let centerX = anchorCenter?.x ?? (viewSize.width * 0.5)
+        let centerY = anchorCenter?.y ?? (viewSize.height * 0.5)
+        var tx = currentOffset.width - ratio * anchorOffset.width + (ratio - 1.0) * centerX
+        var ty = currentOffset.height - ratio * anchorOffset.height + (ratio - 1.0) * centerY
+        if abs(ratio - 1.0) < 0.0001 && displayScale > 0 {
+            tx = snapToPixels(tx, displayScale: displayScale)
+            ty = snapToPixels(ty, displayScale: displayScale)
+        }
         var t = CATransform3DIdentity
         t.m11 = ratio
         t.m22 = ratio
@@ -52,7 +59,7 @@ enum ViewportZoomMath {
     }
 
     /// Returns true when the scaled/panned viewport should re-anchor its overscanned snapshot:
-    /// either the zoom ratio drifted past `[0.65, 1.85]` or any viewport corner comes within
+    /// either the zoom ratio drifted past `[0.65, 1.25]` or any viewport corner comes within
     /// `edgePadding` points of the overscanned snapshot boundary.
     static func needsSnapshotReanchor(
         anchorOffset: CGSize,
@@ -66,7 +73,7 @@ enum ViewportZoomMath {
         let safeAnchorScale = max(anchorScale, 0.01)
         let safeCurrentScale = max(currentScale, 0.01)
         let ratio = safeCurrentScale / safeAnchorScale
-        guard ratio.isFinite, ratio >= 0.65, ratio <= 1.85 else {
+        guard ratio.isFinite, ratio >= 0.65, ratio <= 1.25 else {
             return true
         }
 
@@ -170,6 +177,25 @@ struct PanOverscanLayout: Equatable, Sendable {
             reanchorThresholdX: max(16, marginX - 16),
             reanchorThresholdY: max(16, marginY - 16)
         )
+    }
+
+    /// Returns `true` when the visible scene is dense enough (or in PDF mode) to benefit from
+    /// an overscanned raster snapshot during panning; lighter boards render crisp live vectors
+    /// directly on every moving frame with zero snapshot blur or swap.
+    static func shouldUseSnapshot(
+        visibleStrokeCount: Int,
+        shapeCount: Int,
+        fillCount: Int,
+        imageCount: Int,
+        textCount: Int,
+        isPDFMode: Bool,
+        threshold: Int = 250
+    ) -> Bool {
+        if isPDFMode || imageCount >= 6 {
+            return true
+        }
+        let weightedCost = visibleStrokeCount + shapeCount * 2 + fillCount * 3 + textCount * 2 + imageCount * 25
+        return weightedCost > threshold
     }
 
     func needsReanchor(delta: CGSize) -> Bool {
