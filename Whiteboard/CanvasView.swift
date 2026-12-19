@@ -4223,6 +4223,10 @@ class DrawingCanvasView: UIView {
             return
         }
         guard gesture.state == .changed else { return }
+        guard gesture.numberOfTouches >= 2 else {
+            gesture.scale = 1.0
+            return
+        }
         pinchCumulativeScale *= gesture.scale
         if !pinchDidExceedZoomThreshold {
             guard DrawingModel.isIntentionalPinchZoom(cumulativeScale: pinchCumulativeScale) else {
@@ -4257,7 +4261,16 @@ class DrawingCanvasView: UIView {
             offset = clamped.offset
             applyPDFClampIfNeeded()
         } else {
-            scale = min(max(oldScale * gesture.scale, 0.3), 5.0)
+            let next = ViewportZoomMath.zoomedViewport(
+                offset: offset,
+                scale: oldScale,
+                factor: gesture.scale,
+                anchorInView: loc,
+                minScale: 0.3,
+                maxScale: 5.0
+            )
+            scale = next.scale
+            offset = next.offset
         }
         gesture.scale = 1
         markGridNeedsDisplay()
@@ -6783,12 +6796,16 @@ struct CanvasView: View {
             viewport.offset = clamped.offset
             clampMacPDFViewportIfNeeded(size: size)
         } else {
-            let newScale = min(max(oldScale * factor, 0.3), 5.0)
-            viewport.scale = newScale
-            viewport.offset = CGSize(
-                width: anchorInView.x - canvasX * newScale,
-                height: anchorInView.y - canvasY * newScale
+            let next = ViewportZoomMath.zoomedViewport(
+                offset: viewport.offset,
+                scale: oldScale,
+                factor: factor,
+                anchorInView: anchorInView,
+                minScale: 0.3,
+                maxScale: 5.0
             )
+            viewport.scale = next.scale
+            viewport.offset = next.offset
         }
         reportMacViewport(settled: false)
     }

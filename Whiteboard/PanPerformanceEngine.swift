@@ -2,6 +2,31 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
+// MARK: - Focal-Point Viewport Zoom Math
+
+enum ViewportZoomMath {
+    static func zoomedViewport(
+        offset: CGSize,
+        scale: CGFloat,
+        factor: CGFloat,
+        anchorInView: CGPoint,
+        minScale: CGFloat = 0.3,
+        maxScale: CGFloat = 5.0
+    ) -> (offset: CGSize, scale: CGFloat) {
+        let oldScale = max(scale, 0.01)
+        let newScale = min(max(oldScale * factor, minScale), maxScale)
+        let canvasX = (anchorInView.x - offset.width) / oldScale
+        let canvasY = (anchorInView.y - offset.height) / oldScale
+        return (
+            offset: CGSize(
+                width: anchorInView.x - canvasX * newScale,
+                height: anchorInView.y - canvasY * newScale
+            ),
+            scale: newScale
+        )
+    }
+}
+
 // MARK: - Pan Overscan Layout
 
 struct PanOverscanLayout: Equatable, Sendable {

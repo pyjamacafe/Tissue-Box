@@ -4377,6 +4377,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           if (!pinchZoomAttemptedRef.current && isIntentionalPinchZoom(cumulativeRatio)) {
             pinchZoomAttemptedRef.current = true;
           }
+          const prevMx = lastPinchCenter.current.x - rect.left;
+          const prevMy = lastPinchCenter.current.y - rect.top;
           const dx = center.x - lastPinchCenter.current.x;
           const dy = center.y - lastPinchCenter.current.y;
           const mx = center.x - rect.left;
@@ -4400,8 +4402,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
                   const nextScale = Math.min(Math.max(v.scale * factor, 0.15), maxScale);
                   const ratio = nextScale / v.scale;
                   return {
-                    offsetX: mx - (mx - v.offsetX) * ratio + dx,
-                    offsetY: my - (my - v.offsetY) * ratio + dy,
+                    offsetX: mx - (prevMx - v.offsetX) * ratio,
+                    offsetY: my - (prevMy - v.offsetY) * ratio,
                     scale: nextScale,
                   };
                 })()

@@ -222,4 +222,68 @@ final class PanPerformanceTests: XCTestCase {
         XCTAssertFalse(dark?.image === zoomed?.image)
         XCTAssertEqual(zoomed?.tileWidth ?? 0, 45, accuracy: 0.001)
     }
+
+    // MARK: - Focal-Point Zoom Math
+
+    func testFocalPointZoomKeepsPinchRegionPinnedInView() {
+        let initialOffset = CGSize(width: -850, height: -620)
+        let initialScale: CGFloat = 1.0
+        let anchor = CGPoint(x: 520, y: 390)
+
+        let canvasPtBefore = CGPoint(
+            x: (anchor.x - initialOffset.width) / initialScale,
+            y: (anchor.y - initialOffset.height) / initialScale
+        )
+
+        // Zoom in 1.0 -> 2.5 around anchor
+        let zoomedIn = ViewportZoomMath.zoomedViewport(
+            offset: initialOffset,
+            scale: initialScale,
+            factor: 2.5,
+            anchorInView: anchor
+        )
+        XCTAssertEqual(zoomedIn.scale, 2.5, accuracy: 0.0001)
+        let canvasPtAfterIn = CGPoint(
+            x: (anchor.x - zoomedIn.offset.width) / zoomedIn.scale,
+            y: (anchor.y - zoomedIn.offset.height) / zoomedIn.scale
+        )
+        XCTAssertEqual(canvasPtAfterIn.x, canvasPtBefore.x, accuracy: 0.0001)
+        XCTAssertEqual(canvasPtAfterIn.y, canvasPtBefore.y, accuracy: 0.0001)
+
+        // Zoom out 2.5 -> 0.5 around anchor
+        let zoomedOut = ViewportZoomMath.zoomedViewport(
+            offset: zoomedIn.offset,
+            scale: zoomedIn.scale,
+            factor: 0.2,
+            anchorInView: anchor
+        )
+        XCTAssertEqual(zoomedOut.scale, 0.5, accuracy: 0.0001)
+        let canvasPtAfterOut = CGPoint(
+            x: (anchor.x - zoomedOut.offset.width) / zoomedOut.scale,
+            y: (anchor.y - zoomedOut.offset.height) / zoomedOut.scale
+        )
+        XCTAssertEqual(canvasPtAfterOut.x, canvasPtBefore.x, accuracy: 0.0001)
+        XCTAssertEqual(canvasPtAfterOut.y, canvasPtBefore.y, accuracy: 0.0001)
+
+        // Clamping beyond minScale (0.3) and maxScale (5.0) must not drift once at bound
+        let atMax = ViewportZoomMath.zoomedViewport(
+            offset: initialOffset,
+            scale: 5.0,
+            factor: 2.0,
+            anchorInView: anchor
+        )
+        XCTAssertEqual(atMax.scale, 5.0, accuracy: 0.0001)
+        XCTAssertEqual(atMax.offset.width, initialOffset.width, accuracy: 0.0001)
+        XCTAssertEqual(atMax.offset.height, initialOffset.height, accuracy: 0.0001)
+
+        let atMin = ViewportZoomMath.zoomedViewport(
+            offset: initialOffset,
+            scale: 0.3,
+            factor: 0.5,
+            anchorInView: anchor
+        )
+        XCTAssertEqual(atMin.scale, 0.3, accuracy: 0.0001)
+        XCTAssertEqual(atMin.offset.width, initialOffset.width, accuracy: 0.0001)
+        XCTAssertEqual(atMin.offset.height, initialOffset.height, accuracy: 0.0001)
+    }
 }
