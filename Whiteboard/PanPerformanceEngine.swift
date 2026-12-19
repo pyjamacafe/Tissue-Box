@@ -91,6 +91,18 @@ enum ViewportZoomMath {
         }
         return false
     }
+
+    static func snapToPixels(_ value: CGFloat, displayScale: CGFloat) -> CGFloat {
+        let s = max(displayScale, 1.0)
+        return (value * s).rounded() / s
+    }
+
+    static func snapOffsetToPixels(_ offset: CGSize, displayScale: CGFloat) -> CGSize {
+        CGSize(
+            width: snapToPixels(offset.width, displayScale: displayScale),
+            height: snapToPixels(offset.height, displayScale: displayScale)
+        )
+    }
 }
 
 // MARK: - Pan Overscan Layout
@@ -284,6 +296,8 @@ final class OverscanPanSnapshotCache {
         }
     }
 
+    private static let snapshotColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     private var snapshotImage: CGImage?
     private var anchorOffset: CGSize = .zero
     private var anchorScale: CGFloat = 1.0
@@ -346,7 +360,7 @@ final class OverscanPanSnapshotCache {
             height: newLayout.pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: Self.snapshotColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             invalidate()
@@ -406,8 +420,8 @@ final class OverscanPanSnapshotCache {
                 return (
                     image: img,
                     drawRect: CGRect(
-                        x: delta.width - cachedLayout.marginX,
-                        y: delta.height - cachedLayout.marginY,
+                        x: ViewportZoomMath.snapToPixels(delta.width - cachedLayout.marginX, displayScale: cachedLayout.effectiveScale),
+                        y: ViewportZoomMath.snapToPixels(delta.height - cachedLayout.marginY, displayScale: cachedLayout.effectiveScale),
                         width: totalW,
                         height: totalH
                     ),
@@ -434,7 +448,7 @@ final class OverscanPanSnapshotCache {
             height: newLayout.pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: Self.snapshotColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             invalidate()
@@ -534,7 +548,7 @@ final class BackgroundGridTileCache {
             height: targetPx,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil

@@ -423,4 +423,57 @@ final class PanPerformanceTests: XCTestCase {
             layout: layout
         ))
     }
+
+    func testPixelSnappingAndSRGBSnapshotMatching() {
+        XCTAssertEqual(ViewportZoomMath.snapToPixels(10.3, displayScale: 2.0), 10.5, accuracy: 0.0001)
+        XCTAssertEqual(ViewportZoomMath.snapToPixels(10.2, displayScale: 2.0), 10.0, accuracy: 0.0001)
+        let snapped = ViewportZoomMath.snapOffsetToPixels(CGSize(width: -12.37, height: 4.81), displayScale: 3.0)
+        XCTAssertEqual(snapped.width, -37.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(snapped.height, 14.0 / 3.0, accuracy: 0.0001)
+
+        let cache = OverscanPanSnapshotCache()
+        let viewSize = CGSize(width: 300, height: 200)
+        let sig = OverscanPanSnapshotCache.Signature(
+            committedRevision: 1,
+            pdfRenderRevision: 0,
+            currentPDFPageIndex: 0,
+            isDarkMode: false,
+            isWarmPaper: false,
+            isEditingText: false,
+            editingTextId: nil,
+            isPDFMode: false,
+            pdfScrollMode: nil,
+            pdfAppearance: nil,
+            liveTransformActive: false,
+            scale: 1.0,
+            viewSize: viewSize,
+            displayScale: 2.0
+        )
+
+        let initial = cache.resolveSnapshot(
+            signature: sig,
+            currentOffset: .zero,
+            viewSize: viewSize,
+            displayScale: 2.0
+        ) { ctx, _, snapSize in
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(origin: .zero, size: snapSize))
+        }
+        XCTAssertNotNil(initial)
+        XCTAssertEqual(initial?.image.colorSpace?.name, CGColorSpace.sRGB)
+
+        // Fractional offset must snap drawRect origin to exact physical pixels (multiples of 0.5 at 2x)
+        let panned = cache.resolveSnapshot(
+            signature: sig,
+            currentOffset: CGSize(width: 12.3, height: -7.7),
+            viewSize: viewSize,
+            displayScale: 2.0
+        ) { _, _, _ in }
+        XCTAssertNotNil(panned)
+        if let panned {
+            let scale = panned.effectiveScale
+            XCTAssertEqual((panned.drawRect.origin.x * scale).rounded(), panned.drawRect.origin.x * scale, accuracy: 0.0001)
+            XCTAssertEqual((panned.drawRect.origin.y * scale).rounded(), panned.drawRect.origin.y * scale, accuracy: 0.0001)
+        }
+    }
 }

@@ -144,16 +144,15 @@ export class PanSnapshotCache {
     const dy = offsetY - this.anchorOffsetY;
     const drawW = (this.layout.pixelWidth / this.layout.effectiveDpr) * dpr;
     const drawH = (this.layout.pixelHeight / this.layout.effectiveDpr) * dpr;
+    const isOneToOneDpr = Math.abs(this.layout.effectiveDpr - dpr) < 1e-3;
+    const rawDestX = (dx - this.layout.marginX) * dpr;
+    const rawDestY = (dy - this.layout.marginY) * dpr;
+    const destX = isOneToOneDpr ? Math.round(rawDestX) : rawDestX;
+    const destY = isOneToOneDpr ? Math.round(rawDestY) : rawDestY;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, targetWidthPx, targetHeightPx);
-    ctx.drawImage(
-      this.canvas,
-      (dx - this.layout.marginX) * dpr,
-      (dy - this.layout.marginY) * dpr,
-      drawW,
-      drawH
-    );
+    ctx.drawImage(this.canvas, destX, destY, drawW, drawH);
     ctx.restore();
     return true;
   }

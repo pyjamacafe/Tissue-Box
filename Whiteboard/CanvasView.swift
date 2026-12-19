@@ -2104,6 +2104,7 @@ class DrawingCanvasView: UIView {
     }()
     private var isPinchZooming: Bool = false
     private var lastPinchZoomTime: CFTimeInterval = 0
+    private var panIdleSettleWork: DispatchWorkItem? = nil
     private var panVelocityTracker = PanVelocityTracker()
     private var lastOverlayRevBumpTime: CFTimeInterval = 0
     private var lastPDFPageSyncTime: CFTimeInterval = 0
@@ -2175,12 +2176,16 @@ class DrawingCanvasView: UIView {
             NotificationCenter.default.removeObserver(observer)
         }
         stopSceneAnimation()
+        panIdleSettleWork?.cancel()
+        panIdleSettleWork = nil
         shapeHoldWorkItem?.cancel()
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil {
+            panIdleSettleWork?.cancel()
+            panIdleSettleWork = nil
             endInteractivePan(redraw: false)
             model?.flushLastLocations()
             antsLayers.stopAnimations()
@@ -2300,6 +2305,8 @@ class DrawingCanvasView: UIView {
     }
 
     private func updateInteractiveViewportLayer() {
+        panIdleSettleWork?.cancel()
+        panIdleSettleWork = nil
         guard let model = model,
               bounds.width > 0, bounds.height > 0,
               !model.isEditingText else {
@@ -2433,36 +2440,92 @@ class DrawingCanvasView: UIView {
         CATransaction.commit()
     }
 
+    private func settleOrDeferInteractivePan() {
+        panIdleSettleWork?.cancel()
+        panIdleSettleWork = nil
+        guard isInteractivePanActive else {
+            reportViewport(isInteractivePan: false)
+            syncDashAnimationState()
+            return
+        }
+
+        let isOneToOneScale = abs(scale - panAnchorScale) < 0.0001
+        let targetDisplayScale = min(max(contentScaleFactor, 1.0), 3.0)
+        let isFullRes = panOverscanLayout.map { abs($0.effectiveScale - targetDisplayScale) < 0.01 } ?? false
+        let isPDF = model?.isPDFMode == true
+
+        if isOneToOneScale && isFullRes && !isPDF && model?.isEditingText != true {
+            let snapped = ViewportZoomMath.snapOffsetToPixels(offset, displayScale: contentScaleFactor)
+            if abs(snapped.width - offset.width) > 0.0001 || abs(snapped.height - offset.height) > 0.0001 {
+                offset = snapped
+            }
+            let tf = ViewportZoomMath.layerTransform(
+                anchorOffset: panAnchorOffset,
+                anchorScale: panAnchorScale,
+                currentOffset: offset,
+                currentScale: scale,
+                viewSize: bounds.size
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            panSceneLayer.transform = tf
+            liveOverlay.layer.transform = hasVisibleLiveOverlayContent ? tf : CATransform3DIdentity
+            antsLayers.setTransform(tf)
+            CATransaction.commit()
+
+            reportViewport(isInteractivePan: false)
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.panIdleSettleWork = nil
+                self.endInteractivePan(redraw: true)
+            }
+            panIdleSettleWork = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: settle)
+        } else {
+            endInteractivePan(redraw: true)
+        }
+    }
+
     private func endInteractivePan(redraw: Bool = true) {
+        panIdleSettleWork?.cancel()
+        panIdleSettleWork = nil
         guard isInteractivePanActive else { return }
         isInteractivePanActive = false
         panOverscanLayout = nil
         panSnapshotCache.invalidate()
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        panSceneLayer.transform = CATransform3DIdentity
-        panSceneLayer.contents = nil
-        panSceneLayer.isHidden = true
-        gridView.isHidden = false
-        committedLayer.isHidden = false
-        liveOverlay.layer.transform = CATransform3DIdentity
+        // Sync live layers to the final viewport FIRST while panSceneLayer still covers them.
         gridView.offset = offset
         gridView.scale = scale
         committedLayer.offset = offset
         committedLayer.scale = scale
         liveOverlay.offset = offset
         liveOverlay.scale = scale
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gridView.isHidden = false
+        committedLayer.isHidden = false
+        if redraw {
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+            gridView.layer.displayIfNeeded()
+            committedLayer.layer.displayIfNeeded()
+            if hasVisibleLiveOverlayContent {
+                liveOverlay.layer.displayIfNeeded()
+            }
+        }
+        // Only hide and clear the snapshot after the fresh live backing stores are rasterized.
+        panSceneLayer.transform = CATransform3DIdentity
+        panSceneLayer.contents = nil
+        panSceneLayer.isHidden = true
+        liveOverlay.layer.transform = CATransform3DIdentity
         antsLayers.setTransform(CATransform3DIdentity)
         CATransaction.commit()
 
         reportViewport(isInteractivePan: false)
         syncDashAnimationState()
-        if redraw {
-            markGridNeedsDisplay()
-            committedLayer.setNeedsDisplay()
-            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
-        }
         lastGridFingerprint = nil
         lastCommittedFingerprint = nil
         lastOverlayFingerprint = nil
@@ -2512,6 +2575,8 @@ class DrawingCanvasView: UIView {
         ) { [weak self] note in
             guard let self else { return }
             if let target = note.object as AnyObject?, target !== self.model { return }
+            self.panIdleSettleWork?.cancel()
+            self.panIdleSettleWork = nil
             self.committedLayer.highlighterSnapshot.invalidate()
             self.committedLayer.pathCache.removeAll()
             self.committedLayer.fillPathCache.removeAll()
@@ -3306,7 +3371,7 @@ class DrawingCanvasView: UIView {
             }
             applyPDFClampIfNeeded()
             syncCurrentPDFPageImmediately()
-            endInteractivePan(redraw: true)
+            settleOrDeferInteractivePan()
             return
         }
         inertiaVelocity = velocity
@@ -3418,7 +3483,7 @@ class DrawingCanvasView: UIView {
             inertiaVelocity.y *= decay
             if hypot(inertiaVelocity.x, inertiaVelocity.y) < 22 {
                 stopScrollInertia(syncPage: false)
-                endInteractivePan(redraw: true)
+                settleOrDeferInteractivePan()
             } else {
                 updateInteractiveViewportLayer()
             }
@@ -4253,7 +4318,7 @@ class DrawingCanvasView: UIView {
                 && fingerPanGesture.state != .began && fingerPanGesture.state != .changed {
                 applyPDFClampIfNeeded()
                 syncCurrentPDFPageImmediately()
-                endInteractivePan(redraw: true)
+                settleOrDeferInteractivePan()
             }
             return
         }
@@ -4332,7 +4397,7 @@ class DrawingCanvasView: UIView {
                         model?.isPDFScrollingFast = false
                     }
                     syncCurrentPDFPageImmediately()
-                    endInteractivePan(redraw: true)
+                    settleOrDeferInteractivePan()
                 }
                 return
             }
@@ -4381,7 +4446,7 @@ class DrawingCanvasView: UIView {
                 if pinchGesture.state != .began && pinchGesture.state != .changed {
                     applyPDFClampIfNeeded()
                     syncCurrentPDFPageImmediately()
-                    endInteractivePan(redraw: true)
+                    settleOrDeferInteractivePan()
                 }
                 return
             }
@@ -5904,6 +5969,7 @@ struct CanvasView: View {
     @State private var scrollCoalescer = MacScrollCoalescer()
     @State private var scrollSettleWork: DispatchWorkItem?
     @State private var panSettleWork: DispatchWorkItem?
+    @State private var panSnapshotReleaseWork: DispatchWorkItem?
     @State private var shapeHold = MacShapeHoldController()
     @State private var viewSize: CGSize?
     @State private var pathCache = StrokePathCache()
@@ -5914,14 +5980,37 @@ struct CanvasView: View {
     @State private var incrementalPath = IncrementalStrokePath()
     @State private var pointerBridge = StablePointerBridge()
 
+    private func releasePanSnapshotNow() {
+        panSnapshotReleaseWork?.cancel()
+        panSnapshotReleaseWork = nil
+        if viewport.isInteractivePanning {
+            viewport.isInteractivePanning = false
+        }
+        panSnapshotCache.invalidate()
+    }
+
+    private func schedulePanSnapshotRelease(delay: TimeInterval = 1.8) {
+        panSnapshotReleaseWork?.cancel()
+        panSnapshotReleaseWork = nil
+        if model.isPDFMode {
+            releasePanSnapshotNow()
+            return
+        }
+        let work = DispatchWorkItem {
+            panSnapshotReleaseWork = nil
+            releasePanSnapshotNow()
+        }
+        panSnapshotReleaseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func schedulePanSettle(delay: TimeInterval = 0.10) {
         panSettleWork?.cancel()
         let work = DispatchWorkItem {
             panSettleWork = nil
-            viewport.isInteractivePanning = false
-            panSnapshotCache.invalidate()
             clampMacPDFViewportIfNeeded(updateCurrentPage: true)
             reportMacViewport(settled: true)
+            schedulePanSnapshotRelease(delay: 1.8)
         }
         panSettleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -5931,21 +6020,15 @@ struct CanvasView: View {
         panSettleWork?.cancel()
         panSettleWork = nil
         scrollCoalescer.flushImmediately()
-        if viewport.isInteractivePanning {
-            viewport.isInteractivePanning = false
-        }
-        panSnapshotCache.invalidate()
         clampMacPDFViewportIfNeeded(updateCurrentPage: true)
         reportMacViewport(settled: true)
+        schedulePanSnapshotRelease(delay: 1.8)
     }
 
     private func wireScrollCoalescer() {
         scrollCoalescer.onFlush = { delta, zoom in
             if let z = zoom {
-                if viewport.isInteractivePanning {
-                    viewport.isInteractivePanning = false
-                }
-                panSnapshotCache.invalidate()
+                releasePanSnapshotNow()
                 applyMacZoom(factor: z.factor, anchorInView: z.anchor)
             }
             if delta.width != 0 || delta.height != 0 {
@@ -5968,7 +6051,10 @@ struct CanvasView: View {
 
     private func syncPointerBridge() -> StablePointerBridge {
         if let existing = pointerBridge.handler, existing.model === model {
-            existing.onBeginDraw = onBeginDraw
+            existing.onBeginDraw = {
+                releasePanSnapshotNow()
+                onBeginDraw?()
+            }
         } else {
             pointerBridge.handler = CanvasPointerHandler(
                 model: model,
@@ -5990,9 +6076,14 @@ struct CanvasView: View {
                         }
                     }
                 },
-                onBeginDraw: onBeginDraw,
+                onBeginDraw: {
+                    releasePanSnapshotNow()
+                    onBeginDraw?()
+                },
                 onPan: { delta in
                     sceneAnimator.stop()
+                    panSnapshotReleaseWork?.cancel()
+                    panSnapshotReleaseWork = nil
                     wireScrollCoalescer()
                     scrollCoalescer.enqueuePan(dx: delta.width, dy: delta.height, in: hostingCanvasView)
                     schedulePanSettle(delay: 0.12)
@@ -6250,6 +6341,8 @@ struct CanvasView: View {
             scrollSettleWork = nil
             panSettleWork?.cancel()
             panSettleWork = nil
+            panSnapshotReleaseWork?.cancel()
+            panSnapshotReleaseWork = nil
             shapeHold.cancel()
             highlighterSnapshot.invalidate()
             panSnapshotCache.invalidate()
@@ -6258,8 +6351,8 @@ struct CanvasView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: DrawingModel.trimCanvasCachesNotification)) { note in
             if let target = note.object as AnyObject?, target !== model { return }
+            releasePanSnapshotNow()
             highlighterSnapshot.invalidate()
-            panSnapshotCache.invalidate()
             gridTileCache.invalidate()
             pathCache.removeAll()
             fillPathCache.removeAll()
@@ -6702,6 +6795,8 @@ struct CanvasView: View {
                 return model.isEditingText ? event : nil
             }
             sceneAnimator.stop()
+            panSnapshotReleaseWork?.cancel()
+            panSnapshotReleaseWork = nil
             let dx = event.scrollingDeltaX
             let dy = event.scrollingDeltaY
             let isFast = hypot(dx, dy) > 28
@@ -6965,8 +7060,7 @@ struct CanvasView: View {
         scale toScale: CGFloat,
         syncPageOnFinish: Bool = true
     ) {
-        panSnapshotCache.invalidate()
-        viewport.isInteractivePanning = false
+        releasePanSnapshotNow()
         sceneAnimator.start(
             in: hostingCanvasView,
             fromOffset: viewport.offset,
@@ -7078,8 +7172,7 @@ struct CanvasView: View {
             width: size.width / 2 - scene.center.x * toScale,
             height: size.height / 2 - scene.center.y * toScale
         )
-        panSnapshotCache.invalidate()
-        viewport.isInteractivePanning = false
+        releasePanSnapshotNow()
         sceneAnimator.start(
             in: hostingCanvasView,
             fromOffset: viewport.offset,
