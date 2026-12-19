@@ -223,8 +223,8 @@ export default defineConfig({
             registerType: 'autoUpdate',
             includeManifestIcons: false,
             manifest: {
-              name: 'Tissue Box',
-              short_name: 'Tissue Box',
+              name: 'CafeScribble',
+              short_name: 'CafeScribble',
               description:
                 'Quick vector sketching like on a café napkin — works offline on Windows, Linux, macOS, and iPad.',
               start_url: '.',

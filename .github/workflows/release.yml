@@ -101,7 +101,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, macOS 27 arm64)
+      - name: Build CafeScribble (Release, macOS 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -118,7 +118,7 @@ jobs:
 
       - name: Package macOS DMG and ZIP
         run: |
-          MAC_APP_PATH="build/DerivedData-macOS/Build/Products/Release/Tissue Box.app"
+          MAC_APP_PATH="build/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
 
           if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
             RAW_TAG="${{ github.event.release.tag_name }}"
@@ -139,11 +139,11 @@ jobs:
           ln -s /Applications "$DMG_STAGE/Applications"
           cp LICENSE "$DMG_STAGE/"
 
-          DMG_NAME="TissueBox-${VERSION}-macOS-arm64.dmg"
-          ZIP_NAME="TissueBox-${VERSION}-macOS-arm64.zip"
+          DMG_NAME="CafeScribble-${VERSION}-macOS-arm64.dmg"
+          ZIP_NAME="CafeScribble-${VERSION}-macOS-arm64.zip"
 
           hdiutil create \
-            -volname "Tissue Box ${VERSION}" \
+            -volname "CafeScribble ${VERSION}" \
             -srcfolder "$DMG_STAGE" \
             -ov -format UDZO \
             "$DIST_DIR/$DMG_NAME"
@@ -174,7 +174,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iOS 27 Universal arm64)
+      - name: Build CafeScribble (Release, iOS 27 Universal arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -193,7 +193,7 @@ jobs:
 
       - name: Package iOS Universal IPA
         run: |
-          IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
+          IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
 
           if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
             RAW_TAG="${{ github.event.release.tag_name }}"
@@ -211,7 +211,7 @@ jobs:
           mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
           DIST_ABS="$(cd "$DIST_DIR" && pwd)"
           cp -R "$IOS_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iOS-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iOS-arm64.ipa" Payload)
 
       - name: Upload iOS artifacts
         uses: actions/upload-artifact@v4
@@ -235,7 +235,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iPadOS 27 arm64)
+      - name: Build CafeScribble (Release, iPadOS 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -254,7 +254,7 @@ jobs:
 
       - name: Package iPad IPA
         run: |
-          IPAD_APP_PATH="build/DerivedData-iPad/Build/Products/Release-iphoneos/Tissue Box.app"
+          IPAD_APP_PATH="build/DerivedData-iPad/Build/Products/Release-iphoneos/CafeScribble.app"
 
           if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
             RAW_TAG="${{ github.event.release.tag_name }}"
@@ -272,7 +272,7 @@ jobs:
           mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
           DIST_ABS="$(cd "$DIST_DIR" && pwd)"
           cp -R "$IPAD_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iPad-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iPad-arm64.ipa" Payload)
 
       - name: Upload iPad artifacts
         uses: actions/upload-artifact@v4
@@ -296,7 +296,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iPhone 27 arm64)
+      - name: Build CafeScribble (Release, iPhone 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -315,7 +315,7 @@ jobs:
 
       - name: Package iPhone IPA
         run: |
-          IPHONE_APP_PATH="build/DerivedData-iPhone/Build/Products/Release-iphoneos/Tissue Box.app"
+          IPHONE_APP_PATH="build/DerivedData-iPhone/Build/Products/Release-iphoneos/CafeScribble.app"
 
           if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
             RAW_TAG="${{ github.event.release.tag_name }}"
@@ -333,7 +333,7 @@ jobs:
           mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
           DIST_ABS="$(cd "$DIST_DIR" && pwd)"
           cp -R "$IPHONE_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/TissueBox-${VERSION}-iPhone-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iPhone-arm64.ipa" Payload)
 
       - name: Upload iPhone artifacts
         uses: actions/upload-artifact@v4
@@ -618,7 +618,7 @@ jobs:
           sections.append(
               textwrap.dedent("""\
                   ## Web App
-                  Try Tissue Box directly in your browser (100% local, works offline as a PWA): https://pyjamacafe.github.io/Tissue-Box/""")
+                  Try CafeScribble directly in your browser (100% local, works offline as a PWA): https://pyjamacafe.github.io/Tissue-Box/""")
           )
 
           dist_files = sorted(os.listdir("build/dist")) if os.path.isdir("build/dist") else []
@@ -632,7 +632,7 @@ jobs:
               install_sections.append(
                   textwrap.dedent("""\
                       ### Windows (x64 & ARM64 — Auto-Updating)
-                      1. Download `TissueBox-*-Windows-x64.exe` (Intel/AMD) or `TissueBox-*-Windows-arm64.exe` (ARM64) below and run the installer.
+                      1. Download `CafeScribble-*-Windows-x64.exe` (Intel/AMD) or `CafeScribble-*-Windows-arm64.exe` (ARM64) below and run the installer.
                       2. After first install, future updates download automatically in the background from GitHub Releases (toggleable in **Settings → Desktop App & Updates**).
                       3. If Windows SmartScreen warns on an unsigned build, click **More info → Run anyway**.""")
               )
@@ -642,25 +642,25 @@ jobs:
                   textwrap.dedent("""\
                       ### Linux (x64 & ARM64 — `.deb` & `.AppImage`, Auto-Updating)
                       - **Debian / Ubuntu (`.deb`):**
-                        - Download `TissueBox-*-Linux-amd64.deb` (x86_64) or `TissueBox-*-Linux-arm64.deb` (ARM64).
+                        - Download `CafeScribble-*-Linux-amd64.deb` (x86_64) or `CafeScribble-*-Linux-arm64.deb` (ARM64).
                         - Install via:
                           ```bash
-                          sudo apt install ./TissueBox-*-Linux-*.deb
+                          sudo apt install ./CafeScribble-*-Linux-*.deb
                           ```
                         - Subsequent updates check GitHub Releases automatically and prompt for authorization to install.
                       - **Universal Linux (`.AppImage`):**
-                        - Download `TissueBox-*-Linux-x86_64.AppImage` or `TissueBox-*-Linux-arm64.AppImage`, make it executable (`chmod +x`), and run it. Future updates apply automatically in-place without root privileges.""")
+                        - Download `CafeScribble-*-Linux-x86_64.AppImage` or `CafeScribble-*-Linux-arm64.AppImage`, make it executable (`chmod +x`), and run it. Future updates apply automatically in-place without root privileges.""")
               )
 
           if has_macos:
               install_sections.append(
                   textwrap.dedent("""\
                       ### macOS 27+ (Apple Silicon)
-                      1. Download the `.dmg` (or `.zip`) below and copy **Tissue Box.app** to `/Applications`.
+                      1. Download the `.dmg` (or `.zip`) below and copy **CafeScribble.app** to `/Applications`.
                       2. Because this build is ad-hoc signed (not notarized with an Apple Developer ID), macOS Gatekeeper may block it on first launch. To allow it, either:
                          - Run:
                            ```bash
-                           xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
+                           xattr -dr com.apple.quarantine "/Applications/CafeScribble.app"
                            ```
                          - Or open **System Settings → Privacy & Security** and click **Open Anyway**.""")
               )
@@ -718,5 +718,5 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-All-Platforms
+          name: CafeScribble-All-Platforms
           path: build/dist/*

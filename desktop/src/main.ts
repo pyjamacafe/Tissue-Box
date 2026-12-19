@@ -625,7 +625,7 @@ function buildSaveFilters(defaultName: string, mimeType?: string): Electron.File
     return [{ name: 'PDF Document', extensions: ['pdf'] }];
   }
   if (ext === '.wb') {
-    return [{ name: 'Tissue Box Document', extensions: ['wb'] }];
+    return [{ name: 'CafeScribble Document', extensions: ['wb'] }];
   }
   if (ext === '.png' || mimeType === 'image/png') {
     return [{ name: 'PNG Image', extensions: ['png'] }];
@@ -693,10 +693,10 @@ function registerIpcHandlers(): void {
         title: 'Open Tissue, PDF, or Markdown',
         properties: ['openFile'],
         filters: [
-          { name: 'Tissue Box, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
+          { name: 'CafeScribble, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
           { name: 'Markdown Documents', extensions: ['md', 'markdown'] },
           { name: 'PDF Documents', extensions: ['pdf'] },
-          { name: 'Tissue Box Documents', extensions: ['wb'] },
+          { name: 'CafeScribble Documents', extensions: ['wb'] },
           { name: 'All Files', extensions: ['*'] },
         ],
       };
@@ -785,7 +785,7 @@ function registerIpcHandlers(): void {
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'Tissue Box',
+        title: req.title || 'CafeScribble',
         webPreferences: {
           plugins: true,
           sandbox: true,
@@ -1025,7 +1025,7 @@ function registerIpcHandlers(): void {
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'Tissue Box',
+        title: req.title || 'CafeScribble',
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
@@ -1068,7 +1068,7 @@ function registerIpcHandlers(): void {
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'Tissue Box',
+        title: req.title || 'CafeScribble',
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
@@ -1199,7 +1199,7 @@ function createMainWindow(
     y,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
-    title: 'Tissue Box',
+    title: 'CafeScribble',
     icon: cachedAppIcon,
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',

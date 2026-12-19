@@ -25,6 +25,72 @@ enum ViewportZoomMath {
             scale: newScale
         )
     }
+
+    /// Computes the Core Animation transform applied to an anchor-centered layer
+    /// (whose anchorPoint sits at `(viewSize.width / 2, viewSize.height / 2)`)
+    /// so content rendered at `(anchorOffset, anchorScale)` maps exactly to
+    /// `(currentOffset, currentScale)`.
+    static func layerTransform(
+        anchorOffset: CGSize,
+        anchorScale: CGFloat,
+        currentOffset: CGSize,
+        currentScale: CGFloat,
+        viewSize: CGSize
+    ) -> CATransform3D {
+        let safeAnchorScale = max(anchorScale, 0.01)
+        let ratio = currentScale / safeAnchorScale
+        let centerX = viewSize.width * 0.5
+        let centerY = viewSize.height * 0.5
+        let tx = currentOffset.width - ratio * anchorOffset.width + (ratio - 1.0) * centerX
+        let ty = currentOffset.height - ratio * anchorOffset.height + (ratio - 1.0) * centerY
+        var t = CATransform3DIdentity
+        t.m11 = ratio
+        t.m22 = ratio
+        t.m41 = tx
+        t.m42 = ty
+        return t
+    }
+
+    /// Returns true when the scaled/panned viewport should re-anchor its overscanned snapshot:
+    /// either the zoom ratio drifted past `[0.65, 1.85]` or any viewport corner comes within
+    /// `edgePadding` points of the overscanned snapshot boundary.
+    static func needsSnapshotReanchor(
+        anchorOffset: CGSize,
+        anchorScale: CGFloat,
+        currentOffset: CGSize,
+        currentScale: CGFloat,
+        viewSize: CGSize,
+        layout: PanOverscanLayout,
+        edgePadding: CGFloat = 12
+    ) -> Bool {
+        let safeAnchorScale = max(anchorScale, 0.01)
+        let safeCurrentScale = max(currentScale, 0.01)
+        let ratio = safeCurrentScale / safeAnchorScale
+        guard ratio.isFinite, ratio >= 0.65, ratio <= 1.85 else {
+            return true
+        }
+
+        let minX = -layout.marginX + edgePadding
+        let maxX = viewSize.width + layout.marginX - edgePadding
+        let minY = -layout.marginY + edgePadding
+        let maxY = viewSize.height + layout.marginY - edgePadding
+
+        let invScale = safeAnchorScale / safeCurrentScale
+        let corners: [(CGFloat, CGFloat)] = [
+            (0, 0),
+            (viewSize.width, 0),
+            (0, viewSize.height),
+            (viewSize.width, viewSize.height)
+        ]
+        for (cx, cy) in corners {
+            let ax = (cx - currentOffset.width) * invScale + anchorOffset.width
+            let ay = (cy - currentOffset.height) * invScale + anchorOffset.height
+            if ax < minX || ax > maxX || ay < minY || ay > maxY {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 // MARK: - Pan Overscan Layout
@@ -220,14 +286,102 @@ final class OverscanPanSnapshotCache {
 
     private var snapshotImage: CGImage?
     private var anchorOffset: CGSize = .zero
+    private var anchorScale: CGFloat = 1.0
     private var layout: PanOverscanLayout?
     private var signature: Signature?
 
     func invalidate() {
         snapshotImage = nil
         anchorOffset = .zero
+        anchorScale = 1.0
         layout = nil
         signature = nil
+    }
+
+    /// Resolves a zoom+pan-reusable overscanned snapshot for the given signature, offset, and scale.
+    /// `signature` should normalize `scale` (e.g. `1.0`) so zooming within `[0.65x, 1.85x]` reuses
+    /// the cached GPU snapshot instead of re-rendering every frame.
+    func resolveViewportSnapshot(
+        signature: Signature,
+        currentOffset: CGSize,
+        currentScale: CGFloat,
+        viewSize: CGSize,
+        displayScale: CGFloat,
+        render: (CGContext, CGSize, CGSize, CGFloat) -> Void
+    ) -> (image: CGImage, anchorOffset: CGSize, anchorScale: CGFloat, layout: PanOverscanLayout, didRerender: Bool)? {
+        if let img = snapshotImage,
+           let cachedLayout = layout,
+           self.signature == signature,
+           !ViewportZoomMath.needsSnapshotReanchor(
+               anchorOffset: anchorOffset,
+               anchorScale: anchorScale,
+               currentOffset: currentOffset,
+               currentScale: currentScale,
+               viewSize: viewSize,
+               layout: cachedLayout
+           ) {
+            return (
+                image: img,
+                anchorOffset: anchorOffset,
+                anchorScale: anchorScale,
+                layout: cachedLayout,
+                didRerender: false
+            )
+        }
+
+        guard let newLayout = PanOverscanLayout.compute(
+            viewSize: viewSize,
+            displayScale: displayScale
+        ) else {
+            invalidate()
+            return nil
+        }
+
+        let totalW = viewSize.width + 2 * newLayout.marginX
+        let totalH = viewSize.height + 2 * newLayout.marginY
+
+        guard let offCtx = CGContext(
+            data: nil,
+            width: newLayout.pixelWidth,
+            height: newLayout.pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            invalidate()
+            return nil
+        }
+
+        // Top-left origin in logical points so callers draw identically to UIKit / SwiftUI Canvas.
+        offCtx.translateBy(x: 0, y: CGFloat(newLayout.pixelHeight))
+        offCtx.scaleBy(x: newLayout.effectiveScale, y: -newLayout.effectiveScale)
+
+        let snapshotOffset = CGSize(
+            width: currentOffset.width + newLayout.marginX,
+            height: currentOffset.height + newLayout.marginY
+        )
+        let snapshotSize = CGSize(width: totalW, height: totalH)
+        render(offCtx, snapshotOffset, snapshotSize, currentScale)
+
+        guard let captured = offCtx.makeImage() else {
+            invalidate()
+            return nil
+        }
+
+        self.snapshotImage = captured
+        self.anchorOffset = currentOffset
+        self.anchorScale = currentScale
+        self.layout = newLayout
+        self.signature = signature
+
+        return (
+            image: captured,
+            anchorOffset: currentOffset,
+            anchorScale: currentScale,
+            layout: newLayout,
+            didRerender: true
+        )
     }
 
     /// Resolves a cached overscanned snapshot for the given signature and offset, or renders a new one.

@@ -32,7 +32,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iOS 27 Universal arm64)
+      - name: Build CafeScribble (Release, iOS 27 Universal arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -51,18 +51,18 @@ jobs:
 
       - name: Package iOS Universal IPA
         run: |
-          IOS_APP="${{ runner.temp }}/DerivedData-iOS/Build/Products/Release-iphoneos/Tissue Box.app"
+          IOS_APP="${{ runner.temp }}/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
           OUT="${{ runner.temp }}/dist"
           IPA_STAGE="${{ runner.temp }}/ipa-stage"
 
           mkdir -p "$OUT" "$IPA_STAGE/Payload"
           cp -R "$IOS_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iOS-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iOS-arm64.ipa" Payload)
 
       - name: Upload iOS Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-iOS-27
+          name: CafeScribble-iOS-27
           path: ${{ runner.temp }}/dist/*
 
   build-ipad:
@@ -79,7 +79,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iPadOS 27 arm64)
+      - name: Build CafeScribble (Release, iPadOS 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -98,18 +98,18 @@ jobs:
 
       - name: Package iPad IPA
         run: |
-          IPAD_APP="${{ runner.temp }}/DerivedData-iPad/Build/Products/Release-iphoneos/Tissue Box.app"
+          IPAD_APP="${{ runner.temp }}/DerivedData-iPad/Build/Products/Release-iphoneos/CafeScribble.app"
           OUT="${{ runner.temp }}/dist"
           IPA_STAGE="${{ runner.temp }}/ipa-stage"
 
           mkdir -p "$OUT" "$IPA_STAGE/Payload"
           cp -R "$IPAD_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iPad-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iPad-arm64.ipa" Payload)
 
       - name: Upload iPad Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-iPad-27
+          name: CafeScribble-iPad-27
           path: ${{ runner.temp }}/dist/*
 
   build-iphone:
@@ -126,7 +126,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, iPhone 27 arm64)
+      - name: Build CafeScribble (Release, iPhone 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -145,16 +145,16 @@ jobs:
 
       - name: Package iPhone IPA
         run: |
-          IPHONE_APP="${{ runner.temp }}/DerivedData-iPhone/Build/Products/Release-iphoneos/Tissue Box.app"
+          IPHONE_APP="${{ runner.temp }}/DerivedData-iPhone/Build/Products/Release-iphoneos/CafeScribble.app"
           OUT="${{ runner.temp }}/dist"
           IPA_STAGE="${{ runner.temp }}/ipa-stage"
 
           mkdir -p "$OUT" "$IPA_STAGE/Payload"
           cp -R "$IPHONE_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/TissueBox-iPhone-arm64.ipa" Payload)
+          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iPhone-arm64.ipa" Payload)
 
       - name: Upload iPhone Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-iPhone-27
+          name: CafeScribble-iPhone-27
           path: ${{ runner.temp }}/dist/*

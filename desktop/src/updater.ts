@@ -201,7 +201,7 @@ export class DesktopUpdaterController {
         version: info.version,
         releaseDate: info.releaseDate,
         percent: 100,
-        message: `Tissue Box v${info.version} is ready to install.`,
+        message: `CafeScribble v${info.version} is ready to install.`,
       });
     });
 

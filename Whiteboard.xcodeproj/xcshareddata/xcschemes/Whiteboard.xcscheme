@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "4BA8AB743011E84500B0088F"
-               BuildableName = "Tissue Box.app"
+               BuildableName = "CafeScribble.app"
                BlueprintName = "Whiteboard"
                ReferencedContainer = "container:Whiteboard.xcodeproj">
             </BuildableReference>
@@ -56,7 +56,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4BA8AB743011E84500B0088F"
-            BuildableName = "Tissue Box.app"
+            BuildableName = "CafeScribble.app"
             BlueprintName = "Whiteboard"
             ReferencedContainer = "container:Whiteboard.xcodeproj">
          </BuildableReference>
@@ -73,7 +73,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4BA8AB743011E84500B0088F"
-            BuildableName = "Tissue Box.app"
+            BuildableName = "CafeScribble.app"
             BlueprintName = "Whiteboard"
             ReferencedContainer = "container:Whiteboard.xcodeproj">
          </BuildableReference>

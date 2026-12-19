@@ -59,7 +59,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Tissue Box (Release, macOS 27 arm64)
+      - name: Build CafeScribble (Release, macOS 27 arm64)
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
@@ -76,19 +76,19 @@ jobs:
 
       - name: Package macOS DMG
         run: |
-          MAC_APP="${{ runner.temp }}/DerivedData-macOS/Build/Products/Release/Tissue Box.app"
+          MAC_APP="${{ runner.temp }}/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
           OUT="${{ runner.temp }}/dist"
 
           mkdir -p "$OUT"
 
           hdiutil create \
-            -volname "Tissue Box" \
+            -volname "CafeScribble" \
             -srcfolder "$MAC_APP" \
             -ov -format UDZO \
-            "$OUT/TissueBox-macOS-arm64.dmg"
+            "$OUT/CafeScribble-macOS-arm64.dmg"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-macOS-27
+          name: CafeScribble-macOS-27
           path: ${{ runner.temp }}/dist/*

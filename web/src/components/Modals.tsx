@@ -117,9 +117,9 @@ export const HelpModal: React.FC<{
       <div className="glass-surface modal-card help-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-brand">
-            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="modal-logo-sm" />
+            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="modal-logo-sm" />
             <div>
-              <h2>Tissue Box Guide</h2>
+              <h2>CafeScribble Guide</h2>
               <p>Quick sketching like on a café napkin — everything you need at a glance.</p>
             </div>
           </div>
@@ -250,14 +250,14 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     <div className="modal-backdrop" onClick={onClose}>
       <div className="glass-surface modal-card about-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>About Tissue Box</h2>
+          <h2>About CafeScribble</h2>
           <button type="button" className="primary-pill-btn" onClick={onClose}>
             Done
           </button>
         </div>
         <div className="modal-body about-body">
-          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Tissue Box" className="about-logo" />
-          <h1>Tissue Box</h1>
+          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="about-logo" />
+          <h1>CafeScribble</h1>
           <div className="about-version">{versionLabel}</div>
           <p className="about-tagline">
             Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.

@@ -101,7 +101,7 @@ const TOOLBAR_ITEM_INFO: Record<ToolbarItemID, { label: string; icon: IconName }
   exportPDF: { label: 'Export PDF', icon: 'exportPDF' },
   openFile: { label: 'Open .wb', icon: 'openFile' },
   help: { label: 'Help & Shortcuts', icon: 'help' },
-  about: { label: 'About Tissue Box', icon: 'about' },
+  about: { label: 'About CafeScribble', icon: 'about' },
 };
 
 interface SettingsModalProps {
@@ -283,7 +283,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
     {
       id: 'backup',
       label: 'Backup & Restore',
-      subtitle: 'Export, import, or reset all Tissue Box preferences.',
+      subtitle: 'Export, import, or reset all CafeScribble preferences.',
       icon: 'download',
     },
     {
@@ -1421,7 +1421,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           </button>
                         </div>
                         <p className="settings-footnote">
-                          Disabled by default. Turn this on when Tissue Box is misbehaving to record errors
+                          Disabled by default. Turn this on when CafeScribble is misbehaving to record errors
                           and troubleshooting details locally in your home directory (never uploaded anywhere).
                         </p>
                       </>
@@ -1457,7 +1457,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           </button>
                         </div>
                         <p className="settings-footnote">
-                          Disabled by default. Turn this on when Tissue Box is misbehaving to collect local
+                          Disabled by default. Turn this on when CafeScribble is misbehaving to collect local
                           diagnostic logs in memory, then download <code>{DIAGNOSTIC_LOG_FILENAME}</code> to
                           attach to a bug report. In the Desktop and macOS apps, logs are saved directly in
                           your home directory.

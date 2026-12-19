@@ -27,7 +27,7 @@ nonisolated enum WBBinaryCodec {
 
         var errorDescription: String? {
             switch self {
-            case .invalidMagic: return "Not a binary Tissue Box (.wb) file."
+            case .invalidMagic: return "Not a binary CafeScribble (.wb) file."
             case .unsupportedVersion(let v): return "Unsupported binary .wb version \(v)."
             case .truncatedData: return "The .wb file is truncated or corrupted."
             case .invalidUTF8: return "The .wb file contains invalid text encoding."

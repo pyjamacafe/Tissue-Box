@@ -210,9 +210,9 @@ struct ContentView: View {
 
     private var canvasWindowTitle: String {
         if model.hasOpenDocument {
-            return isTabbedMode ? "Tissue Box | \(model.activeDisplayTitle)" : "Tissue | \(model.activeDisplayTitle)"
+            return isTabbedMode ? "CafeScribble | \(model.activeDisplayTitle)" : "Tissue | \(model.activeDisplayTitle)"
         }
-        return isTabbedMode ? "Tissue Box" : "Tissue"
+        return isTabbedMode ? "CafeScribble" : "Tissue"
     }
 
     @ViewBuilder
@@ -1997,7 +1997,7 @@ struct ContentView: View {
         case .importImage: return "Import Image File…"
         case .openFile: return "Open .wb File…"
         case .help: return "Help & Shortcuts"
-        case .about: return "About Tissue Box"
+        case .about: return "About CafeScribble"
         default: return item.title
         }
     }
@@ -4993,7 +4993,7 @@ private struct ContentIOSSettingsSidebarView: View {
 
                     settingsGroup(title: nil, items: [
                         ("questionmark.circle", "Help", { model.showHelp = true }, false),
-                        ("info.circle", "About Tissue Box", { model.showAbout = true }, false),
+                        ("info.circle", "About CafeScribble", { model.showAbout = true }, false),
                     ])
                 }
                 .padding()

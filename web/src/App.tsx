@@ -823,15 +823,15 @@ export const App: React.FC = () => {
     if (isTabbedMode) {
       if (selectedTrashId) {
         const trashed = trashedBoards.find((t) => t.id === selectedTrashId);
-        document.title = trashed ? `Tissue Box | ${trashed.name} (Deleted)` : 'Tissue Box';
+        document.title = trashed ? `CafeScribble | ${trashed.name} (Deleted)` : 'CafeScribble';
       } else if (!showWelcome && currentBoardId) {
-        document.title = `Tissue Box | ${currentBoardName}`;
+        document.title = `CafeScribble | ${currentBoardName}`;
       } else {
-        document.title = 'Tissue Box';
+        document.title = 'CafeScribble';
       }
       return;
     }
-    document.title = showWelcome ? 'Tissue Box' : `Tissue | ${currentBoardName}`;
+    document.title = showWelcome ? 'CafeScribble' : `Tissue | ${currentBoardName}`;
   }, [isTabbedMode, selectedTrashId, trashedBoards, showWelcome, currentBoardId, currentBoardName]);
 
   // Initial library load from IndexedDB + deep-link URL resolution

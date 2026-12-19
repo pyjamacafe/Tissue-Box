@@ -3277,13 +3277,13 @@ final class DrawingModel {
         var errorDescription: String? {
             switch self {
             case .invalidJSON:
-                return "The selected file is not a valid Tissue Box settings JSON file."
+                return "The selected file is not a valid CafeScribble settings JSON file."
             case .unsupportedFormat(let fmt):
                 return "Unsupported settings file format (\(fmt))."
             case .unsupportedVersion(let ver):
                 return "This settings file was created by a newer version (schema v\(ver))."
             case .emptyPayload:
-                return "This file does not contain any recognizable Tissue Box settings."
+                return "This file does not contain any recognizable CafeScribble settings."
             }
         }
     }
@@ -10689,7 +10689,7 @@ final class DrawingModel {
             reportError("Nothing to print.")
             return
         }
-        let jobName = hasOpenDocument ? activeDisplayTitle : "Tissue Box PDF"
+        let jobName = hasOpenDocument ? activeDisplayTitle : "CafeScribble PDF"
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
     }
 

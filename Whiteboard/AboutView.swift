@@ -31,7 +31,7 @@ struct AboutView: View {
         2. 
 
         ### Environment
-        - **Tissue Box Version:** v\(short) (build \(build))
+        - **CafeScribble Version:** v\(short) (build \(build))
         - **Platform:** \(platformLabel)
 
         ### Diagnostic logs (optional)
@@ -59,7 +59,7 @@ struct AboutView: View {
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
 
         VStack(spacing: 4) {
-            Text("Tissue Box")
+            Text("CafeScribble")
                 .font(.system(size: 24, weight: .bold, design: .rounded))
             Text(appVersion)
                 .font(.caption)
@@ -150,7 +150,7 @@ struct AboutView: View {
                 .padding(24)
             }
             .liquidGlassSoftScrollEdges(.vertical)
-            .navigationTitle("About Tissue Box")
+            .navigationTitle("About CafeScribble")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

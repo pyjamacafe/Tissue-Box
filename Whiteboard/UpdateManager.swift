@@ -155,7 +155,7 @@ nonisolated enum UpdateReleaseHelper {
             tagName: release.tagName,
             title: (release.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? release.name!
-                : "Tissue Box \(cleanVersion)",
+                : "CafeScribble \(cleanVersion)",
             releaseNotes: release.body ?? "",
             releasePageURL: release.htmlURL,
             publishedAt: published,
@@ -470,7 +470,7 @@ final class UpdateManager {
             let extractedItems = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
             guard let appURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
                 throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Downloaded archive did not contain Tissue Box.app."
+                    NSLocalizedDescriptionKey: "Downloaded archive did not contain CafeScribble.app."
                 ])
             }
 
@@ -582,7 +582,7 @@ struct UpdateSheetView: View {
     var onBeforeQuit: () -> Void
     @State private var copiedGatekeeperCmd = false
 
-    private static let gatekeeperCommand = "xattr -dr com.apple.quarantine \"/Applications/Tissue Box.app\""
+    private static let gatekeeperCommand = "xattr -dr com.apple.quarantine \"/Applications/CafeScribble.app\""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -628,7 +628,7 @@ struct UpdateSheetView: View {
                             .foregroundColor(.green)
                         Text("You’re up to date!")
                             .font(.headline)
-                        Text("Tissue Box \(current) is the latest available release.")
+                        Text("CafeScribble \(current) is the latest available release.")
                             .font(.callout)
                             .foregroundColor(.secondary)
                     }
@@ -639,7 +639,7 @@ struct UpdateSheetView: View {
 
                 case .downloading(let info, let progress, let received, let total):
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Downloading Tissue Box \(info.version)…")
+                        Text("Downloading CafeScribble \(info.version)…")
                             .font(.headline)
                         ProgressView(value: progress)
                             .progressViewStyle(.linear)
@@ -670,7 +670,7 @@ struct UpdateSheetView: View {
                 case .installing(let info):
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("Installing Tissue Box \(info.version) and relaunching…")
+                        Text("Installing CafeScribble \(info.version) and relaunching…")
                             .font(.callout)
                             .foregroundColor(.secondary)
                     }
@@ -682,7 +682,7 @@ struct UpdateSheetView: View {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundColor(.green)
                                 .font(.title3)
-                            Text("Tissue Box \(info.version) Downloaded")
+                            Text("CafeScribble \(info.version) Downloaded")
                                 .font(.headline)
                             if verified {
                                 Text("SHA-256 Verified")
@@ -694,7 +694,7 @@ struct UpdateSheetView: View {
                                     .clipShape(Capsule())
                             }
                         }
-                        Text("The installer disk image has been opened. Drag **Tissue Box.app** into **Applications** to replace the existing version, then relaunch.")
+                        Text("The installer disk image has been opened. Drag **CafeScribble.app** into **Applications** to replace the existing version, then relaunch.")
                             .font(.callout)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -804,7 +804,7 @@ struct UpdateSheetView: View {
             ScrollView {
                 ReleaseNotesMarkdownView(
                     markdown: info.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "A new release of Tissue Box is available on GitHub."
+                        ? "A new release of CafeScribble is available on GitHub."
                         : info.releaseNotes
                 )
                 .textSelection(.enabled)

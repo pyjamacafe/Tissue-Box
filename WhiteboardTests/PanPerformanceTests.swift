@@ -286,4 +286,141 @@ final class PanPerformanceTests: XCTestCase {
         XCTAssertEqual(atMin.offset.width, initialOffset.width, accuracy: 0.0001)
         XCTAssertEqual(atMin.offset.height, initialOffset.height, accuracy: 0.0001)
     }
+
+    func testViewportLayerTransformMatchesPanAndFocalZoom() {
+        let viewSize = CGSize(width: 1000, height: 800)
+        let center = CGPoint(x: 500, y: 400)
+        let anchorOffset = CGSize(width: -120, height: 80)
+        let anchorScale: CGFloat = 1.0
+
+        func applyCenteredTransform(_ t: CATransform3D, to pt: CGPoint) -> CGPoint {
+            let rx = pt.x - center.x
+            let ry = pt.y - center.y
+            return CGPoint(
+                x: center.x + t.m11 * rx + t.m21 * ry + t.m41,
+                y: center.y + t.m12 * rx + t.m22 * ry + t.m42
+            )
+        }
+
+        // Pure pan
+        let pannedOffset = CGSize(width: anchorOffset.width + 45, height: anchorOffset.height - 30)
+        let panTF = ViewportZoomMath.layerTransform(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: pannedOffset,
+            currentScale: anchorScale,
+            viewSize: viewSize
+        )
+        XCTAssertEqual(panTF.m11, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(panTF.m22, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(panTF.m41, 45, accuracy: 0.0001)
+        XCTAssertEqual(panTF.m42, -30, accuracy: 0.0001)
+
+        // Focal-point zoom around arbitrary view point
+        let focal = CGPoint(x: 260, y: 610)
+        let zoomed = ViewportZoomMath.zoomedViewport(
+            offset: anchorOffset,
+            scale: anchorScale,
+            factor: 1.5,
+            anchorInView: focal
+        )
+        let zoomTF = ViewportZoomMath.layerTransform(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: zoomed.offset,
+            currentScale: zoomed.scale,
+            viewSize: viewSize
+        )
+        let mappedFocal = applyCenteredTransform(zoomTF, to: focal)
+        XCTAssertEqual(mappedFocal.x, focal.x, accuracy: 0.001)
+        XCTAssertEqual(mappedFocal.y, focal.y, accuracy: 0.001)
+
+        // Verify an arbitrary canvas point lands at its exact current view position
+        let canvasPt = CGPoint(x: 400, y: 200)
+        let ptAtAnchor = CGPoint(
+            x: canvasPt.x * anchorScale + anchorOffset.width,
+            y: canvasPt.y * anchorScale + anchorOffset.height
+        )
+        let expectedNow = CGPoint(
+            x: canvasPt.x * zoomed.scale + zoomed.offset.width,
+            y: canvasPt.y * zoomed.scale + zoomed.offset.height
+        )
+        let actualNow = applyCenteredTransform(zoomTF, to: ptAtAnchor)
+        XCTAssertEqual(actualNow.x, expectedNow.x, accuracy: 0.001)
+        XCTAssertEqual(actualNow.y, expectedNow.y, accuracy: 0.001)
+    }
+
+    func testNeedsSnapshotReanchorBoundsAndZoomRatio() {
+        let viewSize = CGSize(width: 1000, height: 800)
+        guard let layout = PanOverscanLayout.compute(viewSize: viewSize, displayScale: 2.0) else {
+            return XCTFail("Expected valid overscan layout")
+        }
+        let anchorOffset = CGSize(width: 0, height: 0)
+        let anchorScale: CGFloat = 1.0
+
+        // Small pan & mild zoom stay cached
+        XCTAssertFalse(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: CGSize(width: 60, height: -40),
+            currentScale: 1.2,
+            viewSize: viewSize,
+            layout: layout
+        ))
+
+        // Zooming past 1.85x or below 0.65x re-anchors
+        XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: anchorOffset,
+            currentScale: 1.9,
+            viewSize: viewSize,
+            layout: layout
+        ))
+        XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: anchorOffset,
+            currentScale: 0.6,
+            viewSize: viewSize,
+            layout: layout
+        ))
+
+        // Zooming out enough that viewport corners approach overscan edge re-anchors even inside [0.65, 1.85]
+        XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: .zero,
+            currentScale: 0.72,
+            viewSize: viewSize,
+            layout: layout
+        ))
+        // Whereas zooming out around the viewport center stays safely inside the overscan margin
+        XCTAssertFalse(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: CGSize(width: 140, height: 112),
+            currentScale: 0.72,
+            viewSize: viewSize,
+            layout: layout
+        ))
+
+        // Panning past marginX - 12 re-anchors
+        XCTAssertTrue(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: CGSize(width: layout.marginX - 10, height: 0),
+            currentScale: 1.0,
+            viewSize: viewSize,
+            layout: layout
+        ))
+        XCTAssertFalse(ViewportZoomMath.needsSnapshotReanchor(
+            anchorOffset: anchorOffset,
+            anchorScale: anchorScale,
+            currentOffset: CGSize(width: layout.marginX - 24, height: 0),
+            currentScale: 1.0,
+            viewSize: viewSize,
+            layout: layout
+        ))
+    }
 }

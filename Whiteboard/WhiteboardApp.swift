@@ -293,11 +293,11 @@ private struct WindowSessionView: View {
             let t: String
             if let trashId = model.selectedTabbedTrashId,
                let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
-                t = "Tissue Box | \(entry.name) (Deleted)"
+                t = "CafeScribble | \(entry.name) (Deleted)"
             } else if !model.showWelcome, model.hasOpenDocument {
-                t = "Tissue Box | \(model.activeDisplayTitle)"
+                t = "CafeScribble | \(model.activeDisplayTitle)"
             } else {
-                t = "Tissue Box"
+                t = "CafeScribble"
             }
             let targetWindow = window ?? hostWindow
             DispatchQueue.main.async {
@@ -355,7 +355,7 @@ private struct AppMenuCommands: Commands {
         let disableSelectionArrange = disableCanvasTools || isEditingText || !hasSelectedItems
 
         CommandGroup(replacing: .appInfo) {
-            Button("About Tissue Box") { activeModel?.showAbout = true }
+            Button("About CafeScribble") { activeModel?.showAbout = true }
             #if os(macOS)
             Button("Check for Updates…") {
                 updater.checkForUpdates(userInitiated: true)

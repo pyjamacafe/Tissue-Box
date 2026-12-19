@@ -47,7 +47,7 @@ struct SettingsView: View {
             case .palettes: return "Customize the 9 preset swatches for Light and Dark mode."
             case .pdf: return "Default layout, fitment, appearance, and sidebar for PDFs."
             case .markdown: return "Default view mode and quick edit shortcuts for Markdown files."
-            case .backup: return "Export, import, or reset all Tissue Box preferences."
+            case .backup: return "Export, import, or reset all CafeScribble preferences."
             case .diagnostics: return "Local troubleshooting logs (never leave your device)."
             #if os(macOS)
             case .updates: return "Automatic release checks and version info."
@@ -985,7 +985,7 @@ struct SettingsView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Tissue Box v\(updater.currentAppVersion)")
+                        Text("CafeScribble v\(updater.currentAppVersion)")
                             .font(.callout.weight(.medium))
                         if let available = updater.availableUpdate {
                             Text("Version \(available.version) is available")

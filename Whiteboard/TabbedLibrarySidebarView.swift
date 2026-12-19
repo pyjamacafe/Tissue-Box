@@ -480,12 +480,13 @@ struct TabbedLibrarySidebarView: View {
     // MARK: - Header / Controls / Search
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .lastTextBaseline, spacing: 7) {
             Image("logo")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 21, height: 21)
-            Text("Tissue Box")
+                .frame(width: 22, height: 22)
+                .offset(y: 2.5)
+            Text("CafeScribble")
                 .font(.system(size: 14.5, weight: .bold, design: .rounded))
                 .lineLimit(1)
             Spacer(minLength: 4)
@@ -1418,7 +1419,7 @@ struct TabbedLibrarySidebarView: View {
                 footerIconButton(icon: "questionmark.circle", tooltip: "Help") {
                     model.showHelp = true
                 }
-                footerIconButton(icon: "info.circle", tooltip: "About Tissue Box") {
+                footerIconButton(icon: "info.circle", tooltip: "About CafeScribble") {
                     model.showAbout = true
                 }
                 footerIconButton(icon: "gearshape", tooltip: "Settings (⌘,)") {
@@ -1897,7 +1898,7 @@ struct TabbedEmptyDetailView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 48, height: 48)
                     .opacity(0.85)
-                Text(hasBoards ? "Select an item to preview or edit" : "Your Tissue Box is empty")
+                Text(hasBoards ? "Select an item to preview or edit" : "Your CafeScribble library is empty")
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .foregroundColor(.primary)
                 Text(

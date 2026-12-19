@@ -52,7 +52,7 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-Windows-x64-arm64
+          name: CafeScribble-Windows-x64-arm64
           path: |
             desktop/release/*.exe
             desktop/release/*.exe.blockmap
@@ -98,7 +98,7 @@ jobs:
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TissueBox-Linux-x64-arm64
+          name: CafeScribble-Linux-x64-arm64
           path: |
             desktop/release/*.deb
             desktop/release/*.AppImage
