@@ -2,7 +2,7 @@
   "name": "tissue-box-desktop",
   "productName": "CafeScribble",
   "desktopName": "cafescribble.desktop",
-  "version": "2.52.1",
+  "version": "2.53.0",
   "private": true,
   "description": "Quick vector sketching and local PDF annotation app — 100% offline-first desktop edition for Windows and Linux.",
   "author": {
