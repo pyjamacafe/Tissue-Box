@@ -163,6 +163,7 @@ export function encodeWBJson(data: SaveData): string {
       isSharpie: s.isSharpie,
       ...(s.isHighlighter ? { isHighlighter: true } : {}),
       ...(typeof s.zOrder === 'number' && Number.isFinite(s.zOrder) ? { zOrder: Math.trunc(s.zOrder) } : {}),
+      ...(s.groupId ? { groupId: s.groupId } : {}),
     })),
     placedImages: data.placedImages.map((img) => ({
       id: img.id,
@@ -182,6 +183,7 @@ export function encodeWBJson(data: SaveData): string {
       opacity: f.opacity,
       presetIndex: f.presetIndex,
       ...(typeof f.zOrder === 'number' && Number.isFinite(f.zOrder) ? { zOrder: Math.trunc(f.zOrder) } : {}),
+      ...(f.groupId ? { groupId: f.groupId } : {}),
     })),
     scenes: data.scenes.map((sc) => ({
       id: sc.id,
@@ -216,6 +218,7 @@ export function encodeWBJson(data: SaveData): string {
         ...(dash !== 'solid' ? { strokeDash: dash } : {}),
         ...(trimmedLabel ? { label: trimmedLabel } : {}),
         ...(typeof sh.zOrder === 'number' && Number.isFinite(sh.zOrder) ? { zOrder: Math.trunc(sh.zOrder) } : {}),
+        ...(sh.groupId ? { groupId: sh.groupId } : {}),
       };
     }),
     textLabels: (data.textLabels ?? []).map((t) => ({
@@ -277,6 +280,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       isSharpie: Boolean(o.isSharpie),
       ...(o.isHighlighter ? { isHighlighter: true } : {}),
       ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
+      ...(typeof o.groupId === 'string' && o.groupId ? { groupId: o.groupId } : {}),
     };
   });
 
@@ -314,6 +318,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       opacity: typeof o.opacity === 'number' ? o.opacity : 1.0,
       presetIndex: typeof o.presetIndex === 'number' ? o.presetIndex : -1,
       ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
+      ...(typeof o.groupId === 'string' && o.groupId ? { groupId: o.groupId } : {}),
     };
   });
 
@@ -397,6 +402,7 @@ export function decodeWBJson(jsonText: string): SaveData {
       ...(strokeDash && strokeDash !== 'solid' ? { strokeDash } : {}),
       ...(rawLabel ? { label: rawLabel } : {}),
       ...(typeof o.zOrder === 'number' && Number.isFinite(o.zOrder) ? { zOrder: Math.trunc(o.zOrder) } : {}),
+      ...(typeof o.groupId === 'string' && o.groupId ? { groupId: o.groupId } : {}),
     };
   });
 

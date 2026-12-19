@@ -1034,6 +1034,15 @@ export function shapeContainsPoint(shape: CanvasShape, point: Point, tolerance =
   return false;
 }
 
+/** Returns whether `point` lies near the perimeter/outline of `shape` (ignoring `isFilled`). */
+export function shapeOutlineContainsPoint(
+  shape: CanvasShape,
+  point: Point,
+  tolerance = 10
+): boolean {
+  return shapeContainsPoint({ ...shape, isFilled: false }, point, tolerance);
+}
+
 export function constrainShapeEnd(start: Point, end: Point, kind: ShapeKind): Point {
   ensureTissueCoreSync();
   const out = wasm_constrain_shape_end(start.x, start.y, end.x, end.y, isLineLikeShape(kind));

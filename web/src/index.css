@@ -209,6 +209,16 @@ body,
   padding: 5px 10px;
   pointer-events: auto;
   cursor: default;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+}
+
+.toolbar-bar.dragging {
+  transition: opacity 0.12s ease;
+  cursor: grabbing;
+}
+
+.toolbar-bar.armed-tuck {
+  opacity: 0.65;
 }
 
 .toolbar-bar.vertical {
@@ -265,12 +275,6 @@ body,
 
 .theme-dark .toolbar-btn.active {
   box-shadow: 0 4px 12px rgba(10, 132, 255, 0.36), 0 1px 4px rgba(0, 0, 0, 0.48);
-}
-
-.toolbar-tuck-btn {
-  min-width: 30px;
-  padding: 0 5px;
-  color: var(--text-secondary);
 }
 
 .toolbar-untuck-pill {
@@ -3213,7 +3217,7 @@ body.is-col-resizing * {
 
 .settings-pane-header {
   flex-shrink: 0;
-  padding: 14px 18px;
+  padding: 14px 24px;
   border-bottom: 1px solid var(--surface-border);
 }
 
@@ -3221,7 +3225,7 @@ body.is-col-resizing * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 18px 20px;
+  padding: 18px 24px 22px;
 }
 
 @media (max-width: 640px) {
@@ -3292,6 +3296,12 @@ body.is-col-resizing * {
   border-bottom: 1px solid var(--surface-border);
 }
 
+.settings-row > span {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.35;
+}
+
 .settings-row:last-child {
   border-bottom: none;
 }
@@ -3339,6 +3349,8 @@ body.is-col-resizing * {
   font-size: 12.5px;
   line-height: 1.2;
   cursor: pointer;
+  flex-shrink: 0;
+  max-width: 220px;
 }
 
 .theme-dark .settings-select {
@@ -3442,6 +3454,17 @@ body.is-col-resizing * {
   background: var(--bg);
   border: 1px solid var(--surface-border);
   gap: 2px;
+  flex-shrink: 0;
+}
+
+.settings-segmented-full {
+  display: flex;
+  width: 100%;
+}
+
+.settings-segmented-full .settings-seg-btn {
+  flex: 1;
+  text-align: center;
 }
 
 .settings-seg-btn {
@@ -3450,9 +3473,10 @@ body.is-col-resizing * {
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .settings-seg-btn.active {
@@ -3461,16 +3485,22 @@ body.is-col-resizing * {
 }
 
 .settings-palette-row {
-  display: grid;
-  grid-template-columns: 92px 1fr auto;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 0;
   border-bottom: 1px solid var(--surface-border);
 }
 
 .settings-palette-row:last-of-type {
   border-bottom: none;
+}
+
+.settings-palette-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .settings-palette-title {
@@ -3479,27 +3509,44 @@ body.is-col-resizing * {
   gap: 7px;
   min-width: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .settings-palette-swatches {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   align-items: center;
-  justify-content: flex-start;
-  gap: 7px;
-  flex-wrap: wrap;
+  justify-items: center;
+  gap: 6px;
+  width: 100%;
 }
 
 .settings-palette-reset-btn {
-  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
   flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings-palette-reset-btn:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .settings-swatch-picker {
   position: relative;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   border: 1.5px solid var(--surface-border);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
@@ -3510,9 +3557,9 @@ body.is-col-resizing * {
 }
 
 @media (max-width: 480px) {
-  .settings-palette-row {
-    grid-template-columns: 78px 1fr auto;
-    gap: 8px;
+  .settings-swatch-picker {
+    width: 22px;
+    height: 22px;
   }
 }
 

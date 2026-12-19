@@ -250,7 +250,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
     {
       id: 'tools',
       label: 'Tools & Input',
-      subtitle: 'Default tool, stroke widths, highlighter, shapes, fill, and eraser.',
+      subtitle: 'Default tool, shape detection, stroke widths, shapes, fill, and eraser.',
       icon: 'pen',
     },
     {
@@ -779,7 +779,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
 
               {currentTab.id === 'tools' && (
                 <section className="help-section">
-                  <h3>Tools &amp; Input</h3>
+                  <h3>General &amp; Input</h3>
                   <div className="help-card settings-card">
                     <label className="settings-row">
                       <span>Default Tool</span>
@@ -794,9 +794,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         <option value="fill">Fill</option>
                         <option value="shape">Shapes</option>
                         <option value="text">Text</option>
-                        <option value="select">Select</option>
+                        <option value="pointer">Pointer</option>
+                        <option value="select">Lasso</option>
                         <option value="eraser">Eraser</option>
                       </select>
+                    </label>
+
+                    <label className="settings-row">
+                      <span>
+                        Auto-Detect Shapes (Draw &amp; Hold)
+                        <small className="settings-row-sub">
+                          Pause briefly at the end of a drawn stroke to snap it into a clean line, ellipse, or rectangle.
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.enableShapeDetection !== false}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ enableShapeDetection: e.target.checked })
+                        }
+                      />
                     </label>
 
                     <label className="settings-row">
@@ -843,7 +861,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         ))}
                       </div>
                     </div>
+                  </div>
 
+                  <h3 style={{ marginTop: 14 }}>Drawing Tools</h3>
+                  <div className="help-card settings-card">
                     <label className="settings-row">
                       <span>Pen Width</span>
                       <select
@@ -905,6 +926,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                     </label>
 
                     <label className="settings-row">
+                      <span>Text Font Size</span>
+                      <select
+                        className="settings-select"
+                        value={state.textSettings.fontSize}
+                        onChange={(e) => drawingStore.setTextFontSize(Number(e.target.value))}
+                      >
+                        {state.textSettings.sizeOptions.map((size) => (
+                          <option key={size} value={size}>
+                            {size} pt
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <h3 style={{ marginTop: 14 }}>Shapes &amp; Fill</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
                       <span>Shape Style</span>
                       <select
                         className="settings-select"
@@ -928,21 +967,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         checked={state.shapeSettings.isFilled}
                         onChange={(e) => drawingStore.setShapeSettings({ isFilled: e.target.checked })}
                       />
-                    </label>
-
-                    <label className="settings-row">
-                      <span>Text Font Size</span>
-                      <select
-                        className="settings-select"
-                        value={state.textSettings.fontSize}
-                        onChange={(e) => drawingStore.setTextFontSize(Number(e.target.value))}
-                      >
-                        {state.textSettings.sizeOptions.map((size) => (
-                          <option key={size} value={size}>
-                            {size} pt
-                          </option>
-                        ))}
-                      </select>
                     </label>
 
                     <label className="settings-row">
@@ -972,7 +996,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                     </label>
 
                     <label className="settings-row">
-                      <span>Draw Outline on Fill Shapes (Pen Color)</span>
+                      <span>
+                        Draw Outline on Fill Shapes
+                        <small className="settings-row-sub">
+                          Uses your active pen color and stays grouped with the fill when moved.
+                        </small>
+                      </span>
                       <input
                         type="checkbox"
                         className="settings-switch"
@@ -982,7 +1011,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         }
                       />
                     </label>
+                  </div>
 
+                  <h3 style={{ marginTop: 14 }}>Eraser</h3>
+                  <div className="help-card settings-card">
                     <label className="settings-row">
                       <span>Eraser Mode</span>
                       <select
@@ -1011,21 +1043,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         <option value="fill">Fill</option>
                       </select>
                     </label>
+                  </div>
 
-                    <div className="settings-row">
-                      <span>Toolbar Layout</span>
-                      <button
-                        type="button"
-                        className="secondary-pill-btn settings-inline-btn"
-                        onClick={() => {
-                          drawingStore.resetToolbarLayout();
-                          setBanner({ message: 'Toolbar layout reset to defaults.', isError: false });
-                        }}
-                      >
-                        <Icon name="restore" size={13} />
-                        <span>Reset Toolbar</span>
-                      </button>
-                    </div>
+                  <h3 style={{ marginTop: 14 }}>Tool Pointer</h3>
+                  <div className="help-card settings-card">
+                    <label className="settings-row">
+                      <span>
+                        Tool Pointer Shadows
+                        <small className="settings-row-sub">
+                          Shows progressive Freeform-style cast shadows with conical pen, marker, highlighter, fill, and eraser silhouettes.
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.showToolPointerShadow !== false}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ showToolPointerShadow: e.target.checked })
+                        }
+                      />
+                    </label>
                   </div>
                 </section>
               )}
@@ -1038,7 +1075,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                     <h3>Toolbar Customization</h3>
                     <p className="settings-hint">
                       Pin tools like Shapes, Text, Highlighter, Cut, or Layer Order directly onto your
-                      floating toolbar, or right-click the toolbar anytime for quick customization.
+                      floating toolbar. Drag the toolbar to any edge to tuck it away, or right-click
+                      anytime for quick customization.
                     </p>
                     <div className="help-card settings-card">
                       <label className="settings-row">
@@ -1161,11 +1199,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
 
               {currentTab.id === 'palettes' && (
                 <section className="help-section">
-                  <h3>Color Palettes</h3>
+                  <h3>Palette Theme</h3>
                   <div className="help-card settings-card">
                     <div className="settings-row">
-                      <span>Palette Theme</span>
-                      <div className="settings-segmented">
+                      <div className="settings-segmented settings-segmented-full">
                         <button
                           type="button"
                           className={`settings-seg-btn ${!paletteDark ? 'active' : ''}`}
@@ -1182,15 +1219,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         </button>
                       </div>
                     </div>
+                  </div>
 
+                  <h3 style={{ marginTop: 14 }}>Tool Swatches</h3>
+                  <div className="help-card settings-card">
                     {PALETTE_TOOLS.map(({ tool, label, icon }) => {
                       const presets = getPresetsFor(tool);
                       return (
                         <div key={tool} className="settings-palette-row">
-                          <span className="settings-palette-title">
-                            <Icon name={icon} size={14} />
-                            <span>{label}</span>
-                          </span>
+                          <div className="settings-palette-header">
+                            <span className="settings-palette-title">
+                              <Icon name={icon} size={14} />
+                              <span>{label}</span>
+                            </span>
+                            <button
+                              type="button"
+                              className="settings-palette-reset-btn"
+                              title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                              aria-label={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
+                              onClick={() => {
+                                drawingStore.resetToolPresets(tool, paletteDark);
+                                setBanner({
+                                  message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
+                                  isError: false,
+                                });
+                              }}
+                            >
+                              <Icon name="restore" size={12} />
+                              <span>Reset</span>
+                            </button>
+                          </div>
                           <div className="settings-palette-swatches">
                             {presets.map((c, idx) => (
                               <label
@@ -1214,27 +1272,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                               </label>
                             ))}
                           </div>
-                          <button
-                            type="button"
-                            className="row-icon-btn settings-palette-reset-btn"
-                            title={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
-                            aria-label={`Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette`}
-                            onClick={() => {
-                              drawingStore.resetToolPresets(tool, paletteDark);
-                              setBanner({
-                                message: `Reset ${label} ${paletteDark ? 'Dark' : 'Light'} palette.`,
-                                isError: false,
-                              });
-                            }}
-                          >
-                            <Icon name="restore" size={13} />
-                          </button>
                         </div>
                       );
                     })}
 
-                    <p className="settings-footnote">
-                      Click any swatch to customize its color for Light or Dark mode. Custom palettes are saved automatically and included in exported settings files.
+                    <p className="settings-footnote" style={{ marginTop: 6 }}>
+                      Customize the 9 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.
                     </p>
                   </div>
                 </section>

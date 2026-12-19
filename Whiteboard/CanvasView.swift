@@ -180,12 +180,14 @@ final class LiveHighlighterSnapshotCache {
     }
 
     private var snapshotImage: CGImage?
+    private var inkOverlayImage: CGImage?
     private var trailingHighlighters: [Stroke] = []
     private var signature: Signature?
 
     func invalidate() {
-        if snapshotImage != nil {
+        if snapshotImage != nil || inkOverlayImage != nil {
             snapshotImage = nil
+            inkOverlayImage = nil
             trailingHighlighters.removeAll(keepingCapacity: false)
             signature = nil
         }
@@ -263,6 +265,12 @@ final class LiveHighlighterSnapshotCache {
                     let s = model.strokes[idx]
                     return s.isEraser ? nil : s
                 }
+                // Fall back to full PDF draw when the page contains non-highlighter strokes so
+                // the live highlighter stays cleanly behind pen and sharpie strokes.
+                guard !pageStrokes.contains(where: { !$0.isHighlighter }) else {
+                    invalidate()
+                    return false
+                }
                 let pageTrailing = StrokeRenderer.trailingTopHighlighterRun(
                     strokes: pageStrokes,
                     placedImages: model.placedImages,
@@ -302,6 +310,7 @@ final class LiveHighlighterSnapshotCache {
                     return false
                 }
                 snapshotImage = captured
+                inkOverlayImage = nil
                 trailingHighlighters = []
                 signature = sig
             } else {
@@ -365,14 +374,67 @@ final class LiveHighlighterSnapshotCache {
                     boundsLookup: { pathCache.entry(for: $0)?.bounds },
                     skipTextId: model.isEditingText ? model.editingTextId : nil,
                     skipStrokeIds: trailingIds.isEmpty ? nil : trailingIds,
-                    eraserWidthOverride: eraserWidth
+                    eraserWidthOverride: eraserWidth,
+                    renderSlice: .belowLiveHighlighter
                 )
                 offCtx.restoreGState()
                 guard let captured = offCtx.makeImage() else {
                     invalidate()
                     return false
                 }
+                var capturedOverlay: CGImage?
+                if StrokeRenderer.hasItemsAboveLiveHighlighter(
+                    strokes: visibleStrokes,
+                    placedImages: model.placedImages,
+                    fills: model.fills,
+                    shapes: model.shapes,
+                    textLabels: model.textLabels,
+                    visibleRect: visibleCanvasRect,
+                    boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                    fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                    skipTextId: model.isEditingText ? model.editingTextId : nil
+                ), let overlayCtx = makeOffscreenContext(pixelW: pixelW, pixelH: pixelH, displayScale: safeDisplay) {
+                    overlayCtx.saveGState()
+                    overlayCtx.translateBy(x: offset.width, y: offset.height)
+                    overlayCtx.scaleBy(x: scale, y: scale)
+                    StrokeRenderer.drawCanvasItemsInZOrder(
+                        in: overlayCtx,
+                        strokes: visibleStrokes,
+                        placedImages: model.placedImages,
+                        fills: model.fills,
+                        shapes: model.shapes,
+                        textLabels: model.textLabels,
+                        penPresets: model.penPresets,
+                        sharpiePresets: model.sharpiePresets,
+                        highlighterPresets: model.highlighterPresets,
+                        fillPresets: model.fillPresets,
+                        shapePresets: model.shapePresets,
+                        textPresets: model.textPresets,
+                        isDarkMode: model.appSettings.isDarkMode,
+                        canvasBackgroundColor: shapeBg,
+                        visibleRect: visibleCanvasRect,
+                        imageLookup: { img in
+                            if let hit = model.imageCache[img.id] { return hit }
+                            if let decoded = ImageDecodeHelper.decodeForCanvas(img) {
+                                model.imageCache[img.id] = decoded
+                                return decoded
+                            }
+                            return nil
+                        },
+                        fillPathLookup: { fillPathCache.entry(for: $0)?.cgPath },
+                        fillBoundsLookup: { fillPathCache.entry(for: $0)?.bounds },
+                        pathLookup: { pathCache.entry(for: $0)?.cgPath },
+                        boundsLookup: { pathCache.entry(for: $0)?.bounds },
+                        skipTextId: model.isEditingText ? model.editingTextId : nil,
+                        skipStrokeIds: trailingIds.isEmpty ? nil : trailingIds,
+                        eraserWidthOverride: eraserWidth,
+                        renderSlice: .aboveLiveHighlighter
+                    )
+                    overlayCtx.restoreGState()
+                    capturedOverlay = overlayCtx.makeImage()
+                }
                 snapshotImage = captured
+                inkOverlayImage = capturedOverlay
                 trailingHighlighters = trailing
                 signature = sig
             }
@@ -393,38 +455,48 @@ final class LiveHighlighterSnapshotCache {
         if !liveHighlighter.points.isEmpty {
             activeBatch.append(liveHighlighter)
         }
-        guard !activeBatch.isEmpty else { return true }
-
-        ctx.saveGState()
-        ctx.translateBy(x: offset.width, y: offset.height)
-        ctx.scaleBy(x: scale, y: scale)
-        if let pageRect = model.activePDFPageRect() {
-            ctx.clip(to: pageRect)
-        }
-        let pdfApp = model.pdfDocument?.appearance
-        let isDarkForBlend = (pdfApp != nil) ? (pdfApp == .smartInvert) : model.appSettings.isDarkMode
-        StrokeRenderer.drawHighlighterBatch(
-            activeBatch,
-            in: ctx,
-            penPresets: model.penPresets,
-            sharpiePresets: model.sharpiePresets,
-            highlighterPresets: model.highlighterPresets,
-            isDarkMode: isDarkForBlend,
-            pdfPageAppearance: pdfApp,
-            pathLookup: { stroke in
-                if stroke.id == liveHighlighter.id {
-                    return incrementalPath.path(for: liveHighlighter)
-                }
-                return pathCache.entry(for: stroke)?.cgPath
-            },
-            boundsLookup: { stroke in
-                if stroke.id == liveHighlighter.id {
-                    return GeometryEngine.strokeBounds(liveHighlighter)
-                }
-                return pathCache.entry(for: stroke)?.bounds
+        if !activeBatch.isEmpty {
+            ctx.saveGState()
+            ctx.translateBy(x: offset.width, y: offset.height)
+            ctx.scaleBy(x: scale, y: scale)
+            if let pageRect = model.activePDFPageRect() {
+                ctx.clip(to: pageRect)
             }
-        )
-        ctx.restoreGState()
+            let pdfApp = model.pdfDocument?.appearance
+            let isDarkForBlend = (pdfApp != nil) ? (pdfApp == .smartInvert) : model.appSettings.isDarkMode
+            StrokeRenderer.drawHighlighterBatch(
+                activeBatch,
+                in: ctx,
+                penPresets: model.penPresets,
+                sharpiePresets: model.sharpiePresets,
+                highlighterPresets: model.highlighterPresets,
+                isDarkMode: isDarkForBlend,
+                pdfPageAppearance: pdfApp,
+                pathLookup: { stroke in
+                    if stroke.id == liveHighlighter.id {
+                        return incrementalPath.path(for: liveHighlighter)
+                    }
+                    return pathCache.entry(for: stroke)?.cgPath
+                },
+                boundsLookup: { stroke in
+                    if stroke.id == liveHighlighter.id {
+                        return GeometryEngine.strokeBounds(liveHighlighter)
+                    }
+                    return pathCache.entry(for: stroke)?.bounds
+                }
+            )
+            ctx.restoreGState()
+        }
+
+        // 3. Blit transparent overlay of pen, sharpie, and items above the highlighter boundary.
+        if let overlay = inkOverlayImage {
+            ctx.saveGState()
+            ctx.setBlendMode(.normal)
+            ctx.translateBy(x: 0, y: viewSize.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(overlay, in: CGRect(origin: .zero, size: viewSize))
+            ctx.restoreGState()
+        }
         return true
     }
 
@@ -1234,28 +1306,6 @@ class LiveOverlayView: UIView {
                     ctx.strokePath()
                 }
                 ctx.endTransparencyLayer()
-            } else if current.isSharpie && model.isPDFMode {
-                let highlightColor = StrokeRenderer.resolveDisplayColor(
-                    for: current,
-                    penPresets: model.penPresets,
-                    sharpiePresets: model.sharpiePresets,
-                    highlighterPresets: model.highlighterPresets
-                )
-                let highlightWidth = max(current.lineWidth * 3.2, 10)
-                let colorCG = StrokeRenderer.cgColor(from: highlightColor.opacity(0.36))
-                ctx.setBlendMode(.normal)
-                if let dot = singleDot {
-                    let r = highlightWidth / 2
-                    ctx.setFillColor(colorCG)
-                    ctx.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: highlightWidth, height: highlightWidth))
-                } else {
-                    ctx.setLineCap(.round)
-                    ctx.setLineJoin(.round)
-                    ctx.setStrokeColor(colorCG)
-                    ctx.setLineWidth(highlightWidth)
-                    ctx.addPath(path)
-                    ctx.strokePath()
-                }
             } else {
                 StrokeRenderer.drawStroke(
                     current,
@@ -1264,7 +1314,8 @@ class LiveOverlayView: UIView {
                     sharpiePresets: model.sharpiePresets,
                     highlighterPresets: model.highlighterPresets,
                     isDarkMode: model.appSettings.isDarkMode,
-                    cachedPath: path
+                    cachedPath: path,
+                    pdfPageAppearance: model.pdfDocument?.appearance
                 )
             }
             ctx.restoreGState()
@@ -1932,6 +1983,7 @@ class DrawingCanvasView: UIView {
         layer.isHidden = true
         return layer
     }()
+    private let toolShadowController = ToolPointerShadowLayerController()
     private var isTouchActive: Bool = false
     private var hasUsedPencil: Bool = false
     private var isPencilActive: Bool = false
@@ -2161,6 +2213,7 @@ class DrawingCanvasView: UIView {
         antsLayers.attach(to: layer)
         addSubview(inlineTextView)
 
+        toolShadowController.attach(to: layer)
         hoverIndicatorLayer.addSublayer(eraserPointerOuterLayer)
         hoverIndicatorLayer.addSublayer(eraserPointerInnerLayer)
         layer.addSublayer(hoverIndicatorLayer)
@@ -2206,6 +2259,59 @@ class DrawingCanvasView: UIView {
         }
     }
 
+    private func shouldShowToolShadow(for model: DrawingModel) -> Bool {
+        model.appSettings.showToolPointerShadow
+            && ToolPointerShadowPhysics.supportsShadow(for: model.currentTool)
+            && (!model.isPDFMode || model.isPDFAnnotationMode)
+            && model.activePDFOverlayTool == .none
+            && !model.isEditingText
+            && !model.showPencilSqueezePalette
+    }
+
+    private func toolShadowNibPreview(for model: DrawingModel) -> (color: CGColor?, diameter: CGFloat) {
+        switch model.currentTool {
+        case .pen:
+            return (UIColor(model.penColor).cgColor, max(model.penSettings.thickness, 4))
+        case .sharpie:
+            return (UIColor(model.sharpieColor).cgColor, max(model.sharpieSettings.thickness, 5))
+        case .highlighter:
+            return (
+                UIColor(model.highlighterColor.opacity(model.highlighterSettings.opacity)).cgColor,
+                min(max(model.highlighterSettings.thickness * 0.55, 7), 18)
+            )
+        case .fill:
+            return (UIColor(model.fillColor.opacity(model.fillSettings.opacity)).cgColor, 9)
+        default:
+            return (nil, 0)
+        }
+    }
+
+    private func updateToolShadow(
+        at viewPoint: CGPoint,
+        azimuth: CGFloat,
+        altitude: CGFloat,
+        zOffset: CGFloat,
+        isTouching: Bool
+    ) {
+        guard let model, shouldShowToolShadow(for: model) else {
+            toolShadowController.hide()
+            return
+        }
+        let darkSurface = isDarkSurface(atCanvasPoint: toCanvas(viewPoint), model: model)
+        let nib = toolShadowNibPreview(for: model)
+        toolShadowController.update(
+            tipPoint: viewPoint,
+            tool: model.currentTool,
+            isDarkSurface: darkSurface,
+            azimuth: azimuth,
+            altitude: altitude,
+            zOffset: zOffset,
+            nibPreviewColor: nib.color,
+            nibPreviewDiameter: nib.diameter,
+            showNibDot: !isTouching && model.currentTool != .eraser
+        )
+    }
+
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         switch gesture.state {
         case .began, .changed:
@@ -2213,6 +2319,13 @@ class DrawingCanvasView: UIView {
             let loc = gesture.location(in: self)
             model?.lastPencilHoverScreenPoint = loc
             if !isTouchActive {
+                updateToolShadow(
+                    at: loc,
+                    azimuth: gesture.azimuthAngle(in: self),
+                    altitude: gesture.altitudeAngle,
+                    zOffset: gesture.zOffset,
+                    isTouching: false
+                )
                 if let model, shouldShowEraserPointer(for: model) {
                     model.eraserHoverCanvasPoint = toCanvas(loc)
                     showEraserPointer(atViewPoint: loc, isErasing: false)
@@ -2220,7 +2333,10 @@ class DrawingCanvasView: UIView {
                     if model?.eraserHoverCanvasPoint != nil {
                         model?.eraserHoverCanvasPoint = nil
                     }
-                    hideHoverIndicator()
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    hoverIndicatorLayer.isHidden = true
+                    CATransaction.commit()
                 }
             }
         case .ended, .cancelled:
@@ -2281,6 +2397,7 @@ class DrawingCanvasView: UIView {
         CATransaction.setDisableActions(true)
         hoverIndicatorLayer.isHidden = true
         CATransaction.commit()
+        toolShadowController.hide()
     }
 
     private func toCanvas(_ point: CGPoint) -> CGPoint {
@@ -2292,6 +2409,9 @@ class DrawingCanvasView: UIView {
     }
 
     func refresh() {
+        if let model, !shouldShowToolShadow(for: model) {
+            toolShadowController.hide()
+        }
         if let model = model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
             let zoomLocked = model.isPDFZoomLocked
             if model.needsPDFFit {
@@ -2685,6 +2805,7 @@ class DrawingCanvasView: UIView {
 
     private func scheduleShapeHoldCheck(at point: CGPoint) {
         shapeHoldWorkItem?.cancel()
+        guard let model, model.appSettings.enableShapeDetection else { return }
         shapeHoldAnchor = point
         let item = DispatchWorkItem { [weak self] in
             guard let self, let model = self.model,
@@ -3376,6 +3497,17 @@ class DrawingCanvasView: UIView {
         }
 
         let startPt = toCanvas(touch.location(in: self))
+        if touch.type == .pencil {
+            updateToolShadow(
+                at: lastTouchPoint,
+                azimuth: touch.azimuthAngle(in: self),
+                altitude: touch.altitudeAngle,
+                zOffset: 0,
+                isTouching: true
+            )
+        } else {
+            toolShadowController.hide()
+        }
         if model.currentTool == .eraser {
             model.eraserHoverCanvasPoint = startPt
             showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
@@ -3383,7 +3515,10 @@ class DrawingCanvasView: UIView {
             if model.eraserHoverCanvasPoint != nil {
                 model.eraserHoverCanvasPoint = nil
             }
-            hideHoverIndicator()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            hoverIndicatorLayer.isHidden = true
+            CATransaction.commit()
         }
         model.beginStroke(at: startPt, isEraser: model.currentTool == .eraser)
         if model.currentTool == .pen || model.currentTool == .sharpie || model.currentTool == .highlighter {
@@ -3561,6 +3696,15 @@ class DrawingCanvasView: UIView {
 
         guard model.currentStroke != nil else { return }
 
+        if touch.type == .pencil {
+            updateToolShadow(
+                at: lastTouchPoint,
+                azimuth: touch.azimuthAngle(in: self),
+                altitude: touch.altitudeAngle,
+                zOffset: 0,
+                isTouching: true
+            )
+        }
         if model.currentTool == .eraser {
             model.eraserHoverCanvasPoint = toCanvas(lastTouchPoint)
             showEraserPointer(atViewPoint: lastTouchPoint, isErasing: true)
@@ -4494,14 +4638,10 @@ private struct LiveInteractionCanvas: View {
                                 )
                             }
                         }
-                    } else if current.isSharpie && model.isPDFMode {
-                        drawPathOrDot(
-                            color: current.displayColor(for: model).opacity(0.36),
-                            width: max(current.lineWidth * 3.2, 10)
-                        )
                     } else if current.isSharpie {
-                        drawPathOrDot(color: current.displayColor(for: model), width: current.lineWidth + 3)
-                        let baseColor = model.appSettings.isDarkMode ? Color.black : Color.white
+                        drawPathOrDot(color: current.displayColor(for: model).opacity(1.0), width: current.lineWidth + 3)
+                        let usesDarkCore = model.pdfDocument.map { $0.appearance == .smartInvert } ?? model.appSettings.isDarkMode
+                        let baseColor = usesDarkCore ? Color.black : Color.white
                         drawPathOrDot(color: baseColor, width: current.lineWidth)
                     } else {
                         drawPathOrDot(color: current.displayColor(for: model), width: current.lineWidth)
@@ -6171,6 +6311,7 @@ struct CanvasView: View {
 
     private func scheduleMacShapeHold(at pt: CGPoint) {
         shapeHold.cancel()
+        guard model.appSettings.enableShapeDetection else { return }
         shapeHold.anchor = pt
         let item = DispatchWorkItem {
             if model.snapCurrentStrokeToShape() {
@@ -6245,6 +6386,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
         private var isFingerPanning: Bool = false
         private var lastPanPoint: CGPoint = .zero
         private var wasOverCanvas: Bool = false
+        private let toolShadowController = ToolPointerShadowLayerController()
         private enum DraggingPDFOverlay {
             case loupe(id: String, pageIndex: Int, offsetNorm: CGPoint)
             case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
@@ -6354,6 +6496,44 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
         }
 
+        private func syncToolShadow(atViewPoint point: CGPoint?, event: NSEvent? = nil, isDragging: Bool = false) {
+            guard let h = handler, let point, !isFingerPanning else {
+                toolShadowController.hide()
+                return
+            }
+            let model = h.model
+            guard model.appSettings.showToolPointerShadow,
+                  ToolPointerShadowPhysics.supportsShadow(for: model.currentTool),
+                  (!model.isPDFMode || model.isPDFAnnotationMode),
+                  model.activePDFOverlayTool == .none,
+                  !model.isEditingText,
+                  !model.showPencilSqueezePalette else {
+                toolShadowController.hide()
+                return
+            }
+            if let layer = self.layer {
+                toolShadowController.attach(to: layer)
+            }
+            let canvasPt = canvasPoint(forViewPoint: point)
+            let darkSurface: Bool = {
+                if let pdf = model.pdfDocument,
+                   pdf.pageIndex(at: canvasPt, activeSinglePage: model.currentPDFPageIndex) != nil {
+                    return pdf.appearance == .smartInvert
+                }
+                return model.appSettings.isDarkMode
+            }()
+            let angles = ToolPointerShadowPhysics.anglesFromMacTilt(event?.tilt ?? .zero)
+            toolShadowController.update(
+                tipPoint: point,
+                tool: model.currentTool,
+                isDarkSurface: darkSurface,
+                azimuth: angles.azimuth,
+                altitude: angles.altitude,
+                zOffset: isDragging ? 0.0 : 0.18,
+                showNibDot: false
+            )
+        }
+
         func refreshCursorIfOverCanvas() {
             guard let window else { return }
             let winPt = window.mouseLocationOutsideOfEventStream
@@ -6361,6 +6541,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 wasOverCanvas = false
                 lastAppliedCursor = nil
                 syncEraserHover(atViewPoint: nil)
+                syncToolShadow(atViewPoint: nil)
                 return
             }
             let localPt = convert(winPt, from: nil)
@@ -6368,6 +6549,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             lastHoverCheckPoint = localPt
             handler?.model.lastPencilHoverScreenPoint = localPt
             syncEraserHover(atViewPoint: localPt)
+            syncToolShadow(atViewPoint: localPt)
             wasOverCanvas = true
             applyCursor(activeCanvasCursor(at: localPt))
         }
@@ -6511,12 +6693,13 @@ struct DrawingInputOverlay: NSViewRepresentable {
             return cachedToolCursor(for: model)
         }
 
-        private func updateHoverDot(at point: CGPoint?, force: Bool = false) {
+        private func updateHoverDot(at point: CGPoint?, force: Bool = false, event: NSEvent? = nil, isDragging: Bool = false) {
             lastHoverPoint = point
             if let point {
                 handler?.model.lastPencilHoverScreenPoint = point
             }
             syncEraserHover(atViewPoint: point)
+            syncToolShadow(atViewPoint: point, event: event, isDragging: isDragging)
             guard let point else {
                 if wasOverCanvas {
                     wasOverCanvas = false
@@ -6754,13 +6937,14 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 isFingerPanning = true
                 lastPanPoint = loc
                 syncEraserHover(atViewPoint: nil)
+                syncToolShadow(atViewPoint: nil)
                 applyCursor(NSCursor.closedHand)
                 return
             }
             isFingerPanning = false
             guard shouldAcceptInput(event, handler: h) else { return }
             h.onChange(cp, drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
-            updateHoverDot(at: loc, force: true)
+            updateHoverDot(at: loc, force: true, event: event, isDragging: true)
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -6841,8 +7025,9 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 lastHoverPoint = loc
                 h.model.lastPencilHoverScreenPoint = loc
                 syncEraserHover(atViewPoint: loc)
+                syncToolShadow(atViewPoint: loc, event: event, isDragging: true)
             } else {
-                updateHoverDot(at: loc)
+                updateHoverDot(at: loc, event: event, isDragging: false)
             }
         }
 
@@ -6897,6 +7082,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                     : CGSize(width: 1000, height: 700)
                 model.togglePencilSqueezePalette(at: loc, fallbackSize: fallback)
                 if model.showPencilSqueezePalette {
+                    syncToolShadow(atViewPoint: nil)
                     rightClickRadialCenter = PencilSqueezePaletteView.clampedCenter(
                         for: model.pencilSqueezePaletteLocation,
                         in: fallback
@@ -6941,10 +7127,11 @@ struct DrawingInputOverlay: NSViewRepresentable {
                 lastTabletEventTime = CACurrentMediaTime()
             }
             if isWindowPointOverCanvas(event.locationInWindow) {
-                updateHoverDot(at: convert(event.locationInWindow, from: nil))
+                updateHoverDot(at: convert(event.locationInWindow, from: nil), event: event)
             } else {
                 wasOverCanvas = false
                 syncEraserHover(atViewPoint: nil)
+                syncToolShadow(atViewPoint: nil)
             }
         }
 

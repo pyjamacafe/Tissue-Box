@@ -207,6 +207,97 @@ enum StrokeRenderer {
 
     /// Returns the contiguous trailing run of committed highlighter strokes matching `opacity`
     /// at the very top of unified Z-order in O(N) without sorting the full scene.
+    enum ZRenderSlice {
+        case all
+        case belowLiveHighlighter
+        case aboveLiveHighlighter
+    }
+
+    private typealias ZBaseRank = (Int, Int, Int)
+
+    private struct ZSortRank: Comparable {
+        let effTier: Int
+        let effZ: Int
+        let effIdx: Int
+        let subTier: Int
+        let natTier: Int
+        let natZ: Int
+        let natIdx: Int
+
+        static func < (lhs: ZSortRank, rhs: ZSortRank) -> Bool {
+            (lhs.effTier, lhs.effZ, lhs.effIdx, lhs.subTier) != (rhs.effTier, rhs.effZ, rhs.effIdx, rhs.subTier)
+                ? (lhs.effTier, lhs.effZ, lhs.effIdx, lhs.subTier) < (rhs.effTier, rhs.effZ, rhs.effIdx, rhs.subTier)
+                : (lhs.natTier, lhs.natZ, lhs.natIdx) < (rhs.natTier, rhs.natZ, rhs.natIdx)
+        }
+    }
+
+    @inline(__always)
+    private static func zBaseRank(explicit: Int?, legacyBucket: Int, arrayIndex: Int) -> ZBaseRank {
+        if let z = explicit { return (1, z, arrayIndex) }
+        return (0, legacyBucket, arrayIndex)
+    }
+
+    @inline(__always)
+    private static func zClampHighlighterRank(_ natural: ZBaseRank, firstInkRank: ZBaseRank?) -> ZSortRank {
+        let eff: ZBaseRank
+        if let ink = firstInkRank, ink < natural {
+            eff = ink
+        } else {
+            eff = natural
+        }
+        return ZSortRank(
+            effTier: eff.0, effZ: eff.1, effIdx: eff.2,
+            subTier: 0,
+            natTier: natural.0, natZ: natural.1, natIdx: natural.2
+        )
+    }
+
+    @inline(__always)
+    private static func zNonHighlighterRank(_ natural: ZBaseRank) -> ZSortRank {
+        ZSortRank(
+            effTier: natural.0, effZ: natural.1, effIdx: natural.2,
+            subTier: 1,
+            natTier: natural.0, natZ: natural.1, natIdx: natural.2
+        )
+    }
+
+    @inline(__always)
+    private static func zLiveHighlighterBoundary(firstInkRank: ZBaseRank?) -> ZSortRank? {
+        guard let ink = firstInkRank else { return nil }
+        return ZSortRank(
+            effTier: ink.0, effZ: ink.1, effIdx: ink.2,
+            subTier: 1,
+            natTier: 0, natZ: 0, natIdx: 0
+        )
+    }
+
+    /// Returns `true` if any visible item (e.g., pen/sharpie stroke or item sorted after `firstInkRank`)
+    /// must render above a live highlighter stroke.
+    static func hasItemsAboveLiveHighlighter(
+        strokes: [Stroke],
+        placedImages: [PlacedImage],
+        fills: [FillShape] = [],
+        shapes: [CanvasShape] = [],
+        textLabels: [TextLabel] = [],
+        visibleRect: CGRect? = nil,
+        boundsLookup: ((Stroke) -> CGRect?)? = nil,
+        fillBoundsLookup: ((FillShape) -> CGRect?)? = nil,
+        skipTextId: UUID? = nil,
+        skipEraserStrokes: Bool = false
+    ) -> Bool {
+        var firstInkRank: ZBaseRank?
+        for (i, s) in strokes.enumerated() {
+            if s.isEraser || s.isHighlighter { continue }
+            if let vis = visibleRect {
+                let b = boundsLookup?(s) ?? GeometryEngine.strokeBounds(s)
+                if !b.intersects(vis) { continue }
+            }
+            let r = zBaseRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
+            if firstInkRank == nil || r < firstInkRank! { firstInkRank = r }
+        }
+        return firstInkRank != nil
+    }
+
     static func trailingTopHighlighterRun(
         strokes: [Stroke],
         placedImages: [PlacedImage],
@@ -221,16 +312,26 @@ enum StrokeRenderer {
         matchingOpacity: Double
     ) -> [Stroke] {
         let targetOpacityKey = Int((matchingOpacity * 100).rounded())
-        var maxBlockingRank: (Int, Int, Int) = (-1, Int.min, Int.min)
 
-        @inline(__always)
-        func rank(explicit: Int?, legacyBucket: Int, arrayIndex: Int) -> (Int, Int, Int) {
-            if let z = explicit { return (1, z, arrayIndex) }
-            return (0, legacyBucket, arrayIndex)
+        var firstInkRank: ZBaseRank?
+        for (i, s) in strokes.enumerated() {
+            if s.isEraser || s.isHighlighter { continue }
+            if let vis = visibleRect {
+                let b = boundsLookup?(s) ?? GeometryEngine.strokeBounds(s)
+                if !b.intersects(vis) { continue }
+            }
+            let r = zBaseRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
+            if firstInkRank == nil || r < firstInkRank! { firstInkRank = r }
         }
+        let boundary = zLiveHighlighterBoundary(firstInkRank: firstInkRank)
+
+        var maxBlockingRank: ZSortRank?
         @inline(__always)
-        func recordBlocker(_ r: (Int, Int, Int)) {
-            if r > maxBlockingRank { maxBlockingRank = r }
+        func recordBlocker(_ r: ZSortRank) {
+            if let b = boundary, r >= b { return }
+            if maxBlockingRank == nil || r > maxBlockingRank! {
+                maxBlockingRank = r
+            }
         }
 
         for (i, img) in placedImages.enumerated() {
@@ -238,42 +339,50 @@ enum StrokeRenderer {
                 let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
                 if !img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad).intersects(vis) { continue }
             }
-            recordBlocker(rank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i))
+            recordBlocker(zNonHighlighterRank(zBaseRank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i)))
         }
         for (i, f) in fills.enumerated() {
             if let vis = visibleRect {
                 let b = fillBoundsLookup?(f) ?? f.boundingBox()
                 if b.isNull || !b.intersects(vis) { continue }
             }
-            recordBlocker(rank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i))
+            recordBlocker(zNonHighlighterRank(zBaseRank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i)))
         }
         for (i, sh) in shapes.enumerated() {
             if let vis = visibleRect, !sh.rotatedBoundingBox().intersects(vis) { continue }
-            recordBlocker(rank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i))
+            recordBlocker(zNonHighlighterRank(zBaseRank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i)))
         }
         for (i, lbl) in textLabels.enumerated() {
             if lbl.id == skipTextId || lbl.text.isEmpty { continue }
             if let vis = visibleRect, !lbl.rotatedBoundingBox().intersects(vis) { continue }
-            recordBlocker(rank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i))
+            recordBlocker(zNonHighlighterRank(zBaseRank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i)))
         }
 
-        var candidateHighlighters: [(stroke: Stroke, rank: (Int, Int, Int))] = []
+        var candidateHighlighters: [(stroke: Stroke, rank: ZSortRank)] = []
         for (i, s) in strokes.enumerated() {
             if skipEraserStrokes && s.isEraser { continue }
             if let vis = visibleRect {
                 let b = boundsLookup?(s) ?? GeometryEngine.strokeBounds(s)
                 if !b.intersects(vis) { continue }
             }
-            let r = rank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
-            if s.isHighlighter && !s.isEraser && Int((s.highlighterOpacity * 100).rounded()) == targetOpacityKey {
-                candidateHighlighters.append((s, r))
+            let natural = zBaseRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
+            if s.isHighlighter && !s.isEraser {
+                let r = zClampHighlighterRank(natural, firstInkRank: firstInkRank)
+                if Int((s.highlighterOpacity * 100).rounded()) == targetOpacityKey {
+                    candidateHighlighters.append((s, r))
+                } else {
+                    recordBlocker(r)
+                }
             } else {
-                recordBlocker(r)
+                recordBlocker(zNonHighlighterRank(natural))
             }
         }
 
         guard !candidateHighlighters.isEmpty else { return [] }
-        var trailing = candidateHighlighters.filter { $0.rank > maxBlockingRank }
+        var trailing = candidateHighlighters.filter { candidate in
+            guard let blocker = maxBlockingRank else { return true }
+            return candidate.rank > blocker
+        }
         if trailing.count > 1 {
             trailing.sort { $0.rank < $1.rank }
         }
@@ -325,7 +434,8 @@ enum StrokeRenderer {
         skipEraserStrokes: Bool = false,
         eraserWidthOverride: CGFloat? = nil,
         simplifyStrokes: Bool = false,
-        extraLiveHighlighterStroke: Stroke? = nil
+        extraLiveHighlighterStroke: Stroke? = nil,
+        renderSlice: ZRenderSlice = .all
     ) {
         let resolvedFillPresets = fillPresets.isEmpty ? penPresets : fillPresets
         let resolvedShapePresets = shapePresets.isEmpty ? penPresets : shapePresets
@@ -342,18 +452,39 @@ enum StrokeRenderer {
         let fillCG = fillPresets.isEmpty ? penCG : resolvedFillPresets.map { cgColor(from: $0) }
         let shapeCG = shapePresets.isEmpty ? penCG : resolvedShapePresets.map { cgColor(from: $0) }
 
-        @inline(__always)
-        func rank(explicit: Int?, legacyBucket: Int, arrayIndex: Int) -> (Int, Int, Int) {
-            if let z = explicit {
-                return (1, z, arrayIndex)
+        // Compute the minimum natural rank among visible non-eraser, non-highlighter strokes
+        // (pen & sharpie). Every highlighter clamps to sit strictly behind this boundary.
+        var firstInkRank: ZBaseRank?
+        for (i, s) in strokes.enumerated() {
+            if s.isEraser || s.isHighlighter { continue }
+            if let skip = skipStrokeIds, skip.contains(s.id) { continue }
+            if let vis = visibleRect {
+                let b = boundsLookup?(s) ?? GeometryEngine.strokeBounds(s)
+                if !b.intersects(vis) { continue }
             }
-            return (0, legacyBucket, arrayIndex)
+            let r = zBaseRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
+            if firstInkRank == nil || r < firstInkRank! { firstInkRank = r }
         }
+        let sliceBoundary = zLiveHighlighterBoundary(firstInkRank: firstInkRank)
 
-        var entries: [(item: ZRenderItem, rank: (Int, Int, Int))] = []
+        var entries: [(item: ZRenderItem, rank: ZSortRank)] = []
         entries.reserveCapacity(
             placedImages.count + fills.count + shapes.count + strokes.count + textLabels.count + (extraLiveHighlighterStroke == nil ? 0 : 1)
         )
+
+        @inline(__always)
+        func appendIfInSlice(_ item: ZRenderItem, rank: ZSortRank) {
+            switch renderSlice {
+            case .all:
+                entries.append((item, rank))
+            case .belowLiveHighlighter:
+                if let b = sliceBoundary, rank >= b { return }
+                entries.append((item, rank))
+            case .aboveLiveHighlighter:
+                guard let b = sliceBoundary, rank >= b else { return }
+                entries.append((item, rank))
+            }
+        }
 
         for (i, img) in placedImages.enumerated() {
             if let skip = skipImageIds, skip.contains(img.id) { continue }
@@ -361,7 +492,7 @@ enum StrokeRenderer {
                 let captionPad: CGFloat = (img.caption?.isEmpty == false) ? 28 : 0
                 if !img.rotatedBoundingBox().insetBy(dx: -captionPad, dy: -captionPad).intersects(vis) { continue }
             }
-            entries.append((.image(img), rank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i)))
+            appendIfInSlice(.image(img), rank: zNonHighlighterRank(zBaseRank(explicit: img.zOrder, legacyBucket: 0, arrayIndex: i)))
         }
         for (i, f) in fills.enumerated() {
             if let skip = skipFillIds, skip.contains(f.id) { continue }
@@ -369,12 +500,12 @@ enum StrokeRenderer {
                 let b = fillBoundsLookup?(f) ?? f.boundingBox()
                 if b.isNull || !b.intersects(vis) { continue }
             }
-            entries.append((.fill(f), rank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i)))
+            appendIfInSlice(.fill(f), rank: zNonHighlighterRank(zBaseRank(explicit: f.zOrder, legacyBucket: 1, arrayIndex: i)))
         }
         for (i, sh) in shapes.enumerated() {
             if let skip = skipShapeIds, skip.contains(sh.id) { continue }
             if let vis = visibleRect, !sh.rotatedBoundingBox().intersects(vis) { continue }
-            entries.append((.shape(sh), rank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i)))
+            appendIfInSlice(.shape(sh), rank: zNonHighlighterRank(zBaseRank(explicit: sh.zOrder, legacyBucket: 2, arrayIndex: i)))
         }
         for (i, s) in strokes.enumerated() {
             if skipEraserStrokes && s.isEraser { continue }
@@ -383,18 +514,23 @@ enum StrokeRenderer {
                 let b = boundsLookup?(s) ?? GeometryEngine.strokeBounds(s)
                 if !b.intersects(vis) { continue }
             }
-            entries.append((.stroke(s), rank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)))
+            let natural = zBaseRank(explicit: s.zOrder, legacyBucket: 3, arrayIndex: i)
+            let sortRank = (s.isHighlighter && !s.isEraser)
+                ? zClampHighlighterRank(natural, firstInkRank: firstInkRank)
+                : zNonHighlighterRank(natural)
+            appendIfInSlice(.stroke(s), rank: sortRank)
         }
         if let liveH = extraLiveHighlighterStroke, liveH.isHighlighter, !liveH.isEraser {
             if visibleRect == nil || GeometryEngine.strokeBounds(liveH).intersects(visibleRect!) {
-                entries.append((.stroke(liveH), (1, liveH.zOrder ?? Int.max, strokes.count)))
+                let natural: ZBaseRank = (1, liveH.zOrder ?? Int.max, strokes.count)
+                appendIfInSlice(.stroke(liveH), rank: zClampHighlighterRank(natural, firstInkRank: firstInkRank))
             }
         }
         for (i, lbl) in textLabels.enumerated() {
             if lbl.id == skipTextId || lbl.text.isEmpty { continue }
             if let skip = skipTextIds, skip.contains(lbl.id) { continue }
             if let vis = visibleRect, !lbl.rotatedBoundingBox().intersects(vis) { continue }
-            entries.append((.text(lbl), rank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i)))
+            appendIfInSlice(.text(lbl), rank: zNonHighlighterRank(zBaseRank(explicit: lbl.zOrder, legacyBucket: 4, arrayIndex: i)))
         }
 
         entries.sort { $0.rank < $1.rank }
@@ -963,18 +1099,14 @@ enum StrokeRenderer {
         if stroke.isEraser {
             ctx.setBlendMode(.clear)
             strokeOrFillDot(color: CGColor(gray: 0, alpha: 1), width: eraserWidthOverride ?? stroke.lineWidth)
-        } else if stroke.isSharpie, let pdfApp = pdfPageAppearance {
-            let baseCG = preResolvedColor ?? cgColor(from: resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets))
-            let highlightWidth = max(stroke.lineWidth * 3.2, 10)
-            let alphaFactor: CGFloat = pdfApp == .smartInvert ? 0.35 : 0.45
-            ctx.setBlendMode(pdfApp == .smartInvert ? .normal : .multiply)
-            strokeOrFillDot(color: baseCG.copy(alpha: baseCG.alpha * alphaFactor) ?? baseCG, width: highlightWidth)
         } else if stroke.isSharpie {
             ctx.setBlendMode(.normal)
             let glowCG = preResolvedColor ?? cgColor(from: resolveDisplayColor(for: stroke, penPresets: penPresets, sharpiePresets: sharpiePresets, highlighterPresets: highlighterPresets))
-            strokeOrFillDot(color: glowCG, width: stroke.lineWidth + 3)
+            let opaqueGlow = glowCG.copy(alpha: 1.0) ?? glowCG
+            strokeOrFillDot(color: opaqueGlow, width: stroke.lineWidth + 3)
 
-            let baseColor = isDarkMode ? CGColor(gray: 0, alpha: 1) : CGColor(gray: 1, alpha: 1)
+            let usesDarkCore = pdfPageAppearance.map { $0 == .smartInvert } ?? isDarkMode
+            let baseColor = usesDarkCore ? CGColor(gray: 0, alpha: 1) : CGColor(gray: 1, alpha: 1)
             strokeOrFillDot(color: baseColor, width: stroke.lineWidth)
         } else {
             ctx.setBlendMode(.normal)

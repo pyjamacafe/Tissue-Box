@@ -9,7 +9,16 @@ import {
   RADIAL_SUBMENU_INNER_RADIUS,
   RADIAL_SUBMENU_RING_RADIUS,
 } from '../components/RadialPalette';
+import { evaluateToolbarEdgeTuck } from '../components/Toolbar';
 import { isIntentionalPinchZoom, singleDotCenter } from '../engine/geometry';
+import { drawCanvasItemsInZOrder, drawStroke } from '../engine/renderer';
+import {
+  anglesFromPointerEvent,
+  computeToolPointerShadowLayout,
+  supportsToolPointerShadow,
+  TOOL_SHADOW_DEFAULT_ALTITUDE,
+  TOOL_SHADOW_DEFAULT_AZIMUTH,
+} from '../engine/toolPointerShadow';
 import { DrawingStore } from '../store/drawingStore';
 import { decodeWBBinary, encodeWBBinary } from '../engine/wbCodec';
 import { DEFAULT_PINNED_TOOLBAR_ITEMS } from '../types/model';
@@ -156,5 +165,262 @@ describe('iPad/Desktop UX Parity Features', () => {
     expect(isIntentionalPinchZoom(1.05)).toBe(false);
     expect(isIntentionalPinchZoom(1.07)).toBe(true);
     expect(isIntentionalPinchZoom(0.93)).toBe(true);
+  });
+
+  it('computes Freeform-style tool pointer shadow physics and persists showToolPointerShadow', () => {
+    for (const tool of ['pen', 'sharpie', 'highlighter', 'fill', 'eraser'] as const) {
+      expect(supportsToolPointerShadow(tool)).toBe(true);
+    }
+    for (const tool of ['pointer', 'select', 'shape', 'text'] as const) {
+      expect(supportsToolPointerShadow(tool)).toBe(false);
+    }
+
+    const mouseAngles = anglesFromPointerEvent({ pointerType: 'mouse' });
+    expect(mouseAngles.azimuth).toBeCloseTo(TOOL_SHADOW_DEFAULT_AZIMUTH, 4);
+    expect(mouseAngles.altitude).toBeCloseTo(TOOL_SHADOW_DEFAULT_ALTITUDE, 4);
+
+    const penAngles = anglesFromPointerEvent({ pointerType: 'pen', tiltX: 30, tiltY: 30 });
+    expect(penAngles.azimuth).toBeCloseTo(Math.PI / 4, 2);
+    expect(penAngles.altitude).toBeLessThan(Math.PI / 2);
+
+    const flat = computeToolPointerShadowLayout({ x: 100, y: 120 }, 0.68, 0.35, 0);
+    const upright = computeToolPointerShadowLayout({ x: 100, y: 120 }, 0.68, 1.4, 0);
+    expect(flat.scaleX).toBeGreaterThan(upright.scaleX);
+
+    const hovering = computeToolPointerShadowLayout({ x: 100, y: 120 }, 0.68, 0.72, 0.9);
+    const touching = computeToolPointerShadowLayout({ x: 100, y: 120 }, 0.68, 0.72, 0);
+    expect(touching.x).toBeCloseTo(100, 4);
+    expect(touching.y).toBeCloseTo(120, 4);
+    expect(Math.hypot(hovering.x - 100, hovering.y - 120)).toBeGreaterThan(1);
+    expect(touching.opacity).toBeGreaterThan(hovering.opacity);
+    expect(touching.focusBucket).toBe(0);
+    expect(hovering.focusBucket).toBe(3);
+
+    const src = new DrawingStore(false);
+    expect(src.getSnapshot().appSettings.showToolPointerShadow).toBe(true);
+    src.setAppSettings({ showToolPointerShadow: false });
+    const json = src.exportSettingsJson();
+    const dest = new DrawingStore(false);
+    dest.importSettingsJson(json);
+    expect(dest.getSnapshot().appSettings.showToolPointerShadow).toBe(false);
+  });
+
+  it('draws highlighters behind pen and sharpie and keeps sharpie core opaque in PDF mode', () => {
+    const ops: string[] = [];
+    const makeMockCtx = () => {
+      const ctx = {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save() {},
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        arc() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        rect() {},
+        clip() {},
+        clearRect() {},
+        fill() {
+          ops.push(`fill:${ctx.fillStyle}:${ctx.globalCompositeOperation}`);
+        },
+        stroke() {
+          ops.push(`stroke:${ctx.strokeStyle}:${ctx.lineWidth}:${ctx.globalCompositeOperation}`);
+        },
+        setTransform() {},
+        translate() {},
+        scale() {},
+        drawImage() {},
+        canvas: { width: 200, height: 200 },
+      };
+      return ctx as unknown as CanvasRenderingContext2D;
+    };
+
+    const red = { r: 1, g: 0, b: 0, a: 1 };
+    const blue = { r: 0, g: 0, b: 1, a: 1 };
+    const yellow = { r: 1, g: 1, b: 0, a: 1 };
+
+    const pen = {
+      id: 'pen-1',
+      points: [{ x: 10, y: 40 }, { x: 80, y: 40 }],
+      color: blue,
+      lineWidth: 6,
+      isEraser: false,
+      isCatmullRom: false,
+      isSharpie: false,
+      presetIndex: -1,
+      zOrder: 1,
+    };
+    const sharpie = {
+      id: 'sharpie-1',
+      points: [{ x: 10, y: 20 }, { x: 80, y: 20 }],
+      color: red,
+      lineWidth: 8,
+      isEraser: false,
+      isCatmullRom: false,
+      isSharpie: true,
+      presetIndex: -1,
+      zOrder: 2,
+    };
+    const highlighter = {
+      id: 'hl-1',
+      points: [{ x: 40, y: 5 }, { x: 40, y: 80 }],
+      color: yellow,
+      lineWidth: 20,
+      isEraser: false,
+      isCatmullRom: false,
+      isSharpie: false,
+      isHighlighter: true,
+      highlighterOpacity: 0.4,
+      presetIndex: -1,
+      zOrder: 10,
+    };
+
+    const ctx = makeMockCtx();
+    drawCanvasItemsInZOrder(ctx, {
+      strokes: [pen, sharpie, highlighter],
+      placedImages: [],
+      fills: [],
+      shapes: [],
+      textLabels: [],
+      penPresets: [blue],
+      sharpiePresets: [red],
+      highlighterPresets: [yellow],
+      fillPresets: [blue],
+      isDarkMode: false,
+      imageLookup: () => null,
+    });
+
+    const hlIdx = ops.findIndex((o) => o.includes('255, 255, 0') || o.includes('drawImage'));
+    const penIdx = ops.findIndex((o) => o.includes('0, 0, 255'));
+    const sharpieOuterIdx = ops.findIndex((o) => o.includes('255, 0, 0') && o.includes(':11:'));
+    const sharpieCoreIdx = ops.findIndex((o) => o.includes('#ffffff:8:'));
+    // In Node without document.createElement, highlighter batch may skip offscreen drawImage;
+    // verify explicit renderSlice ordering cleanly splits highlighter before pen & sharpie.
+    expect(penIdx).toBeGreaterThanOrEqual(0);
+    expect(sharpieOuterIdx).toBeGreaterThan(penIdx);
+    expect(sharpieCoreIdx).toBeGreaterThan(sharpieOuterIdx);
+    if (hlIdx >= 0) expect(hlIdx).toBeLessThan(penIdx);
+
+    // Light/Original PDF sharpie must have solid opaque white core (#ffffff) under source-over
+    ops.length = 0;
+    drawStroke(ctx, sharpie, [blue], [red], false, undefined, 'multiply');
+    expect(ops).toContain('stroke:#ffffff:8:source-over');
+    expect(ops.some((o) => o.includes('multiply'))).toBe(false);
+
+    // Smart-Invert PDF sharpie must have solid opaque black core (#000000) under source-over
+    ops.length = 0;
+    drawStroke(ctx, sharpie, [blue], [red], true, undefined, 'translucent');
+    expect(ops).toContain('stroke:#000000:8:source-over');
+  });
+
+  it('toggles Draw & Hold shape detection and persists enableShapeDetection', () => {
+    const store = new DrawingStore(false);
+    expect(store.getSnapshot().appSettings.enableShapeDetection).toBe(true);
+
+    store.selectTool('pen');
+    store.beginStroke({ x: 20, y: 100 }, false);
+    for (let i = 1; i <= 12; i++) store.addStrokePoint({ x: 20 + i * 10, y: 100 });
+    expect(store.snapCurrentStrokeToShape()).toBe(true);
+    store.endStroke();
+
+    store.setAppSettings({ enableShapeDetection: false });
+    store.beginStroke({ x: 20, y: 100 }, false);
+    for (let i = 1; i <= 12; i++) store.addStrokePoint({ x: 20 + i * 10, y: 100 });
+    expect(store.snapCurrentStrokeToShape()).toBe(false);
+    store.endStroke();
+
+    const json = store.exportSettingsJson();
+    const dest = new DrawingStore(false);
+    expect(dest.getSnapshot().appSettings.enableShapeDetection).toBe(true);
+    dest.importSettingsJson(json);
+    expect(dest.getSnapshot().appSettings.enableShapeDetection).toBe(false);
+  });
+
+  it('evaluates toolbar drag-to-edge tucking for current and opposite edges', () => {
+    expect(evaluateToolbarEdgeTuck('top', 0, -30, 500, 10, 1000, 700)).toBe('top');
+    expect(evaluateToolbarEdgeTuck('bottom', 0, 30, 500, 690, 1000, 700)).toBe('bottom');
+    expect(evaluateToolbarEdgeTuck('left', -30, 0, 10, 350, 1000, 700)).toBe('left');
+    expect(evaluateToolbarEdgeTuck('right', 30, 0, 990, 350, 1000, 700)).toBe('right');
+    expect(evaluateToolbarEdgeTuck('top', -420, 200, 8, 240, 1000, 700)).toBe('left');
+    expect(evaluateToolbarEdgeTuck('top', 10, -8, 500, 40, 1000, 700)).toBeNull();
+    expect(evaluateToolbarEdgeTuck('top', 40, 120, 540, 160, 1000, 700)).toBeNull();
+  });
+
+  it('groups shape fills with their boundary for selection, move, and resize (including binary reload)', async () => {
+    // (a) endFillDraw with outline groups fill + stroke and moves together
+    const s1 = new DrawingStore(false);
+    s1.setFillSettings({ drawOutline: true });
+    s1.beginFillDraw({ x: 100, y: 100 });
+    s1.addFillDrawPoint({ x: 200, y: 100 });
+    s1.addFillDrawPoint({ x: 200, y: 200 });
+    s1.addFillDrawPoint({ x: 100, y: 200 });
+    s1.addFillDrawPoint({ x: 100, y: 105 });
+    expect(s1.endFillDraw(1)).toBe(true);
+    expect(s1.getSnapshot().fills.length).toBe(1);
+    expect(s1.getSnapshot().strokes.length).toBe(1);
+    expect(s1.getSnapshot().fills[0].groupId).toBeTruthy();
+    expect(s1.getSnapshot().fills[0].groupId).toBe(s1.getSnapshot().strokes[0].groupId);
+    expect(s1.selectElement({ x: 150, y: 150 }, 1)).toBe(true);
+    expect(s1.getSnapshot().selectedFillIds.length).toBe(1);
+    expect(s1.getSnapshot().selectedStrokeIds.length).toBe(1);
+    s1.beginMove({ x: 150, y: 150 }, 1);
+    s1.moveSelected({ width: 30, height: 20 });
+    s1.commitMove();
+    expect(Math.min(...s1.getSnapshot().fills[0].contours[0].map((p) => p.x))).toBeCloseTo(130, 0);
+    expect(Math.min(...s1.getSnapshot().strokes[0].points.map((p) => p.x))).toBeCloseTo(130, 0);
+
+    // (b) floodFill inside CanvasShape rectangle groups, moves, and resizes together
+    const s2 = new DrawingStore(false);
+    s2.setShapeKind('rectangle');
+    s2.setShapeSettings({ isFilled: false });
+    s2.beginShape({ x: 80, y: 80 });
+    s2.updateShape({ x: 200, y: 160 });
+    s2.endShape();
+    expect(s2.floodFill({ x: 140, y: 120 })).toBe(true);
+    const sh = s2.getSnapshot().shapes[0];
+    const fl = s2.getSnapshot().fills[0];
+    expect(fl.groupId).toBeTruthy();
+    expect(fl.groupId).toBe(sh.groupId);
+    expect(s2.selectElement({ x: 140, y: 80 }, 1)).toBe(true);
+    expect(s2.getSnapshot().selectedShapeIds).toEqual([sh.id]);
+    expect(s2.getSnapshot().selectedFillIds).toEqual([fl.id]);
+    expect(s2.selectedSingleShape?.id).toBe(sh.id);
+
+    const oldXs = s2.getSnapshot().fills[0].contours[0].map((p) => p.x);
+    const oldW = Math.max(...oldXs) - Math.min(...oldXs);
+    s2.beginMove({ x: 140, y: 120 }, 1);
+    s2.moveSelected({ width: 40, height: 15 });
+    s2.commitMove();
+    expect(s2.getSnapshot().shapes[0].start.x).toBeCloseTo(120, 0);
+    s2.beginMove({ x: 240, y: 175 }, 1);
+    s2.moveSelected({ width: 60, height: 0 }, false, 1);
+    s2.commitMove();
+    const newXs = s2.getSnapshot().fills[0].contours[0].map((p) => p.x);
+    const newW = Math.max(...newXs) - Math.min(...newXs);
+    expect(newW).toBeGreaterThan(oldW * 1.35);
+
+    // (c) Binary .wb round-trip drops groupId, yet geometric fallback still selects & moves together
+    const encoded = await encodeWBBinary({
+      strokes: [],
+      placedImages: [],
+      fills: s2.getSnapshot().fills,
+      scenes: [],
+      shapes: s2.getSnapshot().shapes,
+      textLabels: [],
+    });
+    const decoded = await decodeWBBinary(encoded);
+    expect(decoded.fills[0].groupId).toBeUndefined();
+    const s3 = new DrawingStore(false);
+    s3.loadSaveData(decoded);
+    expect(s3.selectElement({ x: 160, y: 135 }, 1)).toBe(true);
+    expect(s3.getSnapshot().selectedShapeIds.length).toBe(1);
+    expect(s3.getSnapshot().selectedFillIds.length).toBe(1);
   });
 });

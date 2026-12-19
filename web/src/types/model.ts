@@ -28,6 +28,7 @@ export interface Stroke {
   isSharpie: boolean;
   isHighlighter?: boolean;
   zOrder?: number;
+  groupId?: string;
 }
 
 export interface FillShape {
@@ -37,6 +38,7 @@ export interface FillShape {
   opacity: number;
   presetIndex: number;
   zOrder?: number;
+  groupId?: string;
 }
 
 export interface PlacedImage {
@@ -125,6 +127,7 @@ export interface CanvasShape {
   strokeDash?: StrokeDashStyle;
   label?: string;
   zOrder?: number;
+  groupId?: string;
 }
 
 export interface TextLabel {
@@ -570,6 +573,8 @@ export interface AppSettings {
   tabbedSwipeRightAction?: TabbedSwipeAction;
   tabbedSwipeRightSecondaryAction?: TabbedSwipeAction;
   touchPanMode?: CanvasTouchPanMode;
+  showToolPointerShadow?: boolean;
+  enableShapeDetection?: boolean;
   enableDiagnosticLogs?: boolean;
 }
 
@@ -874,6 +879,8 @@ export function defaultAppSettings(): AppSettings {
     tabbedSwipeRightAction: 'pin',
     tabbedSwipeRightSecondaryAction: 'none',
     touchPanMode: 'singleFinger',
+    showToolPointerShadow: true,
+    enableShapeDetection: true,
     enableDiagnosticLogs: false,
   };
 }

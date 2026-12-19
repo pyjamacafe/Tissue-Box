@@ -7,6 +7,11 @@ import {
 } from '../store/drawingStore';
 import { isExternalFileDrag, markDropEventHandled } from '../utils/fileDrop';
 import {
+  anglesFromPointerEvent,
+  drawFreeformToolShadow,
+  supportsToolPointerShadow,
+} from '../engine/toolPointerShadow';
+import {
   canvasBackgroundFill,
   clearSmartInvertTileCache,
   drawBackgroundGrid,
@@ -550,11 +555,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const inFlightImagesRef = useRef<Set<string>>(new Set());
   const highlighterSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const highlighterInkOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const highlighterBackingMetaRef = useRef<{
     opacityKey: number;
     pageIdx: number | null;
     pageRect: Rect | null;
     trailingStrokes: Stroke[];
+    hasInkOverlay: boolean;
     width: number;
     height: number;
     offsetX: number;
@@ -605,6 +612,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     }
   };
   const eraserPointerCanvasRef = useRef<Point | null>(null);
+  const toolShadowPointerRef = useRef<{
+    screenPt: Point;
+    azimuth: number;
+    altitude: number;
+    zOffset: number;
+    isStylus: boolean;
+    isDown: boolean;
+  } | null>(null);
   const [floatingSelSize, setFloatingSelSize] = useState({ width: 370, height: 42 });
   const floatingSelAnchorRef = useRef<HTMLDivElement | null>(null);
   const hasFloatingSel =
@@ -744,6 +759,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         highlighterSnapshotCanvasRef.current.width = 0;
         highlighterSnapshotCanvasRef.current.height = 0;
         highlighterSnapshotCanvasRef.current = null;
+      }
+      if (highlighterInkOverlayCanvasRef.current) {
+        highlighterInkOverlayCanvasRef.current.width = 0;
+        highlighterInkOverlayCanvasRef.current.height = 0;
+        highlighterInkOverlayCanvasRef.current = null;
       }
       if (viewportRafRef.current !== null) {
         cancelAnimationFrame(viewportRafRef.current);
@@ -1164,6 +1184,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   const dashPhaseRef = useRef(0);
 
   // Track canvas container size (+ auto-collapse PDF sidebar when horizontal window shrink eliminates right page margin)
+  useEffect(() => {
+    if (stageSlice.appSettings.showToolPointerShadow === false && toolShadowPointerRef.current !== null) {
+      toolShadowPointerRef.current = null;
+      paintLiveRef.current(viewportRef.current);
+    }
+  }, [stageSlice.appSettings.showToolPointerShadow]);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -1829,6 +1856,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         pdfAppearance: pdfDoc ? pdfDoc.appearance : undefined,
       }
     );
+    const inkOverlay = highlighterInkOverlayCanvasRef.current;
+    if (meta.hasInkOverlay && inkOverlay) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(inkOverlay, 0, 0);
+    }
     ctx.restore();
   }, []);
   paintLiveHighlighterFrameRef.current = paintLiveHighlighterFrame;
@@ -1895,6 +1927,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const collectedTrailingHighlighters: Stroke[] = [];
       let collectedPageRect: Rect | null = null;
       let collectedPageIdx: number | null = null;
+      let collectedPageHasInkAbove = false;
+      let collectedPageStrokes: Stroke[] = [];
+      let collectedPageBgCss = '#ffffff';
+      let collectedPageTileCanvas: HTMLCanvasElement | null = null;
 
       const pdfDoc = s.pdfDocument;
       if (pdfDoc && pdfDoc.pageSizes.length > 0) {
@@ -1979,9 +2015,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
             .filter((st) => !st.isEraser);
           const isLiveHighlighterPage =
             liveHighlighterOpacityKey !== null && s.activeDrawingPDFPageIndex === pageIdx;
+          const pageHasInkAbove =
+            isLiveHighlighterPage && pageStrokes.some((st) => !st.isHighlighter && !st.isEraser);
           if (isLiveHighlighterPage) {
             collectedPageRect = pr;
             collectedPageIdx = pageIdx;
+            collectedPageHasInkAbove = pageHasInkAbove;
+            collectedPageStrokes = pageStrokes;
+            collectedPageBgCss = pageBgCss;
+            collectedPageTileCanvas = tile?.canvas ?? null;
           }
           drawCanvasItemsInZOrder(ctx, {
             strokes: pageStrokes,
@@ -2003,6 +2045,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
             skipTextId: s.isEditingText ? s.editingTextId : null,
             skipEraserStrokes: true,
             excludeIds,
+            renderSlice: isLiveHighlighterPage ? 'belowLiveHighlighter' : 'all',
             collectTrailingHighlighterBatch: isLiveHighlighterPage
               ? {
                   opacityKey: liveHighlighterOpacityKey!,
@@ -2011,11 +2054,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
               : undefined,
           });
 
-          if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
-            drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
-          }
-          if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
-            drawPDFRedactions(ctx, pdfDoc.redactions, pageIdx, pr, true);
+          if (!pageHasInkAbove) {
+            if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
+              drawPDFLoupes(ctx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
+            }
+            if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
+              drawPDFRedactions(ctx, pdfDoc.redactions, pageIdx, pr, true);
+            }
           }
 
           ctx.restore();
@@ -2060,11 +2105,76 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
             sctx.clearRect(0, 0, w, h);
             sctx.drawImage(canvas, 0, 0);
           }
+          let hasPdfInkOverlay = false;
+          if (collectedPageHasInkAbove && collectedPageIdx !== null) {
+            if (!highlighterInkOverlayCanvasRef.current) {
+              highlighterInkOverlayCanvasRef.current = document.createElement('canvas');
+            }
+            const overlayCanvas = highlighterInkOverlayCanvasRef.current;
+            if (overlayCanvas.width !== w || overlayCanvas.height !== h) {
+              overlayCanvas.width = w;
+              overlayCanvas.height = h;
+            }
+            const octx = overlayCanvas.getContext('2d');
+            if (octx) {
+              octx.save();
+              octx.setTransform(1, 0, 0, 1, 0, 0);
+              octx.clearRect(0, 0, w, h);
+              octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+              octx.translate(vp.offsetX, vp.offsetY);
+              octx.scale(safeScale, safeScale);
+              octx.beginPath();
+              octx.rect(
+                collectedPageRect.x,
+                collectedPageRect.y,
+                collectedPageRect.width,
+                collectedPageRect.height
+              );
+              octx.clip();
+              drawCanvasItemsInZOrder(octx, {
+                strokes: collectedPageStrokes,
+                placedImages: s.placedImages,
+                fills: s.fills,
+                shapes: s.shapes,
+                textLabels: s.textLabels,
+                penPresets,
+                sharpiePresets,
+                highlighterPresets,
+                fillPresets,
+                shapePresets,
+                textPresets,
+                isDarkMode: pdfDoc.appearance === 'smartInvert',
+                canvasBgCss: collectedPageBgCss,
+                pdfAppearance: pdfDoc.appearance,
+                visibleRect: collectedPageRect,
+                imageLookup: lookupCachedImage,
+                skipTextId: s.isEditingText ? s.editingTextId : null,
+                skipEraserStrokes: true,
+                excludeIds,
+                renderSlice: 'aboveLiveHighlighter',
+              });
+              if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
+                drawPDFLoupes(
+                  octx,
+                  pdfDoc.loupes,
+                  collectedPageIdx,
+                  collectedPageRect,
+                  collectedPageTileCanvas
+                );
+              }
+              if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
+                drawPDFRedactions(octx, pdfDoc.redactions, collectedPageIdx, collectedPageRect, true);
+              }
+              octx.restore();
+              hasPdfInkOverlay = true;
+            }
+          }
           highlighterBackingMetaRef.current = {
             opacityKey: liveHighlighterOpacityKey!,
             pageIdx: collectedPageIdx,
             pageRect: collectedPageRect,
             trailingStrokes: collectedTrailingHighlighters,
+            hasInkOverlay: hasPdfInkOverlay,
             width: w,
             height: h,
             offsetX: vp.offsetX,
@@ -2105,6 +2215,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         skipTextId: s.isEditingText ? s.editingTextId : null,
         skipEraserStrokes: true,
         excludeIds,
+        renderSlice: liveHighlighterStroke ? 'belowLiveHighlighter' : 'all',
         collectTrailingHighlighterBatch:
           liveHighlighterOpacityKey !== null
             ? {
@@ -2130,11 +2241,56 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           sctx.clearRect(0, 0, w, h);
           sctx.drawImage(canvas, 0, 0);
         }
+        const hasInkAbove = visibleStrokes.some((st) => !st.isHighlighter && !st.isEraser);
+        let hasInkOverlay = false;
+        if (hasInkAbove) {
+          if (!highlighterInkOverlayCanvasRef.current) {
+            highlighterInkOverlayCanvasRef.current = document.createElement('canvas');
+          }
+          const overlayCanvas = highlighterInkOverlayCanvasRef.current;
+          if (overlayCanvas.width !== w || overlayCanvas.height !== h) {
+            overlayCanvas.width = w;
+            overlayCanvas.height = h;
+          }
+          const octx = overlayCanvas.getContext('2d');
+          if (octx) {
+            octx.save();
+            octx.setTransform(1, 0, 0, 1, 0, 0);
+            octx.clearRect(0, 0, w, h);
+            octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            octx.translate(vp.offsetX, vp.offsetY);
+            octx.scale(safeScale, safeScale);
+            drawCanvasItemsInZOrder(octx, {
+              strokes: visibleStrokes,
+              placedImages: s.placedImages,
+              fills: s.fills,
+              shapes: s.shapes,
+              textLabels: s.textLabels,
+              penPresets,
+              sharpiePresets,
+              highlighterPresets,
+              fillPresets,
+              shapePresets,
+              textPresets,
+              isDarkMode: s.appSettings.isDarkMode,
+              canvasBgCss,
+              visibleRect,
+              imageLookup: lookupCachedImage,
+              skipTextId: s.isEditingText ? s.editingTextId : null,
+              skipEraserStrokes: true,
+              excludeIds,
+              renderSlice: 'aboveLiveHighlighter',
+            });
+            octx.restore();
+            hasInkOverlay = true;
+          }
+        }
         highlighterBackingMetaRef.current = {
           opacityKey: liveHighlighterOpacityKey!,
           pageIdx: null,
           pageRect: null,
           trailingStrokes: collectedTrailingHighlighters,
+          hasInkOverlay,
           width: w,
           height: h,
           offsetX: vp.offsetX,
@@ -2328,7 +2484,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           s.currentStroke,
           drawingStore.penPresets,
           drawingStore.sharpiePresets,
-          s.appSettings.isDarkMode,
+          pdfDoc ? pdfDoc.appearance === 'smartInvert' : s.appSettings.isDarkMode,
           s.eraserSettings.size / safeScale,
           livePdfSharpieMode
         );
@@ -2755,6 +2911,57 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         }
       }
 
+      // Freeform-style cast shadow beneath drawing tool pointer
+      if (
+        s.appSettings.showToolPointerShadow !== false &&
+        supportsToolPointerShadow(s.currentTool) &&
+        toolShadowPointerRef.current &&
+        (!pdfDoc || s.isPDFAnnotationMode) &&
+        s.activePDFOverlayTool === 'none' &&
+        !s.isEditingText
+      ) {
+        const ts = toolShadowPointerRef.current;
+        const cpShadow = {
+          x: (ts.screenPt.x - vp.offsetX) / safeScale,
+          y: (ts.screenPt.y - vp.offsetY) / safeScale,
+        };
+        const isDarkSurface =
+          pdfDoc && pdfPageIndexAtPoint(pdfDoc, cpShadow, s.currentPDFPageIndex) !== null
+            ? pdfDoc.appearance === 'smartInvert'
+            : s.appSettings.isDarkMode;
+        const nibPreviewColor =
+          s.currentTool === 'pen'
+            ? colorToCss(drawingStore.activePenColor, 1)
+            : s.currentTool === 'sharpie'
+              ? colorToCss(drawingStore.activeSharpieColor, 1)
+              : s.currentTool === 'highlighter'
+                ? colorToCss(drawingStore.activeHighlighterColor, s.highlighterSettings.opacity)
+                : s.currentTool === 'fill'
+                  ? colorToCss(drawingStore.activeFillColor, s.fillSettings.opacity)
+                  : undefined;
+        const nibPreviewDiameter =
+          s.currentTool === 'pen'
+            ? Math.max(s.penSettings.thickness, 4)
+            : s.currentTool === 'sharpie'
+              ? Math.max(s.sharpieSettings.thickness, 5)
+              : s.currentTool === 'highlighter'
+                ? Math.min(Math.max(s.highlighterSettings.thickness * 0.55, 7), 18)
+                : s.currentTool === 'fill'
+                  ? 9
+                  : 0;
+        drawFreeformToolShadow(ctx, {
+          tip: ts.screenPt,
+          tool: s.currentTool,
+          isDarkSurface,
+          azimuth: ts.azimuth,
+          altitude: ts.altitude,
+          zOffset: ts.zOffset,
+          nibPreviewColor,
+          nibPreviewDiameter,
+          showNibDot: ts.isStylus && !ts.isDown && s.currentTool !== 'eraser',
+        });
+      }
+
       // Live circular eraser pointer + hover indicator
       if (
         s.currentTool === 'eraser' &&
@@ -3117,13 +3324,77 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
 
   const scheduleShapeHold = (pt: Point) => {
     clearShapeHold();
+    if (drawingStore.getSnapshot().appSettings.enableShapeDetection === false) return;
     shapeHoldAnchor.current = pt;
     shapeHoldTimer.current = window.setTimeout(() => {
       drawingStore.snapCurrentStrokeToShape();
     }, 500);
   };
 
-  const updateDynamicCursor = (clientX: number, clientY: number) => {
+  const scheduleLiveRepaint = () => {
+    if (liveChannelRafRef.current === null) {
+      liveChannelRafRef.current = requestAnimationFrame(() => {
+        liveChannelRafRef.current = null;
+        paintLiveRef.current(viewportRef.current);
+      });
+    }
+  };
+
+  const syncToolShadowPointer = (
+    clientX: number | null,
+    clientY: number | null,
+    nativeEvt?: PointerEvent,
+    isDown = false
+  ) => {
+    const snapShadow = drawingStore.getSnapshot();
+    const shouldShow =
+      clientX !== null &&
+      clientY !== null &&
+      !isPanning.current &&
+      !spaceHeld.current &&
+      !pdfReadingModeRef.current &&
+      snapShadow.appSettings.showToolPointerShadow !== false &&
+      supportsToolPointerShadow(snapShadow.currentTool) &&
+      !snapShadow.isEditingText &&
+      snapShadow.activePDFOverlayTool === 'none' &&
+      (!pdfDocRef.current || snapShadow.isPDFAnnotationMode) &&
+      nativeEvt?.pointerType !== 'touch';
+    if (!shouldShow || clientX === null || clientY === null) {
+      if (toolShadowPointerRef.current !== null) {
+        toolShadowPointerRef.current = null;
+        scheduleLiveRepaint();
+      }
+      return;
+    }
+    let rect = containerRectRef.current;
+    if (!rect && containerRef.current) {
+      rect = containerRef.current.getBoundingClientRect();
+      containerRectRef.current = rect;
+    }
+    const screenPt = {
+      x: clientX - (rect?.left ?? 0),
+      y: clientY - (rect?.top ?? 0),
+    };
+    const angles = anglesFromPointerEvent({
+      pointerType: nativeEvt?.pointerType ?? 'mouse',
+      tiltX: nativeEvt?.tiltX,
+      tiltY: nativeEvt?.tiltY,
+      altitudeAngle: (nativeEvt as PointerEvent & { altitudeAngle?: number })?.altitudeAngle,
+      azimuthAngle: (nativeEvt as PointerEvent & { azimuthAngle?: number })?.azimuthAngle,
+    });
+    toolShadowPointerRef.current = {
+      screenPt,
+      azimuth: angles.azimuth,
+      altitude: angles.altitude,
+      zOffset: isDown ? 0 : 0.18,
+      isStylus: nativeEvt?.pointerType === 'pen',
+      isDown,
+    };
+    scheduleLiveRepaint();
+  };
+
+  const updateDynamicCursor = (clientX: number, clientY: number, nativeEvt?: PointerEvent) => {
+    syncToolShadowPointer(clientX, clientY, nativeEvt, false);
     const snapCursor = drawingStore.getSnapshot();
     const showEraserPtr =
       snapCursor.currentTool === 'eraser' &&
@@ -3131,20 +3402,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       (!pdfDocRef.current || snapCursor.isPDFAnnotationMode);
     if (showEraserPtr) {
       eraserPointerCanvasRef.current = toCanvas(clientX, clientY);
-      if (liveChannelRafRef.current === null) {
-        liveChannelRafRef.current = requestAnimationFrame(() => {
-          liveChannelRafRef.current = null;
-          paintLiveRef.current(viewportRef.current);
-        });
-      }
+      scheduleLiveRepaint();
     } else if (eraserPointerCanvasRef.current !== null) {
       eraserPointerCanvasRef.current = null;
-      if (liveChannelRafRef.current === null) {
-        liveChannelRafRef.current = requestAnimationFrame(() => {
-          liveChannelRafRef.current = null;
-          paintLiveRef.current(viewportRef.current);
-        });
-      }
+      scheduleLiveRepaint();
     }
 
     if (isPanning.current) {
@@ -3819,6 +4080,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     if (state.currentTool === 'eraser') {
       eraserPointerCanvasRef.current = cp;
     }
+    syncToolShadowPointer(e.clientX, e.clientY, e.nativeEvent, true);
     drawingStore.beginStroke(cp, state.currentTool === 'eraser');
     if (
       (state.currentTool === 'pen' || state.currentTool === 'sharpie' || state.currentTool === 'highlighter') &&
@@ -3923,7 +4185,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     }
 
     if (activePointerId.current !== e.pointerId) {
-      updateDynamicCursor(e.clientX, e.clientY);
+      updateDynamicCursor(e.clientX, e.clientY, e.nativeEvent);
       return;
     }
 
@@ -4067,6 +4329,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     }
 
     if (snap.currentTool === 'fill') {
+      syncToolShadowPointer(e.clientX, e.clientY, e.nativeEvent, true);
       drawingStore.addFillDrawPoint(cp);
       return;
     }
@@ -4107,6 +4370,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       }
     }
     if (batchPts.length > 0) {
+      syncToolShadowPointer(e.clientX, e.clientY, nativeEvt, true);
       if (snap.currentTool === 'pen' || snap.currentTool === 'sharpie' || snap.currentTool === 'highlighter') {
         const lastPt = batchPts[batchPts.length - 1];
         if (Math.hypot(lastPt.x - shapeHoldAnchor.current.x, lastPt.y - shapeHoldAnchor.current.y) > 6 / Math.max(scale, 0.1)) {
@@ -4287,8 +4551,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         if (e.pointerType === 'pen') {
           isPenActiveRef.current = false;
         }
+        let needsRepaint = false;
         if (eraserPointerCanvasRef.current !== null) {
           eraserPointerCanvasRef.current = null;
+          needsRepaint = true;
+        }
+        if (toolShadowPointerRef.current !== null) {
+          toolShadowPointerRef.current = null;
+          needsRepaint = true;
+        }
+        if (needsRepaint) {
           paintLiveRef.current(viewportRef.current);
         }
         applyCursor(defaultToolCursorRef.current);

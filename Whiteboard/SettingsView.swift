@@ -42,7 +42,7 @@ struct SettingsView: View {
         var subtitle: String {
             switch self {
             case .appearance: return "Theme, canvas paper, background, and toolbar dock."
-            case .tools: return "Default tool, stroke widths, highlighter, shapes, fill, and eraser."
+            case .tools: return "Default tool, shape detection, stroke widths, shapes, fill, and eraser."
             case .toolbar: return "Pin, reorder, or hide tools on your toolbar and choose dock position."
             case .palettes: return "Customize the 9 preset swatches for Light and Dark mode."
             case .pdf: return "Default layout, fitment, appearance, and sidebar for PDFs."
@@ -135,9 +135,9 @@ struct SettingsView: View {
 
                     tabContent(model: model)
                 }
-                #if os(macOS)
                 .formStyle(.grouped)
-                #endif
+                .contentMargins(.horizontal, 20, for: .scrollContent)
+                .contentMargins(.vertical, 12, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -266,7 +266,11 @@ struct SettingsView: View {
 
             Spacer(minLength: 0)
         }
+        #if os(iOS)
+        .frame(width: 180)
+        #else
         .frame(width: 196)
+        #endif
         .liquidGlassSidebarSurface(isDark: model.appSettings.isDarkMode)
     }
 
@@ -286,7 +290,8 @@ struct SettingsView: View {
                 Text(selectedTab.subtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer()
@@ -296,7 +301,7 @@ struct SettingsView: View {
                 .liquidGlassProminentButton()
                 .pointingHand()
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.vertical, 12)
     }
 
@@ -408,6 +413,8 @@ struct SettingsView: View {
                     Text("← Swipe tab →")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer()
                     HStack(spacing: 4) {
                         if trailingResolved.isEmpty {
@@ -482,7 +489,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func toolsSettingsTab(model: DrawingModel) -> some View {
         @Bindable var model = model
-        Section("Tools & Input") {
+        Section {
                 Picker("Default Tool", selection: $model.currentTool) {
                     Text("Pen").tag(Tool.pen)
                     Text("Sharpie").tag(Tool.sharpie)
@@ -495,10 +502,20 @@ struct SettingsView: View {
                     Text("Eraser").tag(Tool.eraser)
                 }
 
+                Toggle("Auto-Detect Shapes (Draw & Hold)", isOn: $model.appSettings.enableShapeDetection)
+
                 Toggle("Reveal Tool Options on Single Tap", isOn: $model.appSettings.revealSettingsOnSingleTap)
 
                 Toggle("Apple Pencil / Stylus Only", isOn: $model.appSettings.pencilOnly)
+        } header: {
+            Text("General & Input")
+        } footer: {
+            Text("When Auto-Detect Shapes is enabled, pausing briefly at the end of a drawn stroke snaps it into a clean line, ellipse, or rectangle.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
 
+        Section("Drawing Tools") {
                 Picker("Pen Width", selection: $model.penSettings.thickness) {
                     ForEach(model.penSettings.widthOptions, id: \.self) { w in
                         Text(formatNumber(w) + " pt").tag(w)
@@ -523,6 +540,14 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Text Font Size", selection: $model.textSettings.fontSize) {
+                    ForEach(model.textSettings.sizeOptions, id: \.self) { size in
+                        Text("\(Int(size)) pt").tag(size)
+                    }
+                }
+        }
+
+        Section {
                 Picker("Shape Style", selection: $model.shapeSettings.kind) {
                     ForEach(ShapeKind.allCases) { kind in
                         Text(kind.title).tag(kind)
@@ -530,12 +555,6 @@ struct SettingsView: View {
                 }
 
                 Toggle("Filled Shapes by Default", isOn: $model.shapeSettings.isFilled)
-
-                Picker("Text Font Size", selection: $model.textSettings.fontSize) {
-                    ForEach(model.textSettings.sizeOptions, id: \.self) { size in
-                        Text("\(Int(size)) pt").tag(size)
-                    }
-                }
 
                 Picker("Fill Overlap Mode", selection: $model.fillSettings.overlapMode) {
                     ForEach(FillOverlapMode.allCases, id: \.self) { mode in
@@ -545,8 +564,16 @@ struct SettingsView: View {
 
                 Toggle("Auto-Close Drawn Fill Shapes", isOn: $model.fillSettings.autoCloseDrawnShape)
 
-                Toggle("Draw Outline on Fill Shapes (Pen Color)", isOn: $model.fillSettings.drawOutline)
+                Toggle("Draw Outline on Fill Shapes", isOn: $model.fillSettings.drawOutline)
+        } header: {
+            Text("Shapes & Fill")
+        } footer: {
+            Text("Drawn fill outlines use your active pen color and stay grouped with their fill color when selected or moved.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
 
+        Section("Eraser") {
                 Picker("Eraser Mode", selection: $model.eraserSettings.mode) {
                     ForEach(EraserMode.allCases, id: \.self) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -558,22 +585,26 @@ struct SettingsView: View {
                         Text(target.rawValue).tag(target)
                     }
                 }
+        }
 
-                Button {
-                    model.resetToolbarLayout()
-                    showStatus("Toolbar layout reset to defaults.")
-                } label: {
-                    Label("Reset Toolbar Layout", systemImage: "arrow.counterclockwise")
-                }
+        Section {
+            Toggle("Tool Pointer Shadows", isOn: $model.appSettings.showToolPointerShadow)
+        } header: {
+            Text("Tool Pointer")
+        } footer: {
+            Text("Shows progressive Freeform-style cast shadows with conical pen, marker, highlighter, fill, and eraser silhouettes.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
 
         #if os(iOS)
         Section {
-            Picker("Touch Pan Gesture", selection: $model.appSettings.touchPanMode) {
+            Picker("", selection: $model.appSettings.touchPanMode) {
                 ForEach(CanvasTouchPanMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
         } header: {
             Text("Canvas Touch Pan")
@@ -589,16 +620,17 @@ struct SettingsView: View {
     private func toolbarSettingsTab(model: DrawingModel) -> some View {
         @Bindable var model = model
         Section {
-                Picker("Dock Position", selection: $model.appSettings.toolbarDockEdge) {
+                Picker("", selection: $model.appSettings.toolbarDockEdge) {
                     ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
                         Text(edge.rawValue).tag(edge)
                     }
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
         } header: {
             Text("Toolbar Dock")
         } footer: {
-            Text("Right-click the toolbar on the canvas anytime to customize or change dock position.")
+            Text("Drag the toolbar to any screen edge to tuck it away, or right-click to customize.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -719,19 +751,26 @@ struct SettingsView: View {
     @ViewBuilder
     private func palettesSettingsTab(model: DrawingModel) -> some View {
         Section {
-                Picker("Palette Theme", selection: $paletteEditDark) {
+                Picker("", selection: $paletteEditDark) {
                     Text("Light Mode").tag(false)
                     Text("Dark Mode").tag(true)
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
+        } header: {
+            Text("Palette Theme")
+        }
 
+        Section {
                 ForEach(Self.paletteTools, id: \.tool) { entry in
                     paletteEditorRow(tool: entry.tool, name: entry.name, icon: entry.icon)
                 }
         } header: {
-            Text("Color Palettes")
+            Text("Tool Swatches")
         } footer: {
-            Text("Customize the 8 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.")
+            Text("Customize the 9 preset swatches for each tool in Light and Dark mode. Custom palettes are saved automatically and included in exported settings files.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 
@@ -773,6 +812,8 @@ struct SettingsView: View {
             Text("PDF Reader")
         } footer: {
             Text("Applied automatically whenever you open a PDF document. You can still override view options per document from the PDF toolbar.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 
@@ -787,13 +828,15 @@ struct SettingsView: View {
                 }
 
                 Toggle(
-                    "Double-Click Read View to Edit (Esc to Exit)",
+                    "Double-Click Read View to Edit",
                     isOn: $model.appSettings.markdownDoubleClickToEdit
                 )
         } header: {
             Text("Markdown")
         } footer: {
             Text("Applied automatically whenever you create or open a Markdown (.md) file. You can still switch between Read, Split, and Edit per file from the toolbar. When quick edit is enabled, double-clicking in Read view switches to Edit view and pressing Esc returns to Read view.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 
@@ -830,6 +873,8 @@ struct SettingsView: View {
             Text("Backup & Restore")
         } footer: {
             Text("Exported settings files (.json) include appearance, canvas defaults, tool preferences, color palettes, and toolbar layout — and can be imported across macOS, iPadOS, and Web.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 
@@ -902,8 +947,12 @@ struct SettingsView: View {
         } footer: {
             #if os(macOS)
             Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to ~/tissue-box-diagnostics.log in your home directory. Logs never leave your device.")
+                .font(.caption)
+                .foregroundColor(.secondary)
             #else
             Text("Disabled by default. Enable this when the app is misbehaving to save local troubleshooting logs to Documents/tissue-box-diagnostics.log. Logs never leave your device.")
+                .font(.caption)
+                .foregroundColor(.secondary)
             #endif
         }
     }
@@ -972,73 +1021,70 @@ struct SettingsView: View {
 
     private func paletteEditorRow(tool: Tool, name: String, icon: String) -> some View {
         let colors = model.presetColors(for: tool, dark: paletteEditDark)
-        return HStack(alignment: .center, spacing: 10) {
-            HStack(spacing: 7) {
+        let columns = Array(repeating: GridItem(.flexible(minimum: 22), spacing: 6), count: 9)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.callout)
                     .foregroundColor(.secondary)
-                    .frame(width: 16, alignment: .center)
+                    .frame(width: 18, alignment: .center)
                 Text(name)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
+                    .font(.callout.weight(.semibold))
+                    .foregroundColor(.primary)
+                Spacer(minLength: 8)
+                Button {
+                    model.resetPresets(for: tool, dark: paletteEditDark)
+                    showStatus("Reset \(name) \(paletteEditDark ? "Dark" : "Light") palette.")
+                } label: {
+                    Label("Reset", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Reset \(name) palette")
+                .help("Reset \(name) palette to default colors")
+                .pointingHand()
             }
-            .frame(width: 92, alignment: .leading)
 
-            HStack(spacing: 7) {
+            LazyVGrid(columns: columns, alignment: .center, spacing: 6) {
                 ForEach(colors.indices, id: \.self) { idx in
                     let swatchColor = colors[idx]
-                    ColorPicker(
-                        "",
-                        selection: Binding(
-                            get: {
-                                let current = model.presetColors(for: tool, dark: paletteEditDark)
-                                return current.indices.contains(idx) ? current[idx] : .black
-                            },
-                            set: { newColor in
-                                model.updatePresetColor(for: tool, index: idx, dark: paletteEditDark, to: newColor)
-                            }
-                        ),
-                        supportsOpacity: false
-                    )
-                    .labelsHidden()
-                    .frame(width: 22, height: 22)
-                    .opacity(0.02)
-                    .clipped()
-                    .clipShape(Circle())
-                    .overlay {
+                    ZStack {
                         Circle()
                             .fill(swatchColor)
                             .overlay(
                                 Circle()
-                                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 1)
+                                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
                             )
                             .shadow(color: Color.black.opacity(0.14), radius: 1.5, y: 0.75)
+                            .frame(width: 24, height: 24)
                             .allowsHitTesting(false)
+
+                        ColorPicker(
+                            "",
+                            selection: Binding(
+                                get: {
+                                    let current = model.presetColors(for: tool, dark: paletteEditDark)
+                                    return current.indices.contains(idx) ? current[idx] : .black
+                                },
+                                set: { newColor in
+                                    model.updatePresetColor(for: tool, index: idx, dark: paletteEditDark, to: newColor)
+                                }
+                            ),
+                            supportsOpacity: false
+                        )
+                        .labelsHidden()
+                        .frame(width: 24, height: 24)
+                        .clipped()
+                        .opacity(0.02)
+                        .contentShape(Circle())
                     }
-                    .frame(width: 22, height: 22)
-                    .contentShape(Circle())
+                    .frame(width: 26, height: 26)
                     .help("\(name) preset \(idx + 1)")
                     .pointingHand()
                 }
             }
-
-            Spacer(minLength: 6)
-
-            Button {
-                model.resetPresets(for: tool, dark: paletteEditDark)
-                showStatus("Reset \(name) \(paletteEditDark ? "Dark" : "Light") palette.")
-            } label: {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Reset \(name) palette")
-            .help("Reset \(name) palette to default colors")
-            .pointingHand()
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
     }
 }

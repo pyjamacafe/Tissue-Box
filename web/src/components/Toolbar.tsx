@@ -5,12 +5,69 @@ import {
   isSelectionTool,
   type CanvasBackground,
   type Tool,
+  type ToolbarDockEdge,
   type ToolbarItemID,
 } from '../types/model';
 import { Icon, type IconName } from './Icons';
 import { SealShieldIcon } from './PDFDigitalSignatureUI';
 import type { PDFDigitalSignatureStatus } from '../engine/pdfDigitalSignature';
 import { parsePDFPageQuery } from './PDFNavigation';
+
+/**
+ * Evaluates whether dragging the floating toolbar should tuck it into an edge.
+ * Returns the target dock edge when armed to tuck, or `null` to spring back.
+ */
+export function evaluateToolbarEdgeTuck(
+  dockEdge: ToolbarDockEdge,
+  dx: number,
+  dy: number,
+  pointerX: number,
+  pointerY: number,
+  containerWidth: number,
+  containerHeight: number
+): ToolbarDockEdge | null {
+  const pushThreshold = 26;
+  const nearCurrentEdge = 18;
+  const minCurrentDrag = 12;
+  const otherEdgeMargin = 24;
+  const minCrossDrag = 44;
+
+  if (dockEdge === 'top') {
+    if (dy <= -pushThreshold || (dy <= -minCurrentDrag && pointerY <= nearCurrentEdge)) {
+      return 'top';
+    }
+  } else if (dockEdge === 'bottom') {
+    if (
+      dy >= pushThreshold ||
+      (dy >= minCurrentDrag && containerHeight > 0 && pointerY >= containerHeight - nearCurrentEdge)
+    ) {
+      return 'bottom';
+    }
+  } else if (dockEdge === 'left') {
+    if (dx <= -pushThreshold || (dx <= -minCurrentDrag && pointerX <= nearCurrentEdge)) {
+      return 'left';
+    }
+  } else if (dockEdge === 'right') {
+    if (
+      dx >= pushThreshold ||
+      (dx >= minCurrentDrag && containerWidth > 0 && pointerX >= containerWidth - nearCurrentEdge)
+    ) {
+      return 'right';
+    }
+  }
+
+  if (Math.hypot(dx, dy) < minCrossDrag || containerWidth <= 0 || containerHeight <= 0) {
+    return null;
+  }
+  const candidates: Array<{ edge: ToolbarDockEdge; dist: number }> = [
+    { edge: 'top', dist: pointerY },
+    { edge: 'bottom', dist: containerHeight - pointerY },
+    { edge: 'left', dist: pointerX },
+    { edge: 'right', dist: containerWidth - pointerX },
+  ];
+  candidates.sort((a, b) => a.dist - b.dist);
+  return candidates[0].dist <= otherEdgeMargin ? candidates[0].edge : null;
+}
 
 export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions';
 
@@ -158,6 +215,93 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
   );
   const [draggedItem, setDraggedItem] = useState<ToolbarItemID | null>(null);
   const [trayDropActive, setTrayDropActive] = useState(false);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDraggingBar, setIsDraggingBar] = useState(false);
+  const [armedTuckEdge, setArmedTuckEdge] = useState<ToolbarDockEdge | null>(null);
+  const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (props.isCustomizing || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('input, select, textarea')) return;
+
+    dragCleanupRef.current?.();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialEdge = state.appSettings.toolbarDockEdge;
+    let dragging = false;
+    let latestArmed: ToolbarDockEdge | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < 10) return;
+        dragging = true;
+        suppressClickRef.current = true;
+        setIsDraggingBar(true);
+      }
+      setDragOffset({ x: dx, y: dy });
+      const nextArmed = evaluateToolbarEdgeTuck(
+        initialEdge,
+        dx,
+        dy,
+        ev.clientX,
+        ev.clientY,
+        window.innerWidth,
+        window.innerHeight
+      );
+      if (nextArmed !== latestArmed) {
+        latestArmed = nextArmed;
+        setArmedTuckEdge(nextArmed);
+      }
+    };
+
+    const finish = (commit: boolean) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      dragCleanupRef.current = null;
+
+      if (dragging) {
+        if (commit && latestArmed) {
+          props.setSettingsTool(null);
+          props.setShowScenes(false);
+          props.setShowMore(false);
+          if (latestArmed !== initialEdge) {
+            drawingStore.setAppSettings({ toolbarDockEdge: latestArmed });
+          }
+          drawingStore.setToolbarTucked(true);
+        }
+        setIsDraggingBar(false);
+        setArmedTuckEdge(null);
+        setDragOffset({ x: 0, y: 0 });
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    dragCleanupRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+  };
   const [activeMoreTab, setActiveMoreTab] = useState<'tools' | 'actions' | 'export' | 'config'>('tools');
   const [isEditingPageNum, setIsEditingPageNum] = useState(false);
   const [pageNumDraft, setPageNumDraft] = useState('');
@@ -479,8 +623,24 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       <div
         className={`glass-capsule toolbar-bar ${isVertical ? 'vertical' : ''} ${
           props.isCustomizing ? 'customizing' : ''
-        }`}
-        onPointerDown={(e) => e.stopPropagation()}
+        } ${isDraggingBar ? 'dragging' : ''} ${armedTuckEdge ? 'armed-tuck' : ''}`}
+        style={
+          dragOffset.x !== 0 || dragOffset.y !== 0 || armedTuckEdge
+            ? {
+                transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)${
+                  armedTuckEdge ? ' scale(0.96)' : ''
+                }`,
+              }
+            : undefined
+        }
+        onPointerDown={handleBarPointerDown}
+        onClickCapture={(e) => {
+          if (suppressClickRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            suppressClickRef.current = false;
+          }
+        }}
         onContextMenu={(e) => {
           if (isPDFMode) return;
           e.preventDefault();
@@ -1072,36 +1232,6 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             </button>
           </>
         ) : null}
-
-        {!props.isCustomizing && (() => {
-          const tuckIcon: IconName =
-            state.appSettings.toolbarDockEdge === 'top'
-              ? 'chevronUp'
-              : state.appSettings.toolbarDockEdge === 'bottom'
-              ? 'chevronDown'
-              : state.appSettings.toolbarDockEdge === 'left'
-              ? 'chevronLeft'
-              : 'chevronRight';
-          return (
-            <>
-              <div className="toolbar-divider" />
-              <button
-                type="button"
-                className="toolbar-btn toolbar-tuck-btn"
-                data-tooltip="Tuck Toolbar"
-                aria-label="Tuck Toolbar"
-                onClick={() => {
-                  props.setSettingsTool(null);
-                  props.setShowScenes(false);
-                  props.setShowMore(false);
-                  drawingStore.setToolbarTucked(true);
-                }}
-              >
-                <Icon name={tuckIcon} size={15} />
-              </button>
-            </>
-          );
-        })()}
       </div>
 
       {/* Pages Sub-Toolbar */}
@@ -1780,6 +1910,21 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             ))}
           </div>
           <div className="toolbar-ctx-divider" />
+          <button
+            type="button"
+            role="menuitem"
+            className="toolbar-ctx-item"
+            onClick={() => {
+              props.setSettingsTool(null);
+              props.setShowScenes(false);
+              props.setShowMore(false);
+              setToolbarCtxMenu(null);
+              drawingStore.setToolbarTucked(true);
+            }}
+          >
+            <Icon name="dock" size={14} />
+            <span>Tuck Toolbar</span>
+          </button>
           <button
             type="button"
             role="menuitem"

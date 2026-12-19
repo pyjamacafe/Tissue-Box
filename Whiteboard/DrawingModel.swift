@@ -20,6 +20,7 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
     let isSharpie: Bool
     let isHighlighter: Bool
     var zOrder: Int? = nil
+    var groupId: UUID? = nil
 
     init(
         id: UUID = UUID(),
@@ -31,7 +32,8 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         isCatmullRom: Bool = false,
         isSharpie: Bool = false,
         isHighlighter: Bool = false,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.points = points
@@ -43,6 +45,7 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         self.isSharpie = isSharpie
         self.isHighlighter = isHighlighter
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     init(
@@ -55,7 +58,8 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         isCatmullRom: Bool = false,
         isSharpie: Bool = false,
         isHighlighter: Bool = false,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.points = points
@@ -67,10 +71,11 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         self.isSharpie = isSharpie
         self.isHighlighter = isHighlighter
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, points, color, lineWidth, isEraser, presetIndex, isCatmullRom, isSharpie, isHighlighter, zOrder
+        case id, points, color, lineWidth, isEraser, presetIndex, isCatmullRom, isSharpie, isHighlighter, zOrder, groupId
     }
 
     init(from decoder: Decoder) throws {
@@ -85,6 +90,7 @@ nonisolated struct Stroke: Identifiable, Codable, Sendable {
         isSharpie = try c.decodeIfPresent(Bool.self, forKey: .isSharpie) ?? false
         isHighlighter = try c.decodeIfPresent(Bool.self, forKey: .isHighlighter) ?? false
         zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
+        groupId = try? c.decodeIfPresent(UUID.self, forKey: .groupId)
     }
 
     var uiColor: Color { color.color }
@@ -544,11 +550,12 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
     var strokeDash: StrokeDashStyle
     var label: String?
     var zOrder: Int? = nil
+    var groupId: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, start, end, color, presetIndex, lineWidth, isFilled, rotation
         case connectorStyle, startBinding, endBinding
-        case startArrowhead, endArrowhead, strokeDash, label, zOrder
+        case startArrowhead, endArrowhead, strokeDash, label, zOrder, groupId
     }
 
     init(
@@ -568,7 +575,8 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         endArrowhead: ConnectorArrowhead? = nil,
         strokeDash: StrokeDashStyle = .solid,
         label: String? = nil,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -588,6 +596,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     init(
@@ -607,7 +616,8 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         endArrowhead: ConnectorArrowhead? = nil,
         strokeDash: StrokeDashStyle = .solid,
         label: String? = nil,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -627,6 +637,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     init(from decoder: Decoder) throws {
@@ -649,6 +660,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         let rawLabel = try c.decodeIfPresent(String.self, forKey: .label)?.trimmingCharacters(in: .whitespacesAndNewlines)
         label = (rawLabel?.isEmpty == false) ? rawLabel : nil
         zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
+        groupId = try? c.decodeIfPresent(UUID.self, forKey: .groupId)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -681,6 +693,7 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
             try c.encode(trimmedLabel, forKey: .label)
         }
         try c.encodeIfPresent(zOrder, forKey: .zOrder)
+        try c.encodeIfPresent(groupId, forKey: .groupId)
     }
 
     var uiColor: Color { color.color }
@@ -1237,6 +1250,13 @@ nonisolated struct CanvasShape: Identifiable, Codable, Equatable, Sendable {
         case .line, .arrow:
             return false
         }
+    }
+
+    /// Returns whether `point` lies near the perimeter/outline of this shape (ignoring `isFilled`).
+    func outlineContainsPoint(_ point: CGPoint, tolerance: CGFloat = 10) -> Bool {
+        var outlineCopy = self
+        outlineCopy.isFilled = false
+        return outlineCopy.containsPoint(point, tolerance: tolerance)
     }
 
     /// Returns whether `point` lies inside the 2D shape's interior (regardless of fill).
@@ -1804,6 +1824,8 @@ struct AppSettings: Codable, Equatable {
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
     var touchPanMode: CanvasTouchPanMode = .singleFinger
+    var showToolPointerShadow: Bool = true
+    var enableShapeDetection: Bool = true
     var exportThemeMode: ExportThemeMode = .matchTheme
     var showPDFPageShadow: Bool = true
     var defaultPDFScrollMode: PDFScrollMode = .continuous
@@ -1827,7 +1849,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
-             toolbarDockEdge, touchPanMode, exportThemeMode, showPDFPageShadow,
+             toolbarDockEdge, touchPanMode, showToolPointerShadow, enableShapeDetection, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
              defaultMarkdownViewMode, markdownDoubleClickToEdit,
@@ -1851,6 +1873,8 @@ struct AppSettings: Codable, Equatable {
         isWarmPaper = try c.decodeIfPresent(Bool.self, forKey: .isWarmPaper) ?? false
         toolbarDockEdge = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDockEdge) ?? .top
         touchPanMode = try c.decodeIfPresent(CanvasTouchPanMode.self, forKey: .touchPanMode) ?? .singleFinger
+        showToolPointerShadow = try c.decodeIfPresent(Bool.self, forKey: .showToolPointerShadow) ?? true
+        enableShapeDetection = try c.decodeIfPresent(Bool.self, forKey: .enableShapeDetection) ?? true
         exportThemeMode = try c.decodeIfPresent(ExportThemeMode.self, forKey: .exportThemeMode) ?? .matchTheme
         showPDFPageShadow = try c.decodeIfPresent(Bool.self, forKey: .showPDFPageShadow) ?? true
         defaultPDFScrollMode = try c.decodeIfPresent(PDFScrollMode.self, forKey: .defaultPDFScrollMode) ?? .continuous
@@ -1877,6 +1901,8 @@ struct AppSettings: Codable, Equatable {
         try c.encode(isWarmPaper, forKey: .isWarmPaper)
         try c.encode(toolbarDockEdge, forKey: .toolbarDockEdge)
         try c.encode(touchPanMode, forKey: .touchPanMode)
+        try c.encode(showToolPointerShadow, forKey: .showToolPointerShadow)
+        try c.encode(enableShapeDetection, forKey: .enableShapeDetection)
         try c.encode(exportThemeMode, forKey: .exportThemeMode)
         try c.encode(showPDFPageShadow, forKey: .showPDFPageShadow)
         try c.encode(defaultPDFScrollMode, forKey: .defaultPDFScrollMode)
@@ -1901,6 +1927,8 @@ struct AppSettings: Codable, Equatable {
             && lhs.isWarmPaper == rhs.isWarmPaper
             && lhs.toolbarDockEdge == rhs.toolbarDockEdge
             && lhs.touchPanMode == rhs.touchPanMode
+            && lhs.showToolPointerShadow == rhs.showToolPointerShadow
+            && lhs.enableShapeDetection == rhs.enableShapeDetection
             && lhs.exportThemeMode == rhs.exportThemeMode
             && lhs.showPDFPageShadow == rhs.showPDFPageShadow
             && lhs.defaultPDFScrollMode == rhs.defaultPDFScrollMode
@@ -2533,6 +2561,59 @@ final class DrawingModel {
     var canvasWalkthroughStep: Int = 0
     var isToolbarVisible: Bool = true
     var isToolbarTucked: Bool = false
+
+    /// Evaluates whether dragging the floating toolbar should tuck it into an edge.
+    /// Returns the target `ToolbarDockEdge` when armed to tuck, or `nil` to spring back.
+    nonisolated static func evaluateToolbarEdgeTuck(
+        dockEdge: ToolbarDockEdge,
+        translation: CGSize,
+        pointerLocation: CGPoint,
+        containerSize: CGSize
+    ) -> ToolbarDockEdge? {
+        let pushThreshold: CGFloat = 26
+        let nearCurrentEdge: CGFloat = 18
+        let minCurrentDrag: CGFloat = 12
+        let otherEdgeMargin: CGFloat = 24
+        let minCrossDrag: CGFloat = 44
+
+        let dx = translation.width
+        let dy = translation.height
+        let px = pointerLocation.x
+        let py = pointerLocation.y
+        let w = containerSize.width
+        let h = containerSize.height
+
+        switch dockEdge {
+        case .top:
+            if dy <= -pushThreshold || (dy <= -minCurrentDrag && py <= nearCurrentEdge) {
+                return .top
+            }
+        case .bottom:
+            if dy >= pushThreshold || (dy >= minCurrentDrag && h > 0 && py >= h - nearCurrentEdge) {
+                return .bottom
+            }
+        case .left:
+            if dx <= -pushThreshold || (dx <= -minCurrentDrag && px <= nearCurrentEdge) {
+                return .left
+            }
+        case .right:
+            if dx >= pushThreshold || (dx >= minCurrentDrag && w > 0 && px >= w - nearCurrentEdge) {
+                return .right
+            }
+        }
+
+        guard hypot(dx, dy) >= minCrossDrag, w > 0, h > 0 else { return nil }
+        let distances: [(ToolbarDockEdge, CGFloat)] = [
+            (.top, py),
+            (.bottom, h - py),
+            (.left, px),
+            (.right, w - px),
+        ]
+        if let nearest = distances.min(by: { $0.1 < $1.1 }), nearest.1 <= otherEdgeMargin {
+            return nearest.0
+        }
+        return nil
+    }
     var showWelcome: Bool = true
     enum PendingExternalFileKind: Equatable {
         case wb
@@ -3198,6 +3279,8 @@ final class DrawingModel {
         var isWarmPaper: Bool?
         var toolbarDockEdge: String?
         var touchPanMode: String?
+        var showToolPointerShadow: Bool?
+        var enableShapeDetection: Bool?
         var revealSettingsOnSingleTap: Bool?
         var pencilOnly: Bool?
         var exportThemeMode: String?
@@ -3381,6 +3464,8 @@ final class DrawingModel {
                 isWarmPaper: appSettings.isWarmPaper,
                 toolbarDockEdge: dockStr,
                 touchPanMode: appSettings.touchPanMode.rawValue,
+                showToolPointerShadow: appSettings.showToolPointerShadow,
+                enableShapeDetection: appSettings.enableShapeDetection,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
                 pencilOnly: appSettings.pencilOnly,
                 exportThemeMode: appSettings.exportThemeMode.rawValue,
@@ -3527,6 +3612,12 @@ final class DrawingModel {
             }
             if let panRaw = app.touchPanMode, let panMode = CanvasTouchPanMode(rawValue: panRaw) {
                 appSettings.touchPanMode = panMode
+            }
+            if let showShadow = app.showToolPointerShadow {
+                appSettings.showToolPointerShadow = showShadow
+            }
+            if let shapeDetect = app.enableShapeDetection {
+                appSettings.enableShapeDetection = shapeDetect
             }
             if let tap = app.revealSettingsOnSingleTap {
                 appSettings.revealSettingsOnSingleTap = tap
@@ -4939,18 +5030,251 @@ final class DrawingModel {
             return false
         }
         saveState()
-        let shape = FillShape(
+        var shape = FillShape(
             contours: contours,
             color: fillColor,
             opacity: fillSettings.opacity,
             presetIndex: fillPresetIndex
         )
+        let boundary = findEnclosingBoundaryForFill(shape, shapes: shapes, strokes: strokes)
+        if boundary.shapeId != nil || !boundary.strokeIds.isEmpty {
+            let existingGroup = boundary.shapeId.flatMap { sid in shapes.first(where: { $0.id == sid })?.groupId }
+                ?? strokes.first(where: { boundary.strokeIds.contains($0.id) && $0.groupId != nil })?.groupId
+            let gid = existingGroup ?? UUID()
+            shape.groupId = gid
+            if let sid = boundary.shapeId, let idx = shapes.firstIndex(where: { $0.id == sid }) {
+                shapes[idx].groupId = gid
+            }
+            if !boundary.strokeIds.isEmpty {
+                for i in strokes.indices where boundary.strokeIds.contains(strokes[i].id) {
+                    strokes[i].groupId = gid
+                }
+            }
+        }
         if fillSettings.overlapMode == .replace {
             applyReplaceFillSubtraction(for: shape)
         }
         fills.append(shape)
         updateUndoRedo()
         scheduleAutoSave()
+        return true
+    }
+
+    // MARK: - Shape & Fill Grouping
+
+    private static func sampleContourPoints(_ contour: [CGPoint], maxSamples: Int = 24) -> [CGPoint] {
+        guard contour.count > maxSamples else { return contour }
+        var out: [CGPoint] = []
+        out.reserveCapacity(maxSamples)
+        let step = Double(contour.count) / Double(maxSamples)
+        for i in 0..<maxSamples {
+            let idx = min(contour.count - 1, Int((Double(i) * step).rounded(.down)))
+            out.append(contour[idx])
+        }
+        return out
+    }
+
+    private static func strokeMinDistSq(from point: CGPoint, to stroke: Stroke) -> CGFloat {
+        guard stroke.points.count >= 2 else {
+            return stroke.points.first.map { GeometryEngine.distanceSquared(point, $0) } ?? .greatestFiniteMagnitude
+        }
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in 0..<(stroke.points.count - 1) {
+            let d2 = GeometryEngine.pointSegmentDistanceSquared(point, stroke.points[i], stroke.points[i + 1])
+            if d2 < best { best = d2 }
+        }
+        return best
+    }
+
+    private func findEnclosingBoundaryForFill(
+        _ fill: FillShape,
+        shapes: [CanvasShape],
+        strokes: [Stroke]
+    ) -> (shapeId: UUID?, strokeIds: Set<UUID>) {
+        let fillBox = fill.boundingBox()
+        guard !fillBox.isNull, fillBox.width > 1, fillBox.height > 1 else { return (nil, []) }
+        guard let outer = fill.contours.max(by: { $0.count < $1.count }), outer.count >= 3 else {
+            return (nil, [])
+        }
+        let samples = Self.sampleContourPoints(outer, maxSamples: 24)
+        guard !samples.isEmpty else { return (nil, []) }
+
+        // 1. Prefer the smallest enclosing non-line CanvasShape whose outline hugs the fill contour.
+        var bestShapeId: UUID?
+        var bestShapeArea = CGFloat.greatestFiniteMagnitude
+        for sh in shapes where !sh.kind.isLineLike {
+            let pad = max(14, sh.lineWidth + 8)
+            let shBox = sh.rotatedBoundingBox()
+            guard !shBox.isNull, shBox.insetBy(dx: -pad, dy: -pad).contains(fillBox) else { continue }
+            guard fillBox.width >= shBox.width * 0.55, fillBox.height >= shBox.height * 0.55 else { continue }
+            var nearCount = 0
+            for pt in samples {
+                if sh.outlineContainsPoint(pt, tolerance: pad) { nearCount += 1 }
+            }
+            if Double(nearCount) / Double(samples.count) >= 0.65 {
+                let area = shBox.width * shBox.height
+                if area < bestShapeArea {
+                    bestShapeArea = area
+                    bestShapeId = sh.id
+                }
+            }
+        }
+        if let sid = bestShapeId {
+            return (sid, [])
+        }
+
+        // 2. Otherwise check non-eraser, non-highlighter strokes (single closed stroke or multi-stroke enclosure).
+        var singleStrokeMatch: (id: UUID, area: CGFloat)?
+        var multiCandidates: [(id: UUID, hitIndices: Set<Int>)] = []
+        let queryPad: CGFloat = 24
+        let paddedFill = fillBox.insetBy(dx: -queryPad, dy: -queryPad)
+
+        for s in strokes where !s.isEraser && !s.isHighlighter && s.points.count >= 2 {
+            let sBox = GeometryEngine.strokeBounds(s)
+            guard !sBox.isNull, sBox.intersects(paddedFill) else { continue }
+            let pad = max(14, s.lineWidth + 8)
+            let padSq = pad * pad
+
+            var hitIndices = Set<Int>()
+            for (i, pt) in samples.enumerated() {
+                if Self.strokeMinDistSq(from: pt, to: s) <= padSq {
+                    hitIndices.insert(i)
+                }
+            }
+            let coverage = Double(hitIndices.count) / Double(samples.count)
+            if sBox.insetBy(dx: -pad, dy: -pad).contains(fillBox),
+               fillBox.width >= sBox.width * 0.55,
+               fillBox.height >= sBox.height * 0.55,
+               coverage >= 0.65 {
+                let area = sBox.width * sBox.height
+                if singleStrokeMatch == nil || area < singleStrokeMatch!.area {
+                    singleStrokeMatch = (s.id, area)
+                }
+            }
+
+            // For multi-stroke boundaries, check how well the stroke itself hugs the fill contour.
+            let strokeSamples = Self.sampleContourPoints(s.points, maxSamples: 16)
+            var onFill = 0
+            for sp in strokeSamples {
+                for i in 0..<outer.count {
+                    let a = outer[i]
+                    let b = outer[(i + 1) % outer.count]
+                    if GeometryEngine.pointSegmentDistanceSquared(sp, a, b) <= padSq {
+                        onFill += 1
+                        break
+                    }
+                }
+            }
+            if !strokeSamples.isEmpty && Double(onFill) / Double(strokeSamples.count) >= 0.40 && !hitIndices.isEmpty {
+                multiCandidates.append((s.id, hitIndices))
+            }
+        }
+
+        if let match = singleStrokeMatch {
+            return (nil, [match.id])
+        }
+
+        if multiCandidates.count >= 2 && multiCandidates.count <= 6 {
+            var unionCovered = Set<Int>()
+            var ids = Set<UUID>()
+            for c in multiCandidates {
+                unionCovered.formUnion(c.hitIndices)
+                ids.insert(c.id)
+            }
+            if Double(unionCovered.count) / Double(samples.count) >= 0.70 {
+                return (nil, ids)
+            }
+        }
+
+        return (nil, [])
+    }
+
+    private func expandSelectionWithGroupedShapeFills(
+        strokeIds: inout Set<UUID>,
+        fillIds: inout Set<UUID>,
+        shapeIds: inout Set<UUID>
+    ) {
+        // Pass 1: explicit groupId closure across strokes, fills, and shapes.
+        var activeGroups = Set<UUID>()
+        for s in strokes where strokeIds.contains(s.id) {
+            if let g = s.groupId { activeGroups.insert(g) }
+        }
+        for f in fills where fillIds.contains(f.id) {
+            if let g = f.groupId { activeGroups.insert(g) }
+        }
+        for sh in shapes where shapeIds.contains(sh.id) {
+            if let g = sh.groupId { activeGroups.insert(g) }
+        }
+        if !activeGroups.isEmpty {
+            for s in strokes where s.groupId.map({ activeGroups.contains($0) }) == true {
+                strokeIds.insert(s.id)
+            }
+            for f in fills where f.groupId.map({ activeGroups.contains($0) }) == true {
+                fillIds.insert(f.id)
+            }
+            for sh in shapes where sh.groupId.map({ activeGroups.contains($0) }) == true {
+                shapeIds.insert(sh.id)
+            }
+        }
+
+        // Pass 2: geometric fallback for fills loaded from binary .wb (groupId == nil).
+        let ungroupedFills = fills.filter { $0.groupId == nil }
+        guard !ungroupedFills.isEmpty else { return }
+
+        var boundaryCache: [UUID: (shapeId: UUID?, strokeIds: Set<UUID>)] = [:]
+        func boundary(for fill: FillShape) -> (shapeId: UUID?, strokeIds: Set<UUID>) {
+            if let hit = boundaryCache[fill.id] { return hit }
+            let computed = findEnclosingBoundaryForFill(fill, shapes: shapes, strokes: strokes)
+            boundaryCache[fill.id] = computed
+            return computed
+        }
+
+        for fill in ungroupedFills where fillIds.contains(fill.id) {
+            let b = boundary(for: fill)
+            if let sid = b.shapeId { shapeIds.insert(sid) }
+            strokeIds.formUnion(b.strokeIds)
+        }
+
+        for sh in shapes where !sh.kind.isLineLike && shapeIds.contains(sh.id) {
+            let pad = max(14, sh.lineWidth + 8)
+            let shPadded = sh.rotatedBoundingBox().insetBy(dx: -pad, dy: -pad)
+            for fill in ungroupedFills where !fillIds.contains(fill.id) {
+                let fb = fill.boundingBox()
+                guard !fb.isNull, shPadded.contains(fb) else { continue }
+                if boundary(for: fill).shapeId == sh.id {
+                    fillIds.insert(fill.id)
+                }
+            }
+        }
+
+        let candidateStrokes = strokes.filter { strokeIds.contains($0.id) && !$0.isEraser && !$0.isHighlighter }
+        if !candidateStrokes.isEmpty {
+            for s in candidateStrokes {
+                let pad = max(14, s.lineWidth + 8)
+                let sPadded = GeometryEngine.strokeBounds(s).insetBy(dx: -pad, dy: -pad)
+                for fill in ungroupedFills where !fillIds.contains(fill.id) {
+                    let fb = fill.boundingBox()
+                    guard !fb.isNull, sPadded.intersects(fb) else { continue }
+                    let b = boundary(for: fill)
+                    if b.strokeIds.contains(s.id) {
+                        fillIds.insert(fill.id)
+                        strokeIds.formUnion(b.strokeIds)
+                    }
+                }
+            }
+        }
+    }
+
+    private func onlyGroupedFillsForSingleShape(_ shapeId: UUID) -> Bool {
+        if selectedFillIds.isEmpty { return true }
+        guard let sh = shapes.first(where: { $0.id == shapeId }) else { return false }
+        for f in fills where selectedFillIds.contains(f.id) {
+            if let g = f.groupId, let sg = sh.groupId, g == sg { continue }
+            if f.groupId == nil && findEnclosingBoundaryForFill(f, shapes: [sh], strokes: []).shapeId == shapeId {
+                continue
+            }
+            return false
+        }
         return true
     }
 
@@ -5069,11 +5393,13 @@ final class DrawingModel {
         }
 
         saveState()
+        let groupId: UUID? = fillSettings.drawOutline ? UUID() : nil
         let fillShape = FillShape(
             contours: [contour],
             color: fillColor,
             opacity: fillSettings.opacity,
-            presetIndex: fillPresetIndex
+            presetIndex: fillPresetIndex,
+            groupId: groupId
         )
         if fillSettings.overlapMode == .replace {
             applyReplaceFillSubtraction(for: fillShape)
@@ -5088,7 +5414,8 @@ final class DrawingModel {
                 isEraser: false,
                 presetIndex: penPresetIndex,
                 isCatmullRom: true,
-                isSharpie: false
+                isSharpie: false,
+                groupId: groupId
             )
             strokes.append(outlineStroke)
         }
@@ -5296,10 +5623,10 @@ final class DrawingModel {
               !isQuickConnecting,
               selectedShapeIds.count == 1,
               selectedStrokeIds.isEmpty,
-              selectedFillIds.isEmpty,
               selectedImageIds.isEmpty,
               selectedTextIds.isEmpty,
               let id = selectedShapeIds.first,
+              onlyGroupedFillsForSingleShape(id),
               let sh = shapes.first(where: { $0.id == id && !$0.kind.isLineLike })
         else { return [] }
         return sh.quickConnectHandles(scale: scale)
@@ -5515,9 +5842,9 @@ final class DrawingModel {
         guard selectedShapeIds.count == 1,
               selectedStrokeIds.isEmpty,
               selectedImageIds.isEmpty,
-              selectedFillIds.isEmpty,
               selectedTextIds.isEmpty,
-              let id = selectedShapeIds.first else { return nil }
+              let id = selectedShapeIds.first,
+              onlyGroupedFillsForSingleShape(id) else { return nil }
         return shapes.first(where: { $0.id == id })
     }
 
@@ -5826,6 +6153,7 @@ final class DrawingModel {
     /// when the user pauses briefly ("Draw & Hold"). Returns `true` if snapped.
     @discardableResult
     func snapCurrentStrokeToShape() -> Bool {
+        guard appSettings.enableShapeDetection else { return false }
         guard !isCurrentStrokeSnapped else { return false }
         guard var stroke = currentStroke, !stroke.isEraser, stroke.points.count >= 3 else { return false }
         guard let snapped = GeometryEngine.recognizeShape(from: stroke.points) else { return false }
@@ -6045,12 +6373,22 @@ final class DrawingModel {
         }
 
         saveState()
+        expandSelectionWithGroupedShapeFills(
+            strokeIds: &hitStrokes,
+            fillIds: &hitFills,
+            shapeIds: &hitShapes
+        )
         selectedStrokeIds = hitStrokes
         selectedFillIds = hitFills
         selectedImageIds = hitImages
         selectedShapeIds = hitShapes
         selectedTextIds = hitTexts
-        if let box = selectionBoundsRect(
+        if hitImages.isEmpty && hitTexts.isEmpty && hitStrokes.isEmpty && hitShapes.count == 1,
+           let sid = hitShapes.first,
+           shapes.first(where: { $0.id == sid })?.kind.isLineLike == false,
+           onlyGroupedFillsForSingleShape(sid) {
+            selectionBoundary = []
+        } else if let box = selectionBoundsRect(
             strokeIds: hitStrokes,
             fillIds: hitFills,
             imageIds: hitImages,
@@ -6297,16 +6635,58 @@ final class DrawingModel {
         case .text(let lbl):
             selectedTextIds = [lbl.id]
         case .stroke(let stroke):
-            selectedStrokeIds = [stroke.id]
-            if let box = GeometryEngine.boundingBox(of: [stroke], images: [], fills: [], padding: 8) {
+            var sIds: Set<UUID> = [stroke.id]
+            var fIds = Set<UUID>()
+            var shIds = Set<UUID>()
+            expandSelectionWithGroupedShapeFills(strokeIds: &sIds, fillIds: &fIds, shapeIds: &shIds)
+            selectedStrokeIds = sIds
+            selectedFillIds = fIds
+            selectedShapeIds = shIds
+            if let box = selectionBoundsRect(
+                strokeIds: sIds,
+                fillIds: fIds,
+                imageIds: [],
+                shapeIds: shIds,
+                textIds: [],
+                padding: 8
+            ) {
                 selectionBoundary = paddedBoundingPolygon(for: box)
             }
         case .shape(let shape):
-            selectedShapeIds = [shape.id]
+            var sIds = Set<UUID>()
+            var fIds = Set<UUID>()
+            var shIds: Set<UUID> = [shape.id]
+            expandSelectionWithGroupedShapeFills(strokeIds: &sIds, fillIds: &fIds, shapeIds: &shIds)
+            selectedStrokeIds = sIds
+            selectedFillIds = fIds
+            selectedShapeIds = shIds
+            if !sIds.isEmpty,
+               let box = selectionBoundsRect(strokeIds: sIds, fillIds: fIds, imageIds: [], shapeIds: shIds, textIds: [], padding: 8) {
+                selectionBoundary = paddedBoundingPolygon(for: box)
+            }
         case .fill(let fill):
-            selectedFillIds = [fill.id]
-            let box = fill.boundingBox().insetBy(dx: -8, dy: -8)
-            selectionBoundary = paddedBoundingPolygon(for: box)
+            var sIds = Set<UUID>()
+            var fIds: Set<UUID> = [fill.id]
+            var shIds = Set<UUID>()
+            expandSelectionWithGroupedShapeFills(strokeIds: &sIds, fillIds: &fIds, shapeIds: &shIds)
+            selectedStrokeIds = sIds
+            selectedFillIds = fIds
+            selectedShapeIds = shIds
+            if sIds.isEmpty && shIds.count == 1,
+               let sid = shIds.first,
+               shapes.first(where: { $0.id == sid })?.kind.isLineLike == false,
+               onlyGroupedFillsForSingleShape(sid) {
+                selectionBoundary = []
+            } else if let box = selectionBoundsRect(
+                strokeIds: sIds,
+                fillIds: fIds,
+                imageIds: [],
+                shapeIds: shIds,
+                textIds: [],
+                padding: 8
+            ) {
+                selectionBoundary = paddedBoundingPolygon(for: box)
+            }
         case .image(let imgId):
             selectedImageIds = [imgId]
         }
@@ -6393,6 +6773,11 @@ final class DrawingModel {
         }
 
         saveState()
+        expandSelectionWithGroupedShapeFills(
+            strokeIds: &hitStrokes,
+            fillIds: &hitFills,
+            shapeIds: &hitShapes
+        )
         selectedStrokeIds = hitStrokes
         selectedFillIds = hitFills
         selectedImageIds = hitImages
@@ -6400,7 +6785,12 @@ final class DrawingModel {
         selectedTextIds = hitTexts
         selectedPDFRedactionId = nil
         selectedPDFLoupeId = nil
-        if let box = selectionBoundsRect(
+        if hitImages.isEmpty && hitTexts.isEmpty && hitStrokes.isEmpty && hitShapes.count == 1,
+           let sid = hitShapes.first,
+           shapes.first(where: { $0.id == sid })?.kind.isLineLike == false,
+           onlyGroupedFillsForSingleShape(sid) {
+            selectionBoundary = []
+        } else if let box = selectionBoundsRect(
             strokeIds: hitStrokes,
             fillIds: hitFills,
             imageIds: hitImages,
@@ -6545,9 +6935,10 @@ final class DrawingModel {
            let img = placedImages.first(where: { $0.id == id }) {
             return GeometryEngine.normalizeAngle(img.cgRotation + liveRotDelta)
         }
-        if selectedStrokeIds.isEmpty && selectedFillIds.isEmpty && selectedImageIds.isEmpty && selectedTextIds.isEmpty,
+        if selectedStrokeIds.isEmpty && selectedImageIds.isEmpty && selectedTextIds.isEmpty,
            selectedShapeIds.count == 1,
            let id = selectedShapeIds.first,
+           onlyGroupedFillsForSingleShape(id),
            let sh = shapes.first(where: { $0.id == id }),
            !sh.kind.isLineLike {
             return GeometryEngine.normalizeAngle(sh.cgRotation + liveRotDelta)
@@ -6807,7 +7198,8 @@ final class DrawingModel {
                     isCatmullRom: s.isCatmullRom,
                     isSharpie: s.isSharpie,
                     isHighlighter: s.isHighlighter,
-                    zOrder: s.zOrder
+                    zOrder: s.zOrder,
+                    groupId: s.groupId
                 )
             }
         }
@@ -6820,7 +7212,8 @@ final class DrawingModel {
                     codableColor: f.color,
                     opacity: f.opacity,
                     presetIndex: f.presetIndex,
-                    zOrder: f.zOrder
+                    zOrder: f.zOrder,
+                    groupId: f.groupId
                 )
             }
         }
@@ -6856,7 +7249,8 @@ final class DrawingModel {
                         endArrowhead: orig.endArrowhead,
                         strokeDash: orig.strokeDash,
                         label: orig.label,
-                        zOrder: sh.zOrder
+                        zOrder: sh.zOrder,
+                        groupId: orig.groupId
                     )
                 } else {
                     let origCenter = orig.cgCenter
@@ -6878,7 +7272,8 @@ final class DrawingModel {
                         endArrowhead: orig.endArrowhead,
                         strokeDash: orig.strokeDash,
                         label: orig.label,
-                        zOrder: sh.zOrder
+                        zOrder: sh.zOrder,
+                        groupId: orig.groupId
                     )
                 }
             }
@@ -6953,7 +7348,8 @@ final class DrawingModel {
                         isCatmullRom: s.isCatmullRom,
                         isSharpie: s.isSharpie,
                         isHighlighter: s.isHighlighter,
-                        zOrder: s.zOrder
+                        zOrder: s.zOrder,
+                        groupId: s.groupId
                     )
                 }
             }
@@ -6966,7 +7362,8 @@ final class DrawingModel {
                         codableColor: f.color,
                         opacity: f.opacity,
                         presetIndex: f.presetIndex,
-                        zOrder: f.zOrder
+                        zOrder: f.zOrder,
+                        groupId: f.groupId
                     )
                 }
             }
@@ -7003,7 +7400,8 @@ final class DrawingModel {
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
                             label: sh.label,
-                            zOrder: sh.zOrder
+                            zOrder: sh.zOrder,
+                            groupId: sh.groupId
                         )
                     } else {
                         let origCenter = sh.cgCenter
@@ -7025,7 +7423,8 @@ final class DrawingModel {
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
                             label: sh.label,
-                            zOrder: sh.zOrder
+                            zOrder: sh.zOrder,
+                            groupId: sh.groupId
                         )
                     }
                 }
@@ -7137,7 +7536,8 @@ final class DrawingModel {
                         isCatmullRom: s.isCatmullRom,
                         isSharpie: s.isSharpie,
                         isHighlighter: s.isHighlighter,
-                        zOrder: s.zOrder
+                        zOrder: s.zOrder,
+                        groupId: s.groupId
                     )
                 }
             }
@@ -7150,7 +7550,8 @@ final class DrawingModel {
                         codableColor: f.color,
                         opacity: f.opacity,
                         presetIndex: f.presetIndex,
-                        zOrder: f.zOrder
+                        zOrder: f.zOrder,
+                        groupId: f.groupId
                     )
                 }
             }
@@ -7207,7 +7608,8 @@ final class DrawingModel {
                             endArrowhead: sh.endArrowhead,
                             strokeDash: sh.strokeDash,
                             label: sh.label,
-                            zOrder: sh.zOrder
+                            zOrder: sh.zOrder,
+                            groupId: sh.groupId
                         )
                     }
                 }
@@ -7440,7 +7842,8 @@ final class DrawingModel {
                     isCatmullRom: s.isCatmullRom,
                     isSharpie: s.isSharpie,
                     isHighlighter: s.isHighlighter,
-                    zOrder: s.zOrder
+                    zOrder: s.zOrder,
+                    groupId: s.groupId
                 )
             }
         }
@@ -7456,7 +7859,7 @@ final class DrawingModel {
                 let shifted = fill.contours.map { loop in
                     loop.map { CGPoint(x: $0.x + offset.width, y: $0.y + offset.height) }
                 }
-                return FillShape(id: fill.id, contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: fill.zOrder)
+                return FillShape(id: fill.id, contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: fill.zOrder, groupId: fill.groupId)
             }
         }
         if !selectedShapeIds.isEmpty {
@@ -7481,7 +7884,8 @@ final class DrawingModel {
                     endArrowhead: sh.endArrowhead,
                     strokeDash: sh.strokeDash,
                     label: sh.label,
-                    zOrder: sh.zOrder
+                    zOrder: sh.zOrder,
+                    groupId: sh.groupId
                 )
             }
             refreshBoundConnectors()
@@ -7636,8 +8040,66 @@ final class DrawingModel {
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
                         label: sh.label,
-                        zOrder: sh.zOrder
+                        zOrder: sh.zOrder,
+                        groupId: sh.groupId
                     )
+                }
+                // Scale grouped fills in lockstep with the resized 2D shape in its unrotated local frame.
+                let oldW = resizeStartRect.width
+                let oldH = resizeStartRect.height
+                if oldW > 0.5 && oldH > 0.5 {
+                    let sx = finalRect.width / oldW
+                    let sy = finalRect.height / oldH
+                    let oldCenter = CGPoint(x: resizeStartRect.midX, y: resizeStartRect.midY)
+                    let newCenter = CGPoint(x: finalRect.midX, y: finalRect.midY)
+                    let cosNeg = cos(-rot), sinNeg = sin(-rot)
+                    let cosPos = cos(rot), sinPos = sin(rot)
+                    let targetGroup = existing.groupId
+                    let hasGroupedFill = fills.contains { f in
+                        selectedFillIds.contains(f.id) || (targetGroup != nil && f.groupId == targetGroup)
+                    }
+                    if hasGroupedFill {
+                        fills = fills.map { f in
+                            guard selectedFillIds.contains(f.id) || (targetGroup != nil && f.groupId == targetGroup) else {
+                                return f
+                            }
+                            let mapped = f.contours.map { loop in
+                                loop.map { pt -> CGPoint in
+                                    let lx: CGFloat
+                                    let ly: CGFloat
+                                    if rot != 0 {
+                                        let dx = pt.x - oldCenter.x
+                                        let dy = pt.y - oldCenter.y
+                                        lx = oldCenter.x + dx * cosNeg - dy * sinNeg
+                                        ly = oldCenter.y + dx * sinNeg + dy * cosNeg
+                                    } else {
+                                        lx = pt.x
+                                        ly = pt.y
+                                    }
+                                    let nx = finalRect.minX + (lx - resizeStartRect.minX) * sx
+                                    let ny = finalRect.minY + (ly - resizeStartRect.minY) * sy
+                                    if rot != 0 {
+                                        let dx = nx - newCenter.x
+                                        let dy = ny - newCenter.y
+                                        return CGPoint(
+                                            x: newCenter.x + dx * cosPos - dy * sinPos,
+                                            y: newCenter.y + dx * sinPos + dy * cosPos
+                                        )
+                                    }
+                                    return CGPoint(x: nx, y: ny)
+                                }
+                            }
+                            return FillShape(
+                                id: f.id,
+                                contours: mapped,
+                                codableColor: f.color,
+                                opacity: f.opacity,
+                                presetIndex: f.presetIndex,
+                                zOrder: f.zOrder,
+                                groupId: f.groupId
+                            )
+                        }
+                    }
                 }
                 resizeStartRect = finalRect
                 refreshBoundConnectors()
@@ -7916,6 +8378,14 @@ final class DrawingModel {
         var newTextIds = Set<UUID>()
         var nextZ = nextZOrder()
         let prevStrokeCount = strokes.count
+        var dupGroupMap: [UUID: UUID] = [:]
+        func remapDupGroup(_ g: UUID?) -> UUID? {
+            guard let g else { return nil }
+            if let existing = dupGroupMap[g] { return existing }
+            let fresh = UUID()
+            dupGroupMap[g] = fresh
+            return fresh
+        }
 
         for s in strokes where selectedStrokeIds.contains(s.id) {
             let copy = Stroke(
@@ -7927,7 +8397,8 @@ final class DrawingModel {
                 isCatmullRom: s.isCatmullRom,
                 isSharpie: s.isSharpie,
                 isHighlighter: s.isHighlighter,
-                zOrder: nextZ
+                zOrder: nextZ,
+                groupId: remapDupGroup(s.groupId)
             )
             nextZ += 1
             newStrokeIds.insert(copy.id)
@@ -7941,7 +8412,7 @@ final class DrawingModel {
         }
         for fill in fills where selectedFillIds.contains(fill.id) {
             let shifted = fill.contours.map { loop in loop.map { CGPoint(x: $0.x + dx, y: $0.y + dy) } }
-            let copy = FillShape(contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: nextZ)
+            let copy = FillShape(contours: shifted, codableColor: fill.color, opacity: fill.opacity, presetIndex: fill.presetIndex, zOrder: nextZ, groupId: remapDupGroup(fill.groupId))
             nextZ += 1
             newFillIds.insert(copy.id)
             fills.append(copy)
@@ -7976,7 +8447,8 @@ final class DrawingModel {
                 endArrowhead: sh.endArrowhead,
                 strokeDash: sh.strokeDash,
                 label: sh.label,
-                zOrder: nextZ
+                zOrder: nextZ,
+                groupId: remapDupGroup(sh.groupId)
             )
             nextZ += 1
             newShapeIds.insert(copy.id)
@@ -8048,7 +8520,8 @@ final class DrawingModel {
                     isCatmullRom: s.isCatmullRom,
                     isSharpie: s.isSharpie,
                     isHighlighter: s.isHighlighter,
-                    zOrder: s.zOrder
+                    zOrder: s.zOrder,
+                    groupId: s.groupId
                 )
             }
         }
@@ -8056,7 +8529,7 @@ final class DrawingModel {
             let pIdx = resolvedPresetIndex(for: targetRGB, candidateIndex: presetIndex, in: fillPresets)
             fills = fills.map { f in
                 guard selectedFillIds.contains(f.id) else { return f }
-                return FillShape(id: f.id, contours: f.contours, codableColor: targetRGB, opacity: f.opacity, presetIndex: pIdx, zOrder: f.zOrder)
+                return FillShape(id: f.id, contours: f.contours, codableColor: targetRGB, opacity: f.opacity, presetIndex: pIdx, zOrder: f.zOrder, groupId: f.groupId)
             }
         }
         if !selectedShapeIds.isEmpty {
@@ -8080,7 +8553,8 @@ final class DrawingModel {
                     endArrowhead: sh.endArrowhead,
                     strokeDash: sh.strokeDash,
                     label: sh.label,
-                    zOrder: sh.zOrder
+                    zOrder: sh.zOrder,
+                    groupId: sh.groupId
                 )
             }
         }
@@ -8139,7 +8613,8 @@ final class DrawingModel {
                     isCatmullRom: s.isCatmullRom,
                     isSharpie: s.isSharpie,
                     isHighlighter: s.isHighlighter,
-                    zOrder: s.zOrder
+                    zOrder: s.zOrder,
+                    groupId: s.groupId
                 )
             }
         }
@@ -8152,7 +8627,8 @@ final class DrawingModel {
                     codableColor: f.color,
                     opacity: f.opacity,
                     presetIndex: f.presetIndex,
-                    zOrder: f.zOrder
+                    zOrder: f.zOrder,
+                    groupId: f.groupId
                 )
             }
         }
@@ -8194,7 +8670,8 @@ final class DrawingModel {
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
                         label: sh.label,
-                        zOrder: sh.zOrder
+                        zOrder: sh.zOrder,
+                        groupId: sh.groupId
                     )
                 } else {
                     let newCenter = xform(sh.cgCenter)
@@ -8215,7 +8692,8 @@ final class DrawingModel {
                         endArrowhead: sh.endArrowhead,
                         strokeDash: sh.strokeDash,
                         label: sh.label,
-                        zOrder: sh.zOrder
+                        zOrder: sh.zOrder,
+                        groupId: sh.groupId
                     )
                 }
             }
@@ -8509,6 +8987,14 @@ final class DrawingModel {
         var pastedTextIds = Set<UUID>()
         var nextZ = nextZOrder()
         let prevStrokeCount = strokes.count
+        var pasteGroupMap: [UUID: UUID] = [:]
+        func remapPasteGroup(_ g: UUID?) -> UUID? {
+            guard let g else { return nil }
+            if let existing = pasteGroupMap[g] { return existing }
+            let fresh = UUID()
+            pasteGroupMap[g] = fresh
+            return fresh
+        }
 
         for s in decodedStrokes {
             let newPoints = s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
@@ -8521,7 +9007,8 @@ final class DrawingModel {
                 isCatmullRom: s.isCatmullRom,
                 isSharpie: s.isSharpie,
                 isHighlighter: s.isHighlighter,
-                zOrder: nextZ
+                zOrder: nextZ,
+                groupId: remapPasteGroup(s.groupId)
             )
             nextZ += 1
             pastedStrokeIds.insert(newStroke.id)
@@ -8543,7 +9030,8 @@ final class DrawingModel {
                 codableColor: fill.color,
                 opacity: fill.opacity,
                 presetIndex: fill.presetIndex,
-                zOrder: nextZ
+                zOrder: nextZ,
+                groupId: remapPasteGroup(fill.groupId)
             )
             nextZ += 1
             pastedFillIds.insert(newFill.id)
@@ -8578,7 +9066,8 @@ final class DrawingModel {
                 endArrowhead: sh.endArrowhead,
                 strokeDash: sh.strokeDash,
                 label: sh.label,
-                zOrder: nextZ
+                zOrder: nextZ,
+                groupId: remapPasteGroup(sh.groupId)
             )
             nextZ += 1
             pastedShapeIds.insert(newShape.id)

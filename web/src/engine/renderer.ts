@@ -1356,23 +1356,17 @@ export function drawStroke(
       ctx.fill();
     } else if (stroke.isSharpie) {
       const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
-      if (pdfSharpieMode) {
-        ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
-        ctx.fillStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
-        ctx.beginPath();
-        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, (stroke.lineWidth * 3 + 6) / 2), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = colorToCss(glow);
-        ctx.beginPath();
-        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, (stroke.lineWidth + 3) / 2), 0, Math.PI * 2);
-        ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = colorToCss(glow, 1);
+      ctx.beginPath();
+      ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, (stroke.lineWidth + 3) / 2), 0, Math.PI * 2);
+      ctx.fill();
 
-        ctx.fillStyle = isDarkMode ? '#000000' : '#ffffff';
-        ctx.beginPath();
-        ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, stroke.lineWidth / 2), 0, Math.PI * 2);
-        ctx.fill();
-      }
+      const usesDarkCore = pdfSharpieMode ? pdfSharpieMode === 'translucent' : isDarkMode;
+      ctx.fillStyle = usesDarkCore ? '#000000' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(dotCenter.x, dotCenter.y, Math.max(0.5, stroke.lineWidth / 2), 0, Math.PI * 2);
+      ctx.fill();
     } else {
       const c = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
       ctx.fillStyle = colorToCss(c);
@@ -1403,20 +1397,15 @@ export function drawStroke(
     strokeCurrent();
   } else if (stroke.isSharpie) {
     const glow = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
-    if (pdfSharpieMode) {
-      ctx.globalCompositeOperation = pdfSharpieMode === 'multiply' ? 'multiply' : 'source-over';
-      ctx.strokeStyle = colorToCss(glow, pdfSharpieMode === 'multiply' ? 0.36 : 0.32);
-      ctx.lineWidth = stroke.lineWidth * 3 + 6;
-      strokeCurrent();
-    } else {
-      ctx.strokeStyle = colorToCss(glow);
-      ctx.lineWidth = stroke.lineWidth + 3;
-      strokeCurrent();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = colorToCss(glow, 1);
+    ctx.lineWidth = stroke.lineWidth + 3;
+    strokeCurrent();
 
-      ctx.strokeStyle = isDarkMode ? '#000000' : '#ffffff';
-      ctx.lineWidth = stroke.lineWidth;
-      strokeCurrent();
-    }
+    const usesDarkCore = pdfSharpieMode ? pdfSharpieMode === 'translucent' : isDarkMode;
+    ctx.strokeStyle = usesDarkCore ? '#000000' : '#ffffff';
+    ctx.lineWidth = stroke.lineWidth;
+    strokeCurrent();
   } else {
     const c = resolveStrokeColor(stroke, penPresets, sharpiePresets, highlighterPresets);
     ctx.strokeStyle = colorToCss(c);
@@ -1426,17 +1415,36 @@ export function drawStroke(
   ctx.restore();
 }
 
+type ExtendedZSortRank = [number, number, number, number, number, number, number];
+
+function clampHighlighterSortRank(natural: ZOrderRank, firstInkRank: ZOrderRank | null): ExtendedZSortRank {
+  const eff = firstInkRank && compareZOrderRank(firstInkRank, natural) < 0 ? firstInkRank : natural;
+  return [eff[0], eff[1], eff[2], 0, natural[0], natural[1], natural[2]];
+}
+
+function nonHighlighterSortRank(natural: ZOrderRank): ExtendedZSortRank {
+  return [natural[0], natural[1], natural[2], 1, natural[0], natural[1], natural[2]];
+}
+
+function compareExtendedZSortRank(a: ExtendedZSortRank, b: ExtendedZSortRank): number {
+  for (let i = 0; i < 7; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
 type ZRenderEntry =
-  | { kind: 'image'; item: PlacedImage; rank: ZOrderRank }
-  | { kind: 'fill'; item: FillShape; rank: ZOrderRank }
-  | { kind: 'shape'; item: CanvasShape; rank: ZOrderRank }
-  | { kind: 'stroke'; item: Stroke; rank: ZOrderRank }
-  | { kind: 'text'; item: TextLabel; rank: ZOrderRank };
+  | { kind: 'image'; item: PlacedImage; rank: ExtendedZSortRank }
+  | { kind: 'fill'; item: FillShape; rank: ExtendedZSortRank }
+  | { kind: 'shape'; item: CanvasShape; rank: ExtendedZSortRank }
+  | { kind: 'stroke'; item: Stroke; rank: ExtendedZSortRank }
+  | { kind: 'text'; item: TextLabel; rank: ExtendedZSortRank };
 
 /**
  * Unified Z-order renderer used by live CanvasStage (canvas + PDF modes), exports (PNG/JPEG),
- * and board/scene thumbnails. Contiguous same-opacity highlighter strokes (including an optional
- * active live highlighter stroke) batch into one no-overlap transparency layer.
+ * and board/scene thumbnails. Highlighters always clamp behind the earliest pen/sharpie stroke.
+ * Contiguous same-opacity highlighter strokes (including an optional active live highlighter stroke)
+ * batch into one no-overlap transparency layer.
  */
 export function drawCanvasItemsInZOrder(
   ctx: CanvasRenderingContext2D,
@@ -1462,6 +1470,7 @@ export function drawCanvasItemsInZOrder(
     skipEraserStrokes?: boolean;
     eraserWidthOverride?: number;
     extraLiveHighlighterStroke?: Stroke | null;
+    renderSlice?: 'all' | 'belowLiveHighlighter' | 'aboveLiveHighlighter';
     excludeIds?: {
       strokes?: ReadonlySet<string>;
       images?: ReadonlySet<string>;
@@ -1480,13 +1489,42 @@ export function drawCanvasItemsInZOrder(
   const textPresets = params.textPresets ?? params.penPresets;
   const vis = params.visibleRect;
   const ex = params.excludeIds;
+  const renderSlice = params.renderSlice ?? 'all';
   const pdfSharpieMode: 'multiply' | 'translucent' | undefined = params.pdfAppearance
     ? params.pdfAppearance === 'smartInvert'
       ? 'translucent'
       : 'multiply'
     : undefined;
 
+  // Compute the minimum natural rank among visible non-eraser, non-highlighter strokes
+  // (pen & sharpie). Every highlighter clamps strictly behind this boundary.
+  let firstInkRank: ZOrderRank | null = null;
+  for (let i = 0; i < params.strokes.length; i++) {
+    const s = params.strokes[i];
+    if (s.isEraser || s.isHighlighter) continue;
+    if (ex?.strokes?.has(s.id)) continue;
+    if (vis) {
+      const sb = strokeBounds(s);
+      if (sb && !rectsIntersect(sb, vis)) continue;
+    }
+    const r = effectiveZOrderRank(s.zOrder, 3, i);
+    if (!firstInkRank || compareZOrderRank(r, firstInkRank) < 0) {
+      firstInkRank = r;
+    }
+  }
+  const sliceBoundary: ExtendedZSortRank | null = firstInkRank
+    ? [firstInkRank[0], firstInkRank[1], firstInkRank[2], 1, 0, 0, 0]
+    : null;
+
   const entries: ZRenderEntry[] = [];
+  const pushIfInSlice = (entry: ZRenderEntry) => {
+    if (renderSlice === 'belowLiveHighlighter') {
+      if (sliceBoundary && compareExtendedZSortRank(entry.rank, sliceBoundary) >= 0) return;
+    } else if (renderSlice === 'aboveLiveHighlighter') {
+      if (!sliceBoundary || compareExtendedZSortRank(entry.rank, sliceBoundary) < 0) return;
+    }
+    entries.push(entry);
+  };
 
   for (let i = 0; i < params.placedImages.length; i++) {
     const img = params.placedImages[i];
@@ -1502,7 +1540,11 @@ export function drawCanvasItemsInZOrder(
       };
       if (!rectsIntersect(padded, vis)) continue;
     }
-    entries.push({ kind: 'image', item: img, rank: effectiveZOrderRank(img.zOrder, 0, i) });
+    pushIfInSlice({
+      kind: 'image',
+      item: img,
+      rank: nonHighlighterSortRank(effectiveZOrderRank(img.zOrder, 0, i)),
+    });
   }
 
   for (let i = 0; i < params.fills.length; i++) {
@@ -1512,14 +1554,22 @@ export function drawCanvasItemsInZOrder(
       const fb = fillBoundingBox(f);
       if (fb && !rectsIntersect(fb, vis)) continue;
     }
-    entries.push({ kind: 'fill', item: f, rank: effectiveZOrderRank(f.zOrder, 1, i) });
+    pushIfInSlice({
+      kind: 'fill',
+      item: f,
+      rank: nonHighlighterSortRank(effectiveZOrderRank(f.zOrder, 1, i)),
+    });
   }
 
   for (let i = 0; i < params.shapes.length; i++) {
     const sh = params.shapes[i];
     if (ex?.shapes?.has(sh.id)) continue;
     if (vis && !rectsIntersect(shapeRotatedBoundingBox(sh), vis)) continue;
-    entries.push({ kind: 'shape', item: sh, rank: effectiveZOrderRank(sh.zOrder, 2, i) });
+    pushIfInSlice({
+      kind: 'shape',
+      item: sh,
+      rank: nonHighlighterSortRank(effectiveZOrderRank(sh.zOrder, 2, i)),
+    });
   }
 
   for (let i = 0; i < params.strokes.length; i++) {
@@ -1530,17 +1580,27 @@ export function drawCanvasItemsInZOrder(
       const sb = strokeBounds(s);
       if (sb && !rectsIntersect(sb, vis)) continue;
     }
-    entries.push({ kind: 'stroke', item: s, rank: effectiveZOrderRank(s.zOrder, 3, i) });
+    const natural = effectiveZOrderRank(s.zOrder, 3, i);
+    const sortRank =
+      s.isHighlighter && !s.isEraser
+        ? clampHighlighterSortRank(natural, firstInkRank)
+        : nonHighlighterSortRank(natural);
+    pushIfInSlice({ kind: 'stroke', item: s, rank: sortRank });
   }
 
   const liveH = params.extraLiveHighlighterStroke;
   if (liveH && liveH.isHighlighter && !liveH.isEraser) {
     const sb = strokeBounds(liveH);
     if (!vis || !sb || rectsIntersect(sb, vis)) {
-      entries.push({
+      const natural: ZOrderRank = [
+        1,
+        typeof liveH.zOrder === 'number' ? liveH.zOrder : Number.MAX_SAFE_INTEGER,
+        params.strokes.length,
+      ];
+      pushIfInSlice({
         kind: 'stroke',
         item: liveH,
-        rank: [1, typeof liveH.zOrder === 'number' ? liveH.zOrder : Number.MAX_SAFE_INTEGER, params.strokes.length],
+        rank: clampHighlighterSortRank(natural, firstInkRank),
       });
     }
   }
@@ -1550,16 +1610,27 @@ export function drawCanvasItemsInZOrder(
     if (!lbl.text || lbl.id === params.skipTextId) continue;
     if (ex?.textLabels?.has(lbl.id)) continue;
     if (vis && !rectsIntersect(textLabelRotatedBoundingBox(lbl), vis)) continue;
-    entries.push({ kind: 'text', item: lbl, rank: effectiveZOrderRank(lbl.zOrder, 4, i) });
+    pushIfInSlice({
+      kind: 'text',
+      item: lbl,
+      rank: nonHighlighterSortRank(effectiveZOrderRank(lbl.zOrder, 4, i)),
+    });
   }
 
-  entries.sort((a, b) => compareZOrderRank(a.rank, b.rank));
+  entries.sort((a, b) => compareExtendedZSortRank(a.rank, b.rank));
 
   let renderLimit = entries.length;
   if (params.collectTrailingHighlighterBatch) {
     const targetKey = params.collectTrailingHighlighterBatch.opacityKey;
+    let cutoff = entries.length;
+    if (sliceBoundary && renderSlice === 'all') {
+      const idxAtBoundary = entries.findIndex(
+        (e) => compareExtendedZSortRank(e.rank, sliceBoundary) >= 0
+      );
+      if (idxAtBoundary >= 0) cutoff = idxAtBoundary;
+    }
     const collected: Stroke[] = [];
-    let end = entries.length;
+    let end = cutoff;
     while (end > 0) {
       const e = entries[end - 1];
       if (
@@ -1576,7 +1647,12 @@ export function drawCanvasItemsInZOrder(
     }
     collected.reverse();
     params.collectTrailingHighlighterBatch.outStrokes.push(...collected);
-    renderLimit = end;
+    if (cutoff < entries.length) {
+      entries.splice(end, cutoff - end);
+      renderLimit = entries.length;
+    } else {
+      renderLimit = end;
+    }
   }
 
   let idx = 0;

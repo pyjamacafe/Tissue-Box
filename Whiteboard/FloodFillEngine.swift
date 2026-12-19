@@ -12,6 +12,7 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
     let opacity: Double
     let presetIndex: Int
     var zOrder: Int? = nil
+    var groupId: UUID? = nil
 
     init(
         id: UUID = UUID(),
@@ -19,7 +20,8 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         color: Color,
         opacity: Double = 1.0,
         presetIndex: Int = -1,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.contours = contours
@@ -27,6 +29,7 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         self.opacity = opacity
         self.presetIndex = presetIndex
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     init(
@@ -35,7 +38,8 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         codableColor: CodableColor,
         opacity: Double = 1.0,
         presetIndex: Int = -1,
-        zOrder: Int? = nil
+        zOrder: Int? = nil,
+        groupId: UUID? = nil
     ) {
         self.id = id
         self.contours = contours
@@ -43,10 +47,11 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         self.opacity = opacity
         self.presetIndex = presetIndex
         self.zOrder = zOrder
+        self.groupId = groupId
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, contours, color, opacity, presetIndex, zOrder
+        case id, contours, color, opacity, presetIndex, zOrder, groupId
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +62,7 @@ nonisolated struct FillShape: Identifiable, Codable, Sendable {
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
         presetIndex = try c.decodeIfPresent(Int.self, forKey: .presetIndex) ?? -1
         zOrder = try c.decodeIfPresent(Int.self, forKey: .zOrder)
+        groupId = try? c.decodeIfPresent(UUID.self, forKey: .groupId)
     }
 
     var uiColor: Color { color.color }

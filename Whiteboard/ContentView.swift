@@ -66,6 +66,9 @@ struct ContentView: View {
     @State private var selectionCustomColor: Color = .accentColor
     @State private var boardLoadRequestToken: UInt64 = 0
     @State private var exportRequestToken: UInt64 = 0
+    @State private var toolbarDragOffset: CGSize = .zero
+    @State private var toolbarArmedTuckEdge: ToolbarDockEdge? = nil
+    @State private var workspaceOverlaySize: CGSize = .zero
 
     private var isAnyFileDragTargeted: Bool {
         isRootFileDragTargeted || isCanvasFileDragTargeted || isMarkdownFileDragTargeted || model.isExternalFileDragTargeted
@@ -902,6 +905,16 @@ struct ContentView: View {
                 .transition(.move(edge: transitionEdge).combined(with: .opacity))
             }
         }
+        .coordinateSpace(name: "toolbarOverlaySpace")
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { workspaceOverlaySize = geo.size }
+                    .onChange(of: geo.size) { _, newSize in
+                        workspaceOverlaySize = newSize
+                    }
+            }
+        )
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.isToolbarTucked)
         .animation(.spring(response: 0.24, dampingFraction: 0.88), value: model.isToolbarVisible)
     }
@@ -978,24 +991,59 @@ struct ContentView: View {
                         .walkthroughAnchor(.canvasHomeMore)
                 }
             }
-
-            if !isCustomizingToolbar {
-                ToolbarTuckButton(
-                    dockEdge: model.appSettings.toolbarDockEdge,
-                    toolbarNavBtnW: toolbarNavBtnW,
-                    toolbarBtnMinW: toolbarBtnMinW,
-                    toolbarBtnMinH: toolbarBtnMinH,
-                    tooltipEdge: toolbarTooltipEdge,
-                    isDark: model.appSettings.isDarkMode,
-                    action: tuckToolbar
-                )
-            }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, isVertical ? toolbarPadV : toolbarPadH)
         .padding(.vertical, isVertical ? toolbarPadH : toolbarPadV)
         .liquidGlassCapsule()
         .defaultPointerOnContainer()
+        .offset(toolbarDragOffset)
+        .scaleEffect(toolbarArmedTuckEdge != nil ? 0.96 : 1.0)
+        .opacity(toolbarArmedTuckEdge != nil ? 0.65 : 1.0)
+        .animation(.easeOut(duration: 0.12), value: toolbarArmedTuckEdge != nil)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .named("toolbarOverlaySpace"))
+                .onChanged { value in
+                    guard !isCustomizingToolbar else { return }
+                    toolbarDragOffset = value.translation
+                    let armed = DrawingModel.evaluateToolbarEdgeTuck(
+                        dockEdge: model.appSettings.toolbarDockEdge,
+                        translation: value.translation,
+                        pointerLocation: value.location,
+                        containerSize: workspaceOverlaySize
+                    )
+                    if armed != toolbarArmedTuckEdge {
+                        toolbarArmedTuckEdge = armed
+                        #if os(iOS)
+                        if armed != nil {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        #endif
+                    }
+                }
+                .onEnded { value in
+                    guard !isCustomizingToolbar else { return }
+                    let targetEdge = DrawingModel.evaluateToolbarEdgeTuck(
+                        dockEdge: model.appSettings.toolbarDockEdge,
+                        translation: value.translation,
+                        pointerLocation: value.location,
+                        containerSize: workspaceOverlaySize
+                    )
+                    if let targetEdge {
+                        if model.appSettings.toolbarDockEdge != targetEdge {
+                            model.appSettings.toolbarDockEdge = targetEdge
+                        }
+                        toolbarDragOffset = .zero
+                        toolbarArmedTuckEdge = nil
+                        tuckToolbar()
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            toolbarDragOffset = .zero
+                            toolbarArmedTuckEdge = nil
+                        }
+                    }
+                }
+        )
         .overlay(
             Capsule()
                 .stroke(
@@ -6260,53 +6308,6 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     }
 }
 
-private struct ToolbarTuckButton: View {
-    let dockEdge: ToolbarDockEdge
-    let toolbarNavBtnW: CGFloat
-    let toolbarBtnMinW: CGFloat
-    let toolbarBtnMinH: CGFloat
-    let tooltipEdge: Edge
-    let isDark: Bool
-    let action: () -> Void
-
-    private var chevronName: String {
-        switch dockEdge {
-        case .top: return "chevron.up"
-        case .bottom: return "chevron.down"
-        case .left: return "chevron.left"
-        case .right: return "chevron.right"
-        }
-    }
-
-    var body: some View {
-        let isVertical = dockEdge.isVertical
-        let w: CGFloat = isVertical ? toolbarBtnMinW : (toolbarNavBtnW + 2)
-        let h: CGFloat = isVertical ? (toolbarNavBtnW + 2) : toolbarBtnMinH
-        ToolbarHoverTracker { isHovered in
-            Button(action: action) {
-                Image(systemName: chevronName)
-                    .font(.system(size: toolbarNavBtnW > 30 ? 13 : 11.5, weight: .semibold))
-                    .frame(width: w, height: h)
-                    .background(isHovered ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06))
-                    .foregroundColor(isHovered ? .primary : .secondary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .freeformToolbarToolDepth(
-                        isActive: false,
-                        isHovered: isHovered,
-                        activeColor: nil,
-                        isDark: isDark
-                    )
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .fastTooltip("Tuck Toolbar", edge: tooltipEdge)
-            .accessibilityLabel("Tuck Toolbar")
-            .pointingHand()
-        }
-    }
-}
-
 private struct ToolbarUntuckPill: View {
     let dockEdge: ToolbarDockEdge
     let isDark: Bool
@@ -6373,6 +6374,23 @@ private struct ToolbarUntuckPill: View {
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .onHover { isHovering = $0 }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    let shouldUntuck: Bool
+                    switch dockEdge {
+                    case .top: shouldUntuck = dy >= 14
+                    case .bottom: shouldUntuck = dy <= -14
+                    case .left: shouldUntuck = dx >= 14
+                    case .right: shouldUntuck = dx <= -14
+                    }
+                    if shouldUntuck {
+                        onUntuck()
+                    }
+                }
+        )
         .help("Show Toolbar")
         .accessibilityLabel("Show Toolbar")
         .pointingHand()

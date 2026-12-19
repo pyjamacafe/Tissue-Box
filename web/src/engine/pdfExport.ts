@@ -221,10 +221,15 @@ async function drawPageContent(
     return name;
   };
 
-  // Sort strokes by Z-order and draw highlighters with Multiply/Screen ExtGState
+  // Sort strokes by Z-order with highlighters always behind pen and sharpie strokes
   const sortedStrokes = [...params.strokes]
     .map((s, idx) => ({ s, rank: effectiveZOrderRank(s.zOrder, 3, idx) }))
-    .sort((a, b) => compareZOrderRank(a.rank, b.rank))
+    .sort((a, b) => {
+      const aH = a.s.isHighlighter && !a.s.isEraser ? 0 : 1;
+      const bH = b.s.isHighlighter && !b.s.isEraser ? 0 : 1;
+      if (aH !== bH) return aH - bH;
+      return compareZOrderRank(a.rank, b.rank);
+    })
     .map((e) => e.s);
 
   // 1. Placed images (with rotation, optional feathered edges, 1pt theme border & tiny monospace caption)
@@ -912,35 +917,21 @@ async function drawPageContent(
     }
     if (s.isSharpie) {
       const sharpieOps = buildPathOps();
-      if (params.isPDFOverlay && params.sharpieExtGStateName) {
-        page.pushOperators(
-          pushGraphicsState(),
-          setGraphicsState(PDFName.of(params.sharpieExtGStateName)),
-          setLineCap(LineCapStyle.Round),
-          setLineJoin(LineJoinStyle.Round),
-          setStrokingColor(toPdfRgb(resolved)),
-          setLineWidth((s.lineWidth * 3 + 6) * scale),
-          ...sharpieOps,
-          stroke(),
-          popGraphicsState()
-        );
-      } else {
-        const coreColor = params.isDarkMode ? rgb(0, 0, 0) : rgb(1, 1, 1);
-        page.pushOperators(
-          pushGraphicsState(),
-          setLineCap(LineCapStyle.Round),
-          setLineJoin(LineJoinStyle.Round),
-          setStrokingColor(toPdfRgb(resolved)),
-          setLineWidth((s.lineWidth + 3) * scale),
-          ...sharpieOps,
-          stroke(),
-          setStrokingColor(coreColor),
-          setLineWidth(s.lineWidth * scale),
-          ...sharpieOps,
-          stroke(),
-          popGraphicsState()
-        );
-      }
+      const coreColor = params.isDarkMode ? rgb(0, 0, 0) : rgb(1, 1, 1);
+      page.pushOperators(
+        pushGraphicsState(),
+        setLineCap(LineCapStyle.Round),
+        setLineJoin(LineJoinStyle.Round),
+        setStrokingColor(toPdfRgb(resolved)),
+        setLineWidth((s.lineWidth + 3) * scale),
+        ...sharpieOps,
+        stroke(),
+        setStrokingColor(coreColor),
+        setLineWidth(s.lineWidth * scale),
+        ...sharpieOps,
+        stroke(),
+        popGraphicsState()
+      );
     } else {
       page.pushOperators(
         pushGraphicsState(),

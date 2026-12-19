@@ -105,6 +105,7 @@ import {
   shapeCenter,
   shapeContainsInteriorPoint,
   shapeContainsPoint,
+  shapeOutlineContainsPoint,
   shapeQuickConnectHandles,
   shapeRect,
   shapeRotatedBoundingBox,
@@ -1876,6 +1877,14 @@ export class DrawingStore {
       raw.touchPanMode === 'singleFinger' || raw.touchPanMode === 'twoFingers'
         ? raw.touchPanMode
         : base.touchPanMode;
+    merged.showToolPointerShadow =
+      typeof raw.showToolPointerShadow === 'boolean'
+        ? raw.showToolPointerShadow
+        : base.showToolPointerShadow;
+    merged.enableShapeDetection =
+      typeof raw.enableShapeDetection === 'boolean'
+        ? raw.enableShapeDetection
+        : base.enableShapeDetection;
     merged.enableDiagnosticLogs =
       typeof raw.enableDiagnosticLogs === 'boolean'
         ? raw.enableDiagnosticLogs
@@ -2118,10 +2127,10 @@ export class DrawingStore {
     }
     if (
       s.selectedStrokeIds.length === 0 &&
-      s.selectedFillIds.length === 0 &&
       s.selectedImageIds.length === 0 &&
       s.selectedTextIds.length === 0 &&
-      s.selectedShapeIds.length === 1
+      s.selectedShapeIds.length === 1 &&
+      this.onlyGroupedFillsForSingleShape(s.selectedShapeIds[0])
     ) {
       const sh = s.shapes.find((x) => x.id === s.selectedShapeIds[0]);
       if (sh && !isLineLikeShape(sh.kind)) return normalizeAngle(sh.rotation);
@@ -2891,9 +2900,9 @@ export class DrawingStore {
       this.state.isQuickConnecting ||
       this.state.selectedShapeIds.length !== 1 ||
       this.state.selectedStrokeIds.length > 0 ||
-      this.state.selectedFillIds.length > 0 ||
       this.state.selectedImageIds.length > 0 ||
-      this.state.selectedTextIds.length > 0
+      this.state.selectedTextIds.length > 0 ||
+      !this.onlyGroupedFillsForSingleShape(this.state.selectedShapeIds[0])
     ) {
       return [];
     }
@@ -3191,8 +3200,8 @@ export class DrawingStore {
       s.selectedShapeIds.length !== 1 ||
       s.selectedStrokeIds.length > 0 ||
       s.selectedImageIds.length > 0 ||
-      s.selectedFillIds.length > 0 ||
-      s.selectedTextIds.length > 0
+      s.selectedTextIds.length > 0 ||
+      !this.onlyGroupedFillsForSingleShape(s.selectedShapeIds[0])
     ) {
       return null;
     }
@@ -3916,6 +3925,8 @@ export class DrawingStore {
         tabbedSwipeRightAction: s.appSettings.tabbedSwipeRightAction ?? 'pin',
         tabbedSwipeRightSecondaryAction: s.appSettings.tabbedSwipeRightSecondaryAction ?? 'none',
         touchPanMode: s.appSettings.touchPanMode ?? 'singleFinger',
+        showToolPointerShadow: s.appSettings.showToolPointerShadow ?? true,
+        enableShapeDetection: s.appSettings.enableShapeDetection !== false,
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
@@ -4140,6 +4151,12 @@ export class DrawingStore {
       }
       if (a.touchPanMode === 'singleFinger' || a.touchPanMode === 'twoFingers') {
         nextApp.touchPanMode = a.touchPanMode;
+      }
+      if (typeof a.showToolPointerShadow === 'boolean') {
+        nextApp.showToolPointerShadow = a.showToolPointerShadow;
+      }
+      if (typeof a.enableShapeDetection === 'boolean') {
+        nextApp.enableShapeDetection = a.enableShapeDetection;
       }
       if (typeof a.enableDiagnosticLogs === 'boolean') {
         nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;
@@ -4639,6 +4656,7 @@ export class DrawingStore {
   }
 
   snapCurrentStrokeToShape(): boolean {
+    if (this.state.appSettings.enableShapeDetection === false) return false;
     if (this.isCurrentStrokeSnapped) return false;
     const cur = this.state.currentStroke;
     if (!cur || cur.isEraser) return false;
@@ -4796,13 +4814,309 @@ export class DrawingStore {
       presetIndex: this.state.fillPresetIndex,
     };
 
+    let nextShapes = this.state.shapes;
+    let nextStrokes = this.state.strokes;
+    const boundary = this.findEnclosingBoundaryForFill(newFill, nextShapes, nextStrokes);
+    if (boundary.shapeId || boundary.strokeIds.size > 0) {
+      const existingGroup =
+        (boundary.shapeId
+          ? nextShapes.find((sh) => sh.id === boundary.shapeId)?.groupId
+          : undefined) ??
+        nextStrokes.find((st) => boundary.strokeIds.has(st.id) && st.groupId)?.groupId;
+      const gid = existingGroup ?? generateId();
+      newFill.groupId = gid;
+      if (boundary.shapeId) {
+        nextShapes = nextShapes.map((sh) =>
+          sh.id === boundary.shapeId ? { ...sh, groupId: gid } : sh
+        );
+      }
+      if (boundary.strokeIds.size > 0) {
+        nextStrokes = nextStrokes.map((st) =>
+          boundary.strokeIds.has(st.id) ? { ...st, groupId: gid } : st
+        );
+      }
+    }
+
     let nextFills = this.state.fills;
     if (this.state.fillSettings.overlapMode === 'replace') {
       nextFills = this.applyReplaceFillSubtraction(nextFills, newFill);
     }
 
-    this.emit({ fills: [...nextFills, newFill], ...this.syncUndoFlags() }, true);
+    this.emit(
+      {
+        fills: [...nextFills, newFill],
+        ...(nextShapes !== this.state.shapes ? { shapes: nextShapes } : {}),
+        ...(nextStrokes !== this.state.strokes ? { strokes: nextStrokes } : {}),
+        ...this.syncUndoFlags(),
+      },
+      true
+    );
     this.scheduleAutoSave();
+    return true;
+  }
+
+  // MARK: - Shape & Fill Grouping
+
+  private sampleContourPoints(contour: Point[], maxSamples = 24): Point[] {
+    if (contour.length <= maxSamples) return contour;
+    const out: Point[] = [];
+    const step = contour.length / maxSamples;
+    for (let i = 0; i < maxSamples; i++) {
+      out.push(contour[Math.min(contour.length - 1, Math.floor(i * step))]);
+    }
+    return out;
+  }
+
+  private strokeMinDistSq(point: Point, stroke: Stroke): number {
+    if (stroke.points.length === 0) return Infinity;
+    if (stroke.points.length === 1) return distanceSquared(point, stroke.points[0]);
+    let best = Infinity;
+    for (let i = 0; i < stroke.points.length - 1; i++) {
+      const d2 = pointSegmentDistanceSquared(point, stroke.points[i], stroke.points[i + 1]);
+      if (d2 < best) best = d2;
+    }
+    return best;
+  }
+
+  private findEnclosingBoundaryForFill(
+    fill: FillShape,
+    shapes: CanvasShape[],
+    strokes: Stroke[]
+  ): { shapeId: string | null; strokeIds: Set<string> } {
+    const fillBox = fillBoundingBox(fill);
+    if (!fillBox || fillBox.width <= 1 || fillBox.height <= 1) {
+      return { shapeId: null, strokeIds: new Set() };
+    }
+    let outer: Point[] = [];
+    for (const loop of fill.contours) {
+      if (loop.length > outer.length) outer = loop;
+    }
+    if (outer.length < 3) return { shapeId: null, strokeIds: new Set() };
+    const samples = this.sampleContourPoints(outer, 24);
+    if (samples.length === 0) return { shapeId: null, strokeIds: new Set() };
+
+    const rectContainsRect = (outerR: Rect, innerR: Rect) =>
+      innerR.x >= outerR.x &&
+      innerR.y >= outerR.y &&
+      innerR.x + innerR.width <= outerR.x + outerR.width &&
+      innerR.y + innerR.height <= outerR.y + outerR.height;
+
+    const expandRect = (r: Rect, pad: number): Rect => ({
+      x: r.x - pad,
+      y: r.y - pad,
+      width: r.width + pad * 2,
+      height: r.height + pad * 2,
+    });
+
+    // 1. Prefer smallest enclosing non-line CanvasShape whose perimeter hugs the fill contour.
+    let bestShapeId: string | null = null;
+    let bestShapeArea = Infinity;
+    for (const sh of shapes) {
+      if (isLineLikeShape(sh.kind)) continue;
+      const pad = Math.max(14, sh.lineWidth + 8);
+      const shBox = shapeRotatedBoundingBox(sh);
+      if (!rectContainsRect(expandRect(shBox, pad), fillBox)) continue;
+      if (fillBox.width < shBox.width * 0.55 || fillBox.height < shBox.height * 0.55) continue;
+      let nearCount = 0;
+      for (const pt of samples) {
+        if (shapeOutlineContainsPoint(sh, pt, pad)) nearCount += 1;
+      }
+      if (nearCount / samples.length >= 0.65) {
+        const area = shBox.width * shBox.height;
+        if (area < bestShapeArea) {
+          bestShapeArea = area;
+          bestShapeId = sh.id;
+        }
+      }
+    }
+    if (bestShapeId) {
+      return { shapeId: bestShapeId, strokeIds: new Set() };
+    }
+
+    // 2. Otherwise check non-eraser, non-highlighter strokes (single closed or multi-stroke enclosure).
+    let singleMatch: { id: string; area: number } | null = null;
+    const multiCandidates: Array<{ id: string; hitIndices: Set<number> }> = [];
+    const paddedFill = expandRect(fillBox, 24);
+
+    for (const s of strokes) {
+      if (s.isEraser || s.isHighlighter || s.points.length < 2) continue;
+      const sBox = strokeBounds(s);
+      if (!sBox || !rectsIntersect(sBox, paddedFill)) continue;
+      const pad = Math.max(14, s.lineWidth + 8);
+      const padSq = pad * pad;
+
+      const hitIndices = new Set<number>();
+      for (let i = 0; i < samples.length; i++) {
+        if (this.strokeMinDistSq(samples[i], s) <= padSq) {
+          hitIndices.add(i);
+        }
+      }
+      const coverage = hitIndices.size / samples.length;
+      if (
+        rectContainsRect(expandRect(sBox, pad), fillBox) &&
+        fillBox.width >= sBox.width * 0.55 &&
+        fillBox.height >= sBox.height * 0.55 &&
+        coverage >= 0.65
+      ) {
+        const area = sBox.width * sBox.height;
+        if (!singleMatch || area < singleMatch.area) {
+          singleMatch = { id: s.id, area };
+        }
+      }
+
+      const strokeSamples = this.sampleContourPoints(s.points, 16);
+      let onFill = 0;
+      for (const sp of strokeSamples) {
+        for (let i = 0; i < outer.length; i++) {
+          const a = outer[i];
+          const b = outer[(i + 1) % outer.length];
+          if (pointSegmentDistanceSquared(sp, a, b) <= padSq) {
+            onFill += 1;
+            break;
+          }
+        }
+      }
+      if (strokeSamples.length > 0 && onFill / strokeSamples.length >= 0.4 && hitIndices.size > 0) {
+        multiCandidates.push({ id: s.id, hitIndices });
+      }
+    }
+
+    if (singleMatch) {
+      return { shapeId: null, strokeIds: new Set([singleMatch.id]) };
+    }
+
+    if (multiCandidates.length >= 2 && multiCandidates.length <= 6) {
+      const union = new Set<number>();
+      const ids = new Set<string>();
+      for (const c of multiCandidates) {
+        for (const idx of c.hitIndices) union.add(idx);
+        ids.add(c.id);
+      }
+      if (union.size / samples.length >= 0.7) {
+        return { shapeId: null, strokeIds: ids };
+      }
+    }
+
+    return { shapeId: null, strokeIds: new Set() };
+  }
+
+  private expandSelectionWithGroupedShapeFills(
+    strokeIds: string[],
+    fillIds: string[],
+    shapeIds: string[]
+  ): { strokeIds: string[]; fillIds: string[]; shapeIds: string[] } {
+    const sSet = new Set(strokeIds);
+    const fSet = new Set(fillIds);
+    const shSet = new Set(shapeIds);
+
+    // Pass 1: explicit groupId closure.
+    const activeGroups = new Set<string>();
+    for (const s of this.state.strokes) {
+      if (sSet.has(s.id) && s.groupId) activeGroups.add(s.groupId);
+    }
+    for (const f of this.state.fills) {
+      if (fSet.has(f.id) && f.groupId) activeGroups.add(f.groupId);
+    }
+    for (const sh of this.state.shapes) {
+      if (shSet.has(sh.id) && sh.groupId) activeGroups.add(sh.groupId);
+    }
+    if (activeGroups.size > 0) {
+      for (const s of this.state.strokes) {
+        if (s.groupId && activeGroups.has(s.groupId)) sSet.add(s.id);
+      }
+      for (const f of this.state.fills) {
+        if (f.groupId && activeGroups.has(f.groupId)) fSet.add(f.id);
+      }
+      for (const sh of this.state.shapes) {
+        if (sh.groupId && activeGroups.has(sh.groupId)) shSet.add(sh.id);
+      }
+    }
+
+    // Pass 2: geometric fallback for fills without groupId (e.g. binary .wb reloads).
+    const ungroupedFills = this.state.fills.filter((f) => !f.groupId);
+    if (ungroupedFills.length > 0) {
+      const boundaryCache = new Map<string, { shapeId: string | null; strokeIds: Set<string> }>();
+      const getBoundary = (f: FillShape) => {
+        let hit = boundaryCache.get(f.id);
+        if (!hit) {
+          hit = this.findEnclosingBoundaryForFill(f, this.state.shapes, this.state.strokes);
+          boundaryCache.set(f.id, hit);
+        }
+        return hit;
+      };
+
+      const expandRect = (r: Rect, pad: number): Rect => ({
+        x: r.x - pad,
+        y: r.y - pad,
+        width: r.width + pad * 2,
+        height: r.height + pad * 2,
+      });
+      const rectContainsRect = (outerR: Rect, innerR: Rect) =>
+        innerR.x >= outerR.x &&
+        innerR.y >= outerR.y &&
+        innerR.x + innerR.width <= outerR.x + outerR.width &&
+        innerR.y + innerR.height <= outerR.y + outerR.height;
+
+      for (const f of ungroupedFills) {
+        if (!fSet.has(f.id)) continue;
+        const b = getBoundary(f);
+        if (b.shapeId) shSet.add(b.shapeId);
+        for (const sid of b.strokeIds) sSet.add(sid);
+      }
+
+      for (const sh of this.state.shapes) {
+        if (isLineLikeShape(sh.kind) || !shSet.has(sh.id)) continue;
+        const pad = Math.max(14, sh.lineWidth + 8);
+        const shPadded = expandRect(shapeRotatedBoundingBox(sh), pad);
+        for (const f of ungroupedFills) {
+          if (fSet.has(f.id)) continue;
+          const fb = fillBoundingBox(f);
+          if (!fb || !rectContainsRect(shPadded, fb)) continue;
+          if (getBoundary(f).shapeId === sh.id) fSet.add(f.id);
+        }
+      }
+
+      const candidateStrokes = this.state.strokes.filter(
+        (s) => sSet.has(s.id) && !s.isEraser && !s.isHighlighter
+      );
+      for (const s of candidateStrokes) {
+        const sb = strokeBounds(s);
+        if (!sb) continue;
+        const pad = Math.max(14, s.lineWidth + 8);
+        const sPadded = expandRect(sb, pad);
+        for (const f of ungroupedFills) {
+          if (fSet.has(f.id)) continue;
+          const fb = fillBoundingBox(f);
+          if (!fb || !rectsIntersect(sPadded, fb)) continue;
+          const b = getBoundary(f);
+          if (b.strokeIds.has(s.id)) {
+            fSet.add(f.id);
+            for (const sid of b.strokeIds) sSet.add(sid);
+          }
+        }
+      }
+    }
+
+    return {
+      strokeIds: Array.from(sSet),
+      fillIds: Array.from(fSet),
+      shapeIds: Array.from(shSet),
+    };
+  }
+
+  private onlyGroupedFillsForSingleShape(shapeId: string): boolean {
+    if (this.state.selectedFillIds.length === 0) return true;
+    const sh = this.state.shapes.find((x) => x.id === shapeId);
+    if (!sh) return false;
+    const fSet = new Set(this.state.selectedFillIds);
+    for (const f of this.state.fills) {
+      if (!fSet.has(f.id)) continue;
+      if (f.groupId && sh.groupId && f.groupId === sh.groupId) continue;
+      if (!f.groupId && this.findEnclosingBoundaryForFill(f, [sh], []).shapeId === shapeId) {
+        continue;
+      }
+      return false;
+    }
     return true;
   }
 
@@ -4915,12 +5229,16 @@ export class DrawingStore {
     const contour = endDist > 1.5 ? [...pts, first] : [...pts];
     this.recordUndo();
 
+    const drawOutline = this.state.fillSettings.drawOutline !== false;
+    const groupId = drawOutline ? generateId() : undefined;
+
     const newFill: FillShape = {
       id: generateId(),
       contours: [contour],
       color: this.activeFillColor,
       opacity: this.state.fillSettings.opacity,
       presetIndex: this.state.fillPresetIndex,
+      ...(groupId ? { groupId } : {}),
     };
 
     const baseFills =
@@ -4928,7 +5246,6 @@ export class DrawingStore {
         ? this.applyReplaceFillSubtraction(this.state.fills, newFill)
         : this.state.fills;
 
-    const drawOutline = this.state.fillSettings.drawOutline !== false;
     if (drawOutline) {
       const outlineStroke: Stroke = {
         id: generateId(),
@@ -4939,6 +5256,7 @@ export class DrawingStore {
         presetIndex: this.state.penPresetIndex,
         isCatmullRom: true,
         isSharpie: false,
+        ...(groupId ? { groupId } : {}),
       };
       this.emit(
         {
@@ -5058,24 +5376,37 @@ export class DrawingStore {
       return;
     }
 
+    const expanded = this.expandSelectionWithGroupedShapeFills(hitStrokes, hitFills, hitShapes);
     const bounds = this.selectionBoundsRect(
-      hitStrokes,
-      hitFills,
+      expanded.strokeIds,
+      expanded.fillIds,
       hitImages,
-      hitShapes,
+      expanded.shapeIds,
       hitTexts,
       8
     );
+    const isSingle2DShapeGroup =
+      hitImages.length === 0 &&
+      hitTexts.length === 0 &&
+      expanded.strokeIds.length === 0 &&
+      expanded.shapeIds.length === 1 &&
+      !isLineLikeShape(
+        this.state.shapes.find((x) => x.id === expanded.shapeIds[0])?.kind ?? 'line'
+      );
 
     this.recordUndo();
     this.resetSelectionRotationTracking();
     this.emit({
-      selectedStrokeIds: hitStrokes,
-      selectedFillIds: hitFills,
+      selectedStrokeIds: expanded.strokeIds,
+      selectedFillIds: expanded.fillIds,
       selectedImageIds: hitImages,
-      selectedShapeIds: hitShapes,
+      selectedShapeIds: expanded.shapeIds,
       selectedTextIds: hitTexts,
-      selectionBoundary: bounds ? paddedBoundingPolygon(bounds) : lasso,
+      selectionBoundary: isSingle2DShapeGroup
+        ? []
+        : bounds
+        ? paddedBoundingPolygon(bounds)
+        : lasso,
       selectionLasso: [],
       ...this.syncUndoFlags(),
     });
@@ -5334,12 +5665,13 @@ export class DrawingStore {
         ...this.syncUndoFlags(),
       });
     } else if (winner.kind === 'stroke') {
-      const box = boundingBox([winner.item], [], [], 8);
+      const expanded = this.expandSelectionWithGroupedShapeFills([winner.item.id], [], []);
+      const box = this.selectionBoundsRect(expanded.strokeIds, expanded.fillIds, [], expanded.shapeIds, [], 8);
       this.emit({
-        selectedStrokeIds: [winner.item.id],
-        selectedFillIds: [],
+        selectedStrokeIds: expanded.strokeIds,
+        selectedFillIds: expanded.fillIds,
         selectedImageIds: [],
-        selectedShapeIds: [],
+        selectedShapeIds: expanded.shapeIds,
         selectedTextIds: [],
         selectionBoundary: box ? paddedBoundingPolygon(box) : [],
         selectionLasso: [],
@@ -5347,27 +5679,38 @@ export class DrawingStore {
         ...this.syncUndoFlags(),
       });
     } else if (winner.kind === 'shape') {
+      const expanded = this.expandSelectionWithGroupedShapeFills([], [], [winner.item.id]);
+      const box =
+        expanded.strokeIds.length > 0
+          ? this.selectionBoundsRect(expanded.strokeIds, expanded.fillIds, [], expanded.shapeIds, [], 8)
+          : null;
       this.emit({
-        selectedStrokeIds: [],
-        selectedFillIds: [],
+        selectedStrokeIds: expanded.strokeIds,
+        selectedFillIds: expanded.fillIds,
         selectedImageIds: [],
-        selectedShapeIds: [winner.item.id],
+        selectedShapeIds: expanded.shapeIds,
         selectedTextIds: [],
-        selectionBoundary: [],
+        selectionBoundary: box ? paddedBoundingPolygon(box) : [],
         selectionLasso: [],
         showQuickMenu: false,
         ...this.syncUndoFlags(),
       });
     } else if (winner.kind === 'fill') {
-      const fb = fillBoundingBox(winner.item);
-      const box = fb
-        ? { x: fb.x - 8, y: fb.y - 8, width: fb.width + 16, height: fb.height + 16 }
-        : null;
+      const expanded = this.expandSelectionWithGroupedShapeFills([], [winner.item.id], []);
+      const isSingle2DShapeGroup =
+        expanded.strokeIds.length === 0 &&
+        expanded.shapeIds.length === 1 &&
+        !isLineLikeShape(
+          this.state.shapes.find((x) => x.id === expanded.shapeIds[0])?.kind ?? 'line'
+        );
+      const box = isSingle2DShapeGroup
+        ? null
+        : this.selectionBoundsRect(expanded.strokeIds, expanded.fillIds, [], expanded.shapeIds, [], 8);
       this.emit({
-        selectedStrokeIds: [],
-        selectedFillIds: [winner.item.id],
+        selectedStrokeIds: expanded.strokeIds,
+        selectedFillIds: expanded.fillIds,
         selectedImageIds: [],
-        selectedShapeIds: [],
+        selectedShapeIds: expanded.shapeIds,
         selectedTextIds: [],
         selectionBoundary: box ? paddedBoundingPolygon(box) : [],
         selectionLasso: [],
@@ -5479,26 +5822,35 @@ export class DrawingStore {
       return;
     }
 
+    const expanded = this.expandSelectionWithGroupedShapeFills(hitStrokes, hitFills, hitShapes);
     const bounds = this.selectionBoundsRect(
-      hitStrokes,
-      hitFills,
+      expanded.strokeIds,
+      expanded.fillIds,
       hitImages,
-      hitShapes,
+      expanded.shapeIds,
       hitTexts,
       8
     );
+    const isSingle2DShapeGroup =
+      hitImages.length === 0 &&
+      hitTexts.length === 0 &&
+      expanded.strokeIds.length === 0 &&
+      expanded.shapeIds.length === 1 &&
+      !isLineLikeShape(
+        this.state.shapes.find((x) => x.id === expanded.shapeIds[0])?.kind ?? 'line'
+      );
 
     this.recordUndo();
     this.resetSelectionRotationTracking();
     this.emit({
-      selectedStrokeIds: hitStrokes,
-      selectedFillIds: hitFills,
+      selectedStrokeIds: expanded.strokeIds,
+      selectedFillIds: expanded.fillIds,
       selectedImageIds: hitImages,
-      selectedShapeIds: hitShapes,
+      selectedShapeIds: expanded.shapeIds,
       selectedTextIds: hitTexts,
       selectedPDFRedactionId: null,
       selectedPDFLoupeId: null,
-      selectionBoundary: paddedBoundingPolygon(bounds ?? rect),
+      selectionBoundary: isSingle2DShapeGroup ? [] : paddedBoundingPolygon(bounds ?? rect),
       ...this.syncUndoFlags(),
     });
   }
@@ -5666,10 +6018,10 @@ export class DrawingStore {
       }
     } else if (
       st.selectedStrokeIds.length === 0 &&
-      st.selectedFillIds.length === 0 &&
       st.selectedImageIds.length === 0 &&
       st.selectedTextIds.length === 0 &&
-      st.selectedShapeIds.length === 1
+      st.selectedShapeIds.length === 1 &&
+      this.onlyGroupedFillsForSingleShape(st.selectedShapeIds[0])
     ) {
       const sh = st.shapes.find((x) => x.id === st.selectedShapeIds[0]);
       if (sh && !isLineLikeShape(sh.kind)) {
@@ -6316,8 +6668,67 @@ export class DrawingStore {
               : sh
           )
         );
+        // Scale grouped fills in lockstep with the resized 2D shape in its unrotated local frame.
+        let nextFills = this.state.fills;
+        const oldRect = this.resizeStartRect;
+        if (oldRect.width > 0.5 && oldRect.height > 0.5) {
+          const sx = finalRect.width / oldRect.width;
+          const sy = finalRect.height / oldRect.height;
+          const oldCx = oldRect.x + oldRect.width / 2;
+          const oldCy = oldRect.y + oldRect.height / 2;
+          const newCx = finalRect.x + finalRect.width / 2;
+          const newCy = finalRect.y + finalRect.height / 2;
+          const cosNeg = Math.cos(-rot);
+          const sinNeg = Math.sin(-rot);
+          const cosPos = Math.cos(rot);
+          const sinPos = Math.sin(rot);
+          const selFillSet = new Set(this.state.selectedFillIds);
+          const targetGroup = existing.groupId;
+          const hasGroupedFill = nextFills.some(
+            (f) => selFillSet.has(f.id) || (targetGroup && f.groupId === targetGroup)
+          );
+          if (hasGroupedFill) {
+            nextFills = nextFills.map((f) => {
+              if (!selFillSet.has(f.id) && !(targetGroup && f.groupId === targetGroup)) {
+                return f;
+              }
+              return {
+                ...f,
+                contours: f.contours.map((loop) =>
+                  loop.map((pt) => {
+                    let lx = pt.x;
+                    let ly = pt.y;
+                    if (rot !== 0) {
+                      const dx = pt.x - oldCx;
+                      const dy = pt.y - oldCy;
+                      lx = oldCx + dx * cosNeg - dy * sinNeg;
+                      ly = oldCy + dx * sinNeg + dy * cosNeg;
+                    }
+                    const nx = finalRect.x + (lx - oldRect.x) * sx;
+                    const ny = finalRect.y + (ly - oldRect.y) * sy;
+                    if (rot !== 0) {
+                      const dx = nx - newCx;
+                      const dy = ny - newCy;
+                      return {
+                        x: newCx + dx * cosPos - dy * sinPos,
+                        y: newCy + dx * sinPos + dy * cosPos,
+                      };
+                    }
+                    return { x: nx, y: ny };
+                  })
+                ),
+              };
+            });
+          }
+        }
         this.resizeStartRect = finalRect;
-        this.emit({ shapes: nextShapes }, true);
+        this.emit(
+          {
+            shapes: nextShapes,
+            ...(nextFills !== this.state.fills ? { fills: nextFills } : {}),
+          },
+          true
+        );
         return;
       }
 
@@ -6739,6 +7150,17 @@ export class DrawingStore {
     const selT = new Set(this.state.selectedTextIds);
 
     let nextZ = this.nextZOrder();
+    const dupGroupMap = new Map<string, string>();
+    const remapDupGroup = (g?: string): string | undefined => {
+      if (!g) return undefined;
+      let fresh = dupGroupMap.get(g);
+      if (!fresh) {
+        fresh = generateId();
+        dupGroupMap.set(g, fresh);
+      }
+      return fresh;
+    };
+
     const newStrokes: Stroke[] = [];
     const newStrokeIds: string[] = [];
     for (const s of this.state.strokes) {
@@ -6749,6 +7171,7 @@ export class DrawingStore {
         points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
         isEraser: false,
         zOrder: nextZ++,
+        groupId: remapDupGroup(s.groupId),
       };
       newStrokes.push(copy);
       newStrokeIds.push(copy.id);
@@ -6778,6 +7201,7 @@ export class DrawingStore {
         id: generateId(),
         contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
         zOrder: nextZ++,
+        groupId: remapDupGroup(f.groupId),
       };
       newFills.push(copy);
       newFillIds.push(copy.id);
@@ -6807,6 +7231,7 @@ export class DrawingStore {
         end: { x: sh.end.x + dx, y: sh.end.y + dy },
         color: { ...sh.color },
         zOrder: nextZ++,
+        groupId: remapDupGroup(sh.groupId),
         ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
       };
       newShapes.push(copy);
@@ -7239,6 +7664,16 @@ export class DrawingStore {
 
     this.recordUndo();
     let nextZ = this.nextZOrder();
+    const pasteGroupMap = new Map<string, string>();
+    const remapPasteGroup = (g?: string): string | undefined => {
+      if (!g) return undefined;
+      let fresh = pasteGroupMap.get(g);
+      if (!fresh) {
+        fresh = generateId();
+        pasteGroupMap.set(g, fresh);
+      }
+      return fresh;
+    };
     const newStrokes = clip.strokes.map((s) => ({
       ...s,
       id: generateId(),
@@ -7246,6 +7681,7 @@ export class DrawingStore {
       color: { ...s.color },
       isEraser: false,
       zOrder: nextZ++,
+      groupId: remapPasteGroup(s.groupId),
     }));
     const newFills = clip.fills.map((f) => ({
       ...f,
@@ -7253,6 +7689,7 @@ export class DrawingStore {
       contours: f.contours.map((loop) => loop.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
       color: { ...f.color },
       zOrder: nextZ++,
+      groupId: remapPasteGroup(f.groupId),
     }));
     const newImages = clip.placedImages.map((img) => ({
       ...img,
@@ -7281,6 +7718,7 @@ export class DrawingStore {
         end: { x: sh.end.x + dx, y: sh.end.y + dy },
         color: { ...sh.color },
         zOrder: nextZ++,
+        groupId: remapPasteGroup(sh.groupId),
         ...(isLineLikeShape(sh.kind) ? { startBinding: remappedStart, endBinding: remappedEnd } : {}),
       };
     });
