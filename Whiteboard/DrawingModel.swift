@@ -1814,7 +1814,16 @@ nonisolated enum CanvasTouchPanMode: String, CaseIterable, Identifiable, Codable
 }
 
 struct AppSettings: Codable, Equatable {
+    static let canvasBackgroundSizeRange: ClosedRange<Double> = 16...80
+    static let defaultCanvasBackgroundSize: Double = 30
+
+    static func clampedCanvasBackgroundSize(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultCanvasBackgroundSize }
+        return min(max(value, canvasBackgroundSizeRange.lowerBound), canvasBackgroundSizeRange.upperBound)
+    }
+
     var canvasBackground: CanvasBackground = .grid
+    var canvasBackgroundSize: Double = AppSettings.defaultCanvasBackgroundSize
     var revealSettingsOnSingleTap: Bool = false
     #if os(macOS)
     var pencilOnly: Bool = false
@@ -1824,7 +1833,7 @@ struct AppSettings: Codable, Equatable {
     var isWarmPaper: Bool = false
     var toolbarDockEdge: ToolbarDockEdge = .top
     var touchPanMode: CanvasTouchPanMode = .singleFinger
-    var showToolPointerShadow: Bool = true
+    var showToolPointerShadow: Bool = false
     var enableShapeDetection: Bool = true
     var exportThemeMode: ExportThemeMode = .matchTheme
     var showPDFPageShadow: Bool = true
@@ -1848,7 +1857,7 @@ struct AppSettings: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case canvasBackground, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
+        case canvasBackground, canvasBackgroundSize, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
              toolbarDockEdge, touchPanMode, showToolPointerShadow, enableShapeDetection, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
@@ -1863,6 +1872,11 @@ struct AppSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         canvasBackground = try c.decodeIfPresent(CanvasBackground.self, forKey: .canvasBackground) ?? .grid
+        if let decodedSize = try c.decodeIfPresent(Double.self, forKey: .canvasBackgroundSize) {
+            canvasBackgroundSize = AppSettings.clampedCanvasBackgroundSize(decodedSize)
+        } else {
+            canvasBackgroundSize = AppSettings.defaultCanvasBackgroundSize
+        }
         revealSettingsOnSingleTap = try c.decodeIfPresent(Bool.self, forKey: .revealSettingsOnSingleTap) ?? false
         #if os(macOS)
         let defaultPencilOnly = false
@@ -1873,7 +1887,7 @@ struct AppSettings: Codable, Equatable {
         isWarmPaper = try c.decodeIfPresent(Bool.self, forKey: .isWarmPaper) ?? false
         toolbarDockEdge = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDockEdge) ?? .top
         touchPanMode = try c.decodeIfPresent(CanvasTouchPanMode.self, forKey: .touchPanMode) ?? .singleFinger
-        showToolPointerShadow = try c.decodeIfPresent(Bool.self, forKey: .showToolPointerShadow) ?? true
+        showToolPointerShadow = try c.decodeIfPresent(Bool.self, forKey: .showToolPointerShadow) ?? false
         enableShapeDetection = try c.decodeIfPresent(Bool.self, forKey: .enableShapeDetection) ?? true
         exportThemeMode = try c.decodeIfPresent(ExportThemeMode.self, forKey: .exportThemeMode) ?? .matchTheme
         showPDFPageShadow = try c.decodeIfPresent(Bool.self, forKey: .showPDFPageShadow) ?? true
@@ -1896,6 +1910,7 @@ struct AppSettings: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(canvasBackground, forKey: .canvasBackground)
+        try c.encode(canvasBackgroundSize, forKey: .canvasBackgroundSize)
         try c.encode(revealSettingsOnSingleTap, forKey: .revealSettingsOnSingleTap)
         try c.encode(pencilOnly, forKey: .pencilOnly)
         try c.encode(isWarmPaper, forKey: .isWarmPaper)
@@ -1922,6 +1937,7 @@ struct AppSettings: Codable, Equatable {
 
     static func == (lhs: AppSettings, rhs: AppSettings) -> Bool {
         lhs.canvasBackground == rhs.canvasBackground
+            && lhs.canvasBackgroundSize == rhs.canvasBackgroundSize
             && lhs.revealSettingsOnSingleTap == rhs.revealSettingsOnSingleTap
             && lhs.pencilOnly == rhs.pencilOnly
             && lhs.isWarmPaper == rhs.isWarmPaper
@@ -3274,6 +3290,7 @@ final class DrawingModel {
 
     struct PortableAppSettings: Codable, Equatable {
         var canvasBackground: String?
+        var canvasBackgroundSize: Double?
         var isDarkMode: Bool?
         var themeMode: String?
         var isWarmPaper: Bool?
@@ -3459,6 +3476,7 @@ final class DrawingModel {
             exportedAt: includeTimestamp ? formatter.string(from: Date()) : nil,
             appSettings: PortableAppSettings(
                 canvasBackground: appSettings.canvasBackground.rawValue,
+                canvasBackgroundSize: appSettings.canvasBackgroundSize,
                 isDarkMode: appSettings.isDarkMode,
                 themeMode: appSettings.themeMode.rawValue,
                 isWarmPaper: appSettings.isWarmPaper,
@@ -3598,6 +3616,9 @@ final class DrawingModel {
         if let app = file.appSettings {
             if let bgRaw = app.canvasBackground?.lowercased(), let bg = CanvasBackground(rawValue: bgRaw) {
                 appSettings.canvasBackground = bg
+            }
+            if let bgSize = app.canvasBackgroundSize {
+                appSettings.canvasBackgroundSize = AppSettings.clampedCanvasBackgroundSize(bgSize)
             }
             if let modeRaw = app.themeMode?.lowercased(), let mode = ThemeMode(rawValue: modeRaw) {
                 appSettings.themeMode = mode

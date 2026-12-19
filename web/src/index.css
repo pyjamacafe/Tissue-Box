@@ -3357,6 +3357,32 @@ body.is-col-resizing * {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23aeaeb2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
+.settings-row-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.settings-range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.settings-range {
+  width: 140px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings-range-value {
+  min-width: 40px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
 .settings-banner {
   display: flex;
   align-items: center;

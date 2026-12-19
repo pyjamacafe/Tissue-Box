@@ -551,8 +551,21 @@ export const TABBED_SWIPE_ACTION_OPTIONS: readonly TabbedSwipeActionMeta[] = [
   { value: 'exportPDF', settingsLabel: 'Export PDF', shortLabel: 'PDF', tone: 'teal' },
 ] as const;
 
+export const CANVAS_BACKGROUND_SIZE_MIN = 16;
+export const CANVAS_BACKGROUND_SIZE_MAX = 80;
+export const DEFAULT_CANVAS_BACKGROUND_SIZE = 40;
+
+export function clampCanvasBackgroundSize(
+  value: unknown,
+  fallback = DEFAULT_CANVAS_BACKGROUND_SIZE
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.round(value), CANVAS_BACKGROUND_SIZE_MIN), CANVAS_BACKGROUND_SIZE_MAX);
+}
+
 export interface AppSettings {
   canvasBackground: CanvasBackground;
+  canvasBackgroundSize?: number;
   revealSettingsOnSingleTap: boolean;
   pencilOnly: boolean;
   isWarmPaper: boolean;
@@ -859,6 +872,7 @@ export function defaultTextSettings(): TextSettings {
 export function defaultAppSettings(): AppSettings {
   return {
     canvasBackground: 'grid',
+    canvasBackgroundSize: DEFAULT_CANVAS_BACKGROUND_SIZE,
     revealSettingsOnSingleTap: false,
     pencilOnly: false,
     isWarmPaper: false,
@@ -879,7 +893,7 @@ export function defaultAppSettings(): AppSettings {
     tabbedSwipeRightAction: 'pin',
     tabbedSwipeRightSecondaryAction: 'none',
     touchPanMode: 'singleFinger',
-    showToolPointerShadow: true,
+    showToolPointerShadow: false,
     enableShapeDetection: true,
     enableDiagnosticLogs: false,
   };

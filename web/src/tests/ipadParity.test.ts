@@ -11,7 +11,7 @@ import {
 } from '../components/RadialPalette';
 import { evaluateToolbarEdgeTuck } from '../components/Toolbar';
 import { isIntentionalPinchZoom, singleDotCenter } from '../engine/geometry';
-import { drawCanvasItemsInZOrder, drawStroke } from '../engine/renderer';
+import { drawBackgroundGrid, drawCanvasItemsInZOrder, drawStroke } from '../engine/renderer';
 import {
   anglesFromPointerEvent,
   computeToolPointerShadowLayout,
@@ -21,7 +21,11 @@ import {
 } from '../engine/toolPointerShadow';
 import { DrawingStore } from '../store/drawingStore';
 import { decodeWBBinary, encodeWBBinary } from '../engine/wbCodec';
-import { DEFAULT_PINNED_TOOLBAR_ITEMS } from '../types/model';
+import {
+  clampCanvasBackgroundSize,
+  DEFAULT_CANVAS_BACKGROUND_SIZE,
+  DEFAULT_PINNED_TOOLBAR_ITEMS,
+} from '../types/model';
 
 describe('iPad/Desktop UX Parity Features', () => {
   it('uses the 7-item default toolbar without Lasso/Select', () => {
@@ -197,12 +201,12 @@ describe('iPad/Desktop UX Parity Features', () => {
     expect(hovering.focusBucket).toBe(3);
 
     const src = new DrawingStore(false);
-    expect(src.getSnapshot().appSettings.showToolPointerShadow).toBe(true);
-    src.setAppSettings({ showToolPointerShadow: false });
+    expect(src.getSnapshot().appSettings.showToolPointerShadow).toBe(false);
+    src.setAppSettings({ showToolPointerShadow: true });
     const json = src.exportSettingsJson();
     const dest = new DrawingStore(false);
     dest.importSettingsJson(json);
-    expect(dest.getSnapshot().appSettings.showToolPointerShadow).toBe(false);
+    expect(dest.getSnapshot().appSettings.showToolPointerShadow).toBe(true);
   });
 
   it('draws highlighters behind pen and sharpie and keeps sharpie core opaque in PDF mode', () => {
@@ -422,5 +426,57 @@ describe('iPad/Desktop UX Parity Features', () => {
     expect(s3.selectElement({ x: 160, y: 135 }, 1)).toBe(true);
     expect(s3.getSnapshot().selectedShapeIds.length).toBe(1);
     expect(s3.getSnapshot().selectedFillIds.length).toBe(1);
+  });
+
+  it('configures, clamps, persists, and renders custom grid/dots/ruled background size', () => {
+    expect(DEFAULT_CANVAS_BACKGROUND_SIZE).toBe(40);
+    expect(clampCanvasBackgroundSize(4)).toBe(16);
+    expect(clampCanvasBackgroundSize(200)).toBe(80);
+    expect(clampCanvasBackgroundSize(Number.NaN)).toBe(40);
+    expect(clampCanvasBackgroundSize(undefined)).toBe(40);
+
+    const src = new DrawingStore(false);
+    expect(src.getSnapshot().appSettings.canvasBackgroundSize).toBe(40);
+    src.setAppSettings({ canvasBackgroundSize: 64 });
+    expect(src.getSnapshot().appSettings.canvasBackgroundSize).toBe(64);
+    src.setAppSettings({ canvasBackgroundSize: 999 });
+    expect(src.getSnapshot().appSettings.canvasBackgroundSize).toBe(80);
+    src.setAppSettings({ canvasBackgroundSize: 52 });
+
+    const json = src.exportSettingsJson();
+    const dest = new DrawingStore(false);
+    expect(dest.getSnapshot().appSettings.canvasBackgroundSize).toBe(40);
+    dest.importSettingsJson(json);
+    expect(dest.getSnapshot().appSettings.canvasBackgroundSize).toBe(52);
+
+    const countOps = (style: 'grid' | 'ruled' | 'dots', baseSpacing: number) => {
+      let moveToCalls = 0;
+      let arcCalls = 0;
+      const mockCtx = {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        save() {},
+        restore() {},
+        fillRect() {},
+        setLineDash() {},
+        beginPath() {},
+        moveTo() {
+          moveToCalls += 1;
+        },
+        lineTo() {},
+        arc() {
+          arcCalls += 1;
+        },
+        stroke() {},
+        fill() {},
+      } as unknown as CanvasRenderingContext2D;
+      drawBackgroundGrid(mockCtx, 600, 400, style, false, false, 0, 0, 1, baseSpacing);
+      return { moveToCalls, arcCalls };
+    };
+
+    expect(countOps('grid', 20).moveToCalls).toBeGreaterThan(countOps('grid', 60).moveToCalls * 2);
+    expect(countOps('ruled', 20).moveToCalls).toBeGreaterThan(countOps('ruled', 60).moveToCalls * 2);
+    expect(countOps('dots', 20).arcCalls).toBeGreaterThan(countOps('dots', 60).arcCalls * 4);
   });
 });

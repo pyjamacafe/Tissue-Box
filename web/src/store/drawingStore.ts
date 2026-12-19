@@ -59,7 +59,9 @@ import type {
 } from '../types/model';
 import {
   ALL_TOOLBAR_ITEMS,
+  clampCanvasBackgroundSize,
   CONNECTOR_ARROWHEADS,
+  DEFAULT_CANVAS_BACKGROUND_SIZE,
   DEFAULT_PINNED_TOOLBAR_ITEMS,
   STROKE_DASH_STYLES,
   defaultAppSettings,
@@ -1881,6 +1883,10 @@ export class DrawingStore {
       typeof raw.showToolPointerShadow === 'boolean'
         ? raw.showToolPointerShadow
         : base.showToolPointerShadow;
+    merged.canvasBackgroundSize = clampCanvasBackgroundSize(
+      raw.canvasBackgroundSize,
+      base.canvasBackgroundSize ?? DEFAULT_CANVAS_BACKGROUND_SIZE
+    );
     merged.enableShapeDetection =
       typeof raw.enableShapeDetection === 'boolean'
         ? raw.enableShapeDetection
@@ -3597,6 +3603,9 @@ export class DrawingStore {
 
   setAppSettings(patch: Partial<AppSettings>): void {
     const next: AppSettings = { ...this.state.appSettings, ...patch };
+    if (patch.canvasBackgroundSize !== undefined) {
+      next.canvasBackgroundSize = clampCanvasBackgroundSize(patch.canvasBackgroundSize);
+    }
     if (patch.themeMode !== undefined) {
       next.themeMode = patch.themeMode;
       next.isDarkMode = this.resolveDarkMode(patch.themeMode);
@@ -3905,6 +3914,7 @@ export class DrawingStore {
       exportedAt: new Date().toISOString(),
       appSettings: {
         canvasBackground: s.appSettings.canvasBackground,
+        canvasBackgroundSize: s.appSettings.canvasBackgroundSize ?? DEFAULT_CANVAS_BACKGROUND_SIZE,
         isDarkMode: s.appSettings.isDarkMode,
         themeMode: s.appSettings.themeMode,
         isWarmPaper: s.appSettings.isWarmPaper,
@@ -3925,7 +3935,7 @@ export class DrawingStore {
         tabbedSwipeRightAction: s.appSettings.tabbedSwipeRightAction ?? 'pin',
         tabbedSwipeRightSecondaryAction: s.appSettings.tabbedSwipeRightSecondaryAction ?? 'none',
         touchPanMode: s.appSettings.touchPanMode ?? 'singleFinger',
-        showToolPointerShadow: s.appSettings.showToolPointerShadow ?? true,
+        showToolPointerShadow: s.appSettings.showToolPointerShadow ?? false,
         enableShapeDetection: s.appSettings.enableShapeDetection !== false,
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
@@ -4071,6 +4081,9 @@ export class DrawingStore {
         if (bg === 'none' || bg === 'grid' || bg === 'dots' || bg === 'ruled') {
           nextApp.canvasBackground = bg;
         }
+      }
+      if (typeof a.canvasBackgroundSize === 'number') {
+        nextApp.canvasBackgroundSize = clampCanvasBackgroundSize(a.canvasBackgroundSize);
       }
       if (typeof a.themeMode === 'string') {
         const tm = a.themeMode.toLowerCase();

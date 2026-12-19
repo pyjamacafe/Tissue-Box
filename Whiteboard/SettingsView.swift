@@ -363,6 +363,23 @@ struct SettingsView: View {
                     Text("Ruled").tag(CanvasBackground.ruled)
                 }
 
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Grid / Dots / Ruled Size")
+                        Spacer()
+                        Text("\(Int(model.appSettings.canvasBackgroundSize.rounded())) pt")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(
+                        value: $model.appSettings.canvasBackgroundSize,
+                        in: AppSettings.canvasBackgroundSizeRange,
+                        step: 2
+                    )
+                }
+                .disabled(model.appSettings.canvasBackground == .none)
+                .opacity(model.appSettings.canvasBackground == .none ? 0.5 : 1.0)
+
                 Picker("Toolbar Position", selection: $model.appSettings.toolbarDockEdge) {
                     ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
                         Text(edge.rawValue).tag(edge)

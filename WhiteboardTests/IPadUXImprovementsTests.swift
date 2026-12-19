@@ -454,17 +454,17 @@ final class IPadUXImprovementsTests: XCTestCase {
         XCTAssertEqual(touching.focusBucket, 0)
         XCTAssertEqual(hovering.focusBucket, ToolPointerShadowPhysics.focusBucketCount - 1)
 
-        // Default true and round-trips via portable settings JSON
+        // Default false and round-trips via portable settings JSON
         let model = DrawingModel(store: store, userDefaults: testDefaults)
-        XCTAssertTrue(model.appSettings.showToolPointerShadow)
-        model.appSettings.showToolPointerShadow = false
+        XCTAssertFalse(model.appSettings.showToolPointerShadow)
+        model.appSettings.showToolPointerShadow = true
         let exported = try model.exportSettingsData()
         let suiteName = "ShadowTest-\(UUID().uuidString)"
         let destDefaults = UserDefaults(suiteName: suiteName)!
         defer { destDefaults.removePersistentDomain(forName: suiteName) }
         let dest = DrawingModel(store: store, userDefaults: destDefaults)
         try dest.importSettingsData(exported)
-        XCTAssertFalse(dest.appSettings.showToolPointerShadow)
+        XCTAssertTrue(dest.appSettings.showToolPointerShadow)
     }
 
     func testHighlighterRendersBehindPenAndSharpieAndSharpieCoreIsOpaque() throws {
@@ -772,5 +772,36 @@ final class IPadUXImprovementsTests: XCTestCase {
             XCTAssertEqual(model.fills[0].boundingBox().minX, 75, accuracy: 6.0)
             XCTAssertEqual(model.strokes[0].points.map(\.x).min() ?? 0, 75, accuracy: 2.0)
         }
+    }
+
+    func testCanvasBackgroundSizeDefaultsClampsDecodesAndRoundTrips() throws {
+        XCTAssertEqual(AppSettings().canvasBackgroundSize, 30)
+        XCTAssertEqual(AppSettings.clampedCanvasBackgroundSize(5), 16)
+        XCTAssertEqual(AppSettings.clampedCanvasBackgroundSize(200), 80)
+        XCTAssertEqual(AppSettings.clampedCanvasBackgroundSize(.nan), 30)
+        XCTAssertEqual(AppSettings.clampedCanvasBackgroundSize(.infinity), 30)
+
+        // Decoding legacy JSON without canvasBackgroundSize falls back to default 30
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(legacyDecoded.canvasBackgroundSize, 30)
+
+        // Decoding out-of-range value clamps to [16, 80]
+        let clampedDecoded = try JSONDecoder().decode(
+            AppSettings.self,
+            from: Data(#"{"canvasBackgroundSize":120}"#.utf8)
+        )
+        XCTAssertEqual(clampedDecoded.canvasBackgroundSize, 80)
+
+        // Portable settings export/import round-trips custom size
+        let src = DrawingModel(store: store, userDefaults: testDefaults)
+        src.appSettings.canvasBackgroundSize = 56
+        let data = try src.exportSettingsData()
+        let suiteName = "BgSizeTest-\(UUID().uuidString)"
+        let destDefaults = UserDefaults(suiteName: suiteName)!
+        defer { destDefaults.removePersistentDomain(forName: suiteName) }
+        let dest = DrawingModel(store: store, userDefaults: destDefaults)
+        XCTAssertEqual(dest.appSettings.canvasBackgroundSize, 30)
+        try dest.importSettingsData(data)
+        XCTAssertEqual(dest.appSettings.canvasBackgroundSize, 56)
     }
 }

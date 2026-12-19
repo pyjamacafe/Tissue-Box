@@ -11,6 +11,7 @@ import {
   drawFreeformToolShadow,
   supportsToolPointerShadow,
 } from '../engine/toolPointerShadow';
+import { PanSnapshotCache } from '../engine/panCache';
 import {
   canvasBackgroundFill,
   clearSmartInvertTileCache,
@@ -584,8 +585,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   const viewportSettleTimerRef = useRef<number | null>(null);
   const pendingWheelZoomRef = useRef<{ factor: number; mx: number; my: number } | null>(null);
   const paintBgRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
-  const paintCommittedRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
+  const paintCommittedRef = useRef<
+    (vp: { offsetX: number; offsetY: number; scale: number }, opts?: { interactivePan?: boolean }) => void
+  >(() => {});
   const paintLiveRef = useRef<(vp: { offsetX: number; offsetY: number; scale: number }) => void>(() => {});
+  const panSnapshotCacheRef = useRef<PanSnapshotCache>(new PanSnapshotCache());
+  const liveCanvasHasContentRef = useRef<boolean>(true);
   const paintLiveHighlighterFrameRef = useRef<() => void>(() => {});
   const liveChannelRafRef = useRef<number | null>(null);
   const liveHighlighterRafRef = useRef<number | null>(null);
@@ -765,6 +770,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         highlighterInkOverlayCanvasRef.current.height = 0;
         highlighterInkOverlayCanvasRef.current = null;
       }
+      panSnapshotCacheRef.current.invalidate();
       if (viewportRafRef.current !== null) {
         cancelAnimationFrame(viewportRafRef.current);
         viewportRafRef.current = null;
@@ -789,6 +795,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       window.clearTimeout(viewportSettleTimerRef.current);
       viewportSettleTimerRef.current = null;
     }
+    panSnapshotCacheRef.current.invalidate();
     const next = vpOverride ?? viewportRef.current;
     viewportRef.current = next;
     drawingStore.updateCurrentViewport(next);
@@ -811,16 +818,45 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       viewportRef.current = nextVp;
       drawingStore.updateCurrentViewport(nextVp);
 
+      const s = drawingStore.getSnapshot();
       // Keep inline text editor DOM locked in sync if actively editing text
-      if (drawingStore.getSnapshot().isEditingText) {
+      if (s.isEditingText) {
         commitSettledViewport(nextVp);
         return;
       }
 
-      // Immediately repaint Layers 1, 2, 3 at 60-120Hz with zero React re-renders
+      const isPurePan =
+        Math.abs(nextVp.scale - settledViewportRef.current.scale) < 1e-6 &&
+        !s.currentStroke?.isHighlighter &&
+        !drawingStore.liveSelectionTransform;
+
+      // Immediately repaint Layers 1, 2 (overscanned snapshot during pure pan), and 3 (skipped when idle)
       paintBgRef.current(nextVp);
-      paintCommittedRef.current(nextVp);
-      paintLiveRef.current(nextVp);
+      paintCommittedRef.current(nextVp, { interactivePan: isPurePan });
+      const hasLiveContent =
+        Boolean(s.currentStroke && !s.currentStroke.isHighlighter) ||
+        Boolean(s.currentShape) ||
+        Boolean(s.activeSnapTarget) ||
+        Boolean(drawingStore.liveSelectionTransform) ||
+        s.fillDrawPoints.length > 0 ||
+        s.selectionBoundary.length > 0 ||
+        s.selectionLasso.length > 0 ||
+        s.selectedStrokeIds.length > 0 ||
+        s.selectedFillIds.length > 0 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0 ||
+        s.selectionMarqueeRect !== null ||
+        s.activePDFRedactionDrag !== null ||
+        s.selectedPDFRedactionId !== null ||
+        s.selectedPDFLoupeId !== null ||
+        (s.currentTool === 'eraser' && Boolean(eraserPointerCanvasRef.current)) ||
+        (s.appSettings.showToolPointerShadow === true &&
+          supportsToolPointerShadow(s.currentTool) &&
+          Boolean(toolShadowPointerRef.current));
+      if (hasLiveContent || liveCanvasHasContentRef.current) {
+        paintLiveRef.current(nextVp);
+      }
 
       // Apply GPU-composited CSS translate3d / scale to PDF overlay container relative to settled viewport
       const overlayEl = pdfOverlayContainerRef.current;
@@ -1185,7 +1221,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
 
   // Track canvas container size (+ auto-collapse PDF sidebar when horizontal window shrink eliminates right page margin)
   useEffect(() => {
-    if (stageSlice.appSettings.showToolPointerShadow === false && toolShadowPointerRef.current !== null) {
+    if (!stageSlice.appSettings.showToolPointerShadow && toolShadowPointerRef.current !== null) {
       toolShadowPointerRef.current = null;
       paintLiveRef.current(viewportRef.current);
     }
@@ -1762,7 +1798,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           s.appSettings.isWarmPaper,
           vp.offsetX,
           vp.offsetY,
-          vp.scale
+          vp.scale,
+          s.appSettings.canvasBackgroundSize ?? 40
         );
       }
     },
@@ -1778,6 +1815,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     viewport,
     state.pdfDocument,
     state.appSettings.canvasBackground,
+    state.appSettings.canvasBackgroundSize,
     state.appSettings.isDarkMode,
     state.appSettings.isWarmPaper,
   ]);
@@ -1867,7 +1905,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
 
   // Layer 2: Committed Strokes, Fills & Placed Images (plus Bounded PDF Pages when active)
   const paintCommittedCanvas = useCallback(
-    (vp: { offsetX: number; offsetY: number; scale: number }) => {
+    (vp: { offsetX: number; offsetY: number; scale: number }, opts?: { interactivePan?: boolean }) => {
       const canvas = committedCanvasRef.current;
       if (!canvas) return;
       const sz = canvasSizeRef.current;
@@ -1882,10 +1920,213 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const safeScale = Math.max(vp.scale, 0.01);
+      const liveHighlighterStroke = s.currentStroke?.isHighlighter ? s.currentStroke : null;
+      const liveTransform = drawingStore.liveSelectionTransform;
+      const pdfDoc = s.pdfDocument;
+
+      // Fast-path: blit overscanned offscreen snapshot during pure interactive pan (<0.2ms per frame)
+      if (
+        opts?.interactivePan &&
+        !liveHighlighterStroke &&
+        !liveTransform &&
+        !s.isEditingText &&
+        sz.width > 0 &&
+        sz.height > 0
+      ) {
+        const sig = [
+          s.committedRevision,
+          pdfTileRevision,
+          s.currentPDFPageIndex,
+          s.appSettings.isDarkMode ? 1 : 0,
+          s.appSettings.isWarmPaper ? 1 : 0,
+          s.appSettings.showPDFPageShadow !== false ? 1 : 0,
+          pdfDoc ? `${pdfDoc.scrollMode}|${pdfDoc.appearance}|${pdfDoc.pageSizes.length}` : 'wb',
+          s.pdfSearchMatches.length,
+          s.pdfActiveSearchMatchIndex,
+          Math.round(safeScale * 10000),
+          Math.round(sz.width),
+          Math.round(sz.height),
+          Math.round(dpr * 100),
+        ].join('|');
+
+        const cache = panSnapshotCacheRef.current;
+        if (cache.isValidFor(sig, vp.offsetX, vp.offsetY, safeScale)) {
+          if (cache.blitTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY)) {
+            return;
+          }
+        }
+        const prepared = cache.prepareCanvas(
+          sig,
+          vp.offsetX,
+          vp.offsetY,
+          safeScale,
+          sz.width,
+          sz.height,
+          dpr
+        );
+        if (prepared) {
+          const snapCtx = prepared.canvas.getContext('2d');
+          if (snapCtx) {
+            const { layout } = prepared;
+            const snapVp = {
+              offsetX: vp.offsetX + layout.marginX,
+              offsetY: vp.offsetY + layout.marginY,
+              scale: safeScale,
+            };
+            const snapSize = {
+              width: layout.pixelWidth / layout.effectiveDpr,
+              height: layout.pixelHeight / layout.effectiveDpr,
+            };
+            snapCtx.setTransform(layout.effectiveDpr, 0, 0, layout.effectiveDpr, 0, 0);
+            snapCtx.clearRect(0, 0, snapSize.width, snapSize.height);
+            const snapPad = 60 / safeScale;
+            const snapVisibleRect = {
+              x: -snapVp.offsetX / safeScale - snapPad,
+              y: -snapVp.offsetY / safeScale - snapPad,
+              width: snapSize.width / safeScale + snapPad * 2,
+              height: snapSize.height / safeScale + snapPad * 2,
+            };
+            snapCtx.save();
+            snapCtx.translate(snapVp.offsetX, snapVp.offsetY);
+            snapCtx.scale(safeScale, safeScale);
+            const pPresets = drawingStore.penPresets;
+            const shPresets = drawingStore.sharpiePresets;
+            const hlPresets = drawingStore.highlighterPresets;
+            const flPresets = drawingStore.fillPresets;
+            const shpPresets = drawingStore.shapePresets;
+            const txPresets = drawingStore.textPresets;
+            if (pdfDoc && pdfDoc.pageSizes.length > 0) {
+              const visiblePages = pdfVisiblePageIndices(pdfDoc, snapVisibleRect, s.currentPDFPageIndex);
+              const tileCache = pdfCacheRef.current;
+              const pageBgCss = pdfDoc.appearance === 'smartInvert' ? '#141416' : '#ffffff';
+              drawingStore.spatialGrid.sync(s.strokes);
+              for (const pageIdx of visiblePages) {
+                const pr = pdfPageRect(pdfDoc, pageIdx);
+                if (pr.width <= 0 || pr.height <= 0) continue;
+                drawPDFPageBackdropSheet(
+                  snapCtx,
+                  pr,
+                  safeScale,
+                  pageBgCss,
+                  s.appSettings.showPDFPageShadow !== false,
+                  s.appSettings.isDarkMode
+                );
+                const tile = tileCache ? tileCache.getBestCachedTile(pageIdx, safeScale) : null;
+                if (tile) {
+                  if (pdfDoc.appearance === 'smartInvert') {
+                    const inverted = getSmartInvertedTileCanvas(tile.canvas);
+                    if (inverted) {
+                      snapCtx.drawImage(inverted, pr.x, pr.y, pr.width, pr.height);
+                    } else {
+                      snapCtx.save();
+                      snapCtx.filter = 'invert(0.92) hue-rotate(180deg)';
+                      snapCtx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
+                      snapCtx.restore();
+                    }
+                  } else {
+                    snapCtx.drawImage(tile.canvas, pr.x, pr.y, pr.width, pr.height);
+                  }
+                } else if (tileCache) {
+                  tileCache.requestRender(pageIdx, safeScale, () => {
+                    setPdfTileRevision((r) => r + 1);
+                  });
+                }
+                if (pdfDoc.appearance === 'dim') {
+                  snapCtx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+                  snapCtx.fillRect(pr.x, pr.y, pr.width, pr.height);
+                }
+                snapCtx.save();
+                snapCtx.strokeStyle = s.appSettings.isDarkMode
+                  ? 'rgba(255, 255, 255, 0.12)'
+                  : 'rgba(0, 0, 0, 0.08)';
+                snapCtx.lineWidth = 1 / safeScale;
+                snapCtx.strokeRect(pr.x, pr.y, pr.width, pr.height);
+                snapCtx.restore();
+                snapCtx.save();
+                snapCtx.beginPath();
+                snapCtx.rect(pr.x, pr.y, pr.width, pr.height);
+                snapCtx.clip();
+                if (pdfDoc.textMarkups && pdfDoc.textMarkups.length > 0) {
+                  drawPDFTextMarkups(snapCtx, pdfDoc.textMarkups, pageIdx, pr, pdfDoc.appearance);
+                }
+                if (s.pdfSearchMatches.length > 0) {
+                  const activeMatchId = s.pdfSearchMatches[s.pdfActiveSearchMatchIndex]?.id ?? null;
+                  drawPDFSearchHighlights(snapCtx, s.pdfSearchMatches, activeMatchId, pageIdx, pr);
+                }
+                const pageStrokeIndices = drawingStore.spatialGrid.queryIndices(pr);
+                const pageStrokes = pageStrokeIndices
+                  .map((idx) => s.strokes[idx])
+                  .filter((st) => !st.isEraser);
+                drawCanvasItemsInZOrder(snapCtx, {
+                  strokes: pageStrokes,
+                  placedImages: s.placedImages,
+                  fills: s.fills,
+                  shapes: s.shapes,
+                  textLabels: s.textLabels,
+                  penPresets: pPresets,
+                  sharpiePresets: shPresets,
+                  highlighterPresets: hlPresets,
+                  fillPresets: flPresets,
+                  shapePresets: shpPresets,
+                  textPresets: txPresets,
+                  isDarkMode: pdfDoc.appearance === 'smartInvert',
+                  canvasBgCss: pageBgCss,
+                  pdfAppearance: pdfDoc.appearance,
+                  visibleRect: pr,
+                  imageLookup: lookupCachedImage,
+                  skipTextId: null,
+                  skipEraserStrokes: true,
+                });
+                if (pdfDoc.loupes && pdfDoc.loupes.length > 0) {
+                  drawPDFLoupes(snapCtx, pdfDoc.loupes, pageIdx, pr, tile?.canvas ?? null);
+                }
+                if (pdfDoc.redactions && pdfDoc.redactions.length > 0) {
+                  drawPDFRedactions(snapCtx, pdfDoc.redactions, pageIdx, pr, true);
+                }
+                snapCtx.restore();
+              }
+            } else {
+              const canvasBgCss = canvasBackgroundFill(
+                s.appSettings.isDarkMode,
+                s.appSettings.isWarmPaper
+              );
+              drawingStore.spatialGrid.sync(s.strokes);
+              const visibleIndices = drawingStore.spatialGrid.queryIndices(snapVisibleRect);
+              const visibleStrokes = visibleIndices.map((idx) => s.strokes[idx]);
+              drawCanvasItemsInZOrder(snapCtx, {
+                strokes: visibleStrokes,
+                placedImages: s.placedImages,
+                fills: s.fills,
+                shapes: s.shapes,
+                textLabels: s.textLabels,
+                penPresets: pPresets,
+                sharpiePresets: shPresets,
+                highlighterPresets: hlPresets,
+                fillPresets: flPresets,
+                shapePresets: shpPresets,
+                textPresets: txPresets,
+                isDarkMode: s.appSettings.isDarkMode,
+                canvasBgCss,
+                visibleRect: snapVisibleRect,
+                imageLookup: lookupCachedImage,
+                skipTextId: null,
+                skipEraserStrokes: true,
+              });
+            }
+            snapCtx.restore();
+            if (cache.blitTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY)) {
+              return;
+            }
+          }
+        }
+      } else {
+        panSnapshotCacheRef.current.invalidate();
+      }
+
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, sz.width, sz.height);
 
-      const safeScale = Math.max(vp.scale, 0.01);
       const pad = 60 / safeScale;
       const visibleRect = {
         x: -vp.offsetX / safeScale - pad,
@@ -1906,7 +2147,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const textPresets = drawingStore.textPresets;
 
       // During live move/rotate, exclude selected items + bound connectors so Layer 2 renders once
-      const liveTransform = drawingStore.liveSelectionTransform;
       const excludeIds = liveTransform
         ? {
             strokes: s.selectedStrokeIds.length > 0 ? new Set(s.selectedStrokeIds) : undefined,
@@ -1920,7 +2160,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           }
         : undefined;
 
-      const liveHighlighterStroke = s.currentStroke?.isHighlighter ? s.currentStroke : null;
       const liveHighlighterOpacityKey = liveHighlighterStroke
         ? Math.round(strokeHighlighterOpacity(liveHighlighterStroke) * 100)
         : null;
@@ -1931,8 +2170,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       let collectedPageStrokes: Stroke[] = [];
       let collectedPageBgCss = '#ffffff';
       let collectedPageTileCanvas: HTMLCanvasElement | null = null;
-
-      const pdfDoc = s.pdfDocument;
       if (pdfDoc && pdfDoc.pageSizes.length > 0) {
         const visiblePages = pdfVisiblePageIndices(pdfDoc, visibleRect, s.currentPDFPageIndex);
         const cache = pdfCacheRef.current;
@@ -2302,7 +2539,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         highlighterBackingMetaRef.current = null;
       }
     },
-    [lookupCachedImage, paintLiveHighlighterFrame]
+    [lookupCachedImage, paintLiveHighlighterFrame, pdfTileRevision]
   );
   paintCommittedRef.current = paintCommittedCanvas;
 
@@ -2370,6 +2607,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       ctx.clearRect(0, 0, sz.width, sz.height);
 
       const safeScale = Math.max(vp.scale, 0.01);
+      const hasAnyLiveOverlay =
+        Boolean(s.currentStroke && !s.currentStroke.isHighlighter) ||
+        Boolean(s.currentShape) ||
+        Boolean(s.activeSnapTarget) ||
+        Boolean(drawingStore.liveSelectionTransform) ||
+        s.fillDrawPoints.length > 0 ||
+        s.selectionBoundary.length > 0 ||
+        s.selectionLasso.length > 0 ||
+        s.selectedStrokeIds.length > 0 ||
+        s.selectedFillIds.length > 0 ||
+        s.selectedImageIds.length > 0 ||
+        s.selectedShapeIds.length > 0 ||
+        s.selectedTextIds.length > 0 ||
+        s.selectionMarqueeRect !== null ||
+        s.activePDFRedactionDrag !== null ||
+        s.selectedPDFRedactionId !== null ||
+        s.selectedPDFLoupeId !== null ||
+        (s.currentTool === 'eraser' &&
+          Boolean(eraserPointerCanvasRef.current) &&
+          (!s.pdfDocument || s.isPDFAnnotationMode)) ||
+        (s.appSettings.showToolPointerShadow === true &&
+          supportsToolPointerShadow(s.currentTool) &&
+          Boolean(toolShadowPointerRef.current) &&
+          (!s.pdfDocument || s.isPDFAnnotationMode) &&
+          s.activePDFOverlayTool === 'none' &&
+          !s.isEditingText);
+      liveCanvasHasContentRef.current = hasAnyLiveOverlay;
+      if (!hasAnyLiveOverlay) {
+        return;
+      }
       const toScreen = (p: Point): Point => ({
         x: p.x * safeScale + vp.offsetX,
         y: p.y * safeScale + vp.offsetY,
@@ -2913,7 +3180,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
 
       // Freeform-style cast shadow beneath drawing tool pointer
       if (
-        s.appSettings.showToolPointerShadow !== false &&
+        s.appSettings.showToolPointerShadow === true &&
         supportsToolPointerShadow(s.currentTool) &&
         toolShadowPointerRef.current &&
         (!pdfDoc || s.isPDFAnnotationMode) &&
@@ -3129,8 +3396,63 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const flushWheelFrame = () => {
+      wheelRafRef.current = null;
+      let cur = viewportRef.current;
+      let changed = false;
+
+      const z = pendingWheelZoomRef.current;
+      pendingWheelZoomRef.current = null;
+      if (z) {
+        const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
+        const nextScale = Math.min(Math.max(cur.scale * z.factor, 0.15), maxScale);
+        const ratio = nextScale / cur.scale;
+        cur = clampViewportForMode({
+          offsetX: z.mx - (z.mx - cur.offsetX) * ratio,
+          offsetY: z.my - (z.my - cur.offsetY) * ratio,
+          scale: nextScale,
+        });
+        changed = true;
+      }
+
+      let { dx, dy } = pendingWheelDeltaRef.current;
+      pendingWheelDeltaRef.current.dx = 0;
+      pendingWheelDeltaRef.current.dy = 0;
+      if (dx !== 0 || dy !== 0) {
+        const activeDoc = pdfDocRef.current;
+        if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
+          const sz = canvasSizeRef.current;
+          const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
+          if (activePage.height * cur.scale <= sz.height + 1) {
+            if (Math.abs(dy) > Math.abs(dx)) {
+              dx = dy;
+            }
+            dy = 0;
+          }
+        }
+        cur = clampViewportForMode({
+          offsetX: cur.offsetX - dx,
+          offsetY: cur.offsetY - dy,
+          scale: cur.scale,
+        });
+        changed = true;
+      }
+
+      if (changed) {
+        applyImperativeViewport(cur, 120);
+      }
+    };
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      const modeScale =
+        e.deltaMode === 1
+          ? 16
+          : e.deltaMode === 2
+            ? Math.max(canvasSizeRef.current.height * 0.85, 400)
+            : 1;
+      const normDx = e.deltaX * modeScale;
+      const normDy = e.deltaY * modeScale;
       if (e.ctrlKey || e.metaKey) {
         let rect = containerRectRef.current;
         if (!rect) {
@@ -3145,7 +3467,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         if (pdfDocRef.current) {
           drawingStore.markPDFZoomFree();
         }
-        const factor = Math.exp(-e.deltaY * 0.008);
+        const factor = Math.exp(-normDy * 0.008);
         if (pendingWheelZoomRef.current) {
           pendingWheelZoomRef.current.factor *= factor;
           pendingWheelZoomRef.current.mx = mx;
@@ -3153,63 +3475,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         } else {
           pendingWheelZoomRef.current = { factor, mx, my };
         }
-        const flushWheelFrame = () => {
-          wheelRafRef.current = null;
-          let cur = viewportRef.current;
-          let changed = false;
-
-          const z = pendingWheelZoomRef.current;
-          pendingWheelZoomRef.current = null;
-          if (z) {
-            const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
-            const nextScale = Math.min(Math.max(cur.scale * z.factor, 0.15), maxScale);
-            const ratio = nextScale / cur.scale;
-            cur = clampViewportForMode({
-              offsetX: z.mx - (z.mx - cur.offsetX) * ratio,
-              offsetY: z.my - (z.my - cur.offsetY) * ratio,
-              scale: nextScale,
-            });
-            changed = true;
-          }
-
-          let { dx, dy } = pendingWheelDeltaRef.current;
-          pendingWheelDeltaRef.current.dx = 0;
-          pendingWheelDeltaRef.current.dy = 0;
-          if (dx !== 0 || dy !== 0) {
-            const activeDoc = pdfDocRef.current;
-            if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
-              const sz = canvasSizeRef.current;
-              const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
-              if (activePage.height * cur.scale <= sz.height + 1) {
-                if (Math.abs(dy) > Math.abs(dx)) {
-                  dx = dy;
-                }
-                dy = 0;
-              }
-            }
-            cur = clampViewportForMode({
-              offsetX: cur.offsetX - dx,
-              offsetY: cur.offsetY - dy,
-              scale: cur.scale,
-            });
-            changed = true;
-          }
-
-          if (changed) {
-            applyImperativeViewport(cur, 120);
-          }
-        };
-
         if (wheelRafRef.current === null) {
           wheelRafRef.current = requestAnimationFrame(flushWheelFrame);
         }
       } else {
         stopScrollInertia();
         // Vsync-batched wheel scrolling: coalesce high-frequency trackpad events into 1 update per frame
-        pendingWheelDeltaRef.current.dx += e.deltaX;
-        pendingWheelDeltaRef.current.dy += e.deltaY;
+        pendingWheelDeltaRef.current.dx += normDx;
+        pendingWheelDeltaRef.current.dy += normDy;
         if (pdfDocRef.current) {
-          const fast = Math.hypot(e.deltaX, e.deltaY) > 32;
+          const fast = Math.hypot(normDx, normDy) > 32;
           isPDFScrollingFastRef.current = fast;
           if (scrollSettleTimerRef.current !== null) {
             window.clearTimeout(scrollSettleTimerRef.current);
@@ -3225,52 +3500,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
           }, 90);
         }
         if (wheelRafRef.current === null) {
-          wheelRafRef.current = requestAnimationFrame(() => {
-            wheelRafRef.current = null;
-            let cur = viewportRef.current;
-            let changed = false;
-
-            const z = pendingWheelZoomRef.current;
-            pendingWheelZoomRef.current = null;
-            if (z) {
-              const maxScale = pdfDocRef.current ? PDF_MAX_SCALE : 8;
-              const nextScale = Math.min(Math.max(cur.scale * z.factor, 0.15), maxScale);
-              const ratio = nextScale / cur.scale;
-              cur = clampViewportForMode({
-                offsetX: z.mx - (z.mx - cur.offsetX) * ratio,
-                offsetY: z.my - (z.my - cur.offsetY) * ratio,
-                scale: nextScale,
-              });
-              changed = true;
-            }
-
-            let { dx, dy } = pendingWheelDeltaRef.current;
-            pendingWheelDeltaRef.current.dx = 0;
-            pendingWheelDeltaRef.current.dy = 0;
-            if (dx !== 0 || dy !== 0) {
-              const activeDoc = pdfDocRef.current;
-              if (activeDoc && activeDoc.scrollMode === 'continuousHorizontal') {
-                const sz = canvasSizeRef.current;
-                const activePage = pdfSpreadRect(activeDoc, currentPDFPageRef.current);
-                if (activePage.height * cur.scale <= sz.height + 1) {
-                  if (Math.abs(dy) > Math.abs(dx)) {
-                    dx = dy;
-                  }
-                  dy = 0;
-                }
-              }
-              cur = clampViewportForMode({
-                offsetX: cur.offsetX - dx,
-                offsetY: cur.offsetY - dy,
-                scale: cur.scale,
-              });
-              changed = true;
-            }
-
-            if (changed) {
-              applyImperativeViewport(cur, 120);
-            }
-          });
+          wheelRafRef.current = requestAnimationFrame(flushWheelFrame);
         }
       }
     };
@@ -3353,7 +3583,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       !isPanning.current &&
       !spaceHeld.current &&
       !pdfReadingModeRef.current &&
-      snapShadow.appSettings.showToolPointerShadow !== false &&
+      snapShadow.appSettings.showToolPointerShadow === true &&
       supportsToolPointerShadow(snapShadow.currentTool) &&
       !snapShadow.isEditingText &&
       snapShadow.activePDFOverlayTool === 'none' &&
@@ -4211,15 +4441,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const dy = e.clientY - lastPanPos.current.y;
       lastPanPos.current = { x: e.clientX, y: e.clientY };
       const now = performance.now();
-      const dt = Math.max((now - panVelocityRef.current.lastTs) / 1000, 0.004);
-      const instVx = dx / dt;
-      const instVy = dy / dt;
-      // Exponential smoothing for stable flick velocity
-      panVelocityRef.current = {
-        vx: panVelocityRef.current.vx * 0.45 + instVx * 0.55,
-        vy: panVelocityRef.current.vy * 0.45 + instVy * 0.55,
-        lastTs: now,
-      };
+      const rawDt = (now - panVelocityRef.current.lastTs) / 1000;
+      if (rawDt > 0.12) {
+        panVelocityRef.current = { vx: 0, vy: 0, lastTs: now };
+      } else if (rawDt >= 0.003) {
+        const instVx = dx / rawDt;
+        const instVy = dy / rawDt;
+        // Exponential smoothing for stable flick velocity
+        panVelocityRef.current = {
+          vx: panVelocityRef.current.vx * 0.45 + instVx * 0.55,
+          vy: panVelocityRef.current.vy * 0.45 + instVy * 0.55,
+          lastTs: now,
+        };
+      }
       isPDFScrollingFastRef.current = Math.hypot(panVelocityRef.current.vx, panVelocityRef.current.vy) > 900;
       applyInteractivePDFPan(dx, dy);
       return;

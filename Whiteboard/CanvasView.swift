@@ -818,6 +818,18 @@ private final class MarchingAntsLayerGroup {
         CATransaction.commit()
     }
 
+    func setPanTransform(dx: CGFloat, dy: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let tf = (dx == 0 && dy == 0)
+            ? CATransform3DIdentity
+            : CATransform3DMakeTranslation(dx, dy, 0)
+        primaryLayer.transform = tf
+        lassoLayer.transform = tf
+        pdfOverlayLayer.transform = tf
+        CATransaction.commit()
+    }
+
     func update(paths: MarchingAntsPaths, animate: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -886,6 +898,7 @@ struct CanvasView: UIViewRepresentable {
         let _ = model.appSettings.isDarkMode
         let _ = model.appSettings.isWarmPaper
         let _ = model.appSettings.canvasBackground
+        let _ = model.appSettings.canvasBackgroundSize
         let _ = model.appSettings.touchPanMode
         let _ = model.selectionBoundary.count
         let _ = model.selectionLasso.count
@@ -931,6 +944,7 @@ class CanvasGridView: UIView {
     weak var model: DrawingModel?
     var offset: CGSize = .zero
     var scale: CGFloat = 1.0
+    var renderOriginOffset: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -962,7 +976,11 @@ class CanvasGridView: UIView {
         ctx.setFillColor(bg.cgColor)
         ctx.fill(rect)
 
-        let spacing: CGFloat = 30
+        let effectiveOffset = CGSize(
+            width: offset.width + renderOriginOffset.width,
+            height: offset.height + renderOriginOffset.height
+        )
+        let spacing: CGFloat = CGFloat(AppSettings.clampedCanvasBackgroundSize(model.appSettings.canvasBackgroundSize))
         if model.appSettings.canvasBackground == .dots {
             let viewSpacing = spacing * scale
             let viewRadius = max(1.5, scale)
@@ -970,7 +988,7 @@ class CanvasGridView: UIView {
                 in: ctx,
                 rect: rect,
                 spacing: viewSpacing,
-                offset: offset,
+                offset: effectiveOffset,
                 radius: viewRadius,
                 color: fg.cgColor
             ) {
@@ -979,12 +997,12 @@ class CanvasGridView: UIView {
         }
 
         ctx.saveGState()
-        ctx.translateBy(x: offset.width, y: offset.height)
+        ctx.translateBy(x: effectiveOffset.width, y: effectiveOffset.height)
         ctx.scaleBy(x: scale, y: scale)
 
         let canvasRect = CGRect(
-            x: (rect.minX - offset.width) / scale,
-            y: (rect.minY - offset.height) / scale,
+            x: (rect.minX - effectiveOffset.width) / scale,
+            y: (rect.minY - effectiveOffset.height) / scale,
             width: rect.width / scale,
             height: rect.height / scale
         )
@@ -1002,18 +1020,23 @@ class CanvasGridView: UIView {
     private func drawGrid(in ctx: CGContext, spacing: CGFloat, canvasRect: CGRect, color: UIColor) {
         ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(0.65 / scale)
-        ctx.setLineDash(phase: 0, lengths: [3 / scale, 6 / scale])
+        let dashOn: CGFloat = 3 / scale
+        let dashOff: CGFloat = 6 / scale
+        let dashPeriod = dashOn + dashOff
+        ctx.setLineDash(phase: 0, lengths: [dashOn, dashOff])
         let startX = (canvasRect.minX / spacing).rounded(.down) * spacing
         let startY = (canvasRect.minY / spacing).rounded(.down) * spacing
+        let dashStartX = (canvasRect.minX / dashPeriod).rounded(.down) * dashPeriod - dashPeriod
+        let dashStartY = (canvasRect.minY / dashPeriod).rounded(.down) * dashPeriod - dashPeriod
         var x = startX
         while x <= canvasRect.maxX {
-            ctx.move(to: CGPoint(x: x, y: canvasRect.minY - spacing))
+            ctx.move(to: CGPoint(x: x, y: dashStartY))
             ctx.addLine(to: CGPoint(x: x, y: canvasRect.maxY + spacing))
             x += spacing
         }
         var y = startY
         while y <= canvasRect.maxY {
-            ctx.move(to: CGPoint(x: canvasRect.minX - spacing, y: y))
+            ctx.move(to: CGPoint(x: dashStartX, y: y))
             ctx.addLine(to: CGPoint(x: canvasRect.maxX + spacing, y: y))
             y += spacing
         }
@@ -1059,6 +1082,7 @@ class CommittedLayerView: UIView {
     weak var model: DrawingModel?
     var offset: CGSize = .zero
     var scale: CGFloat = 1.0
+    var renderOriginOffset: CGSize = .zero
     let pathCache = StrokePathCache()
     let fillPathCache = FillPathCache()
     let highlighterSnapshot = LiveHighlighterSnapshotCache()
@@ -1079,13 +1103,17 @@ class CommittedLayerView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let model = model, scale > 0 else { return }
 
+        let effectiveOffset = CGSize(
+            width: offset.width + renderOriginOffset.width,
+            height: offset.height + renderOriginOffset.height
+        )
         let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
         if let liveH = liveHighlighter {
             if highlighterSnapshot.drawWithSnapshot(
                 in: ctx,
                 viewSize: bounds.size,
                 displayScale: contentScaleFactor,
-                offset: offset,
+                offset: effectiveOffset,
                 scale: scale,
                 model: model,
                 liveHighlighter: liveH,
@@ -1100,14 +1128,14 @@ class CommittedLayerView: UIView {
         }
 
         let visibleCanvasRect = CGRect(
-            x: (rect.minX - offset.width) / scale,
-            y: (rect.minY - offset.height) / scale,
+            x: (rect.minX - effectiveOffset.width) / scale,
+            y: (rect.minY - effectiveOffset.height) / scale,
             width: rect.width / scale,
             height: rect.height / scale
         )
 
         ctx.saveGState()
-        ctx.translateBy(x: offset.width, y: offset.height)
+        ctx.translateBy(x: effectiveOffset.width, y: effectiveOffset.height)
         ctx.scaleBy(x: scale, y: scale)
 
         if let pdf = model.pdfDocument {
@@ -1204,6 +1232,7 @@ class LiveOverlayView: UIView {
     weak var model: DrawingModel?
     var offset: CGSize = .zero
     var scale: CGFloat = 1.0
+    var renderOriginOffset: CGSize = .zero
     let incrementalPath = IncrementalStrokePath()
     weak var strokePathCache: StrokePathCache?
     weak var fillPathCache: FillPathCache?
@@ -1223,6 +1252,10 @@ class LiveOverlayView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let model = model, scale > 0 else { return }
 
+        let offset = CGSize(
+            width: self.offset.width + renderOriginOffset.width,
+            height: self.offset.height + renderOriginOffset.height
+        )
         ctx.saveGState()
         ctx.translateBy(x: offset.width, y: offset.height)
         ctx.scaleBy(x: scale, y: scale)
@@ -1626,17 +1659,26 @@ class DrawingCanvasView: UIView {
 
     private var offset: CGSize = .zero {
         didSet {
-            gridView.offset = offset
-            committedLayer.offset = offset
-            liveOverlay.offset = offset
-            positionInlineTextEditor()
-            syncDashAnimationState()
-            syncEraserPointerAfterViewportChange()
-            reportViewport()
+            if isInteractivePanActive {
+                positionInlineTextEditor()
+                syncEraserPointerAfterViewportChange()
+                reportViewport(isInteractivePan: true)
+            } else {
+                gridView.offset = offset
+                committedLayer.offset = offset
+                liveOverlay.offset = offset
+                positionInlineTextEditor()
+                syncDashAnimationState()
+                syncEraserPointerAfterViewportChange()
+                reportViewport(isInteractivePan: false)
+            }
         }
     }
     private var scale: CGFloat = 1.0 {
         didSet {
+            if isInteractivePanActive && scale != panAnchorScale {
+                endInteractivePan(redraw: false)
+            }
             gridView.scale = scale
             committedLayer.scale = scale
             liveOverlay.scale = scale
@@ -1646,7 +1688,7 @@ class DrawingCanvasView: UIView {
             positionInlineTextEditor()
             syncDashAnimationState()
             syncEraserPointerAfterViewportChange()
-            reportViewport()
+            reportViewport(isInteractivePan: false)
         }
     }
 
@@ -1663,6 +1705,7 @@ class DrawingCanvasView: UIView {
         let isDarkMode: Bool
         let isWarmPaper: Bool
         let canvasBackground: CanvasBackground
+        let canvasBackgroundSize: Double
         let isPDFMode: Bool
         let offsetWidth: CGFloat
         let offsetHeight: CGFloat
@@ -1734,7 +1777,7 @@ class DrawingCanvasView: UIView {
             || model.activePDFRedactionDrag != nil
     }
 
-    private func reportViewport() {
+    private func reportViewport(isInteractivePan: Bool = false) {
         guard let model, bounds.width > 0, bounds.height > 0 else { return }
         let safeScale = max(scale, 0.01)
         model.currentViewportCenter = CGPoint(
@@ -1743,9 +1786,20 @@ class DrawingCanvasView: UIView {
         )
         model.currentViewportOffset = offset
         model.currentViewportScale = safeScale
-        model.recordCurrentViewportLocation(immediate: false)
+        if !isInteractivePan {
+            model.recordCurrentViewportLocation(immediate: false)
+        }
         if model.hasSelectedItems || model.activePDFTextSelection != nil {
-            model.imageOverlayRevision &+= 1
+            if isInteractivePan {
+                let now = CACurrentMediaTime()
+                if now - lastOverlayRevBumpTime >= 0.016 {
+                    lastOverlayRevBumpTime = now
+                    model.imageOverlayRevision &+= 1
+                }
+            } else {
+                lastOverlayRevBumpTime = CACurrentMediaTime()
+                model.imageOverlayRevision &+= 1
+            }
         }
         if model.needsDefaultSceneCapture, window != nil, !pendingDefaultSceneCaptureScheduled {
             pendingDefaultSceneCaptureScheduled = true
@@ -1776,10 +1830,13 @@ class DrawingCanvasView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let sizeChanged = abs(bounds.size.width - lastPDFLayoutSize.width) > 0.5
+            || abs(bounds.size.height - lastPDFLayoutSize.height) > 0.5
+        if sizeChanged && isInteractivePanActive {
+            endInteractivePan(redraw: false)
+        }
         antsLayers.updateFrames(bounds)
         if let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
-            let sizeChanged = abs(bounds.size.width - lastPDFLayoutSize.width) > 0.5
-                || abs(bounds.size.height - lastPDFLayoutSize.height) > 0.5
             lastPDFLayoutSize = bounds.size
             if model.needsPDFFit {
                 model.needsPDFFit = false
@@ -1834,9 +1891,10 @@ class DrawingCanvasView: UIView {
                 applyPDFClampIfNeeded()
             }
         } else if let model, model.pdfDocument == nil, bounds.width > 0, bounds.height > 0 {
+            lastPDFLayoutSize = bounds.size
             applyInitialCanvasLocationIfNeeded()
         }
-        reportViewport()
+        reportViewport(isInteractivePan: isInteractivePanActive)
     }
 
     private func applyInitialCanvasLocationIfNeeded() {
@@ -1903,6 +1961,7 @@ class DrawingCanvasView: UIView {
 
     private func animateToViewport(offset targetOffset: CGSize, scale targetScale: CGFloat) {
         stopSceneAnimation()
+        endInteractivePan(redraw: false)
         guard window != nil else {
             scale = targetScale
             offset = targetOffset
@@ -1914,6 +1973,7 @@ class DrawingCanvasView: UIView {
         sceneAnimToScale = targetScale
         sceneAnimStart = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(stepSceneAnimation(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         sceneAnimLink = link
     }
@@ -1995,6 +2055,12 @@ class DrawingCanvasView: UIView {
     private var inertiaLink: CADisplayLink?
     private var inertiaVelocity: CGPoint = .zero
     private var inertiaLastTime: CFTimeInterval = 0
+    private var isInteractivePanActive: Bool = false
+    private var panAnchorOffset: CGSize = .zero
+    private var panAnchorScale: CGFloat = 1.0
+    private var panOverscanLayout: PanOverscanLayout? = nil
+    private var panVelocityTracker = PanVelocityTracker()
+    private var lastOverlayRevBumpTime: CFTimeInterval = 0
     private var lastPDFPageSyncTime: CFTimeInterval = 0
     private var pdfPageSyncSettleWork: DispatchWorkItem?
     private var shapeHoldWorkItem: DispatchWorkItem?
@@ -2070,6 +2136,7 @@ class DrawingCanvasView: UIView {
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil {
+            endInteractivePan(redraw: false)
             model?.flushLastLocations()
             antsLayers.stopAnimations()
             stopSceneAnimation()
@@ -2185,8 +2252,207 @@ class DrawingCanvasView: UIView {
         antsLayers.update(paths: paths, animate: canAnimate)
     }
 
+    private func beginOrUpdateInteractivePan() {
+        guard bounds.width > 0, bounds.height > 0,
+              model?.isEditingText != true else {
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+            return
+        }
+
+        if !isInteractivePanActive || panOverscanLayout == nil || scale != panAnchorScale {
+            guard let layout = PanOverscanLayout.compute(
+                viewSize: bounds.size,
+                displayScale: contentScaleFactor
+            ) else {
+                markGridNeedsDisplay()
+                committedLayer.setNeedsDisplay()
+                if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+                return
+            }
+
+            isInteractivePanActive = true
+            panOverscanLayout = layout
+            panAnchorOffset = offset
+            panAnchorScale = scale
+
+            let expandedFrame = bounds.insetBy(dx: -layout.marginX, dy: -layout.marginY)
+            let originOffset = CGSize(width: layout.marginX, height: layout.marginY)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gridView.layer.transform = CATransform3DIdentity
+            committedLayer.layer.transform = CATransform3DIdentity
+            liveOverlay.layer.transform = CATransform3DIdentity
+            gridView.autoresizingMask = []
+            committedLayer.autoresizingMask = []
+            liveOverlay.autoresizingMask = []
+            gridView.frame = expandedFrame
+            committedLayer.frame = expandedFrame
+            liveOverlay.frame = expandedFrame
+            gridView.renderOriginOffset = originOffset
+            committedLayer.renderOriginOffset = originOffset
+            liveOverlay.renderOriginOffset = originOffset
+            gridView.offset = panAnchorOffset
+            committedLayer.offset = panAnchorOffset
+            liveOverlay.offset = panAnchorOffset
+            antsLayers.setPanTransform(dx: 0, dy: 0)
+            CATransaction.commit()
+
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent {
+                markLiveOverlayNeedsDisplay()
+            } else {
+                syncDashAnimationState()
+            }
+            if let model {
+                lastGridFingerprint = GridDirtyFingerprint(
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper,
+                    canvasBackground: model.appSettings.canvasBackground,
+                    canvasBackgroundSize: model.appSettings.canvasBackgroundSize,
+                    isPDFMode: model.isPDFMode,
+                    offsetWidth: panAnchorOffset.width,
+                    offsetHeight: panAnchorOffset.height,
+                    scale: scale,
+                    boundsWidth: bounds.width,
+                    boundsHeight: bounds.height
+                )
+                lastCommittedFingerprint = CommittedDirtyFingerprint(
+                    committedRevision: model.committedRevision,
+                    pdfRenderRevision: model.pdfRenderRevision,
+                    currentPDFPageIndex: model.currentPDFPageIndex,
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper,
+                    isEditingText: model.isEditingText,
+                    editingTextId: model.editingTextId,
+                    isPDFMode: model.isPDFMode,
+                    pdfScrollMode: model.pdfDocument?.scrollMode,
+                    pdfAppearance: model.pdfDocument?.appearance,
+                    liveTransformActive: model.liveTransformActive,
+                    offsetWidth: panAnchorOffset.width,
+                    offsetHeight: panAnchorOffset.height,
+                    scale: scale,
+                    boundsWidth: bounds.width,
+                    boundsHeight: bounds.height
+                )
+            }
+            return
+        }
+
+        guard let layout = panOverscanLayout else { return }
+        let dx = offset.width - panAnchorOffset.width
+        let dy = offset.height - panAnchorOffset.height
+
+        if layout.needsReanchor(delta: CGSize(width: dx, height: dy)) {
+            panAnchorOffset = offset
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gridView.layer.transform = CATransform3DIdentity
+            committedLayer.layer.transform = CATransform3DIdentity
+            liveOverlay.layer.transform = CATransform3DIdentity
+            gridView.offset = panAnchorOffset
+            committedLayer.offset = panAnchorOffset
+            liveOverlay.offset = panAnchorOffset
+            antsLayers.setPanTransform(dx: 0, dy: 0)
+            CATransaction.commit()
+
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent {
+                markLiveOverlayNeedsDisplay()
+            } else {
+                syncDashAnimationState()
+            }
+            if let model {
+                lastGridFingerprint = GridDirtyFingerprint(
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper,
+                    canvasBackground: model.appSettings.canvasBackground,
+                    canvasBackgroundSize: model.appSettings.canvasBackgroundSize,
+                    isPDFMode: model.isPDFMode,
+                    offsetWidth: panAnchorOffset.width,
+                    offsetHeight: panAnchorOffset.height,
+                    scale: scale,
+                    boundsWidth: bounds.width,
+                    boundsHeight: bounds.height
+                )
+                lastCommittedFingerprint = CommittedDirtyFingerprint(
+                    committedRevision: model.committedRevision,
+                    pdfRenderRevision: model.pdfRenderRevision,
+                    currentPDFPageIndex: model.currentPDFPageIndex,
+                    isDarkMode: model.appSettings.isDarkMode,
+                    isWarmPaper: model.appSettings.isWarmPaper,
+                    isEditingText: model.isEditingText,
+                    editingTextId: model.editingTextId,
+                    isPDFMode: model.isPDFMode,
+                    pdfScrollMode: model.pdfDocument?.scrollMode,
+                    pdfAppearance: model.pdfDocument?.appearance,
+                    liveTransformActive: model.liveTransformActive,
+                    offsetWidth: panAnchorOffset.width,
+                    offsetHeight: panAnchorOffset.height,
+                    scale: scale,
+                    boundsWidth: bounds.width,
+                    boundsHeight: bounds.height
+                )
+            }
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let tf = CATransform3DMakeTranslation(dx, dy, 0)
+        gridView.layer.transform = tf
+        committedLayer.layer.transform = tf
+        if hasVisibleLiveOverlayContent {
+            liveOverlay.layer.transform = tf
+        }
+        antsLayers.setPanTransform(dx: dx, dy: dy)
+        CATransaction.commit()
+    }
+
+    private func endInteractivePan(redraw: Bool = true) {
+        guard isInteractivePanActive else { return }
+        isInteractivePanActive = false
+        panOverscanLayout = nil
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gridView.layer.transform = CATransform3DIdentity
+        committedLayer.layer.transform = CATransform3DIdentity
+        liveOverlay.layer.transform = CATransform3DIdentity
+        gridView.frame = bounds
+        committedLayer.frame = bounds
+        liveOverlay.frame = bounds
+        gridView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        committedLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        liveOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        gridView.renderOriginOffset = .zero
+        committedLayer.renderOriginOffset = .zero
+        liveOverlay.renderOriginOffset = .zero
+        gridView.offset = offset
+        committedLayer.offset = offset
+        liveOverlay.offset = offset
+        antsLayers.setPanTransform(dx: 0, dy: 0)
+        CATransaction.commit()
+
+        reportViewport(isInteractivePan: false)
+        syncDashAnimationState()
+        if redraw {
+            markGridNeedsDisplay()
+            committedLayer.setNeedsDisplay()
+            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+        }
+        lastGridFingerprint = nil
+        lastCommittedFingerprint = nil
+        lastOverlayFingerprint = nil
+    }
+
     private func setup() {
         isMultipleTouchEnabled = true
+        clipsToBounds = true
         syncCanvasBackgroundColor()
         addGestureRecognizer(pinchGesture)
         addGestureRecognizer(panGesture)
@@ -2574,10 +2840,45 @@ class DrawingCanvasView: UIView {
             return
         }
 
+        let fingerprintOffset = isInteractivePanActive ? panAnchorOffset : offset
         let gridFP = GridDirtyFingerprint(
             isDarkMode: model.appSettings.isDarkMode,
             isWarmPaper: model.appSettings.isWarmPaper,
             canvasBackground: model.appSettings.canvasBackground,
+            canvasBackgroundSize: model.appSettings.canvasBackgroundSize,
+            isPDFMode: model.isPDFMode,
+            offsetWidth: fingerprintOffset.width,
+            offsetHeight: fingerprintOffset.height,
+            scale: scale,
+            boundsWidth: bounds.width,
+            boundsHeight: bounds.height
+        )
+        let committedFP = CommittedDirtyFingerprint(
+            committedRevision: model.committedRevision,
+            pdfRenderRevision: model.pdfRenderRevision,
+            currentPDFPageIndex: model.currentPDFPageIndex,
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper,
+            isEditingText: model.isEditingText,
+            editingTextId: model.editingTextId,
+            isPDFMode: model.isPDFMode,
+            pdfScrollMode: model.pdfDocument?.scrollMode,
+            pdfAppearance: model.pdfDocument?.appearance,
+            liveTransformActive: model.liveTransformActive,
+            offsetWidth: fingerprintOffset.width,
+            offsetHeight: fingerprintOffset.height,
+            scale: scale,
+            boundsWidth: bounds.width,
+            boundsHeight: bounds.height
+        )
+        if isInteractivePanActive && (gridFP != lastGridFingerprint || committedFP != lastCommittedFingerprint) {
+            endInteractivePan(redraw: false)
+        }
+        let settledGridFP = isInteractivePanActive ? gridFP : GridDirtyFingerprint(
+            isDarkMode: model.appSettings.isDarkMode,
+            isWarmPaper: model.appSettings.isWarmPaper,
+            canvasBackground: model.appSettings.canvasBackground,
+            canvasBackgroundSize: model.appSettings.canvasBackgroundSize,
             isPDFMode: model.isPDFMode,
             offsetWidth: offset.width,
             offsetHeight: offset.height,
@@ -2585,12 +2886,12 @@ class DrawingCanvasView: UIView {
             boundsWidth: bounds.width,
             boundsHeight: bounds.height
         )
-        if gridFP != lastGridFingerprint {
-            lastGridFingerprint = gridFP
+        if settledGridFP != lastGridFingerprint {
+            lastGridFingerprint = settledGridFP
             markGridNeedsDisplay()
         }
 
-        let committedFP = CommittedDirtyFingerprint(
+        let settledCommittedFP = isInteractivePanActive ? committedFP : CommittedDirtyFingerprint(
             committedRevision: model.committedRevision,
             pdfRenderRevision: model.pdfRenderRevision,
             currentPDFPageIndex: model.currentPDFPageIndex,
@@ -2608,8 +2909,8 @@ class DrawingCanvasView: UIView {
             boundsWidth: bounds.width,
             boundsHeight: bounds.height
         )
-        if committedFP != lastCommittedFingerprint {
-            lastCommittedFingerprint = committedFP
+        if settledCommittedFP != lastCommittedFingerprint {
+            lastCommittedFingerprint = settledCommittedFP
             committedLayer.setNeedsDisplay()
         }
 
@@ -2635,8 +2936,8 @@ class DrawingCanvasView: UIView {
             selectedPDFRedactionId: model.selectedPDFRedactionId,
             selectedPDFLoupeId: model.selectedPDFLoupeId,
             activePDFRedactionDrag: model.activePDFRedactionDrag,
-            offsetWidth: offset.width,
-            offsetHeight: offset.height,
+            offsetWidth: fingerprintOffset.width,
+            offsetHeight: fingerprintOffset.height,
             scale: scale,
             boundsWidth: bounds.width,
             boundsHeight: bounds.height
@@ -2855,16 +3156,19 @@ class DrawingCanvasView: UIView {
             height: bounds.height / 2 - scene.center.y * targetScale
         )
         guard window != nil else {
+            endInteractivePan(redraw: false)
             scale = targetScale
             offset = targetOffset
             return
         }
+        endInteractivePan(redraw: false)
         sceneAnimFromOffset = offset
         sceneAnimToOffset = targetOffset
         sceneAnimFromScale = scale
         sceneAnimToScale = targetScale
         sceneAnimStart = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(stepSceneAnimation(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         sceneAnimLink = link
     }
@@ -2893,8 +3197,7 @@ class DrawingCanvasView: UIView {
     /// and gentle rubber-band resistance at the top/bottom PDF document edges.
     private func applyInteractivePDFPan(dx: CGFloat, dy: CGFloat) {
         guard let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 else {
-            offset.width += dx
-            offset.height += dy
+            offset = CGSize(width: offset.width + dx, height: offset.height + dy)
             return
         }
         let proposed = CGSize(width: offset.width + dx, height: offset.height + dy)
@@ -2905,42 +3208,39 @@ class DrawingCanvasView: UIView {
             currentPageIndex: model.currentPDFPageIndex,
             lockScale: model.isPDFZoomLocked
         )
+        var nextX = clamped.offset.width
+        var nextY = clamped.offset.height
         if pdf.scrollMode == .continuousHorizontal {
             // Keep Y strictly clamped and allow gentle elastic rubber-band overscroll on X
-            offset.height = clamped.offset.height
             if abs(proposed.width - clamped.offset.width) > 0.5 {
                 let overscroll = offset.width - clamped.offset.width
                 let resistance: CGFloat = 0.32
-                let nextX = offset.width + dx * resistance
+                let candidateX = offset.width + dx * resistance
                 let maxOverscroll: CGFloat = 120
                 let minBound = clamped.offset.width - maxOverscroll
                 let maxBound = clamped.offset.width + maxOverscroll
-                offset.width = min(max(nextX, minBound), maxBound)
+                nextX = min(max(candidateX, minBound), maxBound)
                 if abs(overscroll) > maxOverscroll && (overscroll * dx > 0) {
-                    offset.width = overscroll > 0 ? maxBound : minBound
+                    nextX = overscroll > 0 ? maxBound : minBound
                 }
-            } else {
-                offset.width = clamped.offset.width
             }
         } else {
             // Always clamp X strictly (zero side wobble)
-            offset.width = clamped.offset.width
             // Allow gentle elastic rubber-band overscroll on Y (continuous mode)
             if pdf.scrollMode != .singlePage && abs(proposed.height - clamped.offset.height) > 0.5 {
                 let overscroll = offset.height - clamped.offset.height
                 let resistance: CGFloat = 0.32
-                let nextY = offset.height + dy * resistance
+                let candidateY = offset.height + dy * resistance
                 let maxOverscroll: CGFloat = 120
                 let minBound = clamped.offset.height - maxOverscroll
                 let maxBound = clamped.offset.height + maxOverscroll
-                offset.height = min(max(nextY, minBound), maxBound)
+                nextY = min(max(candidateY, minBound), maxBound)
                 if abs(overscroll) > maxOverscroll && (overscroll * dy > 0) {
-                    offset.height = overscroll > 0 ? maxBound : minBound
+                    nextY = overscroll > 0 ? maxBound : minBound
                 }
-            } else {
-                offset.height = clamped.offset.height
             }
         }
+        offset = CGSize(width: nextX, height: nextY)
         // Throttle live currentPDFPageIndex updates to ~15 Hz during active scroll, with a trailing
         // 90ms settle timer so lifting the finger always snaps to the exact visible page.
         let now = CACurrentMediaTime()
@@ -2984,6 +3284,7 @@ class DrawingCanvasView: UIView {
             }
             applyPDFClampIfNeeded()
             syncCurrentPDFPageImmediately()
+            endInteractivePan(redraw: true)
             return
         }
         inertiaVelocity = velocity
@@ -2993,13 +3294,16 @@ class DrawingCanvasView: UIView {
             model?.isPDFScrollingFast = nextFast
         }
         let link = CADisplayLink(target: self, selector: #selector(stepScrollInertia(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         inertiaLink = link
     }
 
     @objc private func stepScrollInertia(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let dt = min(max(now - inertiaLastTime, 0.001), 0.05)
+        let frameDelta = link.targetTimestamp - link.timestamp
+        let rawDt = (frameDelta > 0 && frameDelta < 0.05) ? frameDelta : (now - inertiaLastTime)
+        let dt = min(max(rawDt, 1.0 / 240.0), 0.05)
         inertiaLastTime = now
 
         if let model, let pdf = model.pdfDocument, bounds.width > 0, bounds.height > 0 {
@@ -3013,30 +3317,29 @@ class DrawingCanvasView: UIView {
                 viewportSize: bounds.size,
                 currentPageIndex: model.currentPDFPageIndex
             )
+            var nextX = clamped.offset.width
+            var nextY = clamped.offset.height
             if pdf.scrollMode == .continuousHorizontal {
                 // Keep Y clamped; elastic damped spring-back on X
-                offset.height = clamped.offset.height
                 if abs(next.height - clamped.offset.height) > 0.5 {
                     inertiaVelocity.y = 0
                 }
                 let overX = next.width - clamped.offset.width
                 if abs(overX) > 0.5 {
                     let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
-                    offset.width = next.width - overX * springFactor
+                    nextX = next.width - overX * springFactor
                     inertiaVelocity.x *= CGFloat(pow(0.82, dt * 60.0))
-                    if abs(offset.width - clamped.offset.width) < 0.8 && abs(inertiaVelocity.x) < 35 {
-                        offset.width = clamped.offset.width
+                    if abs(nextX - clamped.offset.width) < 0.8 && abs(inertiaVelocity.x) < 35 {
+                        nextX = clamped.offset.width
                         inertiaVelocity = .zero
                     }
                 } else {
-                    offset.width = clamped.offset.width
                     let decay = CGFloat(pow(0.998, dt * 1000.0))
                     inertiaVelocity.x *= decay
                     inertiaVelocity.y *= decay
                 }
             } else {
                 // Keep X strictly clamped
-                offset.width = clamped.offset.width
                 if abs(next.width - clamped.offset.width) > 0.5 {
                     inertiaVelocity.x = 0
                 }
@@ -3045,20 +3348,20 @@ class DrawingCanvasView: UIView {
                 if abs(overY) > 0.5 && pdf.scrollMode != .singlePage {
                     // Damped spring-back toward clamped edge
                     let springFactor = CGFloat(1.0 - exp(-16.0 * dt))
-                    offset.height = next.height - overY * springFactor
+                    nextY = next.height - overY * springFactor
                     inertiaVelocity.y *= CGFloat(pow(0.82, dt * 60.0))
-                    if abs(offset.height - clamped.offset.height) < 0.8 && abs(inertiaVelocity.y) < 35 {
-                        offset.height = clamped.offset.height
+                    if abs(nextY - clamped.offset.height) < 0.8 && abs(inertiaVelocity.y) < 35 {
+                        nextY = clamped.offset.height
                         inertiaVelocity = .zero
                     }
                 } else {
-                    offset.height = clamped.offset.height
                     // Classic UIScrollView normal deceleration rate (~0.998 per ms)
                     let decay = CGFloat(pow(0.998, dt * 1000.0))
                     inertiaVelocity.x *= decay
                     inertiaVelocity.y *= decay
                 }
             }
+            offset = CGSize(width: nextX, height: nextY)
 
             let speed = hypot(inertiaVelocity.x, inertiaVelocity.y)
             let wasFast = model.isPDFScrollingFast
@@ -3071,33 +3374,31 @@ class DrawingCanvasView: UIView {
                 syncCurrentPDFPageImmediately()
             }
 
-            markGridNeedsDisplay()
-            committedLayer.setNeedsDisplay()
-            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
-
             let settled = speed < 22
                 && abs(offset.width - clamped.offset.width) < 0.8
                 && abs(offset.height - clamped.offset.height) < 0.8
             if settled {
                 stopScrollInertia(syncPage: true)
                 applyPDFClampIfNeeded()
-                markGridNeedsDisplay()
-                committedLayer.setNeedsDisplay()
-                if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+                endInteractivePan(redraw: true)
             } else if wasFast && !model.isPDFScrollingFast {
-                committedLayer.setNeedsDisplay()
+                endInteractivePan(redraw: true)
+            } else {
+                beginOrUpdateInteractivePan()
             }
         } else {
-            offset.width += inertiaVelocity.x * dt
-            offset.height += inertiaVelocity.y * dt
+            offset = CGSize(
+                width: offset.width + inertiaVelocity.x * dt,
+                height: offset.height + inertiaVelocity.y * dt
+            )
             let decay = CGFloat(pow(0.998, dt * 1000.0))
             inertiaVelocity.x *= decay
             inertiaVelocity.y *= decay
-            markGridNeedsDisplay()
-            committedLayer.setNeedsDisplay()
-            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
             if hypot(inertiaVelocity.x, inertiaVelocity.y) < 22 {
                 stopScrollInertia(syncPage: false)
+                endInteractivePan(redraw: true)
+            } else {
+                beginOrUpdateInteractivePan()
             }
         }
     }
@@ -3136,6 +3437,7 @@ class DrawingCanvasView: UIView {
                 fingerPanGesture.isEnabled = true
                 if elapsed < 0.25 {
                     offset = fingerPanStartOffset
+                    endInteractivePan(redraw: true)
                     markGridNeedsDisplay()
                     committedLayer.setNeedsDisplay()
                     markLiveOverlayNeedsDisplay()
@@ -3148,6 +3450,7 @@ class DrawingCanvasView: UIView {
 
         guard let touch = pencilTouch ?? touches.first else { return }
         stopSceneAnimation()
+        endInteractivePan(redraw: true)
         isTouchActive = true
         model.showDeleteMenu = false
         lastTouchPoint = touch.location(in: self)
@@ -3936,6 +4239,7 @@ class DrawingCanvasView: UIView {
             return
         }
         stopSceneAnimation()
+        endInteractivePan(redraw: false)
         let oldScale = max(scale, 0.01)
         let loc = gesture.location(in: self)
         if let pdf = model?.pdfDocument {
@@ -3965,6 +4269,7 @@ class DrawingCanvasView: UIView {
         if gesture === fingerPanGesture {
             if gesture.state == .began {
                 stopSceneAnimation()
+                panVelocityTracker.reset()
                 fingerPanStartTime = CACurrentMediaTime()
                 fingerPanStartOffset = offset
                 fingerPanMovedPastDeadzone = false
@@ -3972,12 +4277,15 @@ class DrawingCanvasView: UIView {
             }
             if gesture.state == .ended || gesture.state == .cancelled {
                 if fingerPanMovedPastDeadzone {
-                    startScrollInertia(velocity: gesture.velocity(in: self))
+                    let trackedVel = panVelocityTracker.velocity(at: CACurrentMediaTime())
+                    let releaseVel = panVelocityTracker.sampleCount >= 2 ? trackedVel : gesture.velocity(in: self)
+                    startScrollInertia(velocity: releaseVel)
                 } else {
                     if model?.isPDFScrollingFast == true {
                         model?.isPDFScrollingFast = false
                     }
                     syncCurrentPDFPageImmediately()
+                    endInteractivePan(redraw: true)
                 }
                 return
             }
@@ -3998,40 +4306,47 @@ class DrawingCanvasView: UIView {
                 fingerPanMovedPastDeadzone = true
             }
             stopSceneAnimation()
-            let vel = gesture.velocity(in: self)
+            let now = CACurrentMediaTime()
+            panVelocityTracker.record(delta: CGSize(width: t.x, height: t.y), timestamp: now)
+            let vel = panVelocityTracker.sampleCount >= 2
+                ? panVelocityTracker.velocity(at: now)
+                : gesture.velocity(in: self)
             let nextFast = hypot(vel.x, vel.y) > 900
             if model?.isPDFScrollingFast != nextFast {
                 model?.isPDFScrollingFast = nextFast
             }
             applyInteractivePDFPan(dx: t.x, dy: t.y)
             gesture.setTranslation(.zero, in: self)
-            markGridNeedsDisplay()
-            committedLayer.setNeedsDisplay()
-            if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+            beginOrUpdateInteractivePan()
             return
         }
 
         if gesture.state == .began {
             stopSceneAnimation()
+            panVelocityTracker.reset()
             return
         }
         if gesture.state == .ended || gesture.state == .cancelled {
-            startScrollInertia(velocity: gesture.velocity(in: self))
+            let trackedVel = panVelocityTracker.velocity(at: CACurrentMediaTime())
+            let releaseVel = panVelocityTracker.sampleCount >= 2 ? trackedVel : gesture.velocity(in: self)
+            startScrollInertia(velocity: releaseVel)
             return
         }
         guard gesture.state == .changed else { return }
         stopSceneAnimation()
         let t = gesture.translation(in: self)
-        let vel = gesture.velocity(in: self)
+        let now = CACurrentMediaTime()
+        panVelocityTracker.record(delta: CGSize(width: t.x, height: t.y), timestamp: now)
+        let vel = panVelocityTracker.sampleCount >= 2
+            ? panVelocityTracker.velocity(at: now)
+            : gesture.velocity(in: self)
         let nextFast = hypot(vel.x, vel.y) > 900
         if model?.isPDFScrollingFast != nextFast {
             model?.isPDFScrollingFast = nextFast
         }
         applyInteractivePDFPan(dx: t.x, dy: t.y)
         gesture.setTranslation(.zero, in: self)
-        markGridNeedsDisplay()
-        committedLayer.setNeedsDisplay()
-        if hasVisibleLiveOverlayContent { markLiveOverlayNeedsDisplay() }
+        beginOrUpdateInteractivePan()
     }
 }
 
@@ -4213,15 +4528,111 @@ extension DrawingCanvasView {
 
 #else
 
-/// Isolated background layer — only redraws when offset, scale, background style,
-/// or dark mode changes.
+/// Isolated viewport state so 120Hz trackpad pan/zoom events invalidate ONLY the
+/// leaf canvas layers that read `offset`/`scale` — never `CanvasView.body`.
+@Observable
+private final class MacViewportState {
+    var offset: CGSize = .zero
+    var scale: CGFloat = 1.0
+    var isInteractivePanning: Bool = false
+}
+
+/// Vsync-coalesced pan & zoom batcher for macOS trackpad/mouse events.
+@MainActor
+private final class MacScrollCoalescer: NSObject {
+    private var displayLink: CADisplayLink?
+    private var pendingDx: CGFloat = 0
+    private var pendingDy: CGFloat = 0
+    private var hasPendingPan: Bool = false
+    private var pendingZoomFactor: CGFloat = 1.0
+    private var pendingZoomAnchor: CGPoint = .zero
+    private var hasPendingZoom: Bool = false
+    var onFlush: ((CGSize, (factor: CGFloat, anchor: CGPoint)?) -> Void)?
+
+    func enqueuePan(dx: CGFloat, dy: CGFloat, in view: NSView?) {
+        pendingDx += dx
+        pendingDy += dy
+        hasPendingPan = true
+        scheduleIfNeeded(in: view)
+    }
+
+    func enqueueZoom(factor: CGFloat, anchor: CGPoint, in view: NSView?) {
+        pendingZoomFactor *= factor
+        pendingZoomAnchor = anchor
+        hasPendingZoom = true
+        scheduleIfNeeded(in: view)
+    }
+
+    private func scheduleIfNeeded(in view: NSView?) {
+        guard displayLink == nil else { return }
+        let link: CADisplayLink?
+        if let view {
+            link = view.displayLink(target: self, selector: #selector(tick(_:)))
+        } else if let screen = NSScreen.main {
+            link = screen.displayLink(target: self, selector: #selector(tick(_:)))
+        } else {
+            link = nil
+        }
+        if let link {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        } else {
+            flushImmediately()
+        }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        flushPending()
+        if !hasPendingPan && !hasPendingZoom {
+            link.invalidate()
+            displayLink = nil
+        }
+    }
+
+    func flushImmediately() {
+        displayLink?.invalidate()
+        displayLink = nil
+        flushPending()
+    }
+
+    private func flushPending() {
+        guard hasPendingPan || hasPendingZoom else { return }
+        let delta = hasPendingPan ? CGSize(width: pendingDx, height: pendingDy) : .zero
+        let zoom: (factor: CGFloat, anchor: CGPoint)? = hasPendingZoom
+            ? (factor: pendingZoomFactor, anchor: pendingZoomAnchor)
+            : nil
+        pendingDx = 0
+        pendingDy = 0
+        hasPendingPan = false
+        pendingZoomFactor = 1.0
+        pendingZoomAnchor = .zero
+        hasPendingZoom = false
+        onFlush?(delta, zoom)
+    }
+
+    func invalidate() {
+        displayLink?.invalidate()
+        displayLink = nil
+        pendingDx = 0
+        pendingDy = 0
+        hasPendingPan = false
+        pendingZoomFactor = 1.0
+        pendingZoomAnchor = .zero
+        hasPendingZoom = false
+        onFlush = nil
+    }
+}
+
+/// Isolated background layer — uses an O(1) GPU tiled image for dots, ruled, and grid.
 private struct BackgroundGridCanvas: View {
     let background: CanvasBackground
+    let backgroundSize: CGFloat
     let isDarkMode: Bool
     let isWarmPaper: Bool
     let isPDFMode: Bool
-    let offset: CGSize
-    let scale: CGFloat
+    let viewport: MacViewportState
+    let tileCache: BackgroundGridTileCache
 
     var body: some View {
         Canvas { context, size in
@@ -4232,8 +4643,9 @@ private struct BackgroundGridCanvas: View {
                 )
                 return
             }
-            let safeScale = max(scale, 0.01)
-            let spacing: CGFloat = 30 * safeScale
+            let offset = viewport.offset
+            let safeScale = max(viewport.scale, 0.01)
+            let spacing: CGFloat = max(backgroundSize, 8) * safeScale
             let bg = isDarkMode
                 ? Color.black
                 : (isWarmPaper ? Color(red: 250/255, green: 245/255, blue: 235/255) : Color.white)
@@ -4245,6 +4657,31 @@ private struct BackgroundGridCanvas: View {
                 : (isWarmPaper ? Color(red: 170/255, green: 156/255, blue: 132/255).opacity(0.62) : Color.gray.opacity(0.32))
 
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(bg))
+
+            guard background != .none else { return }
+
+            let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            if let tile = tileCache.tile(
+                background: background,
+                isDarkMode: isDarkMode,
+                isWarmPaper: isWarmPaper,
+                spacing: spacing,
+                displayScale: backingScale
+            ) {
+                let ox = offset.width.truncatingRemainder(dividingBy: tile.tileWidth)
+                let oy = offset.height.truncatingRemainder(dividingBy: tile.tileHeight)
+                let sx = ox < 0 ? ox + tile.tileWidth : ox
+                let sy = oy < 0 ? oy + tile.tileHeight : oy
+                context.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .tiledImage(
+                        Image(decorative: tile.image, scale: min(max(backingScale, 1.0), 3.0)),
+                        origin: CGPoint(x: sx, y: sy),
+                        scale: tile.renderScale
+                    )
+                )
+                return
+            }
 
             switch background {
             case .none: break
@@ -4365,6 +4802,7 @@ private struct CommittedStrokesCanvas: View {
     let pathCache: StrokePathCache
     let fillPathCache: FillPathCache
     let highlighterSnapshot: LiveHighlighterSnapshotCache
+    let panSnapshotCache: OverscanPanSnapshotCache
     let incrementalPath: IncrementalStrokePath
     let liveTicker: MacLiveCanvasTicker
     let committedRevision: Int
@@ -4375,8 +4813,7 @@ private struct CommittedStrokesCanvas: View {
     let editingTextId: UUID?
     let isEditingText: Bool
     let liveTransformActive: Bool
-    let offset: CGSize
-    let scale: CGFloat
+    let viewport: MacViewportState
 
     var body: some View {
         Canvas { context, size in
@@ -4385,11 +4822,14 @@ private struct CommittedStrokesCanvas: View {
             let _ = liveTicker.liveHighlighterTick
             let _ = currentPDFPageIndex
             let _ = liveTransformActive
-            let safeScale = max(scale, 0.01)
+            let offset = viewport.offset
+            let safeScale = max(viewport.scale, 0.01)
+            let isPanning = viewport.isInteractivePanning
             let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
 
             let liveHighlighter: Stroke? = (model.currentStroke?.isHighlighter == true) ? model.currentStroke : nil
             if let liveH = liveHighlighter {
+                panSnapshotCache.invalidate()
                 var renderedWithSnapshot = false
                 context.withCGContext { cgCtx in
                     renderedWithSnapshot = highlighterSnapshot.drawWithSnapshot(
@@ -4410,6 +4850,49 @@ private struct CommittedStrokesCanvas: View {
                 }
             } else {
                 highlighterSnapshot.invalidate()
+            }
+
+            if isPanning && liveHighlighter == nil && !liveTransformActive && !isEditingText {
+                let sig = OverscanPanSnapshotCache.Signature(
+                    committedRevision: committedRevision,
+                    pdfRenderRevision: pdfRenderRevision,
+                    currentPDFPageIndex: currentPDFPageIndex,
+                    isDarkMode: isDarkMode,
+                    isWarmPaper: isWarmPaper,
+                    isEditingText: isEditingText,
+                    editingTextId: editingTextId,
+                    isPDFMode: model.isPDFMode,
+                    pdfScrollMode: model.pdfDocument?.scrollMode,
+                    pdfAppearance: model.pdfDocument?.appearance,
+                    liveTransformActive: liveTransformActive,
+                    scale: safeScale,
+                    viewSize: size,
+                    displayScale: backingScale
+                )
+                if let snap = panSnapshotCache.resolveSnapshot(
+                    signature: sig,
+                    currentOffset: offset,
+                    viewSize: size,
+                    displayScale: backingScale,
+                    render: { offCtx, snapOffset, snapSize in
+                        renderCommittedScene(
+                            in: offCtx,
+                            size: snapSize,
+                            offset: snapOffset,
+                            safeScale: safeScale,
+                            backingScale: backingScale,
+                            liveHighlighter: nil
+                        )
+                    }
+                ) {
+                    context.draw(
+                        Image(decorative: snap.image, scale: snap.effectiveScale),
+                        in: snap.drawRect
+                    )
+                    return
+                }
+            } else {
+                panSnapshotCache.invalidate()
             }
 
             let visibleCanvasRect = CGRect(
@@ -4438,74 +4921,128 @@ private struct CommittedStrokesCanvas: View {
                 return
             }
 
-            // Unified Z-order rendering (images, fills, shapes, strokes + no-overlap highlighters, text)
-            let shapeBg = StrokeRenderer.canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
-            model.spatialGrid.sync(with: model.strokes)
-            let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
-            let visibleStrokes = visibleIndices.map { model.strokes[$0] }
-            let eraserWidth = model.eraserSettings.size / safeScale
-            let skipShapes: Set<UUID>? = liveTransformActive
-                ? (model.liveTransformBoundConnectorIds.isEmpty
-                    ? model.selectedShapeIds
-                    : model.selectedShapeIds.union(model.liveTransformBoundConnectorIds))
-                : nil
-
             context.withCGContext { cgCtx in
-                StrokeRenderer.drawCanvasItemsInZOrder(
+                renderCommittedItems(
                     in: cgCtx,
-                    strokes: visibleStrokes,
-                    placedImages: model.placedImages,
-                    fills: model.fills,
-                    shapes: model.shapes,
-                    textLabels: model.textLabels,
-                    penPresets: model.penPresets,
-                    sharpiePresets: model.sharpiePresets,
-                    highlighterPresets: model.highlighterPresets,
-                    fillPresets: model.fillPresets,
-                    shapePresets: model.shapePresets,
-                    textPresets: model.textPresets,
-                    isDarkMode: isDarkMode,
-                    canvasBackgroundColor: shapeBg,
-                    visibleRect: visibleCanvasRect,
-                    imageLookup: { img in
-                        if let cached = model.imageCache[img.id] { return cached }
-                        if let imgObj = ImageDecodeHelper.decodeForCanvas(img) {
-                            model.imageCache[img.id] = imgObj
-                            return imgObj
-                        }
-                        return nil
-                    },
-                    fillPathLookup: { fill in
-                        fillPathCache.entry(for: fill)?.cgPath
-                    },
-                    fillBoundsLookup: { fill in
-                        fillPathCache.entry(for: fill)?.bounds
-                    },
-                    pathLookup: { stroke in
-                        if stroke.id == liveHighlighter?.id {
-                            return incrementalPath.path(for: stroke)
-                        }
-                        return pathCache.entry(for: stroke)?.cgPath
-                    },
-                    boundsLookup: { stroke in
-                        if stroke.id == liveHighlighter?.id {
-                            return GeometryEngine.strokeBounds(stroke)
-                        }
-                        return pathCache.entry(for: stroke)?.bounds
-                    },
-                    skipTextId: isEditingText ? editingTextId : nil,
-                    skipStrokeIds: liveTransformActive && !model.selectedStrokeIds.isEmpty ? model.selectedStrokeIds : nil,
-                    skipImageIds: liveTransformActive && !model.selectedImageIds.isEmpty ? model.selectedImageIds : nil,
-                    skipFillIds: liveTransformActive && !model.selectedFillIds.isEmpty ? model.selectedFillIds : nil,
-                    skipShapeIds: (skipShapes?.isEmpty == false) ? skipShapes : nil,
-                    skipTextIds: liveTransformActive && !model.selectedTextIds.isEmpty ? model.selectedTextIds : nil,
-                    eraserWidthOverride: eraserWidth,
-                    extraLiveHighlighterStroke: liveHighlighter
+                    visibleCanvasRect: visibleCanvasRect,
+                    safeScale: safeScale,
+                    liveHighlighter: liveHighlighter
                 )
             }
             pathCache.pruneIfNeeded(strokes: model.strokes)
             fillPathCache.pruneIfNeeded(fills: model.fills)
         }
+    }
+
+    private func renderCommittedScene(
+        in cgCtx: CGContext,
+        size: CGSize,
+        offset: CGSize,
+        safeScale: CGFloat,
+        backingScale: CGFloat,
+        liveHighlighter: Stroke?
+    ) {
+        let visibleCanvasRect = CGRect(
+            x: -offset.width / safeScale,
+            y: -offset.height / safeScale,
+            width: size.width / safeScale,
+            height: size.height / safeScale
+        )
+        cgCtx.saveGState()
+        cgCtx.translateBy(x: offset.width, y: offset.height)
+        cgCtx.scaleBy(x: safeScale, y: safeScale)
+
+        if let pdf = model.pdfDocument {
+            PDFCanvasRenderer.drawCommittedPDFScene(
+                in: cgCtx,
+                model: model,
+                pdf: pdf,
+                visibleCanvasRect: visibleCanvasRect,
+                scale: safeScale,
+                displayScale: backingScale,
+                pathCache: pathCache
+            )
+        } else {
+            renderCommittedItems(
+                in: cgCtx,
+                visibleCanvasRect: visibleCanvasRect,
+                safeScale: safeScale,
+                liveHighlighter: liveHighlighter
+            )
+            pathCache.pruneIfNeeded(strokes: model.strokes)
+            fillPathCache.pruneIfNeeded(fills: model.fills)
+        }
+        cgCtx.restoreGState()
+    }
+
+    private func renderCommittedItems(
+        in cgCtx: CGContext,
+        visibleCanvasRect: CGRect,
+        safeScale: CGFloat,
+        liveHighlighter: Stroke?
+    ) {
+        let shapeBg = StrokeRenderer.canvasBackgroundCGColor(isDarkMode: isDarkMode, isWarmPaper: isWarmPaper)
+        model.spatialGrid.sync(with: model.strokes)
+        let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
+        let visibleStrokes = visibleIndices.map { model.strokes[$0] }
+        let eraserWidth = model.eraserSettings.size / safeScale
+        let skipShapes: Set<UUID>? = liveTransformActive
+            ? (model.liveTransformBoundConnectorIds.isEmpty
+                ? model.selectedShapeIds
+                : model.selectedShapeIds.union(model.liveTransformBoundConnectorIds))
+            : nil
+
+        StrokeRenderer.drawCanvasItemsInZOrder(
+            in: cgCtx,
+            strokes: visibleStrokes,
+            placedImages: model.placedImages,
+            fills: model.fills,
+            shapes: model.shapes,
+            textLabels: model.textLabels,
+            penPresets: model.penPresets,
+            sharpiePresets: model.sharpiePresets,
+            highlighterPresets: model.highlighterPresets,
+            fillPresets: model.fillPresets,
+            shapePresets: model.shapePresets,
+            textPresets: model.textPresets,
+            isDarkMode: isDarkMode,
+            canvasBackgroundColor: shapeBg,
+            visibleRect: visibleCanvasRect,
+            imageLookup: { img in
+                if let cached = model.imageCache[img.id] { return cached }
+                if let imgObj = ImageDecodeHelper.decodeForCanvas(img) {
+                    model.imageCache[img.id] = imgObj
+                    return imgObj
+                }
+                return nil
+            },
+            fillPathLookup: { fill in
+                fillPathCache.entry(for: fill)?.cgPath
+            },
+            fillBoundsLookup: { fill in
+                fillPathCache.entry(for: fill)?.bounds
+            },
+            pathLookup: { stroke in
+                if stroke.id == liveHighlighter?.id {
+                    return incrementalPath.path(for: stroke)
+                }
+                return pathCache.entry(for: stroke)?.cgPath
+            },
+            boundsLookup: { stroke in
+                if stroke.id == liveHighlighter?.id {
+                    return GeometryEngine.strokeBounds(stroke)
+                }
+                return pathCache.entry(for: stroke)?.bounds
+            },
+            skipTextId: isEditingText ? editingTextId : nil,
+            skipStrokeIds: liveTransformActive && !model.selectedStrokeIds.isEmpty ? model.selectedStrokeIds : nil,
+            skipImageIds: liveTransformActive && !model.selectedImageIds.isEmpty ? model.selectedImageIds : nil,
+            skipFillIds: liveTransformActive && !model.selectedFillIds.isEmpty ? model.selectedFillIds : nil,
+            skipShapeIds: (skipShapes?.isEmpty == false) ? skipShapes : nil,
+            skipTextIds: liveTransformActive && !model.selectedTextIds.isEmpty ? model.selectedTextIds : nil,
+            eraserWidthOverride: eraserWidth,
+            extraLiveHighlighterStroke: liveHighlighter
+        )
     }
 }
 
@@ -4519,15 +5056,38 @@ private struct LiveInteractionCanvas: View {
     let fillPathCache: FillPathCache
     let incrementalPath: IncrementalStrokePath
     let liveTicker: MacLiveCanvasTicker
-    let offset: CGSize
-    let scale: CGFloat
+    let viewport: MacViewportState
+
+    private var hasLiveContent: Bool {
+        let _ = liveTicker.pointCount
+        let hasEraserHover = model.currentTool == .eraser
+            && (!model.isPDFMode || model.isPDFAnnotationMode)
+            && model.activePDFOverlayTool == .none
+            && !model.isEditingText
+            && model.eraserHoverCanvasPoint != nil
+        return model.liveTransformActive
+            || (model.currentStroke != nil && model.currentStroke?.isHighlighter == false)
+            || model.currentShape != nil
+            || model.activeSnapTarget != nil
+            || !model.fillDrawPoints.isEmpty
+            || !model.selectedImageIds.isEmpty
+            || !model.selectedShapeIds.isEmpty
+            || (model.currentTool.isSelectionTool && model.hasSelectedItems)
+            || model.selectionMarqueeRect != nil
+            || model.activePDFRedactionDrag != nil
+            || model.selectedPDFRedactionId != nil
+            || model.selectedPDFLoupeId != nil
+            || hasEraserHover
+    }
 
     var body: some View {
-        Canvas { context, _ in
-            let _ = liveTicker.pointCount
-            let liveTFActive = model.liveTransformActive
-            let liveTF = model.liveSelectionTransform
-            let safeScale = max(scale, 0.01)
+        if hasLiveContent {
+            Canvas { context, _ in
+                let _ = liveTicker.pointCount
+                let offset = viewport.offset
+                let liveTFActive = model.liveTransformActive
+                let liveTF = model.liveSelectionTransform
+                let safeScale = max(viewport.scale, 0.01)
 
             // Live GPU transform preview for active selection move / rotate (zero full-board array cloning)
             if liveTFActive {
@@ -4932,6 +5492,9 @@ private struct LiveInteractionCanvas: View {
                 context.stroke(circlePath, with: .color(innerRingColor), lineWidth: 1.3)
             }
         }
+        } else {
+            Color.clear.allowsHitTesting(false)
+        }
     }
 
     private func smoothPolygonPath(_ pts: [CGPoint], close: Bool, transform tf: CGAffineTransform) -> Path {
@@ -4965,6 +5528,106 @@ private struct LiveInteractionCanvas: View {
         path.addLine(to: prev.applying(tf))
         if close { path.closeSubpath() }
         return path
+    }
+}
+
+/// Host wrapper that avoids subscribing to `viewport` when no marching-ants overlay exists.
+private struct MacMarchingAntsHost: View {
+    var model: DrawingModel
+    var viewport: MacViewportState
+    var isSceneActive: Bool
+
+    private var hasAnyAnts: Bool {
+        model.selectionBoundary.count > 0
+            || model.selectionLasso.count > 0
+            || !model.selectedImageIds.isEmpty
+            || !model.selectedShapeIds.isEmpty
+            || !model.selectedTextIds.isEmpty
+            || model.selectedPDFRedactionId != nil
+            || model.selectedPDFLoupeId != nil
+    }
+
+    var body: some View {
+        if hasAnyAnts {
+            MacMarchingAntsOverlay(
+                model: model,
+                offset: viewport.offset,
+                scale: viewport.scale,
+                isSceneActive: isSceneActive
+            )
+        }
+    }
+}
+
+/// Isolated inline text editor overlay so `viewport.offset`/`viewport.scale` are only read while editing text.
+private struct MacInlineTextEditorOverlay: View {
+    var model: DrawingModel
+    var viewport: MacViewportState
+
+    var body: some View {
+        if model.isEditingText {
+            let offset = viewport.offset
+            let safeScale = max(viewport.scale, 0.1)
+            let originX = model.editingTextPosition.x * safeScale + offset.width
+            let originY = model.editingTextPosition.y * safeScale + offset.height
+            let scaledFont = max(10, model.editingTextFontSize * safeScale)
+            let previewAttr = MarkdownTextEngine.attributedString(
+                fromMarkdown: model.editingTextDraft,
+                baseFontSize: scaledFont,
+                baseBold: model.editingTextIsBold,
+                baseColor: NSColor(model.editingTextDisplayColor),
+                presets: model.textPresets
+            )
+            let plainLines = previewAttr.string.split(separator: "\n", omittingEmptySubsequences: false)
+            let nsFont = MarkdownTextEngine.monospaceFont(size: scaledFont, bold: model.editingTextIsBold, italic: false)
+            let maxLineW = plainLines.reduce(CGFloat(0)) { acc, line in
+                let expanded = String(line).replacingOccurrences(of: "\t", with: "    ")
+                let str = expanded.isEmpty ? " " : expanded
+                return max(acc, (str as NSString).size(withAttributes: [.font: nsFont]).width)
+            }
+            let editorW = max(120 * safeScale, ceil(maxLineW) + 32)
+            let editorH = max(scaledFont * 1.4, CGFloat(max(plainLines.count, 1)) * scaledFont * 1.28 + 12)
+            let screenRect = CGRect(x: originX, y: originY, width: editorW, height: editorH)
+            MacInlineTextEditor(
+                text: Binding(
+                    get: { model.editingTextDraft },
+                    set: { model.editingTextDraft = $0 }
+                ),
+                selection: Binding(
+                    get: { model.editingTextSelection },
+                    set: { model.editingTextSelection = $0 }
+                ),
+                formatState: Binding(
+                    get: { model.activeTextFormatState },
+                    set: { model.activeTextFormatState = $0 }
+                ),
+                pendingCommandId: model.pendingTextFormatCommandId,
+                pendingCommand: model.pendingTextFormatCommand,
+                fontSize: scaledFont,
+                isBold: model.editingTextIsBold,
+                color: NSColor(model.editingTextDisplayColor),
+                presets: model.textPresets,
+                onCommit: { model.commitTextEditing() },
+                onCancel: { model.cancelTextEditing() }
+            )
+            .frame(width: editorW, height: editorH)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(model.appSettings.isDarkMode ? Color.black.opacity(0.35) : Color.white.opacity(0.45))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.blue.opacity(0.75), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
+            )
+            .rotationEffect(Angle(radians: model.editingTextRotation))
+            .offset(x: originX, y: originY)
+            .onAppear { model.editingTextScreenRect = screenRect }
+            .onChange(of: screenRect) { _, newRect in
+                if model.editingTextScreenRect != newRect {
+                    model.editingTextScreenRect = newRect
+                }
+            }
+        }
     }
 }
 
@@ -5158,8 +5821,7 @@ struct CanvasView: View {
     var onBeginDraw: (() -> Void)?
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var offset: CGSize = .zero
-    @State private var scale: CGFloat = 1.0
+    @State private var viewport = MacViewportState()
     @State private var liveTicker = MacLiveCanvasTicker()
 
     static var lastSelectTap: Date = .distantPast
@@ -5175,27 +5837,80 @@ struct CanvasView: View {
     @State private var hostingWindow: NSWindow?
     @State private var hostingCanvasView: NSView?
     @State private var lastMacPDFPageSyncTime: CFTimeInterval = 0
+    @State private var lastMacLocationSaveTime: CFTimeInterval = 0
     @State private var sceneAnimator = MacDisplayLinkAnimator()
+    @State private var scrollCoalescer = MacScrollCoalescer()
     @State private var scrollSettleWork: DispatchWorkItem?
+    @State private var panSettleWork: DispatchWorkItem?
     @State private var shapeHold = MacShapeHoldController()
     @State private var viewSize: CGSize?
     @State private var pathCache = StrokePathCache()
     @State private var fillPathCache = FillPathCache()
     @State private var highlighterSnapshot = LiveHighlighterSnapshotCache()
+    @State private var panSnapshotCache = OverscanPanSnapshotCache()
+    @State private var gridTileCache = BackgroundGridTileCache()
     @State private var incrementalPath = IncrementalStrokePath()
     @State private var pointerBridge = StablePointerBridge()
 
+    private func schedulePanSettle(delay: TimeInterval = 0.10) {
+        panSettleWork?.cancel()
+        let work = DispatchWorkItem {
+            panSettleWork = nil
+            viewport.isInteractivePanning = false
+            panSnapshotCache.invalidate()
+            clampMacPDFViewportIfNeeded(updateCurrentPage: true)
+            reportMacViewport(settled: true)
+        }
+        panSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func settleInteractivePanNow() {
+        panSettleWork?.cancel()
+        panSettleWork = nil
+        scrollCoalescer.flushImmediately()
+        if viewport.isInteractivePanning {
+            viewport.isInteractivePanning = false
+        }
+        panSnapshotCache.invalidate()
+        clampMacPDFViewportIfNeeded(updateCurrentPage: true)
+        reportMacViewport(settled: true)
+    }
+
+    private func wireScrollCoalescer() {
+        scrollCoalescer.onFlush = { delta, zoom in
+            if let z = zoom {
+                if viewport.isInteractivePanning {
+                    viewport.isInteractivePanning = false
+                }
+                panSnapshotCache.invalidate()
+                applyMacZoom(factor: z.factor, anchorInView: z.anchor)
+            }
+            if delta.width != 0 || delta.height != 0 {
+                if !viewport.isInteractivePanning && zoom == nil {
+                    viewport.isInteractivePanning = true
+                }
+                viewport.offset = CGSize(
+                    width: viewport.offset.width + delta.width,
+                    height: viewport.offset.height + delta.height
+                )
+                let now = CACurrentMediaTime()
+                let shouldSyncNow = !model.isPDFScrollingFast || (now - lastMacPDFPageSyncTime) >= 0.065
+                clampMacPDFViewportIfNeeded(updateCurrentPage: shouldSyncNow)
+                reportMacViewport(settled: false)
+            } else if zoom != nil {
+                reportMacViewport(settled: false)
+            }
+        }
+    }
+
     private func syncPointerBridge() -> StablePointerBridge {
-        let safeScale = max(scale, 0.01)
         if let existing = pointerBridge.handler, existing.model === model {
-            existing.offset = offset
-            existing.scale = safeScale
             existing.onBeginDraw = onBeginDraw
         } else {
             pointerBridge.handler = CanvasPointerHandler(
                 model: model,
-                offset: offset,
-                scale: safeScale,
+                viewport: viewport,
                 onPoint: { count in
                     if model.currentStroke?.isHighlighter == true {
                         liveTicker.liveHighlighterTick &+= 1
@@ -5215,9 +5930,13 @@ struct CanvasView: View {
                 },
                 onBeginDraw: onBeginDraw,
                 onPan: { delta in
-                    offset.width += delta.width
-                    offset.height += delta.height
-                    clampMacPDFViewportIfNeeded()
+                    sceneAnimator.stop()
+                    wireScrollCoalescer()
+                    scrollCoalescer.enqueuePan(dx: delta.width, dy: delta.height, in: hostingCanvasView)
+                    schedulePanSettle(delay: 0.12)
+                },
+                onPanEnd: {
+                    settleInteractivePanNow()
                 }
             )
             pointerBridge.isConfigured = true
@@ -5251,11 +5970,12 @@ struct CanvasView: View {
 
             BackgroundGridCanvas(
                 background: model.appSettings.canvasBackground,
+                backgroundSize: CGFloat(AppSettings.clampedCanvasBackgroundSize(model.appSettings.canvasBackgroundSize)),
                 isDarkMode: model.appSettings.isDarkMode,
                 isWarmPaper: model.appSettings.isWarmPaper,
                 isPDFMode: model.isPDFMode,
-                offset: offset,
-                scale: scale
+                viewport: viewport,
+                tileCache: gridTileCache
             )
 
             CommittedStrokesCanvas(
@@ -5263,6 +5983,7 @@ struct CanvasView: View {
                 pathCache: pathCache,
                 fillPathCache: fillPathCache,
                 highlighterSnapshot: highlighterSnapshot,
+                panSnapshotCache: panSnapshotCache,
                 incrementalPath: incrementalPath,
                 liveTicker: liveTicker,
                 committedRevision: model.committedRevision,
@@ -5273,8 +5994,7 @@ struct CanvasView: View {
                 editingTextId: model.editingTextId,
                 isEditingText: model.isEditingText,
                 liveTransformActive: model.liveTransformActive,
-                offset: offset,
-                scale: scale
+                viewport: viewport
             )
 
             LiveInteractionCanvas(
@@ -5283,14 +6003,12 @@ struct CanvasView: View {
                 fillPathCache: fillPathCache,
                 incrementalPath: incrementalPath,
                 liveTicker: liveTicker,
-                offset: offset,
-                scale: scale
+                viewport: viewport
             )
 
-            MacMarchingAntsOverlay(
+            MacMarchingAntsHost(
                 model: model,
-                offset: offset,
-                scale: scale,
+                viewport: viewport,
                 isSceneActive: scenePhase == .active
             )
         }
@@ -5306,75 +6024,7 @@ struct CanvasView: View {
         )
         .overlay(DrawingInputOverlay(bridge: syncPointerBridge(), cursorSignature: macCursorSignature))
         .overlay(alignment: .topLeading) {
-            if model.isEditingText {
-                let safeScale = max(scale, 0.1)
-                let originX = model.editingTextPosition.x * safeScale + offset.width
-                let originY = model.editingTextPosition.y * safeScale + offset.height
-                let scaledFont = max(10, model.editingTextFontSize * safeScale)
-                let previewAttr = MarkdownTextEngine.attributedString(
-                    fromMarkdown: model.editingTextDraft,
-                    baseFontSize: scaledFont,
-                    baseBold: model.editingTextIsBold,
-                    baseColor: NSColor(model.editingTextDisplayColor),
-                    presets: model.textPresets
-                )
-                let plainLines = previewAttr.string.split(separator: "\n", omittingEmptySubsequences: false)
-                let nsFont = MarkdownTextEngine.monospaceFont(size: scaledFont, bold: model.editingTextIsBold, italic: false)
-                let maxLineW = plainLines.reduce(CGFloat(0)) { acc, line in
-                    let expanded = String(line).replacingOccurrences(of: "\t", with: "    ")
-                    let str = expanded.isEmpty ? " " : expanded
-                    return max(acc, (str as NSString).size(withAttributes: [.font: nsFont]).width)
-                }
-                let editorW = max(120 * safeScale, ceil(maxLineW) + 32)
-                let editorH = max(scaledFont * 1.4, CGFloat(max(plainLines.count, 1)) * scaledFont * 1.28 + 12)
-                let screenRect = CGRect(x: originX, y: originY, width: editorW, height: editorH)
-                MacInlineTextEditor(
-                    text: Binding(
-                        get: { model.editingTextDraft },
-                        set: { model.editingTextDraft = $0 }
-                    ),
-                    selection: Binding(
-                        get: { model.editingTextSelection },
-                        set: { model.editingTextSelection = $0 }
-                    ),
-                    formatState: Binding(
-                        get: { model.activeTextFormatState },
-                        set: { model.activeTextFormatState = $0 }
-                    ),
-                    pendingCommandId: model.pendingTextFormatCommandId,
-                    pendingCommand: model.pendingTextFormatCommand,
-                    fontSize: scaledFont,
-                    isBold: model.editingTextIsBold,
-                    color: NSColor(model.editingTextDisplayColor),
-                    presets: model.textPresets,
-                    onCommit: { model.commitTextEditing() },
-                    onCancel: { model.cancelTextEditing() }
-                )
-                .frame(width: editorW, height: editorH)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(model.appSettings.isDarkMode ? Color.black.opacity(0.35) : Color.white.opacity(0.45))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(Color.blue.opacity(0.75), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
-                )
-                .rotationEffect(Angle(radians: model.editingTextRotation))
-                .offset(x: originX, y: originY)
-                .onAppear { model.editingTextScreenRect = screenRect }
-                .onChange(of: screenRect) { _, newRect in
-                    if model.editingTextScreenRect != newRect {
-                        model.editingTextScreenRect = newRect
-                    }
-                }
-            }
-        }
-        .onChange(of: offset) { _, _ in reportMacViewport() }
-        .onChange(of: scale) { _, newScale in
-            if abs(model.zoomDisplayScale - newScale) > 0.005 {
-                model.zoomDisplayScale = newScale
-            }
-            reportMacViewport()
+            MacInlineTextEditorOverlay(model: model, viewport: viewport)
         }
         .onChange(of: viewSize) { _, newSize in
             if let size = newSize, model.needsPDFFit {
@@ -5386,15 +6036,15 @@ struct CanvasView: View {
                     for: model.pdfZoomMode,
                     pageIndex: model.currentPDFPageIndex,
                     viewportSize: size,
-                    currentOffset: offset,
-                    currentScale: scale
+                    currentOffset: viewport.offset,
+                    currentScale: viewport.scale
                 )
-                scale = target.scale
-                offset = target.offset
+                viewport.scale = target.scale
+                viewport.offset = target.offset
             } else {
                 clampMacPDFViewportIfNeeded(size: newSize, updateCurrentPage: false)
             }
-            reportMacViewport()
+            reportMacViewport(settled: true)
         }
         .onChange(of: model.needsPDFFit) { _, needs in
             if needs, let size = viewSize {
@@ -5410,8 +6060,8 @@ struct CanvasView: View {
                 for: mode,
                 pageIndex: model.currentPDFPageIndex,
                 viewportSize: size,
-                currentOffset: offset,
-                currentScale: scale
+                currentOffset: viewport.offset,
+                currentScale: viewport.scale
             )
             animateMacToViewport(offset: target.offset, scale: target.scale)
         }
@@ -5420,11 +6070,11 @@ struct CanvasView: View {
             model.pendingPDFZoomStep = nil
             guard !model.isPDFZoomLocked else { return }
             let size = viewSize ?? CGSize(width: 1000, height: 700)
-            let oldScale = max(scale, 0.01)
+            let oldScale = max(viewport.scale, 0.01)
             let proposedScale = oldScale * zoomStep.factor
             let anchor = CGPoint(x: size.width / 2, y: size.height / 2)
-            let canvasX = (anchor.x - offset.width) / oldScale
-            let canvasY = (anchor.y - offset.height) / oldScale
+            let canvasX = (anchor.x - viewport.offset.width) / oldScale
+            let canvasY = (anchor.y - viewport.offset.height) / oldScale
             let clamped = pdf.clampedViewport(
                 offset: CGSize(width: anchor.x - canvasX * proposedScale, height: anchor.y - canvasY * proposedScale),
                 scale: proposedScale,
@@ -5439,7 +6089,7 @@ struct CanvasView: View {
             let size = viewSize ?? CGSize(width: 1000, height: 700)
             let zoomLocked = model.isPDFZoomLocked
             if let restore = nav.restoreViewport, restore.viewportScale > 0.05 {
-                let desiredScale = zoomLocked ? scale : restore.viewportScale
+                let desiredScale = zoomLocked ? viewport.scale : restore.viewportScale
                 let clamped = pdf.clampedViewport(
                     offset: restore.viewportOffset,
                     scale: desiredScale,
@@ -5449,17 +6099,18 @@ struct CanvasView: View {
                 )
                 if pdf.scrollMode == .singlePage {
                     sceneAnimator.stop()
-                    if !zoomLocked { scale = clamped.scale }
-                    offset = clamped.offset
+                    if !zoomLocked { viewport.scale = clamped.scale }
+                    viewport.offset = clamped.offset
+                    reportMacViewport(settled: true)
                 } else {
                     animateMacToViewport(
                         offset: clamped.offset,
-                        scale: zoomLocked ? scale : clamped.scale,
+                        scale: zoomLocked ? viewport.scale : clamped.scale,
                         syncPageOnFinish: false
                     )
                 }
             } else {
-                let targetScale: CGFloat? = zoomLocked ? scale : (pdf.scrollMode == .singlePage ? nil : scale)
+                let targetScale: CGFloat? = zoomLocked ? viewport.scale : (pdf.scrollMode == .singlePage ? nil : viewport.scale)
                 let target = pdf.viewportForPage(
                     nav.pageIndex,
                     scale: targetScale,
@@ -5468,12 +6119,13 @@ struct CanvasView: View {
                 )
                 if pdf.scrollMode == .singlePage {
                     sceneAnimator.stop()
-                    if !zoomLocked { scale = target.scale }
-                    offset = target.offset
+                    if !zoomLocked { viewport.scale = target.scale }
+                    viewport.offset = target.offset
+                    reportMacViewport(settled: true)
                 } else {
                     animateMacToViewport(
                         offset: target.offset,
-                        scale: zoomLocked ? scale : target.scale,
+                        scale: zoomLocked ? viewport.scale : target.scale,
                         syncPageOnFinish: false
                     )
                 }
@@ -5517,6 +6169,7 @@ struct CanvasView: View {
             }
         }
         .onAppear {
+            wireScrollCoalescer()
             installMonitors()
             if let size = viewSize {
                 if model.needsPDFFit {
@@ -5525,20 +6178,27 @@ struct CanvasView: View {
                     applyInitialMacCanvasLocationIfNeeded(size: size)
                 }
             }
-            reportMacViewport()
+            reportMacViewport(settled: true)
         }
         .onDisappear {
             model.flushLastLocations()
             sceneAnimator.stop()
+            scrollCoalescer.invalidate()
             scrollSettleWork?.cancel()
             scrollSettleWork = nil
+            panSettleWork?.cancel()
+            panSettleWork = nil
             shapeHold.cancel()
             highlighterSnapshot.invalidate()
+            panSnapshotCache.invalidate()
+            gridTileCache.invalidate()
             removeMonitors()
         }
         .onReceive(NotificationCenter.default.publisher(for: DrawingModel.trimCanvasCachesNotification)) { note in
             if let target = note.object as AnyObject?, target !== model { return }
             highlighterSnapshot.invalidate()
+            panSnapshotCache.invalidate()
+            gridTileCache.invalidate()
             pathCache.removeAll()
             fillPathCache.removeAll()
         }
@@ -5741,17 +6401,17 @@ struct CanvasView: View {
                         } else if let pdf = model.pdfDocument {
                             if pdf.scrollMode == .continuousHorizontal {
                                 let step = min(CGFloat(260), max(CGFloat(140), (viewSize?.width ?? 900) * 0.28))
-                                offset.width += step
+                                viewport.offset = CGSize(width: viewport.offset.width + step, height: viewport.offset.height)
                                 clampMacPDFViewportIfNeeded()
-                                reportMacViewport()
+                                reportMacViewport(settled: true)
                             } else {
                                 model.previousPDFPage()
                             }
                         } else if model.scenes.count > 1 {
                             model.goToPreviousScene()
                         } else {
-                            offset.width += 120
-                            reportMacViewport()
+                            viewport.offset = CGSize(width: viewport.offset.width + 120, height: viewport.offset.height)
+                            reportMacViewport(settled: true)
                         }
                         return nil
                     case 124: // Right Arrow
@@ -5760,17 +6420,17 @@ struct CanvasView: View {
                         } else if let pdf = model.pdfDocument {
                             if pdf.scrollMode == .continuousHorizontal {
                                 let step = min(CGFloat(260), max(CGFloat(140), (viewSize?.width ?? 900) * 0.28))
-                                offset.width -= step
+                                viewport.offset = CGSize(width: viewport.offset.width - step, height: viewport.offset.height)
                                 clampMacPDFViewportIfNeeded()
-                                reportMacViewport()
+                                reportMacViewport(settled: true)
                             } else {
                                 model.nextPDFPage()
                             }
                         } else if model.scenes.count > 1 {
                             model.goToNextScene()
                         } else {
-                            offset.width -= 120
-                            reportMacViewport()
+                            viewport.offset = CGSize(width: viewport.offset.width - 120, height: viewport.offset.height)
+                            reportMacViewport(settled: true)
                         }
                         return nil
                     case 126: // Up Arrow
@@ -5781,13 +6441,13 @@ struct CanvasView: View {
                                 model.previousPDFPage()
                             } else {
                                 let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
-                                offset.height += step
+                                viewport.offset = CGSize(width: viewport.offset.width, height: viewport.offset.height + step)
                                 clampMacPDFViewportIfNeeded()
-                                reportMacViewport()
+                                reportMacViewport(settled: true)
                             }
                         } else {
-                            offset.height += 120
-                            reportMacViewport()
+                            viewport.offset = CGSize(width: viewport.offset.width, height: viewport.offset.height + 120)
+                            reportMacViewport(settled: true)
                         }
                         return nil
                     case 125: // Down Arrow
@@ -5798,13 +6458,13 @@ struct CanvasView: View {
                                 model.nextPDFPage()
                             } else {
                                 let step = min(CGFloat(240), max(CGFloat(120), (viewSize?.height ?? 700) * 0.30))
-                                offset.height -= step
+                                viewport.offset = CGSize(width: viewport.offset.width, height: viewport.offset.height - step)
                                 clampMacPDFViewportIfNeeded()
-                                reportMacViewport()
+                                reportMacViewport(settled: true)
                             }
                         } else {
-                            offset.height -= 120
-                            reportMacViewport()
+                            viewport.offset = CGSize(width: viewport.offset.width, height: viewport.offset.height - 120)
+                            reportMacViewport(settled: true)
                         }
                         return nil
                     case 116: // Page Up
@@ -5967,6 +6627,7 @@ struct CanvasView: View {
                 return event
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            wireScrollCoalescer()
             if flags.contains(.command) || flags.contains(.control) {
                 // Pinch-equivalent zoom via Cmd+scroll or Ctrl+scroll around cursor
                 model.notifyZoomInteraction()
@@ -5975,8 +6636,8 @@ struct CanvasView: View {
                 }
                 let factor = max(0.5, min(2.0, 1.0 + event.scrollingDeltaY * 0.01))
                 let cursorInView = macCanvasCursorPoint(from: event, in: win)
-                applyMacZoom(factor: factor, anchorInView: cursorInView)
-                return nil
+                scrollCoalescer.enqueueZoom(factor: factor, anchor: cursorInView, in: hostingCanvasView)
+                return model.isEditingText ? event : nil
             }
             sceneAnimator.stop()
             let dx = event.scrollingDeltaX
@@ -6011,19 +6672,20 @@ struct CanvasView: View {
                pdf.scrollMode == .continuousHorizontal,
                let sz = viewSize, sz.height > 0 {
                 let activePage = pdf.spreadRect(for: model.currentPDFPageIndex)
-                if activePage.height * scale <= sz.height + 1.0 {
+                if activePage.height * viewport.scale <= sz.height + 1.0 {
                     if abs(dy) > abs(dx) {
                         effectiveDx = dy
                     }
                     effectiveDy = 0
                 }
             }
-            offset.width += effectiveDx
-            offset.height += effectiveDy
-            let now = CACurrentMediaTime()
-            let shouldSyncNow = !isFast || isScrollEnd || (now - lastMacPDFPageSyncTime) >= 0.065
-            clampMacPDFViewportIfNeeded(updateCurrentPage: shouldSyncNow)
-            return event
+            scrollCoalescer.enqueuePan(dx: effectiveDx, dy: effectiveDy, in: hostingCanvasView)
+            if isScrollEnd {
+                settleInteractivePanNow()
+            } else {
+                schedulePanSettle(delay: 0.10)
+            }
+            return model.isEditingText ? event : nil
         }
 
         magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { event in
@@ -6051,10 +6713,11 @@ struct CanvasView: View {
             if model.isCanvasZoomLocked {
                 return nil
             }
+            wireScrollCoalescer()
             let factor = max(0.5, min(2.0, 1.0 + event.magnification))
             let cursorInView = macCanvasCursorPoint(from: event, in: win)
-            applyMacZoom(factor: factor, anchorInView: cursorInView)
-            return event
+            scrollCoalescer.enqueueZoom(factor: factor, anchor: cursorInView, in: hostingCanvasView)
+            return nil
         }
 
         // Apple Pencil (2nd gen / Pro) double-tap over Sidecar arrives as `.changeMode`.
@@ -6100,9 +6763,9 @@ struct CanvasView: View {
     private func applyMacZoom(factor: CGFloat, anchorInView: CGPoint) {
         if model.isCanvasZoomLocked { return }
         sceneAnimator.stop()
-        let oldScale = max(scale, 0.01)
-        let canvasX = (anchorInView.x - offset.width) / oldScale
-        let canvasY = (anchorInView.y - offset.height) / oldScale
+        let oldScale = max(viewport.scale, 0.01)
+        let canvasX = (anchorInView.x - viewport.offset.width) / oldScale
+        let canvasY = (anchorInView.y - viewport.offset.height) / oldScale
         if let pdf = model.pdfDocument, let size = viewSize, size.width > 0, size.height > 0 {
             model.pdfZoomMode = .free
             let proposedScale = oldScale * factor
@@ -6116,17 +6779,18 @@ struct CanvasView: View {
                 viewportSize: size,
                 currentPageIndex: model.currentPDFPageIndex
             )
-            scale = clamped.scale
-            offset = clamped.offset
+            viewport.scale = clamped.scale
+            viewport.offset = clamped.offset
             clampMacPDFViewportIfNeeded(size: size)
         } else {
             let newScale = min(max(oldScale * factor, 0.3), 5.0)
-            scale = newScale
-            offset = CGSize(
+            viewport.scale = newScale
+            viewport.offset = CGSize(
                 width: anchorInView.x - canvasX * newScale,
                 height: anchorInView.y - canvasY * newScale
             )
         }
+        reportMacViewport(settled: false)
     }
 
     private func applyInitialMacCanvasLocationIfNeeded(size: CGSize) {
@@ -6138,12 +6802,13 @@ struct CanvasView: View {
             model.pendingInitialCanvasLocation = nil
             sceneAnimator.stop()
             let s = min(max(CGFloat(sc), 0.15), 5.0)
-            scale = s
-            offset = CGSize(
+            viewport.scale = s
+            viewport.offset = CGSize(
                 width: size.width / 2 - CGFloat(cx) * s,
                 height: size.height / 2 - CGFloat(cy) * s
             )
             model.canRecordLastLocation = true
+            reportMacViewport(settled: true)
         } else if !model.needsRecenter && model.pendingSceneNavigation == nil {
             model.canRecordLastLocation = true
         }
@@ -6164,26 +6829,27 @@ struct CanvasView: View {
             )
             model.currentPDFPageIndex = restored.pageIndex
             model.pdfZoomMode = restored.zoomMode
-            scale = restored.scale
-            offset = restored.offset
+            viewport.scale = restored.scale
+            viewport.offset = restored.offset
         } else if model.isPDFZoomLocked && !overrideLock {
             let target = pdf.viewportForPage(
                 model.currentPDFPageIndex,
-                scale: scale,
+                scale: viewport.scale,
                 viewportSize: size,
                 lockScale: true
             )
-            offset = target.offset
+            viewport.offset = target.offset
         } else {
             let target = pdf.viewport(
                 for: model.pdfZoomMode,
                 pageIndex: model.currentPDFPageIndex,
                 viewportSize: size
             )
-            scale = target.scale
-            offset = target.offset
+            viewport.scale = target.scale
+            viewport.offset = target.offset
         }
         model.canRecordLastLocation = true
+        reportMacViewport(settled: true)
     }
 
     private func syncMacCurrentPDFPage(size: CGSize? = nil) {
@@ -6191,10 +6857,10 @@ struct CanvasView: View {
               pdf.scrollMode != .singlePage,
               let sz = size ?? viewSize,
               sz.width > 0, sz.height > 0 else { return }
-        let safeScale = max(scale, 0.01)
+        let safeScale = max(viewport.scale, 0.01)
         let visibleRect = CGRect(
-            x: -offset.width / safeScale,
-            y: -offset.height / safeScale,
+            x: -viewport.offset.width / safeScale,
+            y: -viewport.offset.height / safeScale,
             width: sz.width / safeScale,
             height: sz.height / safeScale
         )
@@ -6211,17 +6877,17 @@ struct CanvasView: View {
               sz.width > 0, sz.height > 0 else { return }
         let locked = model.isPDFZoomLocked
         let clamped = pdf.clampedViewport(
-            offset: offset,
-            scale: scale,
+            offset: viewport.offset,
+            scale: viewport.scale,
             viewportSize: sz,
             currentPageIndex: model.currentPDFPageIndex,
             lockScale: locked
         )
-        if !locked && abs(clamped.scale - scale) > 0.0001 {
-            scale = clamped.scale
+        if !locked && abs(clamped.scale - viewport.scale) > 0.0001 {
+            viewport.scale = clamped.scale
         }
-        if abs(clamped.offset.width - offset.width) > 0.01 || abs(clamped.offset.height - offset.height) > 0.01 {
-            offset = clamped.offset
+        if abs(clamped.offset.width - viewport.offset.width) > 0.01 || abs(clamped.offset.height - viewport.offset.height) > 0.01 {
+            viewport.offset = clamped.offset
         }
         if updateCurrentPage && pdf.scrollMode != .singlePage && !sceneAnimator.isRunning {
             syncMacCurrentPDFPage(size: sz)
@@ -6233,21 +6899,25 @@ struct CanvasView: View {
         scale toScale: CGFloat,
         syncPageOnFinish: Bool = true
     ) {
+        panSnapshotCache.invalidate()
+        viewport.isInteractivePanning = false
         sceneAnimator.start(
             in: hostingCanvasView,
-            fromOffset: offset,
+            fromOffset: viewport.offset,
             toOffset: toOffset,
-            fromScale: scale,
+            fromScale: viewport.scale,
             toScale: toScale,
             duration: 0.28,
             onStep: { nextOffset, nextScale in
-                scale = nextScale
-                offset = nextOffset
+                viewport.scale = nextScale
+                viewport.offset = nextOffset
+                reportMacViewport(settled: false)
             },
             onFinish: {
                 if syncPageOnFinish {
                     syncMacCurrentPDFPage()
                 }
+                reportMacViewport(settled: true)
             }
         )
     }
@@ -6270,25 +6940,34 @@ struct CanvasView: View {
             animateMacToScene(firstScene)
             return
         }
-        offset = .zero
-        scale = 1.0
-        reportMacViewport()
+        viewport.offset = .zero
+        viewport.scale = 1.0
+        reportMacViewport(settled: true)
     }
 
-    private func reportMacViewport() {
+    private func reportMacViewport(settled: Bool = true) {
         guard let size = viewSize, size.width > 0, size.height > 0 else { return }
-        let safeScale = max(scale, 0.01)
+        let safeScale = max(viewport.scale, 0.01)
+        if abs(model.zoomDisplayScale - safeScale) > 0.005 {
+            model.zoomDisplayScale = safeScale
+        }
         model.currentViewportCenter = CGPoint(
-            x: (size.width / 2 - offset.width) / safeScale,
-            y: (size.height / 2 - offset.height) / safeScale
+            x: (size.width / 2 - viewport.offset.width) / safeScale,
+            y: (size.height / 2 - viewport.offset.height) / safeScale
         )
-        model.currentViewportOffset = offset
+        model.currentViewportOffset = viewport.offset
         model.currentViewportScale = safeScale
-        model.recordCurrentViewportLocation(immediate: false)
+        let now = CACurrentMediaTime()
+        if settled || (now - lastMacLocationSaveTime) >= 0.3 {
+            lastMacLocationSaveTime = now
+            model.recordCurrentViewportLocation(immediate: false)
+        }
         if model.hasSelectedItems || model.activePDFTextSelection != nil {
             model.imageOverlayRevision &+= 1
         }
-        model.captureDefaultSceneIfNeeded()
+        if settled {
+            model.captureDefaultSceneIfNeeded()
+        }
     }
 
     private func fitMacContentToViewport() {
@@ -6333,16 +7012,22 @@ struct CanvasView: View {
             width: size.width / 2 - scene.center.x * toScale,
             height: size.height / 2 - scene.center.y * toScale
         )
+        panSnapshotCache.invalidate()
+        viewport.isInteractivePanning = false
         sceneAnimator.start(
             in: hostingCanvasView,
-            fromOffset: offset,
+            fromOffset: viewport.offset,
             toOffset: toOffset,
-            fromScale: scale,
+            fromScale: viewport.scale,
             toScale: toScale,
             duration: 0.32,
             onStep: { nextOffset, nextScale in
-                scale = nextScale
-                offset = nextOffset
+                viewport.scale = nextScale
+                viewport.offset = nextOffset
+                reportMacViewport(settled: false)
+            },
+            onFinish: {
+                reportMacViewport(settled: true)
             }
         )
     }
@@ -7056,6 +7741,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
             }
             if isFingerPanning {
                 isFingerPanning = false
+                handler?.onPanEnd?()
                 updateHoverDot(at: loc, force: true)
                 return
             }
@@ -7138,6 +7824,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) {
             if isFingerPanning {
                 isFingerPanning = false
+                handler?.onPanEnd?()
             }
             updateHoverDot(at: nil)
         }
@@ -7151,26 +7838,28 @@ struct DrawingInputOverlay: NSViewRepresentable {
 
 final class CanvasPointerHandler {
     let model: DrawingModel
-    var offset: CGSize
-    var scale: CGFloat
+    private let viewport: MacViewportState
+    var offset: CGSize { viewport.offset }
+    var scale: CGFloat { max(viewport.scale, 0.01) }
     let onPoint: (Int) -> Void
     var onBeginDraw: (() -> Void)?
     let onPan: (CGSize) -> Void
+    let onPanEnd: (() -> Void)?
 
-    init(
+    fileprivate init(
         model: DrawingModel,
-        offset: CGSize,
-        scale: CGFloat,
+        viewport: MacViewportState,
         onPoint: @escaping (Int) -> Void,
         onBeginDraw: (() -> Void)?,
-        onPan: @escaping (CGSize) -> Void
+        onPan: @escaping (CGSize) -> Void,
+        onPanEnd: (() -> Void)? = nil
     ) {
         self.model = model
-        self.offset = offset
-        self.scale = scale
+        self.viewport = viewport
         self.onPoint = onPoint
         self.onBeginDraw = onBeginDraw
         self.onPan = onPan
+        self.onPanEnd = onPanEnd
     }
 
     func onChange(_ canvas: CGPoint, drawing: Bool, shiftPressed: Bool = false) {

@@ -13,8 +13,11 @@ import {
   diagnosticsLogger,
 } from '../utils/diagnosticsLogger';
 import {
+  CANVAS_BACKGROUND_SIZE_MAX,
+  CANVAS_BACKGROUND_SIZE_MIN,
   CANVAS_TOUCH_PAN_MODES,
   colorToHex,
+  DEFAULT_CANVAS_BACKGROUND_SIZE,
   hexToColor,
   TABBED_SWIPE_ACTION_OPTIONS,
   type CanvasBackground,
@@ -424,6 +427,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         <option value="dots">Dots</option>
                         <option value="ruled">Ruled</option>
                       </select>
+                    </label>
+
+                    <label
+                      className={`settings-row settings-row-slider${
+                        state.appSettings.canvasBackground === 'none' ? ' settings-row-disabled' : ''
+                      }`}
+                    >
+                      <span>Grid / Dots / Ruled Size</span>
+                      <div className="settings-range-wrap">
+                        <input
+                          type="range"
+                          className="settings-range"
+                          min={CANVAS_BACKGROUND_SIZE_MIN}
+                          max={CANVAS_BACKGROUND_SIZE_MAX}
+                          step={2}
+                          disabled={state.appSettings.canvasBackground === 'none'}
+                          value={state.appSettings.canvasBackgroundSize ?? DEFAULT_CANVAS_BACKGROUND_SIZE}
+                          onChange={(e) =>
+                            drawingStore.setAppSettings({
+                              canvasBackgroundSize: Number(e.target.value),
+                            })
+                          }
+                        />
+                        <span className="settings-range-value">
+                          {state.appSettings.canvasBackgroundSize ?? DEFAULT_CANVAS_BACKGROUND_SIZE} px
+                        </span>
+                      </div>
                     </label>
 
                     <label className="settings-row">
@@ -1057,7 +1087,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                       <input
                         type="checkbox"
                         className="settings-switch"
-                        checked={state.appSettings.showToolPointerShadow !== false}
+                        checked={Boolean(state.appSettings.showToolPointerShadow)}
                         onChange={(e) =>
                           drawingStore.setAppSettings({ showToolPointerShadow: e.target.checked })
                         }

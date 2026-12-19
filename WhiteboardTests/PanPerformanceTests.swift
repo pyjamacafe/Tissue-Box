@@ -1,0 +1,225 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import Whiteboard
+
+@MainActor
+final class PanPerformanceTests: XCTestCase {
+
+    // MARK: - PanOverscanLayout
+
+    func testOverscanLayoutComputesMarginsAndCapsPixels() {
+        let iPad = PanOverscanLayout.compute(
+            viewSize: CGSize(width: 1376, height: 1032),
+            displayScale: 2.0
+        )
+        XCTAssertNotNil(iPad)
+        if let iPad {
+            XCTAssertEqual(iPad.marginX, 256, accuracy: 0.5)
+            XCTAssertEqual(iPad.marginY, 256, accuracy: 0.5)
+            XCTAssertEqual(iPad.effectiveScale, 2.0, accuracy: 0.001)
+            XCTAssertEqual(iPad.pixelWidth, Int(((1376 + 512) * 2.0).rounded()))
+            XCTAssertEqual(iPad.pixelHeight, Int(((1032 + 512) * 2.0).rounded()))
+            XCTAssertFalse(iPad.needsReanchor(delta: CGSize(width: 100, height: -200)))
+            XCTAssertTrue(iPad.needsReanchor(delta: CGSize(width: 240, height: 0)))
+            XCTAssertTrue(iPad.needsReanchor(delta: CGSize(width: 0, height: -241)))
+        }
+
+        let fiveK = PanOverscanLayout.compute(
+            viewSize: CGSize(width: 2560, height: 1440),
+            displayScale: 2.0
+        )
+        XCTAssertNotNil(fiveK)
+        if let fiveK {
+            XCTAssertLessThanOrEqual(fiveK.pixelWidth, 8192)
+            XCTAssertLessThanOrEqual(fiveK.pixelHeight, 8192)
+            XCTAssertGreaterThanOrEqual(fiveK.marginX, 32)
+            XCTAssertGreaterThanOrEqual(fiveK.marginY, 32)
+        }
+
+        let ultraWide = PanOverscanLayout.compute(
+            viewSize: CGSize(width: 5000, height: 900),
+            displayScale: 2.0
+        )
+        XCTAssertNotNil(ultraWide)
+        if let ultraWide {
+            XCTAssertLessThanOrEqual(ultraWide.pixelWidth, 8192)
+            XCTAssertLessThanOrEqual(ultraWide.pixelHeight, 8192)
+            XCTAssertGreaterThan(ultraWide.effectiveScale, 0)
+        }
+
+        XCTAssertNil(PanOverscanLayout.compute(viewSize: .zero, displayScale: 2.0))
+        XCTAssertNil(PanOverscanLayout.compute(viewSize: CGSize(width: -100, height: 500), displayScale: 2.0))
+        XCTAssertNil(PanOverscanLayout.compute(viewSize: CGSize(width: 800, height: 600), displayScale: 0))
+    }
+
+    // MARK: - PanVelocityTracker
+
+    func testVelocityTrackerSteadyPanStaleResetAndLiftSpikeClamping() {
+        var tracker = PanVelocityTracker()
+        tracker.record(delta: .zero, timestamp: 1.000)
+        // Steady pan: 10pt every 10ms = 1000 pt/s horizontally
+        for i in 1...5 {
+            tracker.record(delta: CGSize(width: 10, height: 0), timestamp: 1.000 + Double(i) * 0.010)
+        }
+        let steady = tracker.velocity(at: 1.060)
+        XCTAssertEqual(steady.x, 1000, accuracy: 25)
+        XCTAssertEqual(steady.y, 0, accuracy: 1)
+
+        // Sudden 1-frame finger-lift spike (120pt in 10ms = 12,000 pt/s) must be damped, not passed through raw
+        tracker.record(delta: CGSize(width: 120, height: 0), timestamp: 1.060)
+        let afterSpike = tracker.velocity(at: 1.065)
+        XCTAssertLessThan(afterSpike.x, 1500, "Release spike must not produce a lurch velocity")
+        XCTAssertGreaterThan(afterSpike.x, 900)
+
+        // Micro-dt (<2ms) ignored
+        let beforeMicro = tracker.velocity(at: 1.066)
+        tracker.record(delta: CGSize(width: 500, height: 500), timestamp: 1.061)
+        let afterMicro = tracker.velocity(at: 1.066)
+        XCTAssertEqual(afterMicro.x, beforeMicro.x, accuracy: 0.001)
+        XCTAssertEqual(afterMicro.y, beforeMicro.y, accuracy: 0.001)
+
+        // Stale timeout (>90ms) returns zero
+        XCTAssertEqual(tracker.velocity(at: 1.200), .zero)
+
+        // Stale gap (>80ms) resets velocity tracking baseline
+        tracker.record(delta: CGSize(width: 100, height: 100), timestamp: 2.000)
+        XCTAssertEqual(tracker.sampleCount, 0)
+        tracker.record(delta: CGSize(width: 0, height: 10), timestamp: 2.020)
+        XCTAssertEqual(tracker.velocity(at: 2.025).y, 500, accuracy: 5)
+    }
+
+    // MARK: - OverscanPanSnapshotCache
+
+    func testOverscanSnapshotCacheHitsReanchorsInvalidatesAndMatchesYOrientation() {
+        let cache = OverscanPanSnapshotCache()
+        let viewSize = CGSize(width: 400, height: 300)
+        let makeSig = { (rev: Int, scale: CGFloat, dark: Bool) in
+            OverscanPanSnapshotCache.Signature(
+                committedRevision: rev,
+                pdfRenderRevision: 0,
+                currentPDFPageIndex: 0,
+                isDarkMode: dark,
+                isWarmPaper: false,
+                isEditingText: false,
+                editingTextId: nil,
+                isPDFMode: false,
+                pdfScrollMode: nil,
+                pdfAppearance: nil,
+                liveTransformActive: false,
+                scale: scale,
+                viewSize: viewSize,
+                displayScale: 1.0
+            )
+        }
+
+        var renderCount = 0
+        let baseSig = makeSig(1, 1.0, false)
+
+        // 100 consecutive pan deltas within the overscan margin (margin = 120, threshold = 104)
+        for i in 0..<100 {
+            let offset = CGSize(width: CGFloat(i), height: 0)
+            let result = cache.resolveSnapshot(
+                signature: baseSig,
+                currentOffset: offset,
+                viewSize: viewSize,
+                displayScale: 1.0
+            ) { ctx, snapOffset, snapSize in
+                renderCount += 1
+                ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+                ctx.fill(CGRect(origin: .zero, size: snapSize))
+                // Paint a red square strictly in the top-left corner of canvas space (0,0)-(40,40)
+                ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+                ctx.fill(CGRect(x: snapOffset.width, y: snapOffset.height, width: 40, height: 40))
+            }
+            XCTAssertNotNil(result)
+            if i == 0 {
+                XCTAssertEqual(result?.didRerender, true)
+                XCTAssertEqual(result?.drawRect.origin.x ?? 999, -(((result?.drawRect.width ?? 0) - viewSize.width) / 2), accuracy: 0.5)
+            } else {
+                XCTAssertEqual(result?.didRerender, false)
+            }
+        }
+        XCTAssertEqual(renderCount, 1, "100 frames inside overscan margin must render only once")
+
+        // Verify Y-orientation: red square at top-left (canvas 0,0) must land near top of CGImage rows
+        let first = cache.resolveSnapshot(
+            signature: baseSig,
+            currentOffset: .zero,
+            viewSize: viewSize,
+            displayScale: 1.0
+        ) { _, _, _ in renderCount += 1 }
+        XCTAssertNotNil(first)
+        if let first,
+           let provider = first.image.dataProvider,
+           let data = provider.data,
+           let ptr = CFDataGetBytePtr(data) {
+            let bpr = first.image.bytesPerRow
+            let bpp = first.image.bitsPerPixel / 8
+            let marginX = Int(round(-first.drawRect.origin.x))
+            let marginY = Int(round(-first.drawRect.origin.y))
+            // Sample inside (marginX+10, marginY+10) from top -> should be red
+            let topIdx = (marginY + 10) * bpr + (marginX + 10) * bpp
+            XCTAssertGreaterThan(ptr[topIdx], 220, "Top-left canvas pixel must be red at top of CGImage")
+            XCTAssertLessThan(ptr[topIdx + 1], 40)
+            // Sample mirrored near bottom -> should remain white
+            let botIdx = (first.image.height - marginY - 10) * bpr + (marginX + 10) * bpp
+            XCTAssertGreaterThan(ptr[botIdx + 1], 220, "Bottom-left canvas pixel must remain white")
+        }
+
+        // Panning past reanchorThreshold must trigger exactly one re-render
+        let reanchored = cache.resolveSnapshot(
+            signature: baseSig,
+            currentOffset: CGSize(width: 300, height: 0),
+            viewSize: viewSize,
+            displayScale: 1.0
+        ) { _, _, _ in renderCount += 1 }
+        XCTAssertEqual(reanchored?.didRerender, true)
+        XCTAssertEqual(renderCount, 2)
+
+        // Changing committedRevision, scale, or dark mode invalidates immediately
+        _ = cache.resolveSnapshot(signature: makeSig(2, 1.0, false), currentOffset: CGSize(width: 300, height: 0), viewSize: viewSize, displayScale: 1.0) { _, _, _ in renderCount += 1 }
+        XCTAssertEqual(renderCount, 3)
+        _ = cache.resolveSnapshot(signature: makeSig(2, 1.5, false), currentOffset: CGSize(width: 300, height: 0), viewSize: viewSize, displayScale: 1.0) { _, _, _ in renderCount += 1 }
+        XCTAssertEqual(renderCount, 4)
+        _ = cache.resolveSnapshot(signature: makeSig(2, 1.5, true), currentOffset: CGSize(width: 300, height: 0), viewSize: viewSize, displayScale: 1.0) { _, _, _ in renderCount += 1 }
+        XCTAssertEqual(renderCount, 5)
+
+        // Manual invalidate clears cached snapshot so next call re-renders
+        cache.invalidate()
+        let afterInvalidate = cache.resolveSnapshot(
+            signature: makeSig(2, 1.5, true),
+            currentOffset: CGSize(width: 300, height: 0),
+            viewSize: viewSize,
+            displayScale: 1.0
+        ) { _, _, _ in renderCount += 1 }
+        XCTAssertEqual(afterInvalidate?.didRerender, true)
+        XCTAssertEqual(renderCount, 6)
+    }
+
+    // MARK: - BackgroundGridTileCache
+
+    func testBackgroundGridTileCacheGeneratesAndCachesAllStyles() {
+        let cache = BackgroundGridTileCache()
+
+        XCTAssertNil(cache.tile(background: .none, isDarkMode: false, isWarmPaper: false, spacing: 30, displayScale: 2.0))
+
+        for style in [CanvasBackground.dots, .ruled, .grid] {
+            let t1 = cache.tile(background: style, isDarkMode: false, isWarmPaper: false, spacing: 30, displayScale: 2.0)
+            XCTAssertNotNil(t1)
+            let t2 = cache.tile(background: style, isDarkMode: false, isWarmPaper: false, spacing: 30, displayScale: 2.0)
+            XCTAssertNotNil(t2)
+            XCTAssertTrue(t1?.image === t2?.image, "Repeated call with same parameters must hit tile cache")
+            XCTAssertEqual(t1?.tileWidth ?? 0, 30, accuracy: 0.001)
+            XCTAssertEqual(t1?.tileHeight ?? 0, 30, accuracy: 0.001)
+        }
+
+        // Changing dark mode or spacing produces a new tile
+        let light = cache.tile(background: .grid, isDarkMode: false, isWarmPaper: false, spacing: 30, displayScale: 2.0)
+        let dark = cache.tile(background: .grid, isDarkMode: true, isWarmPaper: false, spacing: 30, displayScale: 2.0)
+        XCTAssertFalse(light?.image === dark?.image)
+        let zoomed = cache.tile(background: .grid, isDarkMode: true, isWarmPaper: false, spacing: 45, displayScale: 2.0)
+        XCTAssertFalse(dark?.image === zoomed?.image)
+        XCTAssertEqual(zoomed?.tileWidth ?? 0, 45, accuracy: 0.001)
+    }
+}
