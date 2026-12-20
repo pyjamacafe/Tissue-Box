@@ -2059,7 +2059,7 @@ export async function signPDFDigitally(
           !request.identity.pkcs11LibraryPath ||
           request.identity.pkcs11SlotID === undefined
         ) {
-          throw new Error('Hardware DSC USB token signing requires the CafeScribble Desktop app.');
+          throw new Error('Hardware DSC USB token signing requires the Whiteboard Desktop app.');
         }
         const signedAttrsDER = await buildSignedAttributesDER(
           documentDigestSHA256,

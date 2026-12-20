@@ -20,6 +20,7 @@ export const wasm_resized_rect: (a: number, b: number, c: number, d: number, e: 
 export const wasm_rotate_point: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasm_simplify_rdp: (a: number, b: number, c: number, d: number) => void;
 export const wasm_smooth_catmull_rom: (a: number, b: number, c: number) => void;
+export const wasm_smooth_stroke_points: (a: number, b: number, c: number, d: number) => void;
 export const wasm_snap_rotation_angle: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasm_stroke_bounds: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasm_subtract_fill_contours: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;

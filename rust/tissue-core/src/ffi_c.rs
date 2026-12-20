@@ -6,8 +6,8 @@ use crate::geometry::{
     constrain_shape_end, erase_fills_kept_indices, erase_strokes_ops, normalize_angle,
     point_in_polygon, point_segment_distance_squared, recognize_shape, resized_free_rect,
     resized_rect, rotate_point, segment_segment_distance_squared, simplify_rdp, smooth_catmull_rom,
-    snap_rotation_angle, stroke_bounds, EraseMode, EraseTarget, Point, Rect, SpatialHashGrid,
-    StrokeDescriptor,
+    smooth_stroke_points, snap_rotation_angle, stroke_bounds, EraseMode, EraseTarget, Point, Rect,
+    SpatialHashGrid, StrokeDescriptor,
 };
 use crate::wb_codec::{decode_wb, encode_wb, is_binary_wb, CodecError, WbDocument, WbMetaDoc};
 use std::slice;
@@ -262,6 +262,21 @@ pub extern "C" fn tc_smooth_catmull_rom(
 ) -> TcPointBuffer {
     let pts = unsafe { points_from_raw(pts_ptr, pts_len) };
     let out: Vec<TcPoint> = smooth_catmull_rom(&pts)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let (ptr, len) = boxed_slice_into_raw(out);
+    TcPointBuffer { ptr, len }
+}
+
+#[no_mangle]
+pub extern "C" fn tc_smooth_stroke_points(
+    pts_ptr: *const TcPoint,
+    pts_len: usize,
+    amount: f64,
+) -> TcPointBuffer {
+    let pts = unsafe { points_from_raw(pts_ptr, pts_len) };
+    let out: Vec<TcPoint> = smooth_stroke_points(&pts, amount)
         .into_iter()
         .map(Into::into)
         .collect();

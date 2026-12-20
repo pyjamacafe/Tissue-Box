@@ -85,7 +85,8 @@ const SELF_WRITE_SUPPRESS_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 1500;
 const TRANSIENT_RENAME_RETRY_MS = 350;
 const DESKTOP_META_ARG_PREFIX = '--tissuebox-meta=';
-const LEGACY_MIGRATION_MARKER = '.migrated-from-tissue-box';
+const LEGACY_MIGRATION_MARKER = '.migrated-from-legacy';
+const PREVIOUS_MIGRATION_MARKER = '.migrated-from-tissue-box';
 const PRINT_SANDBOX_PARTITION = 'print-sandbox';
 const PRINT_HTML_CSP_META =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:;">';
@@ -98,14 +99,18 @@ let printSandboxSessionInitialized = false;
 
 function migrateLegacyUserDataIfNeeded(): void {
   try {
-    const legacyDir = join(app.getPath('appData'), 'Tissue Box');
+    const appData = app.getPath('appData');
     const currentDir = app.getPath('userData');
     if (
-      legacyDir !== currentDir &&
-      existsSync(legacyDir) &&
-      !existsSync(join(currentDir, 'IndexedDB')) &&
-      !existsSync(join(currentDir, LEGACY_MIGRATION_MARKER))
+      existsSync(join(currentDir, 'IndexedDB')) ||
+      existsSync(join(currentDir, LEGACY_MIGRATION_MARKER)) ||
+      existsSync(join(currentDir, PREVIOUS_MIGRATION_MARKER))
     ) {
+      return;
+    }
+    const legacyCandidates = [join(appData, 'CafeScribble'), join(appData, 'Tissue Box')];
+    const legacyDir = legacyCandidates.find((dir) => dir !== currentDir && existsSync(dir));
+    if (legacyDir) {
       try {
         mkdirSync(currentDir, { recursive: true });
         cpSync(legacyDir, currentDir, {
@@ -860,7 +865,7 @@ function buildSaveFilters(defaultName: string, mimeType?: string): Electron.File
     return [{ name: 'PDF Document', extensions: ['pdf'] }];
   }
   if (ext === '.wb') {
-    return [{ name: 'CafeScribble Document', extensions: ['wb'] }];
+    return [{ name: 'Whiteboard Document', extensions: ['wb'] }];
   }
   if (ext === '.png' || mimeType === 'image/png') {
     return [{ name: 'PNG Image', extensions: ['png'] }];
@@ -947,10 +952,10 @@ function registerIpcHandlers(): void {
         title: 'Open Tissue, PDF, or Markdown',
         properties: ['openFile'],
         filters: [
-          { name: 'CafeScribble, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
+          { name: 'Whiteboard, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
           { name: 'Markdown Documents', extensions: ['md', 'markdown'] },
           { name: 'PDF Documents', extensions: ['pdf'] },
-          { name: 'CafeScribble Documents', extensions: ['wb'] },
+          { name: 'Whiteboard Documents', extensions: ['wb'] },
           { name: 'All Files', extensions: ['*'] },
         ],
       };
@@ -1038,14 +1043,14 @@ function registerIpcHandlers(): void {
         : new Uint8Array(req.bytes);
       if (bytes.byteLength === 0) return false;
 
-      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'whiteboard-print-'));
       await chmod(tmpDir, 0o700).catch(() => {});
       const tmpPath = join(tmpDir, 'document.pdf');
       await writeFile(tmpPath, bytes, { mode: 0o600 });
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'CafeScribble',
+        title: req.title || 'Whiteboard',
         webPreferences: {
           plugins: true,
           sandbox: true,
@@ -1408,7 +1413,7 @@ function registerIpcHandlers(): void {
       assertTrustedIpcSender(event);
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return null;
 
-      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'whiteboard-print-'));
       await chmod(tmpDir, 0o700).catch(() => {});
       const tmpPath = join(tmpDir, 'document.html');
       const safeHtml = injectPrintHtmlCsp(req.html);
@@ -1420,7 +1425,7 @@ function registerIpcHandlers(): void {
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'CafeScribble',
+        title: req.title || 'Whiteboard',
         webPreferences: {
           session: printSession,
           sandbox: true,
@@ -1472,7 +1477,7 @@ function registerIpcHandlers(): void {
       assertTrustedIpcSender(event);
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return false;
 
-      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'whiteboard-print-'));
       await chmod(tmpDir, 0o700).catch(() => {});
       const tmpPath = join(tmpDir, 'document.html');
       const safeHtml = injectPrintHtmlCsp(req.html);
@@ -1484,7 +1489,7 @@ function registerIpcHandlers(): void {
 
       const printWin = new BrowserWindow({
         show: false,
-        title: req.title || 'CafeScribble',
+        title: req.title || 'Whiteboard',
         webPreferences: {
           session: printSession,
           sandbox: true,
@@ -1630,7 +1635,7 @@ function createMainWindow(
     y,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
-    title: 'CafeScribble',
+    title: 'Whiteboard',
     icon: cachedAppIcon,
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',

@@ -34,7 +34,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build CafeScribble (Release, iOS 27 Universal arm64)
+      - name: Build Whiteboard (Release, iOS 27 Universal arm64)
         env:
           WORK_TEMP: ${{ runner.temp }}
         run: |
@@ -59,7 +59,7 @@ jobs:
           TARGET_PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
           set -euo pipefail
-          IOS_APP="$WORK_TEMP/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
+          IOS_APP="$WORK_TEMP/DerivedData-iOS/Build/Products/Release-iphoneos/Whiteboard.app"
           OUT="$WORK_TEMP/dist"
           mkdir -p "$OUT"
 
@@ -73,7 +73,7 @@ jobs:
             mkdir -p "$stage_dir/Payload"
             cp -R "$IOS_APP" "$stage_dir/Payload/"
 
-            local plist="$stage_dir/Payload/CafeScribble.app/Info.plist"
+            local plist="$stage_dir/Payload/Whiteboard.app/Info.plist"
             /usr/libexec/PlistBuddy -c "Delete :UIDeviceFamily" "$plist" 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :UIDeviceFamily array" "$plist"
             local idx=0
@@ -86,18 +86,18 @@ jobs:
           }
 
           if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "ios" || -z "$TARGET_PLATFORM" ]]; then
-            package_ipa_variant "$WORK_TEMP/ipa-stage-ios" "CafeScribble-iOS-arm64.ipa" 1 2
+            package_ipa_variant "$WORK_TEMP/ipa-stage-ios" "Whiteboard-iOS-arm64.ipa" 1 2
           fi
           if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "ipad" ]]; then
-            package_ipa_variant "$WORK_TEMP/ipa-stage-ipad" "CafeScribble-iPad-arm64.ipa" 2
+            package_ipa_variant "$WORK_TEMP/ipa-stage-ipad" "Whiteboard-iPad-arm64.ipa" 2
           fi
           if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "iphone" ]]; then
-            package_ipa_variant "$WORK_TEMP/ipa-stage-iphone" "CafeScribble-iPhone-arm64.ipa" 1
+            package_ipa_variant "$WORK_TEMP/ipa-stage-iphone" "Whiteboard-iPhone-arm64.ipa" 1
           fi
           ls -lh "$OUT"/*.ipa
 
       - name: Upload iOS Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CafeScribble-iOS-27
+          name: Whiteboard-iOS-27
           path: ${{ runner.temp }}/dist/*.ipa

@@ -802,15 +802,15 @@ export const App: React.FC = () => {
     if (isTabbedMode) {
       if (selectedTrashId) {
         const trashed = trashedBoards.find((t) => t.id === selectedTrashId);
-        document.title = trashed ? `CafeScribble | ${trashed.name} (Deleted)` : 'CafeScribble';
+        document.title = trashed ? `Whiteboard | ${trashed.name} (Deleted)` : 'Whiteboard';
       } else if (!showWelcome && currentBoardId) {
-        document.title = `CafeScribble | ${currentBoardName}`;
+        document.title = `Whiteboard | ${currentBoardName}`;
       } else {
-        document.title = 'CafeScribble';
+        document.title = 'Whiteboard';
       }
       return;
     }
-    document.title = showWelcome ? 'CafeScribble' : `CafeScribble | ${currentBoardName}`;
+    document.title = showWelcome ? 'Whiteboard' : `Whiteboard | ${currentBoardName}`;
   }, [isTabbedMode, selectedTrashId, trashedBoards, showWelcome, currentBoardId, currentBoardName]);
 
   // Initial library load from IndexedDB + deep-link URL resolution

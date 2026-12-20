@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Generates repo-root `THIRD_PARTY_LICENSES.txt` with copyright and license notices
- * for all shipped runtime dependencies and bundled assets across CafeScribble
+ * for all shipped runtime dependencies and bundled assets across Whiteboard
  * (TissueCore Rust/WASM, Web/PWA, and Electron Desktop).
  *
  * Run whenever runtime dependencies are added or upgraded:
@@ -87,7 +87,7 @@ function readNodeForgeBsdEntry() {
     ...entry,
     license: 'BSD-3-Clause (elected from dual license: BSD-3-Clause OR GPL-2.0)',
     text: [
-      'CafeScribble elects the BSD-3-Clause license option from node-forge\'s dual license',
+      'Whiteboard elects the BSD-3-Clause license option from node-forge\'s dual license',
       '(BSD-3-Clause OR GPL-2.0).',
       '',
       bsdBlock,
@@ -147,7 +147,7 @@ const webEntries = [
     filePath: join(pdfjsRoot, 'standard_fonts', 'LICENSE_LIBERATION'),
     preamble: [
       'SOURCE CODE AVAILABILITY NOTICE (GPL v2 Section 3):',
-      'CafeScribble redistributes the unmodified LiberationSans-*.ttf font files bundled with',
+      'Whiteboard redistributes the unmodified LiberationSans-*.ttf font files bundled with',
       'Mozilla pdfjs-dist under the GNU General Public License v2 with the Red Hat Font Exception',
       '(reproduced verbatim below). Corresponding upstream font source files are available at:',
       '  - https://github.com/liberationfonts/liberation-fonts',
@@ -484,10 +484,10 @@ const tissueCoreEntries = RUST_CRATE_SPECS.map((spec) => ({
 }));
 
 const header = [
-  'CAFESCRIBBLE — THIRD-PARTY SOFTWARE NOTICES AND LICENSES',
+  'WHITEBOARD — THIRD-PARTY SOFTWARE NOTICES AND LICENSES',
   '========================================================',
   '',
-  'CafeScribble itself is licensed under the MIT License (see LICENSE).',
+  'Whiteboard itself is licensed under the MIT License (see LICENSE).',
   '',
   '- Native macOS, iOS & iPadOS builds link against Apple system frameworks and',
   '  incorporate the `TissueCore` Rust static library (`rust/tissue-core`), whose',

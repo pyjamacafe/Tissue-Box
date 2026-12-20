@@ -18,6 +18,8 @@ import {
   CANVAS_TOUCH_PAN_MODES,
   colorToHex,
   DEFAULT_CANVAS_BACKGROUND_SIZE,
+  DEFAULT_STROKE_SMOOTHING,
+  describeStrokeSmoothing,
   hexToColor,
   TABBED_SWIPE_ACTION_OPTIONS,
   type CanvasBackground,
@@ -101,7 +103,7 @@ const TOOLBAR_ITEM_INFO: Record<ToolbarItemID, { label: string; icon: IconName }
   exportPDF: { label: 'Export PDF', icon: 'exportPDF' },
   openFile: { label: 'Open .wb', icon: 'openFile' },
   help: { label: 'Help & Shortcuts', icon: 'help' },
-  about: { label: 'About CafeScribble', icon: 'about' },
+  about: { label: 'About Whiteboard', icon: 'about' },
 };
 
 interface SettingsModalProps {
@@ -294,7 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
     {
       id: 'backup',
       label: 'Backup & Restore',
-      subtitle: 'Export, import, or reset all CafeScribble preferences.',
+      subtitle: 'Export, import, or reset all Whiteboard preferences.',
       icon: 'download',
     },
     {
@@ -856,6 +858,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           drawingStore.setAppSettings({ enableShapeDetection: e.target.checked })
                         }
                       />
+                    </label>
+
+                    <label className="settings-row">
+                      <span>
+                        Stroke Smoothing
+                        <small className="settings-row-sub">
+                          Gently stabilizes pen, sharpie, and highlighter curves for a natural paper feel while preserving sharp corners.
+                        </small>
+                      </span>
+                      <div className="settings-range-wrap">
+                        <input
+                          type="range"
+                          className="settings-range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round((state.appSettings.strokeSmoothing ?? DEFAULT_STROKE_SMOOTHING) * 100)}
+                          onChange={(e) =>
+                            drawingStore.setAppSettings({
+                              strokeSmoothing: Number(e.target.value) / 100,
+                            })
+                          }
+                        />
+                        <span className="settings-range-value">
+                          {describeStrokeSmoothing(state.appSettings.strokeSmoothing ?? DEFAULT_STROKE_SMOOTHING)} ·{' '}
+                          {Math.round((state.appSettings.strokeSmoothing ?? DEFAULT_STROKE_SMOOTHING) * 100)}%
+                        </span>
+                      </div>
                     </label>
 
                     <label className="settings-row">
@@ -1432,7 +1462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           </button>
                         </div>
                         <p className="settings-footnote">
-                          Disabled by default. Turn this on when CafeScribble is misbehaving to record errors
+                          Disabled by default. Turn this on when Whiteboard is misbehaving to record errors
                           and troubleshooting details locally in your home directory (never uploaded anywhere).
                         </p>
                       </>
@@ -1468,7 +1498,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           </button>
                         </div>
                         <p className="settings-footnote">
-                          Disabled by default. Turn this on when CafeScribble is misbehaving to collect local
+                          Disabled by default. Turn this on when Whiteboard is misbehaving to collect local
                           diagnostic logs in memory, then download <code>{DIAGNOSTIC_LOG_FILENAME}</code> to
                           attach to a bug report. In the Desktop and macOS apps, logs are saved directly in
                           your home directory.

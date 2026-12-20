@@ -178,9 +178,9 @@ export const HelpModal: React.FC<{
       >
         <div className="modal-header">
           <div className="modal-brand">
-            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="modal-logo-sm" />
+            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Whiteboard" className="modal-logo-sm" />
             <div>
-              <h2 id="help-modal-title">CafeScribble Guide</h2>
+              <h2 id="help-modal-title">Whiteboard Guide</h2>
               <p>Quick sketching like on a café napkin — everything you need at a glance.</p>
             </div>
           </div>
@@ -324,14 +324,14 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="about-modal-title">About CafeScribble</h2>
+          <h2 id="about-modal-title">About Whiteboard</h2>
           <button type="button" className="primary-pill-btn" onClick={onClose}>
             Done
           </button>
         </div>
         <div className="modal-body about-body">
-          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="about-logo" />
-          <h1>CafeScribble</h1>
+          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Whiteboard" className="about-logo" />
+          <h1>Whiteboard</h1>
           <div className="about-version">{versionLabel}</div>
           <p className="about-tagline">
             Like a café napkin for quick sketching — capture and convey ideas effortlessly on Mac, iPad, Windows, Linux, and the Web.

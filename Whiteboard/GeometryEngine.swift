@@ -306,11 +306,17 @@ nonisolated enum GeometryEngine {
 
     // MARK: - Smoothing
 
-    /// Applies Gaussian pre-filtering (window radius 2) followed by centripetal
+    /// Applies corner-preserving, spacing-aware 3-point pre-filtering followed by centripetal
     /// Catmull-Rom to cubic Bézier control-point generation.
     static func smoothCatmullRom(_ points: [CGPoint]) -> [CGPoint] {
         guard points.count >= 3 else { return points }
         return TissueCoreBridge.smoothCatmullRom(points)
+    }
+
+    /// Shrink-free corner-preserving Taubin polyline smoother with strictly pinned endpoints.
+    static func smoothStrokePoints(_ points: [CGPoint], amount: CGFloat) -> [CGPoint] {
+        guard points.count >= 4, amount > 1e-4 else { return points }
+        return TissueCoreBridge.smoothStrokePoints(points, amount: amount)
     }
 
     /// Returns the center point when `points` represents a single-point tap or

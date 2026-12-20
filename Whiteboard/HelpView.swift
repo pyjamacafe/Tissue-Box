@@ -16,7 +16,7 @@ struct HelpView: View {
                             .frame(width: 44, height: 44)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("CafeScribble Guide")
+                            Text("Whiteboard Guide")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
                             Text("Quick sketching like on a café napkin — everything you need at a glance.")
                                 .font(.caption)

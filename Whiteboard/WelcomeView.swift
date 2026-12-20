@@ -526,13 +526,12 @@ struct WelcomeView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             // App brand header
-            HStack(alignment: .lastTextBaseline, spacing: 8) {
+            HStack(alignment: .center, spacing: 9) {
                 Image("logo")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 26, height: 26)
-                    .offset(y: 3)
-                Text("CafeScribble")
+                Text("Whiteboard")
                     .font(.system(size: 18, weight: .bold, design: .rounded))
                 Spacer()
             }
@@ -675,7 +674,7 @@ struct WelcomeView: View {
                     )
                     sidebarFooterIconButton(
                         icon: "info.circle",
-                        tooltip: "About CafeScribble",
+                        tooltip: "About Whiteboard",
                         isHovered: isHoveringAbout,
                         onHover: { isHoveringAbout = $0 },
                         action: { model.showAbout = true }
@@ -793,7 +792,7 @@ struct WelcomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(isBusy ? "Updating CafeScribble" : "Update Available")
+                    Text(isBusy ? "Updating Whiteboard" : "Update Available")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.primary)
                         .lineLimit(1)
@@ -825,7 +824,7 @@ struct WelcomeView: View {
         .buttonStyle(.plain)
         .onHover { isHoveringUpdate = $0 }
         .pointingHand()
-        .help("View release notes and update to CafeScribble v\(update.version)")
+        .help("View release notes and update to Whiteboard v\(update.version)")
     }
     #endif
 

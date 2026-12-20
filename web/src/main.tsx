@@ -7,7 +7,7 @@ import './index.css';
 
 diagnosticsLogger.installGlobalErrorHooks();
 
-const PRELOAD_RELOAD_GUARD_KEY = 'cafescribble.vitePreloadReloaded';
+const PRELOAD_RELOAD_GUARD_KEY = 'whiteboard.vitePreloadReloaded';
 window.addEventListener('vite:preloadError', (event) => {
   try {
     if (sessionStorage.getItem(PRELOAD_RELOAD_GUARD_KEY) !== '1') {
@@ -33,9 +33,9 @@ async function bootstrap() {
       </React.StrictMode>
     );
   } catch (err) {
-    console.error('Failed to initialize CafeScribble:', err);
+    console.error('Failed to initialize Whiteboard:', err);
     const message = err instanceof Error ? err.message : String(err);
-    rootEl.textContent = `Unable to start CafeScribble (${message}). Please reload the page.`;
+    rootEl.textContent = `Unable to start Whiteboard (${message}). Please reload the page.`;
   }
 }
 

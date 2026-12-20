@@ -47,7 +47,7 @@ struct SettingsView: View {
             case .palettes: return "Customize the 9 preset swatches for Light and Dark mode."
             case .pdf: return "Default layout, fitment, appearance, and sidebar for PDFs."
             case .markdown: return "Default view mode and quick edit shortcuts for Markdown files."
-            case .backup: return "Export, import, or reset all CafeScribble preferences."
+            case .backup: return "Export, import, or reset all Whiteboard preferences."
             case .diagnostics: return "Local troubleshooting logs (never leave your device)."
             #if os(macOS)
             case .updates: return "Automatic release checks and version info."
@@ -521,13 +521,28 @@ struct SettingsView: View {
 
                 Toggle("Auto-Detect Shapes (Draw & Hold)", isOn: $model.appSettings.enableShapeDetection)
 
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Stroke Smoothing")
+                        Spacer()
+                        Text("\(AppSettings.strokeSmoothingDescriptor(for: model.appSettings.strokeSmoothing)) · \(Int((model.appSettings.strokeSmoothing * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(
+                        value: $model.appSettings.strokeSmoothing,
+                        in: AppSettings.strokeSmoothingRange,
+                        step: 0.05
+                    )
+                }
+
                 Toggle("Reveal Tool Options on Single Tap", isOn: $model.appSettings.revealSettingsOnSingleTap)
 
                 Toggle("Apple Pencil / Stylus Only", isOn: $model.appSettings.pencilOnly)
         } header: {
             Text("General & Input")
         } footer: {
-            Text("When Auto-Detect Shapes is enabled, pausing briefly at the end of a drawn stroke snaps it into a clean line, ellipse, or rectangle.")
+            Text("When Auto-Detect Shapes is enabled, pausing briefly at the end of a drawn stroke snaps it into a clean line, ellipse, or rectangle. Stroke Smoothing gently stabilizes pen, sharpie, and highlighter curves for a natural paper feel while preserving sharp corners.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -985,7 +1000,7 @@ struct SettingsView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("CafeScribble v\(updater.currentAppVersion)")
+                        Text("Whiteboard v\(updater.currentAppVersion)")
                             .font(.callout.weight(.medium))
                         if let available = updater.availableUpdate {
                             Text("Version \(available.version) is available")

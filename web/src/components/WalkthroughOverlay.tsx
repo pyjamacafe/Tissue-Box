@@ -36,7 +36,7 @@ const MOD = isMac ? '⌘' : 'Ctrl+';
 
 const WELCOME_STEPS: WalkthroughStepSpec[] = [
   {
-    title: 'Welcome to CafeScribble',
+    title: 'Welcome to Whiteboard',
     subtitle:
       'Each canvas is an infinite digital napkin. We created a "Getting Started" sample tissue you can explore or delete anytime — double-click any card to rename it.',
     shortcuts: [

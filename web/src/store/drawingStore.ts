@@ -60,8 +60,10 @@ import type {
 import {
   ALL_TOOLBAR_ITEMS,
   clampCanvasBackgroundSize,
+  clampStrokeSmoothing,
   CONNECTOR_ARROWHEADS,
   DEFAULT_CANVAS_BACKGROUND_SIZE,
+  DEFAULT_STROKE_SMOOTHING,
   DEFAULT_PINNED_TOOLBAR_ITEMS,
   STROKE_DASH_STYLES,
   defaultAppSettings,
@@ -113,6 +115,7 @@ import {
   shapeRotatedBoundingBox,
   shapeRotatedCorners,
   snapRotationAngle,
+  smoothStrokePoints,
   SpatialHashGrid,
   strokeBounds,
   textLabelCenter,
@@ -1895,6 +1898,10 @@ export class DrawingStore {
       typeof raw.enableShapeDetection === 'boolean'
         ? raw.enableShapeDetection
         : base.enableShapeDetection;
+    merged.strokeSmoothing = clampStrokeSmoothing(
+      raw.strokeSmoothing,
+      base.strokeSmoothing ?? DEFAULT_STROKE_SMOOTHING
+    );
     merged.enableDiagnosticLogs =
       typeof raw.enableDiagnosticLogs === 'boolean'
         ? raw.enableDiagnosticLogs
@@ -3611,6 +3618,9 @@ export class DrawingStore {
     if (patch.canvasBackgroundSize !== undefined) {
       next.canvasBackgroundSize = clampCanvasBackgroundSize(patch.canvasBackgroundSize);
     }
+    if (patch.strokeSmoothing !== undefined) {
+      next.strokeSmoothing = clampStrokeSmoothing(patch.strokeSmoothing);
+    }
     if (patch.themeMode !== undefined) {
       next.themeMode = patch.themeMode;
       next.isDarkMode = this.resolveDarkMode(patch.themeMode);
@@ -3942,6 +3952,7 @@ export class DrawingStore {
         touchPanMode: s.appSettings.touchPanMode ?? 'singleFinger',
         showToolPointerShadow: s.appSettings.showToolPointerShadow ?? false,
         enableShapeDetection: s.appSettings.enableShapeDetection !== false,
+        strokeSmoothing: clampStrokeSmoothing(s.appSettings.strokeSmoothing),
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
       },
       currentTool: s.currentTool,
@@ -4175,6 +4186,9 @@ export class DrawingStore {
       }
       if (typeof a.enableShapeDetection === 'boolean') {
         nextApp.enableShapeDetection = a.enableShapeDetection;
+      }
+      if (typeof a.strokeSmoothing === 'number') {
+        nextApp.strokeSmoothing = clampStrokeSmoothing(a.strokeSmoothing);
       }
       if (typeof a.enableDiagnosticLogs === 'boolean') {
         nextApp.enableDiagnosticLogs = a.enableDiagnosticLogs;
@@ -4626,6 +4640,7 @@ export class DrawingStore {
           : this.state.penPresetIndex;
 
     this.isCurrentStrokeSnapped = false;
+    this.lastRawStrokePoint = point;
     this.emit({
       activeDrawingPDFPageIndex: activePageIdx,
       currentStroke: {
@@ -4645,6 +4660,21 @@ export class DrawingStore {
   }
 
   private isCurrentStrokeSnapped = false;
+  private lastRawStrokePoint: Point | null = null;
+
+  private stabilizeStrokePoint(last: Point, point: Point, isEraser: boolean): Point {
+    const s = clampStrokeSmoothing(this.state.appSettings.strokeSmoothing);
+    if (isEraser || s <= 0.001) return point;
+    const d = Math.hypot(point.x - last.x, point.y - last.y);
+    if (d >= 24.0) return point;
+    const t = Math.min(Math.max((d - 3.0) / 21.0, 0.0), 1.0);
+    const alpha = (1.0 - 0.5 * s) * (1.0 - t) + t;
+    const stabilized: Point = {
+      x: last.x + (point.x - last.x) * alpha,
+      y: last.y + (point.y - last.y) * alpha,
+    };
+    return distanceSquared(last, stabilized) >= 0.25 * 0.25 ? stabilized : point;
+  }
 
   addStrokePoint(point: Point): void {
     if (this.isCurrentStrokeSnapped) return;
@@ -4652,7 +4682,8 @@ export class DrawingStore {
     if (!cur) return;
     const last = cur.points[cur.points.length - 1];
     if (last && distanceSquared(last, point) < MIN_POINT_DIST_SQ) return;
-    cur.points.push(point);
+    this.lastRawStrokePoint = point;
+    cur.points.push(last ? this.stabilizeStrokePoint(last, point, cur.isEraser) : point);
     this.emitLive();
   }
 
@@ -4665,7 +4696,8 @@ export class DrawingStore {
       const point = points[i];
       const last = cur.points[cur.points.length - 1];
       if (last && distanceSquared(last, point) < MIN_POINT_DIST_SQ) continue;
-      cur.points.push(point);
+      this.lastRawStrokePoint = point;
+      cur.points.push(last ? this.stabilizeStrokePoint(last, point, cur.isEraser) : point);
       added = true;
     }
     if (added) {
@@ -4681,6 +4713,7 @@ export class DrawingStore {
     const snapped = recognizeShape(cur.points);
     if (!snapped) return false;
     this.isCurrentStrokeSnapped = true;
+    this.lastRawStrokePoint = null;
     this.emit({
       currentStroke: { ...cur, points: snapped, isCatmullRom: false },
     });
@@ -4689,7 +4722,10 @@ export class DrawingStore {
   }
 
   endStroke(viewScale = 1): void {
+    const wasSnapped = this.isCurrentStrokeSnapped;
+    const finalRawPoint = this.lastRawStrokePoint;
     this.isCurrentStrokeSnapped = false;
+    this.lastRawStrokePoint = null;
     const stroke = this.state.currentStroke;
     if (!stroke) return;
 
@@ -4780,9 +4816,26 @@ export class DrawingStore {
       return;
     }
 
+    let committedPoints = stroke.points.map((p) => ({ x: p.x, y: p.y }));
+    if (!wasSnapped) {
+      if (finalRawPoint && committedPoints.length > 0) {
+        const lastIdx = committedPoints.length - 1;
+        const dSq = distanceSquared(committedPoints[lastIdx], finalRawPoint);
+        if (dSq > MIN_POINT_DIST_SQ) {
+          committedPoints.push({ x: finalRawPoint.x, y: finalRawPoint.y });
+        } else if (dSq > 1e-4 && committedPoints.length >= 2) {
+          committedPoints[lastIdx] = { x: finalRawPoint.x, y: finalRawPoint.y };
+        }
+      }
+      const s = clampStrokeSmoothing(this.state.appSettings.strokeSmoothing);
+      if (committedPoints.length >= 4 && s > 0.001) {
+        committedPoints = smoothStrokePoints(committedPoints, s);
+      }
+    }
+
     const finalStroke: Stroke = {
       ...stroke,
-      points: stroke.points.map((p) => ({ x: p.x, y: p.y })),
+      points: committedPoints,
       zOrder: stroke.zOrder ?? this.nextZOrder(),
     };
     this.recordUndo();

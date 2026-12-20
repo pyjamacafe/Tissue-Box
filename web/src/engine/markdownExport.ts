@@ -490,8 +490,8 @@ export async function exportMarkdownToPDFBytes(opts: {
   const doc = await PDFDocument.create();
   const safeTitle = toWinAnsiSafe(opts.title || 'Markdown Document');
   doc.setTitle(safeTitle);
-  doc.setCreator('CafeScribble');
-  doc.setProducer('CafeScribble Markdown Engine');
+  doc.setCreator('Whiteboard');
+  doc.setProducer('Whiteboard Markdown Engine');
 
   const isSerif = opts.fontFamily === 'serif';
   const fontRegular = await doc.embedFont(isSerif ? StandardFonts.TimesRoman : StandardFonts.Helvetica);

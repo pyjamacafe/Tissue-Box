@@ -121,7 +121,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ open, onClos
               <Icon name="download" size={16} />
             </span>
             <div>
-              <h2 id="download-app-modal-title">Download CafeScribble</h2>
+              <h2 id="download-app-modal-title">Download Whiteboard</h2>
               <p className="download-modal-subtitle">
                 Latest version <strong>{release.tagName}</strong>
                 {loading ? ' · Checking latest packages…' : ' · 100% local & offline'}

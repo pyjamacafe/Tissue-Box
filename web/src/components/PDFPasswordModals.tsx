@@ -395,7 +395,7 @@ export const PDFProtectExportModal: React.FC<PDFProtectExportModalProps> = ({
           }}
         >
           <strong style={{ color: 'var(--text)' }}>Web capability note:</strong> Native password
-          encryption on export is supported in CafeScribble for macOS &amp; iPadOS. On the Web,
+          encryption on export is supported in Whiteboard for macOS &amp; iPadOS. On the Web,
           exported PDFs retain all filled form fields and document metadata without altering stream
           encryption.
         </div>

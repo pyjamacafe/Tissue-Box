@@ -67,7 +67,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             test
 
-      - name: Build CafeScribble (Release, macOS 27 arm64)
+      - name: Build Whiteboard (Release, macOS 27 arm64)
         env:
           WORK_TEMP: ${{ runner.temp }}
         run: |
@@ -88,7 +88,7 @@ jobs:
         env:
           WORK_TEMP: ${{ runner.temp }}
         run: |
-          MAC_APP="$WORK_TEMP/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
+          MAC_APP="$WORK_TEMP/DerivedData-macOS/Build/Products/Release/Whiteboard.app"
           DMG_STAGE="$WORK_TEMP/dmg-stage"
           OUT="$WORK_TEMP/dist"
 
@@ -98,13 +98,13 @@ jobs:
           ln -s /Applications "$DMG_STAGE/Applications"
 
           hdiutil create \
-            -volname "CafeScribble" \
+            -volname "Whiteboard" \
             -srcfolder "$DMG_STAGE" \
             -ov -format UDZO \
-            "$OUT/CafeScribble-macOS-arm64.dmg"
+            "$OUT/Whiteboard-macOS-arm64.dmg"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CafeScribble-macOS-27
+          name: Whiteboard-macOS-27
           path: ${{ runner.temp }}/dist/*

@@ -1871,8 +1871,8 @@ kbd {
 
 .sidebar-brand {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: center;
+  gap: 9px;
   padding: 18px 16px 12px;
 }
 
@@ -1881,7 +1881,6 @@ kbd {
   height: 26px;
   object-fit: contain;
   flex-shrink: 0;
-  transform: translateY(1px);
 }
 
 .sidebar-title {
@@ -8094,8 +8093,8 @@ body.is-col-resizing * {
 
 .tabbed-brand {
   display: flex;
-  align-items: flex-end;
-  gap: 7px;
+  align-items: center;
+  gap: 8px;
   min-inline-size: 0;
 }
 
@@ -8104,7 +8103,6 @@ body.is-col-resizing * {
   height: 22px;
   object-fit: contain;
   flex-shrink: 0;
-  transform: translateY(0.5px);
 }
 
 .tabbed-brand-name {

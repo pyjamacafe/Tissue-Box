@@ -283,6 +283,13 @@ nonisolated enum TissueCoreBridge {
         }
     }
 
+    static func smoothStrokePoints(_ points: [CGPoint], amount: CGFloat) -> [CGPoint] {
+        guard !points.isEmpty else { return [] }
+        return withTcPoints(points) { ptr, count in
+            extractPoints(tc_smooth_stroke_points(ptr, count, Double(amount)))
+        }
+    }
+
     static func strokeBounds(_ points: [CGPoint], lineWidth: CGFloat, isSharpie: Bool) -> CGRect {
         guard !points.isEmpty else { return .null }
         var out = TcRect(x: 0, y: 0, width: 0, height: 0)

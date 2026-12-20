@@ -209,7 +209,7 @@ export function buildReleaseDownloadGroupsFromReleases(
       os: 'macos',
       title: 'macOS',
       subtitle: 'Native SwiftUI App · Apple Silicon',
-      note: 'Drag CafeScribble.app into Applications.',
+      note: 'Drag Whiteboard.app into Applications.',
       packages: [
         resolvePkg({
           id: 'macos-dmg',
@@ -217,7 +217,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Installer (.dmg)',
           arch: 'Apple Silicon',
           format: '.dmg',
-          filename: `CafeScribble-${version}-macOS-arm64.dmg`,
+          filename: `Whiteboard-${version}-macOS-arm64.dmg`,
           isPrimary: true,
           matcher: (n) => n.endsWith('.dmg'),
         }),
@@ -227,7 +227,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'App Archive (.zip)',
           arch: 'Apple Silicon',
           format: '.zip',
-          filename: `CafeScribble-${version}-macOS-arm64.zip`,
+          filename: `Whiteboard-${version}-macOS-arm64.zip`,
           matcher: (n) => n.endsWith('.zip') && n.includes('macos'),
         }),
       ],
@@ -244,7 +244,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Windows x64',
           arch: 'Intel / AMD',
           format: '.exe',
-          filename: `CafeScribble-${version}-Windows-x64.exe`,
+          filename: `Whiteboard-${version}-Windows-x64.exe`,
           isPrimary: true,
           matcher: (n) =>
             n.endsWith('.exe') &&
@@ -256,7 +256,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Windows ARM64',
           arch: 'ARM64',
           format: '.exe',
-          filename: `CafeScribble-${version}-Windows-arm64.exe`,
+          filename: `Whiteboard-${version}-Windows-arm64.exe`,
           matcher: (n) => n.endsWith('.exe') && (n.includes('arm64') || n.includes('aarch64')),
         }),
       ],
@@ -273,7 +273,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Debian / Ubuntu',
           arch: 'x64 (amd64)',
           format: '.deb',
-          filename: `CafeScribble-${version}-Linux-amd64.deb`,
+          filename: `Whiteboard-${version}-Linux-amd64.deb`,
           isPrimary: true,
           matcher: (n) =>
             n.endsWith('.deb') &&
@@ -285,7 +285,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Universal AppImage',
           arch: 'x64 (x86_64)',
           format: '.AppImage',
-          filename: `CafeScribble-${version}-Linux-x86_64.AppImage`,
+          filename: `Whiteboard-${version}-Linux-x86_64.AppImage`,
           matcher: (n) =>
             n.endsWith('.appimage') &&
             (n.includes('x86_64') || n.includes('x64') || n.includes('amd64')),
@@ -296,7 +296,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Debian / Ubuntu',
           arch: 'ARM64',
           format: '.deb',
-          filename: `CafeScribble-${version}-Linux-arm64.deb`,
+          filename: `Whiteboard-${version}-Linux-arm64.deb`,
           matcher: (n) => n.endsWith('.deb') && (n.includes('arm64') || n.includes('aarch64')),
         }),
         resolvePkg({
@@ -305,7 +305,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'Universal AppImage',
           arch: 'ARM64',
           format: '.AppImage',
-          filename: `CafeScribble-${version}-Linux-arm64.AppImage`,
+          filename: `Whiteboard-${version}-Linux-arm64.AppImage`,
           matcher: (n) =>
             n.endsWith('.appimage') && (n.includes('arm64') || n.includes('aarch64')),
         }),
@@ -323,7 +323,7 @@ export function buildReleaseDownloadGroupsFromReleases(
           label: 'iPadOS / iOS Package',
           arch: 'ARM64',
           format: '.ipa',
-          filename: `CafeScribble-${version}-iOS-arm64.ipa`,
+          filename: `Whiteboard-${version}-iOS-arm64.ipa`,
           isPrimary: true,
           matcher: (n) =>
             n.endsWith('.ipa') &&

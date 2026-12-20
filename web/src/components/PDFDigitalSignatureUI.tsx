@@ -291,7 +291,7 @@ export const PDFDigitalSignaturesSection: React.FC<PDFDigitalSignaturesSectionPr
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>No Digital Signatures</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.4 }}>
                 This PDF has not been cryptographically signed yet. Sign it using a Class 3 DSC USB token
-                (ProxKey / ePass 2003) in CafeScribble Desktop, or a local PFX / P12 certificate.
+                (ProxKey / ePass 2003) in Whiteboard Desktop, or a local PFX / P12 certificate.
               </div>
             </div>
           </div>
@@ -1143,7 +1143,7 @@ export const PDFDigitalSignModal: React.FC<PDFDigitalSignModalProps> = ({
                 >
                   <strong>Web Browser Limitation:</strong> Browsers block direct access to USB smart-card / PKCS#11
                   DSC tokens (ProxKey, ePass 2003). To sign directly with your USB DSC key, use{' '}
-                  <strong>CafeScribble Desktop (Windows / Linux)</strong> or <strong>CafeScribble for macOS</strong>.
+                  <strong>Whiteboard Desktop (Windows / Linux)</strong> or <strong>Whiteboard for macOS</strong>.
                   You can still verify any DSC-signed PDF here or sign using a local <strong>PFX / P12</strong> file.
                 </div>
               ) : (

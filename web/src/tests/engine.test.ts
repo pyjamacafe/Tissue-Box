@@ -25,6 +25,7 @@ import {
   shapeLabelAnchor,
   simplifyRDP,
   smoothCatmullRom,
+  smoothStrokePoints,
   snapRotationAngle,
   SpatialHashGrid,
   textLabelCenter,
@@ -138,7 +139,10 @@ import {
   shouldShowPrivacyBanner,
 } from '../utils/appDownloads';
 import {
+  clampStrokeSmoothing,
   DEFAULT_LIGHT_PRESETS,
+  DEFAULT_STROKE_SMOOTHING,
+  describeStrokeSmoothing,
   generateId,
   type CanvasShape,
   type FillShape,
@@ -198,6 +202,90 @@ describe('GeometryEngine', () => {
     // Vertex index 1 sits at result[3]
     expect(cornerSmooth[3].x).toBeCloseTo(50, 4);
     expect(cornerSmooth[3].y).toBeCloseTo(0, 4);
+
+    // 55° curved bend must remain C1 tangent-continuous (no polygonal edge/kink)
+    const angle = (55 * Math.PI) / 180;
+    const arcPts: Point[] = [
+      { x: 0, y: 0 },
+      { x: 12, y: 0 },
+      { x: 12 + 12 * Math.cos(angle), y: 12 * Math.sin(angle) },
+      {
+        x: 12 + 12 * Math.cos(angle) + 12 * Math.cos(2 * angle),
+        y: 12 * Math.sin(angle) + 12 * Math.sin(2 * angle),
+      },
+    ];
+    const arcBez = smoothCatmullRom(arcPts);
+    const vInX = arcBez[3].x - arcBez[2].x;
+    const vInY = arcBez[3].y - arcBez[2].y;
+    const vOutX = arcBez[4].x - arcBez[3].x;
+    const vOutY = arcBez[4].y - arcBez[3].y;
+    const cosJoin = (vInX * vOutX + vInY * vOutY) / (Math.hypot(vInX, vInY) * Math.hypot(vOutX, vOutY));
+    expect(cosJoin).toBeGreaterThan(0.999);
+  });
+
+  it('smooths jitter with shrink-free Taubin pass while preserving corners, endpoints, and settings', () => {
+    expect(DEFAULT_STROKE_SMOOTHING).toBeCloseTo(0.35, 6);
+    expect(clampStrokeSmoothing(-1)).toBe(0);
+    expect(clampStrokeSmoothing(2)).toBe(1);
+    expect(clampStrokeSmoothing(Number.NaN)).toBeCloseTo(0.35, 6);
+    expect(describeStrokeSmoothing(0)).toBe('Off');
+    expect(describeStrokeSmoothing(0.2)).toBe('Subtle');
+    expect(describeStrokeSmoothing(0.35)).toBe('Natural');
+    expect(describeStrokeSmoothing(0.7)).toBe('Smooth');
+    expect(describeStrokeSmoothing(0.95)).toBe('Silky');
+
+    const jitter: Point[] = Array.from({ length: 16 }, (_, i) => ({
+      x: i * 4,
+      y: i % 2 === 0 ? 0 : 1.5,
+    }));
+    expect(smoothStrokePoints(jitter, 0)).toEqual(jitter);
+    const s35 = smoothStrokePoints(jitter, 0.35);
+    const s85 = smoothStrokePoints(jitter, 0.85);
+    expect(s35[0]).toEqual(jitter[0]);
+    expect(s35[s35.length - 1]).toEqual(jitter[jitter.length - 1]);
+    const yEnergy = (pts: Point[]) =>
+      pts.slice(1).reduce((acc, p, idx) => acc + Math.abs(p.y - pts[idx].y), 0);
+    expect(yEnergy(s35)).toBeLessThan(yEnergy(jitter));
+    expect(yEnergy(s85)).toBeLessThan(yEnergy(s35));
+
+    // 90° sharp corner remains crisp
+    const corner: Point[] = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 20, y: 0 },
+      { x: 30, y: 0 },
+      { x: 30, y: 10 },
+      { x: 30, y: 20 },
+      { x: 30, y: 30 },
+    ];
+    const cornerS = smoothStrokePoints(corner, 1.0);
+    expect(cornerS[3].x).toBeCloseTo(30, 8);
+    expect(cornerS[3].y).toBeCloseTo(0, 8);
+
+    // DrawingStore end-to-end smoothing + portable settings round-trip
+    const store = new DrawingStore();
+    expect(store.getSnapshot().appSettings.strokeSmoothing).toBeCloseTo(0.35, 6);
+    store.setAppSettings({ strokeSmoothing: 0.75 });
+    const exported = store.exportSettingsJson();
+    store.setAppSettings({ strokeSmoothing: 0.1 });
+    store.importSettingsJson(exported);
+    expect(store.getSnapshot().appSettings.strokeSmoothing).toBeCloseTo(0.75, 6);
+
+    store.setAppSettings({ strokeSmoothing: 0 });
+    store.beginStroke(jitter[0], false);
+    for (const p of jitter.slice(1)) store.addStrokePoint(p);
+    store.endStroke();
+    const raw = store.getSnapshot().strokes[store.getSnapshot().strokes.length - 1];
+    expect(raw.points).toEqual(jitter);
+
+    store.setAppSettings({ strokeSmoothing: 0.35 });
+    store.beginStroke(jitter[0], false);
+    for (const p of jitter.slice(1)) store.addStrokePoint(p);
+    store.endStroke();
+    const smoothed = store.getSnapshot().strokes[store.getSnapshot().strokes.length - 1];
+    expect(yEnergy(smoothed.points)).toBeLessThan(yEnergy(raw.points));
+    expect(smoothed.points[0]).toEqual(jitter[0]);
+    expect(smoothed.points[smoothed.points.length - 1]).toEqual(jitter[jitter.length - 1]);
   });
 
   it('supports SpatialHashGrid incremental sync and query', () => {
@@ -4081,8 +4169,8 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
           tag_name: 'v3.1.0',
           assets: [
             {
-              name: 'CafeScribble-3.1.0-macOS-arm64.dmg',
-              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.1.0/CafeScribble-3.1.0-macOS-arm64.dmg',
+              name: 'Whiteboard-3.1.0-macOS-arm64.dmg',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.1.0/Whiteboard-3.1.0-macOS-arm64.dmg',
             },
           ],
         },
@@ -4090,16 +4178,16 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
           tag_name: 'v3.0.0',
           assets: [
             {
-              name: 'CafeScribble-3.0.0-Windows-x64.exe',
-              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-Windows-x64.exe',
+              name: 'Whiteboard-3.0.0-Windows-x64.exe',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/Whiteboard-3.0.0-Windows-x64.exe',
             },
             {
-              name: 'CafeScribble-3.0.0-Linux-amd64.deb',
-              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-Linux-amd64.deb',
+              name: 'Whiteboard-3.0.0-Linux-amd64.deb',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/Whiteboard-3.0.0-Linux-amd64.deb',
             },
             {
-              name: 'CafeScribble-3.0.0-iOS-arm64.ipa',
-              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-iOS-arm64.ipa',
+              name: 'Whiteboard-3.0.0-iOS-arm64.ipa',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/Whiteboard-3.0.0-iOS-arm64.ipa',
             },
           ],
         },

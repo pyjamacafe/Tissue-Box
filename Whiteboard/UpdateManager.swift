@@ -159,7 +159,7 @@ nonisolated enum UpdateReleaseHelper {
             tagName: release.tagName,
             title: (release.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? release.name!
-                : "CafeScribble \(cleanVersion)",
+                : "Whiteboard \(cleanVersion)",
             releaseNotes: release.body ?? "",
             releasePageURL: release.htmlURL,
             publishedAt: published,
@@ -276,7 +276,7 @@ final class UpdateManager {
             do {
                 var request = URLRequest(url: UpdateReleaseHelper.latestReleaseAPIURL)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                request.setValue("Whiteboard-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 20
 
                 let (data, response) = try await self.session.data(for: request)
@@ -377,7 +377,7 @@ final class UpdateManager {
 
                 // Stream download with live progress + incremental SHA-256 hashing
                 var req = URLRequest(url: asset.browserDownloadURL)
-                req.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                req.setValue("Whiteboard-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                 let (bytes, response) = try await self.session.bytes(for: req)
                 try Task.checkCancellation()
 
@@ -430,7 +430,7 @@ final class UpdateManager {
                 if let sumAsset = info.checksumAsset {
                     self.state = .verifying(info)
                     var sumReq = URLRequest(url: sumAsset.browserDownloadURL)
-                    sumReq.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                    sumReq.setValue("Whiteboard-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                     let (sumData, sumResp) = try await self.session.data(for: sumReq)
                     try Task.checkCancellation()
                     if let http = sumResp as? HTTPURLResponse, http.statusCode == 200,
@@ -493,7 +493,7 @@ final class UpdateManager {
             guard let appURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
                 try? FileManager.default.removeItem(at: stageDir)
                 throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Downloaded archive did not contain CafeScribble.app."
+                    NSLocalizedDescriptionKey: "Downloaded archive did not contain Whiteboard.app."
                 ])
             }
 
@@ -532,7 +532,7 @@ final class UpdateManager {
         let pid = ProcessInfo.processInfo.processIdentifier
 
         if isAppParentWritable {
-            // Atomic swap-with-backup (supporting Tissue Box.app -> CafeScribble.app rename),
+            // Atomic swap-with-backup (supporting Tissue Box.app / CafeScribble.app -> Whiteboard.app rename),
             // quarantine cleanup, permissions fix, and relaunch — zero prompts
             let script = """
             OLD_APP="$1"
@@ -660,7 +660,7 @@ struct UpdateSheetView: View {
     var onBeforeQuit: () -> Void
     @State private var copiedGatekeeperCmd = false
 
-    private static let gatekeeperCommand = "xattr -dr com.apple.quarantine \"/Applications/CafeScribble.app\""
+    private static let gatekeeperCommand = "xattr -dr com.apple.quarantine \"/Applications/Whiteboard.app\""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -706,7 +706,7 @@ struct UpdateSheetView: View {
                             .foregroundColor(.green)
                         Text("You’re up to date!")
                             .font(.headline)
-                        Text("CafeScribble \(current) is the latest available release.")
+                        Text("Whiteboard \(current) is the latest available release.")
                             .font(.callout)
                             .foregroundColor(.secondary)
                     }
@@ -717,7 +717,7 @@ struct UpdateSheetView: View {
 
                 case .downloading(let info, let progress, let received, let total):
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Downloading CafeScribble \(info.version)…")
+                        Text("Downloading Whiteboard \(info.version)…")
                             .font(.headline)
                         ProgressView(value: progress)
                             .progressViewStyle(.linear)
@@ -748,7 +748,7 @@ struct UpdateSheetView: View {
                 case .installing(let info):
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("Installing CafeScribble \(info.version) and relaunching…")
+                        Text("Installing Whiteboard \(info.version) and relaunching…")
                             .font(.callout)
                             .foregroundColor(.secondary)
                     }
@@ -760,7 +760,7 @@ struct UpdateSheetView: View {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundColor(.green)
                                 .font(.title3)
-                            Text("CafeScribble \(info.version) Downloaded")
+                            Text("Whiteboard \(info.version) Downloaded")
                                 .font(.headline)
                             if verified {
                                 Text("SHA-256 Verified")
@@ -772,7 +772,7 @@ struct UpdateSheetView: View {
                                     .clipShape(Capsule())
                             }
                         }
-                        Text("The installer disk image has been opened. Drag **CafeScribble.app** into **Applications** to replace the existing version, then relaunch.")
+                        Text("The installer disk image has been opened. Drag **Whiteboard.app** into **Applications** to replace the existing version, then relaunch.")
                             .font(.callout)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -882,7 +882,7 @@ struct UpdateSheetView: View {
             ScrollView {
                 ReleaseNotesMarkdownView(
                     markdown: info.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "A new release of CafeScribble is available on GitHub."
+                        ? "A new release of Whiteboard is available on GitHub."
                         : info.releaseNotes
                 )
                 .textSelection(.enabled)

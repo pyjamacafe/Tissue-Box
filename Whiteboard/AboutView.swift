@@ -31,7 +31,7 @@ struct AboutView: View {
         2. 
 
         ### Environment
-        - **CafeScribble Version:** v\(short) (build \(build))
+        - **Whiteboard Version:** v\(short) (build \(build))
         - **Platform:** \(platformLabel)
 
         ### Diagnostic logs (optional)
@@ -59,7 +59,7 @@ struct AboutView: View {
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
 
         VStack(spacing: 4) {
-            Text("CafeScribble")
+            Text("Whiteboard")
                 .font(.system(size: 24, weight: .bold, design: .rounded))
             Text(appVersion)
                 .font(.caption)
@@ -150,7 +150,7 @@ struct AboutView: View {
                 .padding(24)
             }
             .liquidGlassSoftScrollEdges(.vertical)
-            .navigationTitle("About CafeScribble")
+            .navigationTitle("About Whiteboard")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

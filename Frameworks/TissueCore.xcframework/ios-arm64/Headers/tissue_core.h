@@ -79,6 +79,7 @@ void tc_free_wb_decode_result(TcWbDecodeResult res);
 // Geometry
 TcPointBuffer tc_simplify_rdp(const TcPoint *pts_ptr, size_t pts_len, double epsilon);
 TcPointBuffer tc_smooth_catmull_rom(const TcPoint *pts_ptr, size_t pts_len);
+TcPointBuffer tc_smooth_stroke_points(const TcPoint *pts_ptr, size_t pts_len, double amount);
 bool tc_stroke_bounds(const TcPoint *pts_ptr, size_t pts_len, double line_width, bool is_sharpie, TcRect *out_rect);
 bool tc_point_in_polygon(TcPoint pt, const TcPoint *poly_ptr, size_t poly_len);
 double tc_point_segment_distance_squared(TcPoint p, TcPoint a, TcPoint b);

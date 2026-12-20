@@ -225,8 +225,8 @@ export default defineConfig({
             registerType: 'autoUpdate',
             includeManifestIcons: false,
             manifest: {
-              name: 'CafeScribble',
-              short_name: 'CafeScribble',
+              name: 'Whiteboard',
+              short_name: 'Whiteboard',
               description:
                 'Quick vector sketching like on a café napkin — works offline on Windows, Linux, macOS, and iPad.',
               start_url: '.',

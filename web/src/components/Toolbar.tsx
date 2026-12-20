@@ -150,7 +150,7 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   exportPDF: { title: 'Export PDF', icon: 'exportPDF' },
   openFile: { title: 'Open .wb', icon: 'openFile' },
   help: { title: 'Help & Shortcuts', icon: 'help' },
-  about: { title: 'About CafeScribble', icon: 'about' },
+  about: { title: 'About Whiteboard', icon: 'about' },
 };
 
 const ToolbarPDFZoomModeButton: React.FC<{

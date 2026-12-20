@@ -44,6 +44,7 @@ import {
   wasm_segment_segment_distance_squared,
   wasm_simplify_rdp,
   wasm_smooth_catmull_rom,
+  wasm_smooth_stroke_points,
   wasm_snap_rotation_angle,
   wasm_stroke_bounds,
 } from '../wasm/tissueCore';
@@ -350,8 +351,8 @@ export function smoothCatmullRom(points: Point[]): Point[] {
   smoothed[0] = points[0];
   smoothed[n - 1] = points[n - 1];
 
-  const cosSharp = Math.cos((35 * Math.PI) / 180); // ~0.819
-  const cosGentle = Math.cos((15 * Math.PI) / 180); // ~0.966
+  const cosSharp = Math.cos((72 * Math.PI) / 180);
+  const cosGentle = Math.cos((25 * Math.PI) / 180);
 
   for (let i = 1; i < n - 1; i++) {
     const prev = points[i - 1];
@@ -369,13 +370,15 @@ export function smoothCatmullRom(points: Point[]): Point[] {
       continue;
     }
 
-    const cosTheta = (v1x * v2x + v1y * v2y) / (d1 * d2);
-    // Corner preservation: 0 smoothing at sharp bends (>35°), smoothly ramping to 1 on gentle curves
+    const distRatio = Math.max(d1, d2) / Math.min(d1, d2);
+    const ratioFactor = Math.max(0, Math.min(1, (4.5 - distRatio) / 2.3));
+    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (d1 * d2)));
+    // Corner preservation: 0 smoothing at sharp bends (>=72°), smoothly ramping to 1 on curves (<=25°)
     const cornerFactor = Math.max(0, Math.min(1, (cosTheta - cosSharp) / (cosGentle - cosSharp)));
-    // Spacing awareness: full light smoothing on dense points (<=6pt), fading on sparse fast points
+    // Spacing awareness: full smoothing up to 12pt, gently easing down to 0.35 on fast strokes
     const avgDist = (d1 + d2) * 0.5;
-    const spacingFactor = Math.max(0.12, Math.min(1, 1 - (avgDist - 6) / 14));
-    const w = 0.22 * cornerFactor * spacingFactor;
+    const spacingFactor = Math.max(0.35, Math.min(1, 1 - (avgDist - 12) / 24));
+    const w = 0.25 * cornerFactor * ratioFactor * spacingFactor;
 
     if (w <= 1e-4) {
       smoothed[i] = curr;
@@ -390,7 +393,7 @@ export function smoothCatmullRom(points: Point[]): Point[] {
 
   // 2. Centripetal Catmull-Rom (α = 0.5) to cubic Bézier control points with corner-tangent preservation
   const result: Point[] = [smoothed[0]];
-  const cornerTangentCos = Math.cos((45 * Math.PI) / 180); // ~0.707
+  const cornerTangentCos = Math.cos((78 * Math.PI) / 180);
 
   const isSharpVertex = (idx: number): boolean => {
     if (idx <= 0 || idx >= n - 1) return false;
@@ -421,7 +424,7 @@ export function smoothCatmullRom(points: Point[]): Point[] {
     const p2 = smoothed[i + 1];
     const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const d12 = Math.max(Math.sqrt(segLen), 1e-4);
-    const maxHandleLen = segLen * 0.35;
+    const maxHandleLen = segLen * 0.38;
 
     let cp1: Point;
     if (i === 0 || isSharpVertex(i)) {
@@ -458,6 +461,72 @@ export function smoothCatmullRom(points: Point[]): Point[] {
     result.push(cp1, cp2, p2);
   }
   return result;
+}
+
+/**
+ * Shrink-free corner-preserving Taubin polyline smoother (2 passes of `lambda` / `mu`)
+ * with strictly pinned endpoints and spacing/ratio guards. Delegates to Rust/WASM when initialized.
+ */
+export function smoothStrokePoints(points: Point[], amount: number): Point[] {
+  const n = points.length;
+  if (n < 4 || !Number.isFinite(amount) || amount <= 1e-4) return points;
+  if (isTissueCoreInitialized()) {
+    return unflattenPoints(wasm_smooth_stroke_points(flattenPoints(points), amount));
+  }
+
+  const s = Math.max(0, Math.min(1, amount));
+  const cosSharp = Math.cos((70 * Math.PI) / 180);
+  const cosGentle = Math.cos((20 * Math.PI) / 180);
+  const lockWeight = new Float64Array(n);
+
+  for (let i = 1; i < n - 1; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    const next = points[i + 1];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const d1 = Math.hypot(v1x, v1y);
+    const d2 = Math.hypot(v2x, v2y);
+    if (!(d1 >= 1e-4 && d2 >= 1e-4 && Number.isFinite(d1) && Number.isFinite(d2))) continue;
+    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (d1 * d2)));
+    const cornerF = Math.max(0, Math.min(1, (cosTheta - cosSharp) / (cosGentle - cosSharp)));
+    const distRatio = Math.max(d1, d2) / Math.min(d1, d2);
+    const ratioF = Math.max(0, Math.min(1, (4.0 - distRatio) / 2.0));
+    const avgD = 0.5 * (d1 + d2);
+    const sparseF = Math.max(0, Math.min(1, (44.0 - avgD) / 16.0));
+    lockWeight[i] = cornerF * ratioF * sparseF;
+  }
+
+  const lambda = 0.48 * s;
+  const mu = -0.32 * s;
+  let cur: Point[] = points.map((p) => ({ x: p.x, y: p.y }));
+  let nextBuf: Point[] = cur.map((p) => ({ x: p.x, y: p.y }));
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (const k of [lambda, mu]) {
+      nextBuf[0] = points[0];
+      nextBuf[n - 1] = points[n - 1];
+      for (let i = 1; i < n - 1; i++) {
+        const w = lockWeight[i] * k;
+        if (Math.abs(w) <= 1e-6) {
+          nextBuf[i] = cur[i];
+        } else {
+          const mx = 0.5 * (cur[i - 1].x + cur[i + 1].x);
+          const my = 0.5 * (cur[i - 1].y + cur[i + 1].y);
+          nextBuf[i] = {
+            x: cur[i].x + w * (mx - cur[i].x),
+            y: cur[i].y + w * (my - cur[i].y),
+          };
+        }
+      }
+      const tmp = cur;
+      cur = nextBuf;
+      nextBuf = tmp;
+    }
+  }
+  return cur;
 }
 
 const strokeBoundsCache = new WeakMap<

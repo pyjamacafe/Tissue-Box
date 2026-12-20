@@ -480,13 +480,12 @@ struct TabbedLibrarySidebarView: View {
     // MARK: - Header / Controls / Search
 
     private var headerBar: some View {
-        HStack(alignment: .lastTextBaseline, spacing: 7) {
+        HStack(alignment: .center, spacing: 8) {
             Image("logo")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 22, height: 22)
-                .offset(y: 2.5)
-            Text("CafeScribble")
+            Text("Whiteboard")
                 .font(.system(size: 14.5, weight: .bold, design: .rounded))
                 .lineLimit(1)
             Spacer(minLength: 4)
@@ -1419,7 +1418,7 @@ struct TabbedLibrarySidebarView: View {
                 footerIconButton(icon: "questionmark.circle", tooltip: "Help") {
                     model.showHelp = true
                 }
-                footerIconButton(icon: "info.circle", tooltip: "About CafeScribble") {
+                footerIconButton(icon: "info.circle", tooltip: "About Whiteboard") {
                     model.showAbout = true
                 }
                 footerIconButton(icon: "gearshape", tooltip: "Settings (⌘,)") {
@@ -1898,7 +1897,7 @@ struct TabbedEmptyDetailView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 48, height: 48)
                     .opacity(0.85)
-                Text(hasBoards ? "Select an item to preview or edit" : "Your CafeScribble library is empty")
+                Text(hasBoards ? "Select an item to preview or edit" : "Your Whiteboard library is empty")
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .foregroundColor(.primary)
                 Text(

@@ -85,9 +85,79 @@ export function wasm_simplify_rdp(flat_pts, epsilon) {
     }
 }
 
+const cachedTextEncoder = (typeof TextEncoder !== 'undefined' ? new TextEncoder('utf-8') : { encode: () => { throw Error('TextEncoder not available') } } );
+
+const encodeString = (typeof cachedTextEncoder.encodeInto === 'function'
+    ? function (arg, view) {
+    return cachedTextEncoder.encodeInto(arg, view);
+}
+    : function (arg, view) {
+    const buf = cachedTextEncoder.encode(arg);
+    view.set(buf);
+    return {
+        read: arg.length,
+        written: buf.length
+    };
+});
+
+function passStringToWasm0(arg, malloc, realloc) {
+
+    if (realloc === undefined) {
+        const buf = cachedTextEncoder.encode(arg);
+        const ptr = malloc(buf.length, 1) >>> 0;
+        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
+        WASM_VECTOR_LEN = buf.length;
+        return ptr;
+    }
+
+    let len = arg.length;
+    let ptr = malloc(len, 1) >>> 0;
+
+    const mem = getUint8ArrayMemory0();
+
+    let offset = 0;
+
+    for (; offset < len; offset++) {
+        const code = arg.charCodeAt(offset);
+        if (code > 0x7F) break;
+        mem[ptr + offset] = code;
+    }
+
+    if (offset !== len) {
+        if (offset !== 0) {
+            arg = arg.slice(offset);
+        }
+        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
+        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
+        const ret = encodeString(arg, view);
+
+        offset += ret.written;
+        ptr = realloc(ptr, len, offset, 1) >>> 0;
+    }
+
+    WASM_VECTOR_LEN = offset;
+    return ptr;
+}
+
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+let cachedUint32ArrayMemory0 = null;
+
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
@@ -105,6 +175,45 @@ function takeObject(idx) {
     dropObject(idx);
     return ret;
 }
+
+function getArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+/**
+ * @param {string} meta_json
+ * @param {Float64Array} floats
+ * @param {Uint8Array} packed_blobs
+ * @param {Uint32Array} blob_lens
+ * @returns {Uint8Array}
+ */
+export function wasm_encode_wb(meta_json, floats, packed_blobs, blob_lens) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(meta_json, wasm.__wbindgen_export_0, wasm.__wbindgen_export_2);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(floats, wasm.__wbindgen_export_0);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray8ToWasm0(packed_blobs, wasm.__wbindgen_export_0);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArray32ToWasm0(blob_lens, wasm.__wbindgen_export_0);
+        const len3 = WASM_VECTOR_LEN;
+        wasm.wasm_encode_wb(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeObject(r2);
+        }
+        var v5 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export_1(r0, r1 * 1, 1);
+        return v5;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
 /**
  * @param {Uint8Array} data
  * @returns {WasmDecodedWb}
@@ -148,6 +257,27 @@ export function wasm_smooth_catmull_rom(flat_pts) {
 }
 
 /**
+ * @param {Float64Array} flat_pts
+ * @param {number} amount
+ * @returns {Float64Array}
+ */
+export function wasm_smooth_stroke_points(flat_pts, amount) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArrayF64ToWasm0(flat_pts, wasm.__wbindgen_export_0);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.wasm_smooth_stroke_points(retptr, ptr0, len0, amount);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v2 = getArrayF64FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export_1(r0, r1 * 8, 8);
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * Returns `[x, y, width, height]` or empty Vec if stroke has no points.
  * @param {Float64Array} flat_pts
  * @param {number} line_width
@@ -171,16 +301,25 @@ export function wasm_stroke_bounds(flat_pts, line_width, is_sharpie) {
 }
 
 /**
- * @param {number} px
- * @param {number} py
- * @param {Float64Array} poly_flat
- * @returns {boolean}
+ * Returns `[angle, snapped ? 1.0 : 0.0]`.
+ * @param {number} radians
+ * @param {boolean} snap_to_step
+ * @param {number} step_radians
+ * @param {number} cardinal_threshold
+ * @returns {Float64Array}
  */
-export function wasm_point_in_polygon(px, py, poly_flat) {
-    const ptr0 = passArrayF64ToWasm0(poly_flat, wasm.__wbindgen_export_0);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.wasm_point_in_polygon(px, py, ptr0, len0);
-    return ret !== 0;
+export function wasm_snap_rotation_angle(radians, snap_to_step, step_radians, cardinal_threshold) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.wasm_snap_rotation_angle(retptr, radians, snap_to_step, step_radians, cardinal_threshold);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v1 = getArrayF64FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export_1(r0, r1 * 8, 8);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
 }
 
 /**
@@ -203,21 +342,6 @@ export function wasm_recognize_shape(flat_pts) {
     }
 }
 
-let cachedUint32ArrayMemory0 = null;
-
-function getUint32ArrayMemory0() {
-    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
-        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
-    }
-    return cachedUint32ArrayMemory0;
-}
-
-function passArray32ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 4, 4) >>> 0;
-    getUint32ArrayMemory0().set(arg, ptr / 4);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
-}
 /**
  * @param {Float64Array} strokes_flat_pts
  * @param {Uint32Array} stroke_pt_counts
@@ -414,96 +538,17 @@ export function wasm_is_binary_wb(bytes) {
     return ret !== 0;
 }
 
-const cachedTextEncoder = (typeof TextEncoder !== 'undefined' ? new TextEncoder('utf-8') : { encode: () => { throw Error('TextEncoder not available') } } );
-
-const encodeString = (typeof cachedTextEncoder.encodeInto === 'function'
-    ? function (arg, view) {
-    return cachedTextEncoder.encodeInto(arg, view);
-}
-    : function (arg, view) {
-    const buf = cachedTextEncoder.encode(arg);
-    view.set(buf);
-    return {
-        read: arg.length,
-        written: buf.length
-    };
-});
-
-function passStringToWasm0(arg, malloc, realloc) {
-
-    if (realloc === undefined) {
-        const buf = cachedTextEncoder.encode(arg);
-        const ptr = malloc(buf.length, 1) >>> 0;
-        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
-        WASM_VECTOR_LEN = buf.length;
-        return ptr;
-    }
-
-    let len = arg.length;
-    let ptr = malloc(len, 1) >>> 0;
-
-    const mem = getUint8ArrayMemory0();
-
-    let offset = 0;
-
-    for (; offset < len; offset++) {
-        const code = arg.charCodeAt(offset);
-        if (code > 0x7F) break;
-        mem[ptr + offset] = code;
-    }
-
-    if (offset !== len) {
-        if (offset !== 0) {
-            arg = arg.slice(offset);
-        }
-        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
-        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
-        const ret = encodeString(arg, view);
-
-        offset += ret.written;
-        ptr = realloc(ptr, len, offset, 1) >>> 0;
-    }
-
-    WASM_VECTOR_LEN = offset;
-    return ptr;
-}
-
-function getArrayU8FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
-}
 /**
- * @param {string} meta_json
- * @param {Float64Array} floats
- * @param {Uint8Array} packed_blobs
- * @param {Uint32Array} blob_lens
- * @returns {Uint8Array}
+ * @param {number} px
+ * @param {number} py
+ * @param {Float64Array} poly_flat
+ * @returns {boolean}
  */
-export function wasm_encode_wb(meta_json, floats, packed_blobs, blob_lens) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        const ptr0 = passStringToWasm0(meta_json, wasm.__wbindgen_export_0, wasm.__wbindgen_export_2);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArrayF64ToWasm0(floats, wasm.__wbindgen_export_0);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passArray8ToWasm0(packed_blobs, wasm.__wbindgen_export_0);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passArray32ToWasm0(blob_lens, wasm.__wbindgen_export_0);
-        const len3 = WASM_VECTOR_LEN;
-        wasm.wasm_encode_wb(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        if (r3) {
-            throw takeObject(r2);
-        }
-        var v5 = getArrayU8FromWasm0(r0, r1).slice();
-        wasm.__wbindgen_export_1(r0, r1 * 1, 1);
-        return v5;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
+export function wasm_point_in_polygon(px, py, poly_flat) {
+    const ptr0 = passArrayF64ToWasm0(poly_flat, wasm.__wbindgen_export_0);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.wasm_point_in_polygon(px, py, ptr0, len0);
+    return ret !== 0;
 }
 
 /**
@@ -630,28 +675,6 @@ export function wasm_rotate_point(px, py, pivot_x, pivot_y, radians) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
         wasm.wasm_rotate_point(retptr, px, py, pivot_x, pivot_y, radians);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayF64FromWasm0(r0, r1).slice();
-        wasm.__wbindgen_export_1(r0, r1 * 8, 8);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-
-/**
- * Returns `[angle, snapped ? 1.0 : 0.0]`.
- * @param {number} radians
- * @param {boolean} snap_to_step
- * @param {number} step_radians
- * @param {number} cardinal_threshold
- * @returns {Float64Array}
- */
-export function wasm_snap_rotation_angle(radians, snap_to_step, step_radians, cardinal_threshold) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.wasm_snap_rotation_angle(retptr, radians, snap_to_step, step_radians, cardinal_threshold);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var v1 = getArrayF64FromWasm0(r0, r1).slice();

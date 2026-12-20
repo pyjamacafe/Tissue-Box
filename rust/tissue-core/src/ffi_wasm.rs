@@ -6,8 +6,8 @@ use crate::geometry::{
     constrain_shape_end, erase_fills_kept_indices, erase_strokes_ops, normalize_angle,
     point_in_polygon, point_segment_distance_squared, recognize_shape, resized_free_rect,
     resized_rect, rotate_point, segment_segment_distance_squared, simplify_rdp, smooth_catmull_rom,
-    snap_rotation_angle, stroke_bounds, EraseMode, EraseTarget, Point, Rect, SpatialHashGrid,
-    StrokeDescriptor,
+    smooth_stroke_points, snap_rotation_angle, stroke_bounds, EraseMode, EraseTarget, Point, Rect,
+    SpatialHashGrid, StrokeDescriptor,
 };
 use crate::wb_codec::{decode_wb, encode_wb, is_binary_wb, WbDocument, WbMetaDoc};
 use wasm_bindgen::prelude::*;
@@ -57,6 +57,12 @@ pub fn wasm_simplify_rdp(flat_pts: &[f64], epsilon: f64) -> Vec<f64> {
 pub fn wasm_smooth_catmull_rom(flat_pts: &[f64]) -> Vec<f64> {
     let pts = flat_to_points(flat_pts);
     points_to_flat(&smooth_catmull_rom(&pts))
+}
+
+#[wasm_bindgen]
+pub fn wasm_smooth_stroke_points(flat_pts: &[f64], amount: f64) -> Vec<f64> {
+    let pts = flat_to_points(flat_pts);
+    points_to_flat(&smooth_stroke_points(&pts, amount))
 }
 
 /// Returns `[x, y, width, height]` or empty Vec if stroke has no points.

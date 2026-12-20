@@ -100,7 +100,7 @@ struct WhiteboardApp: App {
             #endif
         }
 
-        WindowGroup("CafeScribble", id: Self.dedicatedBoardWindowID, for: String.self) { $boardId in
+        WindowGroup("Whiteboard", id: Self.dedicatedBoardWindowID, for: String.self) { $boardId in
             #if os(macOS)
             WindowSessionView(updater: updater, initialDedicatedBoardId: boardId)
             #else
@@ -295,11 +295,11 @@ private struct WindowSessionView: View {
             let t: String
             if let trashId = model.selectedTabbedTrashId,
                let entry = model.trashedBoards.first(where: { $0.id == trashId }) {
-                t = "CafeScribble | \(entry.name) (Deleted)"
+                t = "Whiteboard | \(entry.name) (Deleted)"
             } else if !model.showWelcome, model.hasOpenDocument {
-                t = "CafeScribble | \(model.activeDisplayTitle)"
+                t = "Whiteboard | \(model.activeDisplayTitle)"
             } else {
-                t = "CafeScribble"
+                t = "Whiteboard"
             }
             let targetWindow = window ?? hostWindow
             DispatchQueue.main.async {
@@ -357,7 +357,7 @@ private struct AppMenuCommands: Commands {
         let disableSelectionArrange = disableCanvasTools || isEditingText || !hasSelectedItems
 
         CommandGroup(replacing: .appInfo) {
-            Button("About CafeScribble") { activeModel?.showAbout = true }
+            Button("About Whiteboard") { activeModel?.showAbout = true }
             #if os(macOS)
             Button("Check for Updates…") {
                 updater.checkForUpdates(userInitiated: true)

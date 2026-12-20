@@ -1,13 +1,18 @@
 /* tslint:disable */
 /* eslint-disable */
 export function wasm_simplify_rdp(flat_pts: Float64Array, epsilon: number): Float64Array;
+export function wasm_encode_wb(meta_json: string, floats: Float64Array, packed_blobs: Uint8Array, blob_lens: Uint32Array): Uint8Array;
 export function wasm_decode_wb(data: Uint8Array): WasmDecodedWb;
 export function wasm_smooth_catmull_rom(flat_pts: Float64Array): Float64Array;
+export function wasm_smooth_stroke_points(flat_pts: Float64Array, amount: number): Float64Array;
 /**
  * Returns `[x, y, width, height]` or empty Vec if stroke has no points.
  */
 export function wasm_stroke_bounds(flat_pts: Float64Array, line_width: number, is_sharpie: boolean): Float64Array;
-export function wasm_point_in_polygon(px: number, py: number, poly_flat: Float64Array): boolean;
+/**
+ * Returns `[angle, snapped ? 1.0 : 0.0]`.
+ */
+export function wasm_snap_rotation_angle(radians: number, snap_to_step: boolean, step_radians: number, cardinal_threshold: number): Float64Array;
 export function wasm_recognize_shape(flat_pts: Float64Array): Float64Array;
 export function wasm_erase_strokes_ops(strokes_flat_pts: Float64Array, stroke_pt_counts: Uint32Array, stroke_widths: Float64Array, stroke_flags: Uint8Array, eraser_flat_pts: Float64Array, eraser_line_width: number, mode: number, target: number): Float64Array;
 export function wasm_erase_strokes_ops_with_grid(strokes_flat_pts: Float64Array, stroke_pt_counts: Uint32Array, stroke_widths: Float64Array, stroke_flags: Uint8Array, eraser_flat_pts: Float64Array, eraser_line_width: number, mode: number, target: number, grid: WasmSpatialHashGrid): Float64Array;
@@ -21,7 +26,7 @@ export function wasm_compute_fill_contours(tap_x: number, tap_y: number, reg_x: 
  */
 export function wasm_subtract_fill_contours(existing_flat_pts: Float64Array, existing_counts: Uint32Array, cut_flat_pts: Float64Array, cut_counts: Uint32Array): Float64Array;
 export function wasm_is_binary_wb(bytes: Uint8Array): boolean;
-export function wasm_encode_wb(meta_json: string, floats: Float64Array, packed_blobs: Uint8Array, blob_lens: Uint32Array): Uint8Array;
+export function wasm_point_in_polygon(px: number, py: number, poly_flat: Float64Array): boolean;
 export function wasm_point_segment_distance_squared(px: number, py: number, ax: number, ay: number, bx: number, by: number): number;
 export function wasm_segment_segment_distance_squared(p1x: number, p1y: number, q1x: number, q1y: number, p2x: number, p2y: number, q2x: number, q2y: number): number;
 export function wasm_constrain_shape_end(start_x: number, start_y: number, end_x: number, end_y: number, is_line_like: boolean): Float64Array;
@@ -29,10 +34,6 @@ export function wasm_resized_rect(x: number, y: number, width: number, height: n
 export function wasm_resized_free_rect(x: number, y: number, width: number, height: number, corner: number, dx: number, dy: number, min_size: number, lock_aspect: boolean): Float64Array;
 export function wasm_normalize_angle(radians: number): number;
 export function wasm_rotate_point(px: number, py: number, pivot_x: number, pivot_y: number, radians: number): Float64Array;
-/**
- * Returns `[angle, snapped ? 1.0 : 0.0]`.
- */
-export function wasm_snap_rotation_angle(radians: number, snap_to_step: boolean, step_radians: number, cardinal_threshold: number): Float64Array;
 export class WasmDecodedWb {
   private constructor();
   free(): void;
@@ -75,6 +76,7 @@ export interface InitOutput {
   readonly wasm_rotate_point: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
   readonly wasm_simplify_rdp: (a: number, b: number, c: number, d: number) => void;
   readonly wasm_smooth_catmull_rom: (a: number, b: number, c: number) => void;
+  readonly wasm_smooth_stroke_points: (a: number, b: number, c: number, d: number) => void;
   readonly wasm_snap_rotation_angle: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly wasm_stroke_bounds: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly wasm_subtract_fill_contours: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;

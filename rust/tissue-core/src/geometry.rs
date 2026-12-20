@@ -216,8 +216,8 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
     let mut smoothed = Vec::with_capacity(n);
     smoothed.push(points[0]);
 
-    let cos_sharp = (35.0 * PI / 180.0).cos();
-    let cos_gentle = (15.0 * PI / 180.0).cos();
+    let cos_sharp = (72.0 * PI / 180.0).cos();
+    let cos_gentle = (25.0 * PI / 180.0).cos();
 
     for i in 1..(n - 1) {
         let prev = points[i - 1];
@@ -235,18 +235,15 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
             continue;
         }
         let dist_ratio = d1.max(d2) / d1.min(d2);
-        if dist_ratio > 2.2 {
-            smoothed.push(curr);
-            continue;
-        }
+        let ratio_factor = ((4.5 - dist_ratio) / 2.3).clamp(0.0, 1.0);
 
-        let cos_theta = (v1x * v2x + v1y * v2y) / (d1 * d2);
-        // Corner preservation: 0 smoothing at sharp bends (>35°), smoothly ramping to 1 on gentle curves (<=15°)
+        let cos_theta = ((v1x * v2x + v1y * v2y) / (d1 * d2)).clamp(-1.0, 1.0);
+        // Corner preservation: 0 smoothing at sharp bends (>=72°), smoothly ramping to 1 on curves (<=25°)
         let corner_factor = ((cos_theta - cos_sharp) / (cos_gentle - cos_sharp)).clamp(0.0, 1.0);
-        // Spacing awareness: full light smoothing on dense points (<=6pt), fading on sparse fast points
+        // Spacing awareness: full smoothing up to 12pt, gently easing down to 0.35 on fast strokes
         let avg_dist = (d1 + d2) * 0.5;
-        let spacing_factor = (1.0 - (avg_dist - 6.0) / 14.0).clamp(0.12, 1.0);
-        let w = 0.22 * corner_factor * spacing_factor;
+        let spacing_factor = (1.0 - (avg_dist - 12.0) / 24.0).clamp(0.35, 1.0);
+        let w = 0.25 * corner_factor * ratio_factor * spacing_factor;
 
         if !(w > 1e-4) {
             smoothed.push(curr);
@@ -261,8 +258,8 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
     smoothed.push(points[n - 1]);
 
     // 2. Centripetal Catmull-Rom (alpha = 0.5) to cubic Bézier control points
-    //    with 45° sharp-corner chord-tangent preservation and 0.35 * seg_len handle clamping.
-    let corner_tangent_cos = (45.0 * PI / 180.0).cos();
+    //    with 78° sharp-corner chord-tangent preservation and 0.38 * seg_len handle clamping.
+    let corner_tangent_cos = (78.0 * PI / 180.0).cos();
 
     let is_sharp_vertex = |idx: usize, pts: &[Point]| -> bool {
         if idx == 0 || idx >= n - 1 {
@@ -303,7 +300,7 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
         let p2 = smoothed[i + 1];
         let seg_len = (p2.x - p1.x).hypot(p2.y - p1.y);
         let d12 = seg_len.sqrt().max(1e-4);
-        let max_handle_len = seg_len * 0.35;
+        let max_handle_len = seg_len * 0.38;
 
         let cp1 = if i == 0 || is_sharp_vertex(i, &smoothed) {
             Point::new(p1.x + (p2.x - p1.x) / 3.0, p1.y + (p2.y - p1.y) / 3.0)
@@ -341,6 +338,71 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
     }
 
     result
+}
+
+/// Shrink-free corner-preserving Taubin polyline smoother (2 passes of `lambda` / `mu`)
+/// with strictly pinned endpoints and spacing/ratio guards so handwriting curves stay fluid
+/// while sharp corners and sparse geometric shapes stay crisp.
+pub fn smooth_stroke_points(points: &[Point], amount: f64) -> Vec<Point> {
+    let n = points.len();
+    if n < 4 || !amount.is_finite() || amount <= 1e-4 {
+        return points.to_vec();
+    }
+    let s = amount.clamp(0.0, 1.0);
+
+    let cos_sharp = (70.0 * PI / 180.0).cos();
+    let cos_gentle = (20.0 * PI / 180.0).cos();
+
+    let mut lock_weight = vec![0.0; n];
+    for i in 1..(n - 1) {
+        let prev = points[i - 1];
+        let curr = points[i];
+        let next = points[i + 1];
+        let v1x = curr.x - prev.x;
+        let v1y = curr.y - prev.y;
+        let v2x = next.x - curr.x;
+        let v2y = next.y - curr.y;
+        let d1 = v1x.hypot(v1y);
+        let d2 = v2x.hypot(v2y);
+        if !(d1 >= 1e-4 && d2 >= 1e-4 && d1.is_finite() && d2.is_finite()) {
+            continue;
+        }
+        let cos_theta = ((v1x * v2x + v1y * v2y) / (d1 * d2)).clamp(-1.0, 1.0);
+        let corner_f = ((cos_theta - cos_sharp) / (cos_gentle - cos_sharp)).clamp(0.0, 1.0);
+        let dist_ratio = d1.max(d2) / d1.min(d2);
+        let ratio_f = ((4.0 - dist_ratio) / 2.0).clamp(0.0, 1.0);
+        let avg_d = 0.5 * (d1 + d2);
+        let sparse_f = ((44.0 - avg_d) / 16.0).clamp(0.0, 1.0);
+        lock_weight[i] = corner_f * ratio_f * sparse_f;
+    }
+
+    let lambda = 0.48 * s;
+    let mu = -0.32 * s;
+    let mut cur = points.to_vec();
+    let mut next_buf = cur.clone();
+
+    for _ in 0..2 {
+        for &k in &[lambda, mu] {
+            next_buf[0] = points[0];
+            next_buf[n - 1] = points[n - 1];
+            for i in 1..(n - 1) {
+                let w = lock_weight[i] * k;
+                if w.abs() <= 1e-6 {
+                    next_buf[i] = cur[i];
+                } else {
+                    let mx = 0.5 * (cur[i - 1].x + cur[i + 1].x);
+                    let my = 0.5 * (cur[i - 1].y + cur[i + 1].y);
+                    next_buf[i] = Point::new(
+                        cur[i].x + w * (mx - cur[i].x),
+                        cur[i].y + w * (my - cur[i].y),
+                    );
+                }
+            }
+            std::mem::swap(&mut cur, &mut next_buf);
+        }
+    }
+
+    cur
 }
 
 #[inline]

@@ -810,8 +810,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         data-tour-id="welcome-sidebar"
       >
         <div className="sidebar-brand">
-          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="sidebar-logo" />
-          <span className="sidebar-title">CafeScribble</span>
+          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Whiteboard" className="sidebar-logo" />
+          <span className="sidebar-title">Whiteboard</span>
         </div>
 
         <div className="sidebar-scroll">
@@ -998,8 +998,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <button
                 type="button"
                 className="sidebar-footer-icon-btn"
-                title="About CafeScribble"
-                aria-label="About CafeScribble"
+                title="About Whiteboard"
+                aria-label="About Whiteboard"
                 onClick={props.onShowAbout}
               >
                 <Icon name="about" size={16} />
@@ -1152,7 +1152,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <button
                 type="button"
                 className="welcome-privacy-download"
-                title="Download CafeScribble for macOS, Windows, Linux, or iPadOS"
+                title="Download Whiteboard for macOS, Windows, Linux, or iPadOS"
                 onClick={() => setShowDownloadApp(true)}
               >
                 <Icon name="download" size={12} />

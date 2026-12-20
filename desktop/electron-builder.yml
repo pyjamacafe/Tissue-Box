@@ -1,5 +1,5 @@
 appId: com.pyjamacafe.tissuebox
-productName: CafeScribble
+productName: Whiteboard
 executableName: tissue-box
 copyright: Copyright © 2025-2026 Piyush Itankar
 
@@ -24,8 +24,8 @@ extraResources:
 
 fileAssociations:
   - ext: wb
-    name: CafeScribble Document
-    description: CafeScribble vector sketching document
+    name: Whiteboard Document
+    description: Whiteboard vector sketching document
     mimeType: application/x-tissue-box
     role: Editor
   - ext: pdf
@@ -53,7 +53,7 @@ publish:
 win:
   icon: build/icon.ico
   verifyUpdateCodeSignature: false
-  artifactName: CafeScribble-${version}-Windows-${arch}.${ext}
+  artifactName: Whiteboard-${version}-Windows-${arch}.${ext}
   target:
     - target: nsis
       arch:
@@ -67,7 +67,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: CafeScribble
+  shortcutName: Whiteboard
   deleteAppDataOnUninstall: false
 
 linux:
@@ -84,10 +84,10 @@ linux:
     - text/markdown
   desktop:
     entry:
-      Name: CafeScribble
+      Name: Whiteboard
       Comment: Quick vector sketching and local PDF annotation
       StartupWMClass: tissue-box
-  artifactName: CafeScribble-${version}-Linux-${arch}.${ext}
+  artifactName: Whiteboard-${version}-Linux-${arch}.${ext}
   # AppImage is intentionally built before deb so FpmTarget's resources/package-type ("deb")
   # marker is only embedded into .deb packages and never leaked into .AppImage builds.
   target:

@@ -10,7 +10,7 @@
 				<string>wb</string>
 			</array>
 			<key>CFBundleTypeName</key>
-			<string>CafeScribble Document</string>
+			<string>Whiteboard Document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -64,7 +64,7 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>CafeScribble Document</string>
+			<string>Whiteboard Document</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.tissuebox.wb</string>
 			<key>UTTypeTagSpecification</key>

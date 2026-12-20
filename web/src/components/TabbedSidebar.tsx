@@ -684,7 +684,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
       <div className="tabbed-sidebar-header">
         <div className="tabbed-brand">
           <img src="./logo.png" alt="" className="tabbed-brand-logo" />
-          <span className="tabbed-brand-name">CafeScribble</span>
+          <span className="tabbed-brand-name">Whiteboard</span>
         </div>
       </div>
 
@@ -1087,8 +1087,8 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
           <button
             type="button"
             className="tabbed-footer-btn"
-            title="About CafeScribble"
-            aria-label="About CafeScribble"
+            title="About Whiteboard"
+            aria-label="About Whiteboard"
             onClick={props.onShowAbout}
           >
             <Icon name="about" size={14} />
@@ -1805,7 +1805,7 @@ export const TabbedEmptyDetail: React.FC<{
     <div className="tabbed-detail-empty-inner">
       <img src="./logo.png" alt="" className="tabbed-detail-logo" />
       <h1 className="tabbed-detail-title">
-        {hasBoards ? 'Select an item to preview or edit' : 'Your CafeScribble library is empty'}
+        {hasBoards ? 'Select an item to preview or edit' : 'Your Whiteboard library is empty'}
       </h1>
       <p className="tabbed-detail-subtitle">
         {hasBoards

@@ -15,8 +15,8 @@ mod tests {
     use crate::geometry::{
         constrain_shape_end, erase_fills_kept_indices, erase_strokes_ops, normalize_angle,
         point_in_polygon, recognize_shape, resized_free_rect, resized_rect, simplify_rdp,
-        smooth_catmull_rom, snap_rotation_angle, stroke_bounds, EraseMode, EraseTarget, Point,
-        Rect, SpatialHashGrid, StrokeDescriptor,
+        smooth_catmull_rom, smooth_stroke_points, snap_rotation_angle, stroke_bounds, EraseMode,
+        EraseTarget, Point, Rect, SpatialHashGrid, StrokeDescriptor,
     };
     use crate::wb_codec::{
         decode_wb, encode_wb, is_binary_wb, CodecError, WbDocument, WbFill, WbImage, WbMetaDoc,
@@ -489,7 +489,7 @@ mod tests {
         assert!((outgoing_cp1.x - 50.0).abs() < 1e-12);
         assert!(outgoing_cp1.y > 0.0 && outgoing_cp1.y < 10.0);
 
-        // Asymmetric segment ratio > 2.2 must not drag vertex into long chord
+        // Asymmetric segment ratio > 4.5 must not drag vertex into long chord
         let asym = vec![
             Point::new(0.0, 0.0),
             Point::new(100.0, 0.0),
@@ -497,6 +497,76 @@ mod tests {
         ];
         let asym_bez = smooth_catmull_rom(&asym);
         assert_eq!(asym_bez[3], Point::new(100.0, 0.0));
+    }
+
+    #[test]
+    fn test_smooth_catmull_rom_c1_continuity_on_curved_arcs_and_taubin_smoothing() {
+        // 55° curved bend must stay C1 tangent-continuous (incoming & outgoing Bézier handles collinear)
+        let angle = 55.0 * PI / 180.0;
+        let curve = vec![
+            Point::new(0.0, 0.0),
+            Point::new(12.0, 0.0),
+            Point::new(12.0 + 12.0 * angle.cos(), 12.0 * angle.sin()),
+            Point::new(12.0 + 12.0 * angle.cos() + 12.0 * (2.0 * angle).cos(), 12.0 * angle.sin() + 12.0 * (2.0 * angle).sin()),
+        ];
+        let bez = smooth_catmull_rom(&curve);
+        let anchor = bez[3];
+        let cp_in = bez[2];
+        let cp_out = bez[4];
+        let v_in_x = anchor.x - cp_in.x;
+        let v_in_y = anchor.y - cp_in.y;
+        let v_out_x = cp_out.x - anchor.x;
+        let v_out_y = cp_out.y - anchor.y;
+        let l_in = v_in_x.hypot(v_in_y);
+        let l_out = v_out_x.hypot(v_out_y);
+        let cos_join = (v_in_x * v_out_x + v_in_y * v_out_y) / (l_in * l_out);
+        assert!(cos_join > 0.999, "55° curve vertex must be C1 continuous, got cos={}", cos_join);
+
+        // No-op guards
+        let short = vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(20.0, 5.0)];
+        assert_eq!(smooth_stroke_points(&short, 0.8), short);
+
+        // Realistic hand-tremor jitter (~41° wobble) reduces monotonically while pinning endpoints
+        let zigzag: Vec<Point> = (0..16)
+            .map(|i| Point::new(i as f64 * 4.0, if i % 2 == 0 { 0.0 } else { 1.5 }))
+            .collect();
+        assert_eq!(smooth_stroke_points(&zigzag, 0.0), zigzag);
+        let s35 = smooth_stroke_points(&zigzag, 0.35);
+        let s85 = smooth_stroke_points(&zigzag, 0.85);
+        assert_eq!(s35[0], zigzag[0]);
+        assert_eq!(*s35.last().unwrap(), *zigzag.last().unwrap());
+        assert_eq!(s85[0], zigzag[0]);
+        assert_eq!(*s85.last().unwrap(), *zigzag.last().unwrap());
+        let energy = |pts: &[Point]| -> f64 {
+            pts.windows(2).map(|w| (w[1].y - w[0].y).abs()).sum()
+        };
+        assert!(energy(&s35) < energy(&zigzag));
+        assert!(energy(&s85) < energy(&s35));
+
+        // 90° sharp corner remains crisp
+        let corner = vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(20.0, 0.0),
+            Point::new(30.0, 0.0),
+            Point::new(30.0, 10.0),
+            Point::new(30.0, 20.0),
+            Point::new(30.0, 30.0),
+        ];
+        let corner_s = smooth_stroke_points(&corner, 1.0);
+        assert!((corner_s[3].x - 30.0).abs() < 1e-12 && (corner_s[3].y - 0.0).abs() < 1e-12);
+
+        // Circle shrink-free check: average radius remains > 92% even at max smoothing
+        let r = 40.0;
+        let circle: Vec<Point> = (0..36)
+            .map(|i| {
+                let a = (i as f64 / 35.0) * 2.0 * PI;
+                Point::new(100.0 + r * a.cos(), 100.0 + r * a.sin())
+            })
+            .collect();
+        let circle_s = smooth_stroke_points(&circle, 1.0);
+        let avg_r: f64 = circle_s.iter().map(|p| (p.x - 100.0).hypot(p.y - 100.0)).sum::<f64>() / circle_s.len() as f64;
+        assert!(avg_r > r * 0.92, "Taubin smoothing must stay shrink-free, avg_r={}", avg_r);
     }
 
     #[test]

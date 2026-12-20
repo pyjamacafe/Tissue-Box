@@ -142,7 +142,7 @@ nonisolated enum MarkdownDocumentEngine {
     static let defaultStarterTemplate: String = """
     # Untitled Document
 
-    Welcome to **CafeScribble Markdown** — write in clean Markdown with live preview, LaTeX math, and Mermaid diagrams.
+    Welcome to **Whiteboard Markdown** — write in clean Markdown with live preview, LaTeX math, and Mermaid diagrams.
 
     > [!TIP]
     > Switch between **Read**, **Split**, and **Edit** modes in the top bar, or click **Save as PDF** to save a paginated PDF copy.

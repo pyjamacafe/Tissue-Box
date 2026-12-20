@@ -202,7 +202,7 @@ export class DesktopUpdaterController {
         version: info.version,
         releaseDate: info.releaseDate,
         percent: 100,
-        message: `CafeScribble v${info.version} is ready to install.`,
+        message: `Whiteboard v${info.version} is ready to install.`,
       });
     });
 

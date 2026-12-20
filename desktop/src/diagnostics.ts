@@ -22,7 +22,7 @@ import { app, shell } from 'electron';
 import type { DesktopDiagnosticsStatus, DiagnosticLogLevel } from './types';
 import { detectPackageType } from './updater';
 
-export const DIAGNOSTIC_LOG_FILENAME = 'cafescribble-diagnostics.log';
+export const DIAGNOSTIC_LOG_FILENAME = 'whiteboard-diagnostics.log';
 const MAX_LOG_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB rotation ceiling
 const MAX_MESSAGE_CHARS = 4096;
 
@@ -271,7 +271,7 @@ export class DesktopDiagnosticsController {
     return [
       '',
       '========================================================================',
-      `CafeScribble Diagnostic Log — ${new Date().toISOString()}`,
+      `Whiteboard Diagnostic Log — ${new Date().toISOString()}`,
       `Reason:   ${reason}`,
       `Version:  ${app.getVersion()} (${this.getPackageType()})`,
       `Platform: ${process.platform} ${process.arch} (OS ${osRelease()})`,

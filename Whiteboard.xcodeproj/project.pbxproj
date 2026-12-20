@@ -21,7 +21,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		4BA8AB753011E84500B0088F /* CafeScribble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "CafeScribble.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4BA8AB753011E84500B0088F /* Whiteboard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Whiteboard.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		4BA8AB953011E84500B0088F /* WhiteboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WhiteboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4BA8AC023011E84500B0088F /* TissueCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TissueCore.xcframework; path = Frameworks/TissueCore.xcframework; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -71,7 +71,7 @@
 		4BA8AB763011E84500B0088F /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				4BA8AB753011E84500B0088F /* CafeScribble.app */,
+				4BA8AB753011E84500B0088F /* Whiteboard.app */,
 				4BA8AB953011E84500B0088F /* WhiteboardTests.xctest */,
 			);
 			name = Products;
@@ -98,8 +98,8 @@
 			name = Whiteboard;
 			packageProductDependencies = (
 			);
-			productName = "CafeScribble";
-			productReference = 4BA8AB753011E84500B0088F /* CafeScribble.app */;
+			productName = "Whiteboard";
+			productReference = 4BA8AB753011E84500B0088F /* Whiteboard.app */;
 			productType = "com.apple.product-type.application";
 		};
 		4BA8AB943011E84500B0088F /* WhiteboardTests */ = {
@@ -340,7 +340,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 102;
+				CURRENT_PROJECT_VERSION = 103;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VCSB29DAVN;
 				ENABLE_APP_SANDBOX = NO;
@@ -363,7 +363,7 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "CafeScribble";
+				INFOPLIST_KEY_CFBundleDisplayName = "Whiteboard";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.education";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -380,10 +380,10 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = Typobrahe.Whiteboard;
 				PRODUCT_MODULE_NAME = Whiteboard;
-				PRODUCT_NAME = "CafeScribble";
+				PRODUCT_NAME = "Whiteboard";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
@@ -410,7 +410,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 102;
+				CURRENT_PROJECT_VERSION = 103;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
@@ -433,7 +433,7 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "CafeScribble";
+				INFOPLIST_KEY_CFBundleDisplayName = "Whiteboard";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.education";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -450,10 +450,10 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = Typobrahe.Whiteboard;
 				PRODUCT_MODULE_NAME = Whiteboard;
-				PRODUCT_NAME = "CafeScribble";
+				PRODUCT_NAME = "Whiteboard";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
@@ -474,12 +474,12 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 102;
+				CURRENT_PROJECT_VERSION = 103;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = Typobrahe.WhiteboardTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -490,7 +490,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CafeScribble.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CafeScribble";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Whiteboard.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Whiteboard";
 			};
 			name = Debug;
 		};
@@ -499,12 +499,12 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 102;
+				CURRENT_PROJECT_VERSION = 103;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = Typobrahe.WhiteboardTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -515,7 +515,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CafeScribble.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CafeScribble";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Whiteboard.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Whiteboard";
 			};
 			name = Release;
 		};

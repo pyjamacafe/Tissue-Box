@@ -201,7 +201,7 @@ export async function signWithWindowsCertStore(
     return { ok: false, error: 'Invalid Windows Certificate Store signing request.' };
   }
 
-  const workDir = mkdtempSync(join(tmpdir(), 'cafescribble-dsc-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'whiteboard-dsc-'));
   try {
     chmodSync(workDir, 0o700);
   } catch {
@@ -574,7 +574,7 @@ export async function verifyCertificateChainWithOS(
   }
   const normalizedChain = chainDerBase64.map((c) => c.replace(/\s+/g, ''));
 
-  const workDir = mkdtempSync(join(tmpdir(), 'cafescribble-dsc-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'whiteboard-dsc-'));
   try {
     chmodSync(workDir, 0o700);
   } catch {

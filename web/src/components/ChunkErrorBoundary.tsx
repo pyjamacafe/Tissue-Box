@@ -67,7 +67,7 @@ export class ChunkErrorBoundary extends React.Component<
     const chunkFailure = isChunkLoadFailure(this.state.error);
     const title = this.props.fallbackTitle ?? 'Unable to load feature';
     const description = chunkFailure
-      ? 'This module could not be loaded (you may be offline or a newer version of CafeScribble was deployed). Try again or reload the app.'
+      ? 'This module could not be loaded (you may be offline or a newer version of Whiteboard was deployed). Try again or reload the app.'
       : this.state.error?.message || 'An unexpected error occurred while loading this view.';
 
     if (this.props.inline) {

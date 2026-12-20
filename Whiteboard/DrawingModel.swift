@@ -1822,8 +1822,26 @@ struct AppSettings: Codable, Equatable {
         return min(max(value, canvasBackgroundSizeRange.lowerBound), canvasBackgroundSizeRange.upperBound)
     }
 
+    static let defaultStrokeSmoothing: Double = 0.35
+    static let strokeSmoothingRange: ClosedRange<Double> = 0.0...1.0
+
+    static func clampedStrokeSmoothing(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultStrokeSmoothing }
+        return min(max(value, strokeSmoothingRange.lowerBound), strokeSmoothingRange.upperBound)
+    }
+
+    static func strokeSmoothingDescriptor(for value: Double) -> String {
+        let pct = Int((clampedStrokeSmoothing(value) * 100).rounded())
+        if pct == 0 { return "Off" }
+        if pct <= 25 { return "Subtle" }
+        if pct <= 55 { return "Natural" }
+        if pct <= 80 { return "Smooth" }
+        return "Silky"
+    }
+
     var canvasBackground: CanvasBackground = .grid
     var canvasBackgroundSize: Double = AppSettings.defaultCanvasBackgroundSize
+    var strokeSmoothing: Double = AppSettings.defaultStrokeSmoothing
     var revealSettingsOnSingleTap: Bool = false
     #if os(macOS)
     var pencilOnly: Bool = false
@@ -1857,7 +1875,7 @@ struct AppSettings: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case canvasBackground, canvasBackgroundSize, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
+        case canvasBackground, canvasBackgroundSize, strokeSmoothing, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
              toolbarDockEdge, touchPanMode, showToolPointerShadow, enableShapeDetection, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
@@ -1876,6 +1894,11 @@ struct AppSettings: Codable, Equatable {
             canvasBackgroundSize = AppSettings.clampedCanvasBackgroundSize(decodedSize)
         } else {
             canvasBackgroundSize = AppSettings.defaultCanvasBackgroundSize
+        }
+        if let decodedSmoothing = try c.decodeIfPresent(Double.self, forKey: .strokeSmoothing) {
+            strokeSmoothing = AppSettings.clampedStrokeSmoothing(decodedSmoothing)
+        } else {
+            strokeSmoothing = AppSettings.defaultStrokeSmoothing
         }
         revealSettingsOnSingleTap = try c.decodeIfPresent(Bool.self, forKey: .revealSettingsOnSingleTap) ?? false
         #if os(macOS)
@@ -1911,6 +1934,7 @@ struct AppSettings: Codable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(canvasBackground, forKey: .canvasBackground)
         try c.encode(canvasBackgroundSize, forKey: .canvasBackgroundSize)
+        try c.encode(strokeSmoothing, forKey: .strokeSmoothing)
         try c.encode(revealSettingsOnSingleTap, forKey: .revealSettingsOnSingleTap)
         try c.encode(pencilOnly, forKey: .pencilOnly)
         try c.encode(isWarmPaper, forKey: .isWarmPaper)
@@ -1938,6 +1962,7 @@ struct AppSettings: Codable, Equatable {
     static func == (lhs: AppSettings, rhs: AppSettings) -> Bool {
         lhs.canvasBackground == rhs.canvasBackground
             && lhs.canvasBackgroundSize == rhs.canvasBackgroundSize
+            && lhs.strokeSmoothing == rhs.strokeSmoothing
             && lhs.revealSettingsOnSingleTap == rhs.revealSettingsOnSingleTap
             && lhs.pencilOnly == rhs.pencilOnly
             && lhs.isWarmPaper == rhs.isWarmPaper
@@ -2920,6 +2945,7 @@ final class DrawingModel {
 
     /// Minimum canvas-space squared distance between consecutive raw stroke points.
     @ObservationIgnored private let minStrokePointDistanceSq: CGFloat = 1.25 * 1.25
+    @ObservationIgnored private var lastRawStrokePoint: CGPoint? = nil
 
     enum PendingAction: Equatable {
         case open
@@ -3279,13 +3305,13 @@ final class DrawingModel {
         var errorDescription: String? {
             switch self {
             case .invalidJSON:
-                return "The selected file is not a valid CafeScribble settings JSON file."
+                return "The selected file is not a valid Whiteboard settings JSON file."
             case .unsupportedFormat(let fmt):
                 return "Unsupported settings file format (\(fmt))."
             case .unsupportedVersion(let ver):
                 return "This settings file was created by a newer version (schema v\(ver))."
             case .emptyPayload:
-                return "This file does not contain any recognizable CafeScribble settings."
+                return "This file does not contain any recognizable Whiteboard settings."
             }
         }
     }
@@ -3293,6 +3319,7 @@ final class DrawingModel {
     struct PortableAppSettings: Codable, Equatable {
         var canvasBackground: String?
         var canvasBackgroundSize: Double?
+        var strokeSmoothing: Double?
         var isDarkMode: Bool?
         var themeMode: String?
         var isWarmPaper: Bool?
@@ -3479,6 +3506,7 @@ final class DrawingModel {
             appSettings: PortableAppSettings(
                 canvasBackground: appSettings.canvasBackground.rawValue,
                 canvasBackgroundSize: appSettings.canvasBackgroundSize,
+                strokeSmoothing: appSettings.strokeSmoothing,
                 isDarkMode: appSettings.isDarkMode,
                 themeMode: appSettings.themeMode.rawValue,
                 isWarmPaper: appSettings.isWarmPaper,
@@ -3641,6 +3669,9 @@ final class DrawingModel {
             }
             if let shapeDetect = app.enableShapeDetection {
                 appSettings.enableShapeDetection = shapeDetect
+            }
+            if let smoothing = app.strokeSmoothing {
+                appSettings.strokeSmoothing = AppSettings.clampedStrokeSmoothing(smoothing)
             }
             if let tap = app.revealSettingsOnSingleTap {
                 appSettings.revealSettingsOnSingleTap = tap
@@ -6148,6 +6179,7 @@ final class DrawingModel {
         else { width = penSettings.thickness }
 
         isCurrentStrokeSnapped = false
+        lastRawStrokePoint = point
         currentStroke = Stroke(
             points: [point],
             codableColor: strokeColor,
@@ -6162,13 +6194,33 @@ final class DrawingModel {
 
     func addPoint(_ point: CGPoint) {
         guard !isCurrentStrokeSnapped else { return }
-        guard let last = currentStroke?.points.last else {
+        guard let stroke = currentStroke, let last = stroke.points.last else {
+            lastRawStrokePoint = point
             currentStroke?.points.append(point)
             return
         }
         // Filter duplicate / sub-pixel jitter points in canvas space.
         if GeometryEngine.distanceSquared(last, point) < minStrokePointDistanceSq {
             return
+        }
+        lastRawStrokePoint = point
+        let s = AppSettings.clampedStrokeSmoothing(appSettings.strokeSmoothing)
+        if !stroke.isEraser && s > 0.001 {
+            let d = hypot(point.x - last.x, point.y - last.y)
+            if d < 24.0 {
+                let t = min(max((d - 3.0) / 21.0, 0.0), 1.0)
+                let alpha = (1.0 - 0.50 * s) * (1.0 - t) + t
+                let stabilized = CGPoint(
+                    x: last.x + (point.x - last.x) * alpha,
+                    y: last.y + (point.y - last.y) * alpha
+                )
+                if GeometryEngine.distanceSquared(last, stabilized) >= 0.25 * 0.25 {
+                    currentStroke?.points.append(stabilized)
+                } else {
+                    currentStroke?.points.append(point)
+                }
+                return
+            }
         }
         currentStroke?.points.append(point)
     }
@@ -6194,13 +6246,17 @@ final class DrawingModel {
             zOrder: stroke.zOrder
         )
         isCurrentStrokeSnapped = true
+        lastRawStrokePoint = nil
         currentStroke = stroke
         return true
     }
 
     func endStroke() {
         activeDrawingPDFPageIndex = nil
+        let wasSnapped = isCurrentStrokeSnapped
+        let finalRawPoint = lastRawStrokePoint
         isCurrentStrokeSnapped = false
+        lastRawStrokePoint = nil
         guard let stroke = currentStroke else { return }
         currentStroke = nil
 
@@ -6301,6 +6357,20 @@ final class DrawingModel {
         guard !stroke.points.isEmpty else { return }
         saveState()
         var committed = stroke
+        if !wasSnapped {
+            if let rawEnd = finalRawPoint, let lastPt = committed.points.last {
+                let dSq = GeometryEngine.distanceSquared(lastPt, rawEnd)
+                if dSq > minStrokePointDistanceSq {
+                    committed.points.append(rawEnd)
+                } else if dSq > 1e-4 && committed.points.count >= 2 {
+                    committed.points[committed.points.count - 1] = rawEnd
+                }
+            }
+            let s = AppSettings.clampedStrokeSmoothing(appSettings.strokeSmoothing)
+            if committed.points.count >= 4 && s > 0.001 {
+                committed.points = GeometryEngine.smoothStrokePoints(committed.points, amount: CGFloat(s))
+            }
+        }
         committed.zOrder = nextZOrder()
         strokes.append(committed)
         spatialGrid.sync(with: strokes)
@@ -10689,7 +10759,7 @@ final class DrawingModel {
             reportError("Nothing to print.")
             return
         }
-        let jobName = hasOpenDocument ? activeDisplayTitle : "CafeScribble PDF"
+        let jobName = hasOpenDocument ? activeDisplayTitle : "Whiteboard PDF"
         _ = PDFPrintManager.printPDF(data: data, jobName: jobName)
     }
 

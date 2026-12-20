@@ -588,7 +588,29 @@ export interface AppSettings {
   touchPanMode?: CanvasTouchPanMode;
   showToolPointerShadow?: boolean;
   enableShapeDetection?: boolean;
+  strokeSmoothing?: number;
   enableDiagnosticLogs?: boolean;
+}
+
+export const DEFAULT_STROKE_SMOOTHING = 0.35;
+export const STROKE_SMOOTHING_MIN = 0;
+export const STROKE_SMOOTHING_MAX = 1;
+
+export function clampStrokeSmoothing(
+  value: unknown,
+  fallback: number = DEFAULT_STROKE_SMOOTHING
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(value, STROKE_SMOOTHING_MIN), STROKE_SMOOTHING_MAX);
+}
+
+export function describeStrokeSmoothing(value: number): string {
+  const pct = Math.round(clampStrokeSmoothing(value) * 100);
+  if (pct === 0) return 'Off';
+  if (pct <= 25) return 'Subtle';
+  if (pct <= 55) return 'Natural';
+  if (pct <= 80) return 'Smooth';
+  return 'Silky';
 }
 
 export interface PenSettings {
@@ -895,6 +917,7 @@ export function defaultAppSettings(): AppSettings {
     touchPanMode: 'singleFinger',
     showToolPointerShadow: false,
     enableShapeDetection: true,
+    strokeSmoothing: DEFAULT_STROKE_SMOOTHING,
     enableDiagnosticLogs: false,
   };
 }
