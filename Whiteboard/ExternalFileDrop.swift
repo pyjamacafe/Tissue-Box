@@ -4,14 +4,14 @@ import UniformTypeIdentifiers
 import AppKit
 #endif
 
-enum DroppedFileKind: Equatable, Sendable {
+nonisolated enum DroppedFileKind: Equatable, Sendable {
     case wb
     case pdf
     case markdown
     case image
 }
 
-struct DroppedFilePayload: Sendable {
+nonisolated struct DroppedFilePayload: Sendable {
     let kind: DroppedFileKind
     let url: URL?
     let imageData: Data?
@@ -215,9 +215,9 @@ nonisolated enum ExternalFileDrop {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 acceptedAny = true
                 group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     defer { group.leave() }
-                    guard let url = extractURL(from: item),
+                    guard let url,
                           let kind = classify(url: url) else {
                         collector.recordUnsupported()
                         return

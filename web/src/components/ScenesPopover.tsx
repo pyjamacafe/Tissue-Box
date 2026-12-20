@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { drawingStore, useDrawingSelector } from '../store/drawingStore';
 import { renderSceneThumbnailDataUrl } from '../engine/renderer';
 import { Icon } from './Icons';
 
@@ -14,7 +14,17 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({
   onExportActiveScenePDF,
   onExportScenesPDF,
 }) => {
-  const state = useDrawingState();
+  const state = useDrawingSelector((s) => ({
+    activeSceneId: s.activeSceneId,
+    appSettings: s.appSettings,
+    committedRevision: s.committedRevision,
+    fills: s.fills,
+    placedImages: s.placedImages,
+    scenes: s.scenes,
+    shapes: s.shapes,
+    strokes: s.strokes,
+    textLabels: s.textLabels,
+  }));
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [thumbs, setThumbs] = useState<Record<string, string>>({});

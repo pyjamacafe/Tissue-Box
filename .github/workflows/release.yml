@@ -1,8 +1,6 @@
 name: Build & Release
 
 on:
-  release:
-    types: [published]
   push:
     tags:
       - "v*"
@@ -13,15 +11,7 @@ on:
         type: boolean
         default: true
       build_ios:
-        description: "Build iOS Universal (.ipa)"
-        type: boolean
-        default: false
-      build_ipad:
-        description: "Build iPad (.ipa)"
-        type: boolean
-        default: false
-      build_iphone:
-        description: "Build iPhone (.ipa)"
+        description: "Build iOS, iPad & iPhone (.ipa)"
         type: boolean
         default: false
       build_windows:
@@ -34,11 +24,11 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
-  cancel-in-progress: true
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   classify-release:
@@ -48,38 +38,37 @@ jobs:
       release_kind: ${{ steps.classify.outputs.release_kind }}
       build_macos: ${{ steps.classify.outputs.build_macos }}
       build_ios: ${{ steps.classify.outputs.build_ios }}
-      build_ipad: ${{ steps.classify.outputs.build_ipad }}
-      build_iphone: ${{ steps.classify.outputs.build_iphone }}
       build_windows: ${{ steps.classify.outputs.build_windows }}
       build_linux: ${{ steps.classify.outputs.build_linux }}
     steps:
       - name: Determine release platform matrix
         id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUILD_MACOS: ${{ inputs.build_macos }}
+          INPUT_BUILD_IOS: ${{ inputs.build_ios }}
+          INPUT_BUILD_WINDOWS: ${{ inputs.build_windows }}
+          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             echo "release_kind=manual" >> "$GITHUB_OUTPUT"
-            echo "build_macos=${{ inputs.build_macos }}" >> "$GITHUB_OUTPUT"
-            echo "build_ios=${{ inputs.build_ios }}" >> "$GITHUB_OUTPUT"
-            echo "build_ipad=${{ inputs.build_ipad }}" >> "$GITHUB_OUTPUT"
-            echo "build_iphone=${{ inputs.build_iphone }}" >> "$GITHUB_OUTPUT"
-            echo "build_windows=${{ inputs.build_windows }}" >> "$GITHUB_OUTPUT"
-            echo "build_linux=${{ inputs.build_linux }}" >> "$GITHUB_OUTPUT"
+            echo "build_macos=${INPUT_BUILD_MACOS}" >> "$GITHUB_OUTPUT"
+            echo "build_ios=${INPUT_BUILD_IOS}" >> "$GITHUB_OUTPUT"
+            echo "build_windows=${INPUT_BUILD_WINDOWS}" >> "$GITHUB_OUTPUT"
+            echo "build_linux=${INPUT_BUILD_LINUX}" >> "$GITHUB_OUTPUT"
           else
-            TAG="${{ github.event.release.tag_name || github.ref_name }}"
+            TAG="${REF_NAME}"
             if [[ "$TAG" =~ ^v[0-9]+\.0\.0$ ]]; then
               echo "release_kind=major" >> "$GITHUB_OUTPUT"
               echo "build_macos=true" >> "$GITHUB_OUTPUT"
               echo "build_ios=true" >> "$GITHUB_OUTPUT"
-              echo "build_ipad=true" >> "$GITHUB_OUTPUT"
-              echo "build_iphone=true" >> "$GITHUB_OUTPUT"
               echo "build_windows=true" >> "$GITHUB_OUTPUT"
               echo "build_linux=true" >> "$GITHUB_OUTPUT"
             else
               echo "release_kind=minor_or_hotfix" >> "$GITHUB_OUTPUT"
               echo "build_macos=true" >> "$GITHUB_OUTPUT"
               echo "build_ios=false" >> "$GITHUB_OUTPUT"
-              echo "build_ipad=false" >> "$GITHUB_OUTPUT"
-              echo "build_iphone=false" >> "$GITHUB_OUTPUT"
               echo "build_windows=false" >> "$GITHUB_OUTPUT"
               echo "build_linux=false" >> "$GITHUB_OUTPUT"
             fi
@@ -93,8 +82,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Show Xcode version and SDKs
         run: |
@@ -117,22 +104,24 @@ jobs:
             build
 
       - name: Package macOS DMG and ZIP
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
           MAC_APP_PATH="build/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
 
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            VERSION="${REF_NAME#v}"
           else
             SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MAC_APP_PATH/Contents/Info.plist" 2>/dev/null || echo '1.0')"
-            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
+            VERSION="${SHORT_VER}-${SHORT_SHA::7}"
           fi
 
           DIST_DIR="build/dist"
           DMG_STAGE="build/dmg-stage"
 
+          rm -rf "$DMG_STAGE"
           mkdir -p "$DIST_DIR" "$DMG_STAGE"
 
           cp -R "$MAC_APP_PATH" "$DMG_STAGE/"
@@ -159,15 +148,13 @@ jobs:
             build/dist/*.zip
 
   build-ios:
-    name: Build iOS Universal 27
+    name: Build iOS, iPad & iPhone 27
     needs: classify-release
     if: needs.classify-release.outputs.build_ios == 'true'
     runs-on: xcode-27
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Show Xcode version and SDKs
         run: |
@@ -191,154 +178,57 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package iOS Universal IPA
+      - name: Package Universal iOS, iPad, and iPhone IPAs
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
 
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            VERSION="${REF_NAME#v}"
           else
             SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IOS_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
-            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
+            VERSION="${SHORT_VER}-${SHORT_SHA::7}"
           fi
 
           DIST_DIR="build/dist"
-          IPA_STAGE="build/ipa-stage"
-
-          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
+          mkdir -p "$DIST_DIR"
           DIST_ABS="$(cd "$DIST_DIR" && pwd)"
-          cp -R "$IOS_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iOS-arm64.ipa" Payload)
+
+          package_ipa_variant() {
+            local stage_dir="$1"
+            local out_name="$2"
+            shift 2
+            local families=("$@")
+
+            rm -rf "$stage_dir"
+            mkdir -p "$stage_dir/Payload"
+            cp -R "$IOS_APP_PATH" "$stage_dir/Payload/"
+
+            local plist="$stage_dir/Payload/CafeScribble.app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Delete :UIDeviceFamily" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIDeviceFamily array" "$plist"
+            local idx=0
+            for fam in "${families[@]}"; do
+              /usr/libexec/PlistBuddy -c "Add :UIDeviceFamily:${idx} integer ${fam}" "$plist"
+              idx=$((idx + 1))
+            done
+
+            (cd "$stage_dir" && zip -qry "$DIST_ABS/$out_name" Payload)
+          }
+
+          package_ipa_variant "build/ipa-stage-ios" "CafeScribble-${VERSION}-iOS-arm64.ipa" 1 2
+          package_ipa_variant "build/ipa-stage-ipad" "CafeScribble-${VERSION}-iPad-arm64.ipa" 2
+          package_ipa_variant "build/ipa-stage-iphone" "CafeScribble-${VERSION}-iPhone-arm64.ipa" 1
+          ls -lh "$DIST_DIR"/*.ipa
 
       - name: Upload iOS artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-ios
-          path: build/dist/*.ipa
-
-  build-ipad:
-    name: Build iPad (iPadOS 27)
-    needs: classify-release
-    if: needs.classify-release.outputs.build_ipad == 'true'
-    runs-on: xcode-27
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Show Xcode version and SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Build CafeScribble (Release, iPadOS 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedData-iPad \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            TARGETED_DEVICE_FAMILY=2 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package iPad IPA
-        run: |
-          IPAD_APP_PATH="build/DerivedData-iPad/Build/Products/Release-iphoneos/CafeScribble.app"
-
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IPAD_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
-            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
-          fi
-
-          DIST_DIR="build/dist"
-          IPA_STAGE="build/ipa-stage"
-
-          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
-          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
-          cp -R "$IPAD_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iPad-arm64.ipa" Payload)
-
-      - name: Upload iPad artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-ipad
-          path: build/dist/*.ipa
-
-  build-iphone:
-    name: Build iPhone (iOS 27)
-    needs: classify-release
-    if: needs.classify-release.outputs.build_iphone == 'true'
-    runs-on: xcode-27
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Show Xcode version and SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Build CafeScribble (Release, iPhone 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedData-iPhone \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            TARGETED_DEVICE_FAMILY=1 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package iPhone IPA
-        run: |
-          IPHONE_APP_PATH="build/DerivedData-iPhone/Build/Products/Release-iphoneos/CafeScribble.app"
-
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IPHONE_APP_PATH/Info.plist" 2>/dev/null || echo '1.0')"
-            VERSION="${SHORT_VER}-${GITHUB_SHA::7}"
-          fi
-
-          DIST_DIR="build/dist"
-          IPA_STAGE="build/ipa-stage"
-
-          mkdir -p "$DIST_DIR" "$IPA_STAGE/Payload"
-          DIST_ABS="$(cd "$DIST_DIR" && pwd)"
-          cp -R "$IPHONE_APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$DIST_ABS/CafeScribble-${VERSION}-iPhone-arm64.ipa" Payload)
-
-      - name: Upload iPhone artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-iphone
           path: build/dist/*.ipa
 
   build-desktop-windows:
@@ -354,6 +244,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
 
       - name: Install web dependencies & run unit tests
         working-directory: web
@@ -367,12 +259,12 @@ jobs:
 
       - name: Stamp release version
         shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            VERSION="${REF_NAME#v}"
           else
             VERSION="$(node -p "require('./desktop/package.json').version")"
           fi
@@ -419,6 +311,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
 
       - name: Install web dependencies & run unit tests
         working-directory: web
@@ -432,12 +326,12 @@ jobs:
 
       - name: Stamp release version
         shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
-            RAW_TAG="${{ github.event.release.tag_name }}"
-            VERSION="${RAW_TAG#v}"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            VERSION="${REF_NAME#v}"
           else
             VERSION="$(node -p "require('./desktop/package.json').version")"
           fi
@@ -474,12 +368,12 @@ jobs:
   publish-release:
     name: Publish Multi-Platform Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs:
       - classify-release
       - build-macos
       - build-ios
-      - build-ipad
-      - build-iphone
       - build-desktop-windows
       - build-desktop-linux
     if: |
@@ -488,15 +382,11 @@ jobs:
       needs.classify-release.result == 'success' &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-macos.result) &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-ios.result) &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.build-ipad.result) &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.build-iphone.result) &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-desktop-windows.result) &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-desktop-linux.result) &&
       (
         needs.build-macos.result == 'success' ||
         needs.build-ios.result == 'success' ||
-        needs.build-ipad.result == 'success' ||
-        needs.build-iphone.result == 'success' ||
         needs.build-desktop-windows.result == 'success' ||
         needs.build-desktop-linux.result == 'success'
       )
@@ -512,6 +402,183 @@ jobs:
           path: build/dist
           merge-multiple: true
 
+      - name: Carry forward skipped platform assets from previous release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CURRENT_TAG: ${{ github.ref_name }}
+          BUILT_WINDOWS: ${{ needs.classify-release.outputs.build_windows }}
+          BUILT_LINUX: ${{ needs.classify-release.outputs.build_linux }}
+          BUILT_IOS: ${{ needs.classify-release.outputs.build_ios }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch, hashlib, json, os, subprocess, sys, urllib.error, urllib.request
+
+          dist_dir = "build/dist"
+          os.makedirs(dist_dir, exist_ok=True)
+          existing = set(os.listdir(dist_dir))
+
+          need_win = os.environ.get("BUILT_WINDOWS") != "true" and not any(
+              f.endswith(".exe") for f in existing
+          )
+          need_linux = os.environ.get("BUILT_LINUX") != "true" and not any(
+              f.endswith((".deb", ".AppImage")) for f in existing
+          )
+          need_ios = os.environ.get("BUILT_IOS") != "true" and not any(
+              f.endswith(".ipa") for f in existing
+          )
+
+          if not (need_win or need_linux or need_ios):
+              print("All platform targets were freshly built; no carry-forward needed.")
+              sys.exit(0)
+
+          repo = os.environ["REPO"]
+          current_tag = os.environ["CURRENT_TAG"]
+          token = os.environ["GITHUB_TOKEN"]
+
+          api_url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
+          req = urllib.request.Request(
+              api_url,
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "CafeScribble-Release-Workflow",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  releases = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as err:
+              if err.code == 404:
+                  print("No prior GitHub Releases found; skipping carry-forward.")
+                  sys.exit(0)
+              raise
+
+          candidates = [
+              r for r in releases
+              if not r.get("draft")
+              and not r.get("prerelease")
+              and r.get("tag_name") != current_tag
+          ]
+          if not candidates:
+              print("No previous non-draft release available for carry-forward.")
+              sys.exit(0)
+
+          def download_asset(asset_api_url, dest_path):
+              subprocess.run(
+                  [
+                      "curl",
+                      "-fsSL",
+                      "--retry",
+                      "3",
+                      "-H",
+                      f"Authorization: Bearer {token}",
+                      "-H",
+                      "Accept: application/octet-stream",
+                      asset_api_url,
+                      "-o",
+                      dest_path,
+                  ],
+                  check=True,
+              )
+
+          def parse_sha256sums(text):
+              out = {}
+              for raw_line in text.splitlines():
+                  line = raw_line.strip()
+                  if not line:
+                      continue
+                  parts = line.split(None, 1)
+                  if len(parts) != 2:
+                      continue
+                  digest = parts[0].strip().lower()
+                  fname = parts[1].strip().lstrip("*")
+                  if len(digest) == 64:
+                      out[fname] = digest
+              return out
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  while True:
+                      chunk = fh.read(65536)
+                      if not chunk:
+                          break
+                      h.update(chunk)
+              return h.hexdigest().lower()
+
+          win_patterns = ["latest.yml", "CafeScribble-*-Windows-*"]
+          linux_patterns = ["latest-linux.yml", "latest-linux-arm64.yml", "CafeScribble-*-Linux-*"]
+          ios_patterns = [
+              "CafeScribble-*-iOS-*",
+              "CafeScribble-*-iPad-*",
+              "CafeScribble-*-iPhone-*",
+          ]
+
+          def matches_any(name, patterns):
+              return any(fnmatch.fnmatch(name, pat) for pat in patterns)
+
+          carried_Groups = {"windows": not need_win, "linux": not need_linux, "ios": not need_ios}
+
+          for rel in candidates:
+              if all(carried_Groups.values()):
+                  break
+              assets = rel.get("assets") or []
+              by_name = {a["name"]: a for a in assets if a.get("name") and a.get("url")}
+              if not by_name:
+                  continue
+
+              to_fetch = []
+              if not carried_Groups["windows"]:
+                  win_hits = [n for n in by_name if matches_any(n, win_patterns)]
+                  if any(n.endswith(".exe") for n in win_hits):
+                      to_fetch.extend(win_hits)
+                      carried_Groups["windows"] = True
+              if not carried_Groups["linux"]:
+                  linux_hits = [n for n in by_name if matches_any(n, linux_patterns)]
+                  if any(n.endswith((".deb", ".AppImage")) for n in linux_hits):
+                      to_fetch.extend(linux_hits)
+                      carried_Groups["linux"] = True
+              if not carried_Groups["ios"]:
+                  ios_hits = [n for n in by_name if matches_any(n, ios_patterns) and n.endswith(".ipa")]
+                  if ios_hits:
+                      to_fetch.extend(ios_hits)
+                      carried_Groups["ios"] = True
+
+              if not to_fetch:
+                  continue
+
+              prev_sums = {}
+              if "SHA256SUMS.txt" in by_name:
+                  tmp_sums = os.path.join(dist_dir, ".prev-SHA256SUMS.txt")
+                  try:
+                      download_asset(by_name["SHA256SUMS.txt"]["url"], tmp_sums)
+                      with open(tmp_sums, "r", encoding="utf-8", errors="replace") as sf:
+                          prev_sums = parse_sha256sums(sf.read())
+                  finally:
+                      if os.path.exists(tmp_sums):
+                          os.remove(tmp_sums)
+
+              rel_tag = rel.get("tag_name", "previous")
+              for asset_name in sorted(set(to_fetch)):
+                  if asset_name in existing:
+                      continue
+                  dest = os.path.join(dist_dir, asset_name)
+                  print(f"Carrying forward {asset_name} from {rel_tag}...")
+                  download_asset(by_name[asset_name]["url"], dest)
+                  expected = prev_sums.get(asset_name)
+                  if expected:
+                      actual = sha256_file(dest)
+                      if actual != expected:
+                          os.remove(dest)
+                          raise RuntimeError(
+                              f"SHA-256 mismatch on carried-forward asset {asset_name}: expected {expected}, got {actual}"
+                          )
+                  existing.add(asset_name)
+          PY
+
       - name: Generate unified SHA256SUMS.txt
         run: |
           cd build/dist
@@ -526,9 +593,9 @@ jobs:
           fi
 
       - name: Generate Release Notes
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          CURRENT_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          CURRENT_TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
           RELEASE_KIND: ${{ needs.classify-release.outputs.release_kind }}
         run: |
@@ -585,7 +652,6 @@ jobs:
               seen.add(key)
 
               item_lines = [f"- {subject} (`{sha}`)"]
-              # Include bullet lines from commit body if author wrote detailed notes
               for bline in body.splitlines():
                   s = bline.strip()
                   if s.startswith(("- ", "* ")):
@@ -684,7 +750,7 @@ jobs:
 
           if os.environ.get("RELEASE_KIND") == "minor_or_hotfix":
               sections.append(
-                  "> **Note:** Minor and hotfix releases publish **macOS** and **Web** builds. Windows, Linux, and iOS/iPad/iPhone packages are built on major releases (`vX.0.0`)."
+                  "> **Note:** Minor and hotfix releases build fresh **macOS** and **Web** artifacts and carry forward the latest **Windows**, **Linux**, and **iOS/iPad/iPhone** packages and updater metadata (`latest*.yml`) from the previous release."
               )
 
           os.makedirs("build", exist_ok=True)
@@ -695,10 +761,10 @@ jobs:
           PY
 
       - name: Upload assets to GitHub Release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
+          tag_name: ${{ github.ref_name }}
           body_path: build/release-notes.md
           fail_on_unmatched_files: false
           files: |

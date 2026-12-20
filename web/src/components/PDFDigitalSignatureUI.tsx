@@ -22,7 +22,9 @@ import { loadSavedSignatures } from '../engine/signatureStore';
 import { base64ToBytes } from '../engine/wbCodec';
 import type { PDFNormalizedRect, SavedSignature } from '../types/model';
 import { getDesktopBridge, type DesktopPKCS11DriverInfo } from '../utils/desktopBridge';
-import { Icon } from './Icons';
+import { Icon, SealShieldIcon } from './Icons';
+
+export { SealShieldIcon };
 
 // MARK: - Status Color & Icon Helpers
 
@@ -40,34 +42,6 @@ function statusTint(status: PDFDigitalSignatureStatus | null): string {
       return 'var(--accent)';
   }
 }
-
-export const SealShieldIcon: React.FC<{
-  status: PDFDigitalSignatureStatus | null;
-  size?: number;
-}> = ({ status, size = 16 }) => {
-  if (status === 'invalid') {
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 2l7 4v6c0 5-3.5 9-7 10-3.5-1-7-5-7-10V6l7-4z" />
-        <path d="M9.5 9.5l5 5M14.5 9.5l-5 5" />
-      </svg>
-    );
-  }
-  if (status === 'validUntrusted' || status === 'validExpired' || status === 'validModifiedAfterSigning') {
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 2l7 4v6c0 5-3.5 9-7 10-3.5-1-7-5-7-10V6l7-4z" />
-        <path d="M12 8v4M12 16h.01" />
-      </svg>
-    );
-  }
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 2l7 4v6c0 5-3.5 9-7 10-3.5-1-7-5-7-10V6l7-4z" />
-      <path d="M8.5 12.2l2.3 2.3 4.8-4.8" />
-    </svg>
-  );
-};
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -317,7 +291,7 @@ export const PDFDigitalSignaturesSection: React.FC<PDFDigitalSignaturesSectionPr
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>No Digital Signatures</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.4 }}>
                 This PDF has not been cryptographically signed yet. Sign it using a Class 3 DSC USB token
-                (ProxKey / ePass 2003) in Tissue Box Desktop, or a local PFX / P12 certificate.
+                (ProxKey / ePass 2003) in CafeScribble Desktop, or a local PFX / P12 certificate.
               </div>
             </div>
           </div>
@@ -1169,7 +1143,7 @@ export const PDFDigitalSignModal: React.FC<PDFDigitalSignModalProps> = ({
                 >
                   <strong>Web Browser Limitation:</strong> Browsers block direct access to USB smart-card / PKCS#11
                   DSC tokens (ProxKey, ePass 2003). To sign directly with your USB DSC key, use{' '}
-                  <strong>Tissue Box Desktop (Windows / Linux)</strong> or <strong>Tissue Box for macOS</strong>.
+                  <strong>CafeScribble Desktop (Windows / Linux)</strong> or <strong>CafeScribble for macOS</strong>.
                   You can still verify any DSC-signed PDF here or sign using a local <strong>PFX / P12</strong> file.
                 </div>
               ) : (

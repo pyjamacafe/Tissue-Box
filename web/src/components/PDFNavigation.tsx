@@ -8,7 +8,7 @@ import {
   releaseSharedPDFTileCache,
   type PDFPageTileCache,
 } from '../engine/pdfRenderer';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { drawingStore, useDrawingSelector } from '../store/drawingStore';
 import type { PDFJumpLocation, PDFOutlineItem, PDFReturnPillState } from '../types/model';
 import { Icon } from './Icons';
 
@@ -376,7 +376,19 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   onClose,
   onOpenFind,
 }) => {
-  const state = useDrawingState();
+  const state = useDrawingSelector((s) => ({
+    currentPDFPageIndex: s.currentPDFPageIndex,
+    fills: s.fills,
+    pdfActiveSearchMatchIndex: s.pdfActiveSearchMatchIndex,
+    pdfBackStack: s.pdfBackStack,
+    pdfDocument: s.pdfDocument,
+    pdfForwardStack: s.pdfForwardStack,
+    pdfSearchMatches: s.pdfSearchMatches,
+    placedImages: s.placedImages,
+    shapes: s.shapes,
+    strokes: s.strokes,
+    textLabels: s.textLabels,
+  }));
   const pdfDoc = state.pdfDocument;
   const pageCount = pdfDoc?.pageSizes.length ?? 0;
   const activePage = state.currentPDFPageIndex;
@@ -1273,182 +1285,6 @@ export const PDFSidebar: React.FC<PDFSidebarProps> = ({
   );
 };
 
-// MARK: - Quick "Go to Page / Section" Palette (⌘G)
-
-interface PDFGoToPageModalProps {
-  outline: PDFOutlineItem[];
-  onClose: () => void;
-}
-
-interface JumpCandidate {
-  id: string;
-  title: string;
-  subtitle: string;
-  pageIndex: number;
-  kind: 'direct' | 'toc';
-}
-
-export const PDFGoToPageModal: React.FC<PDFGoToPageModalProps> = ({
-  outline,
-  onClose,
-}) => {
-  const state = useDrawingState();
-  const pageCount = state.pdfDocument?.pageSizes.length ?? 0;
-  const activePage = state.currentPDFPageIndex;
-  const [query, setQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  const flatOutline = useMemo(() => flattenOutlineWithPages(outline), [outline]);
-
-  const candidates = useMemo<JumpCandidate[]>(() => {
-    const trimmed = query.trim();
-    const list: JumpCandidate[] = [];
-
-    const parsed = parsePDFPageQuery(trimmed, activePage, pageCount);
-    if (parsed !== null) {
-      const isRelative = trimmed.startsWith('+') || trimmed.startsWith('-');
-      list.push({
-        id: `direct-${parsed}`,
-        title: isRelative
-          ? `Jump ${trimmed} → Page ${parsed + 1}`
-          : `Jump to Page ${parsed + 1}`,
-        subtitle: `of ${pageCount}`,
-        pageIndex: parsed,
-        kind: 'direct',
-      });
-    }
-
-    const lower = trimmed.toLowerCase();
-    const matches = lower
-      ? flatOutline.filter((it) => it.title.toLowerCase().includes(lower)).slice(0, 10)
-      : flatOutline.slice(0, 8);
-
-    for (const item of matches) {
-      if (item.pageIndex === null) continue;
-      list.push({
-        id: `toc-${item.id}`,
-        title: item.title,
-        subtitle: `Page ${item.pageIndex + 1}`,
-        pageIndex: item.pageIndex,
-        kind: 'toc',
-      });
-    }
-    return list;
-  }, [query, activePage, pageCount, flatOutline]);
-
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  const commit = (idx: number) => {
-    const chosen = candidates[idx];
-    if (!chosen) return;
-    drawingStore.goToPDFPage(chosen.pageIndex, undefined, true);
-    onClose();
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (candidates.length > 0) {
-        setSelectedIndex((prev) => (prev + 1) % candidates.length);
-      }
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (candidates.length > 0) {
-        setSelectedIndex((prev) => (prev - 1 + candidates.length) % candidates.length);
-      }
-      return;
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      commit(Math.min(selectedIndex, Math.max(0, candidates.length - 1)));
-    }
-  };
-
-  return (
-    <div
-      className="pdf-goto-backdrop"
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="glass-surface pdf-goto-palette"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Go to Page or Section"
-        onKeyDown={handleKeyDown}
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <div className="pdf-goto-input-row">
-          <Icon name="search" size={16} />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Go to page (e.g. 42, +10) or section…"
-            aria-label="Page number or section title"
-          />
-          <span className="pages-counter-pill">
-            {activePage + 1} / {pageCount}
-          </span>
-          <button
-            type="button"
-            className="mini-icon-btn"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <Icon name="close" size={13} />
-          </button>
-        </div>
-
-        {candidates.length > 0 && (
-          <ul className="pdf-goto-results" role="listbox">
-            {candidates.map((cand, idx) => {
-              const isSel = idx === Math.min(selectedIndex, candidates.length - 1);
-              return (
-                <li key={cand.id} role="option" aria-selected={isSel}>
-                  <button
-                    type="button"
-                    className={`pdf-goto-result-btn ${isSel ? 'selected' : ''}`}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => commit(idx)}
-                  >
-                    <Icon name={cand.kind === 'direct' ? 'chevronRight' : 'list'} size={13} />
-                    <span className="pdf-goto-result-title">{cand.title}</span>
-                    <span className="pdf-goto-result-sub">{cand.subtitle}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        <div className="pdf-goto-footer">
-          <span>↵ Jump</span>
-          <span>↑↓ Navigate</span>
-          <span>Esc Close</span>
-          {state.pdfBackStack.length > 0 && <span className="pdf-goto-footer-right">⌘[ Back</span>}
-        </div>
-      </div>
-    </div>
-  );
-};
-
 // MARK: - Floating Dual Back / Forward Jump History Pill ("↩ p. 14 | p. 92 ↪")
 
 interface PDFReturnPillProps {
@@ -1458,7 +1294,11 @@ interface PDFReturnPillProps {
 }
 
 export const PDFReturnPill: React.FC<PDFReturnPillProps> = ({ outline = [] }) => {
-  const state = useDrawingState();
+  const state = useDrawingSelector((s) => ({
+    appSettings: s.appSettings,
+    pdfBackStack: s.pdfBackStack,
+    pdfForwardStack: s.pdfForwardStack,
+  }));
   const dock = state.appSettings.toolbarDockEdge;
   const backCount = state.pdfBackStack.length;
   const fwdCount = state.pdfForwardStack.length;

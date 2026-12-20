@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: "Apple mobile target(s) to build"
+        description: "Apple mobile target(s) to package"
         type: choice
         default: all
         options:
@@ -13,14 +13,16 @@ on:
           - ipad
           - iphone
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-ios-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: true
 
 jobs:
   build-ios:
-    name: Build iOS Universal (iPhone + iPad)
-    if: inputs.platform == 'all' || inputs.platform == 'ios' || inputs.platform == ''
+    name: Build iOS, iPad & iPhone (Single Universal Compilation)
     runs-on: xcode-27
 
     steps:
@@ -33,13 +35,15 @@ jobs:
           xcodebuild -showsdks
 
       - name: Build CafeScribble (Release, iOS 27 Universal arm64)
+        env:
+          WORK_TEMP: ${{ runner.temp }}
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
             -scheme Whiteboard \
             -configuration Release \
             -destination "generic/platform=iOS" \
-            -derivedDataPath "${{ runner.temp }}/DerivedData-iOS" \
+            -derivedDataPath "$WORK_TEMP/DerivedData-iOS" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             IPHONEOS_DEPLOYMENT_TARGET=27.0 \
@@ -49,112 +53,51 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package iOS Universal IPA
+      - name: Package requested IPA variant(s)
+        env:
+          WORK_TEMP: ${{ runner.temp }}
+          TARGET_PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
-          IOS_APP="${{ runner.temp }}/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
-          OUT="${{ runner.temp }}/dist"
-          IPA_STAGE="${{ runner.temp }}/ipa-stage"
+          set -euo pipefail
+          IOS_APP="$WORK_TEMP/DerivedData-iOS/Build/Products/Release-iphoneos/CafeScribble.app"
+          OUT="$WORK_TEMP/dist"
+          mkdir -p "$OUT"
 
-          mkdir -p "$OUT" "$IPA_STAGE/Payload"
-          cp -R "$IOS_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iOS-arm64.ipa" Payload)
+          package_ipa_variant() {
+            local stage_dir="$1"
+            local out_name="$2"
+            shift 2
+            local families=("$@")
 
-      - name: Upload iOS Build Artifact
+            rm -rf "$stage_dir"
+            mkdir -p "$stage_dir/Payload"
+            cp -R "$IOS_APP" "$stage_dir/Payload/"
+
+            local plist="$stage_dir/Payload/CafeScribble.app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Delete :UIDeviceFamily" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIDeviceFamily array" "$plist"
+            local idx=0
+            for fam in "${families[@]}"; do
+              /usr/libexec/PlistBuddy -c "Add :UIDeviceFamily:${idx} integer ${fam}" "$plist"
+              idx=$((idx + 1))
+            done
+
+            (cd "$stage_dir" && zip -qry "$OUT/$out_name" Payload)
+          }
+
+          if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "ios" || -z "$TARGET_PLATFORM" ]]; then
+            package_ipa_variant "$WORK_TEMP/ipa-stage-ios" "CafeScribble-iOS-arm64.ipa" 1 2
+          fi
+          if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "ipad" ]]; then
+            package_ipa_variant "$WORK_TEMP/ipa-stage-ipad" "CafeScribble-iPad-arm64.ipa" 2
+          fi
+          if [[ "$TARGET_PLATFORM" == "all" || "$TARGET_PLATFORM" == "iphone" ]]; then
+            package_ipa_variant "$WORK_TEMP/ipa-stage-iphone" "CafeScribble-iPhone-arm64.ipa" 1
+          fi
+          ls -lh "$OUT"/*.ipa
+
+      - name: Upload iOS Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: CafeScribble-iOS-27
-          path: ${{ runner.temp }}/dist/*
-
-  build-ipad:
-    name: Build iPad (iPadOS)
-    if: inputs.platform == 'all' || inputs.platform == 'ipad' || inputs.platform == ''
-    runs-on: xcode-27
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Show Xcode version and SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Build CafeScribble (Release, iPadOS 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath "${{ runner.temp }}/DerivedData-iPad" \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            TARGETED_DEVICE_FAMILY=2 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package iPad IPA
-        run: |
-          IPAD_APP="${{ runner.temp }}/DerivedData-iPad/Build/Products/Release-iphoneos/CafeScribble.app"
-          OUT="${{ runner.temp }}/dist"
-          IPA_STAGE="${{ runner.temp }}/ipa-stage"
-
-          mkdir -p "$OUT" "$IPA_STAGE/Payload"
-          cp -R "$IPAD_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iPad-arm64.ipa" Payload)
-
-      - name: Upload iPad Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CafeScribble-iPad-27
-          path: ${{ runner.temp }}/dist/*
-
-  build-iphone:
-    name: Build iPhone
-    if: inputs.platform == 'all' || inputs.platform == 'iphone' || inputs.platform == ''
-    runs-on: xcode-27
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Show Xcode version and SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Build CafeScribble (Release, iPhone 27 arm64)
-        run: |
-          xcodebuild \
-            -project Whiteboard.xcodeproj \
-            -scheme Whiteboard \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath "${{ runner.temp }}/DerivedData-iPhone" \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
-            TARGETED_DEVICE_FAMILY=1 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package iPhone IPA
-        run: |
-          IPHONE_APP="${{ runner.temp }}/DerivedData-iPhone/Build/Products/Release-iphoneos/CafeScribble.app"
-          OUT="${{ runner.temp }}/dist"
-          IPA_STAGE="${{ runner.temp }}/ipa-stage"
-
-          mkdir -p "$OUT" "$IPA_STAGE/Payload"
-          cp -R "$IPHONE_APP" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$OUT/CafeScribble-iPhone-arm64.ipa" Payload)
-
-      - name: Upload iPhone Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CafeScribble-iPhone-27
-          path: ${{ runner.temp }}/dist/*
+          path: ${{ runner.temp }}/dist/*.ipa

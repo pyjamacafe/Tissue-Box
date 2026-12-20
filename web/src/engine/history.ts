@@ -4,6 +4,7 @@ import type {
   PDFLoupe,
   PDFRedaction,
   PDFStickyNote,
+  PDFStoredFormField,
   PDFTextMarkup,
   PlacedImage,
   Point,
@@ -27,6 +28,7 @@ export interface CanvasSnapshot {
   pdfStickyNotes?: PDFStickyNote[];
   pdfRedactions?: PDFRedaction[];
   pdfLoupes?: PDFLoupe[];
+  pdfFormFields?: PDFStoredFormField[];
 }
 
 export class CanvasHistory {

@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 pub const TBWB_MAGIC: [u8; 4] = [b'T', b'B', b'W', b'B'];
 pub const TBWB_VERSION: u16 = 2;
 pub const HEADER_SIZE: usize = 16;
-pub const MAX_VECTOR_SIZE: usize = 256 * 1024 * 1024;
+pub const MAX_VECTOR_SIZE: usize = 64 * 1024 * 1024;
+pub const MAX_ITEMS_PER_SECTION: usize = 250_000;
+pub const MAX_CONTOURS_PER_DOC: usize = 250_000;
 pub const NO_BLOB: u32 = u32::MAX;
 
 pub const FLAG_VECTOR_DEFLATE: u16 = 0x0001;
@@ -18,6 +20,15 @@ pub const FLAG_PDF_DOCUMENT: u16 = 0x0004;
 pub const FLAG_PDF_EXTRAS: u16 = 0x0008;
 pub const FLAG_MARKDOWN_DOCUMENT: u16 = 0x0010;
 pub const FLAG_Z_ORDER: u16 = 0x0020;
+pub const FLAG_GROUP_IDS: u16 = 0x0040;
+
+const KNOWN_FLAGS: u16 = FLAG_VECTOR_DEFLATE
+    | FLAG_IMAGE_STYLES
+    | FLAG_PDF_DOCUMENT
+    | FLAG_PDF_EXTRAS
+    | FLAG_MARKDOWN_DOCUMENT
+    | FLAG_Z_ORDER
+    | FLAG_GROUP_IDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -65,6 +76,8 @@ pub struct WbStroke {
     pub points: Vec<[f64; 2]>,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -97,6 +110,8 @@ pub struct WbFill {
     pub contours: Vec<Vec<[f64; 2]>>,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -145,6 +160,8 @@ pub struct WbShape {
     pub label: String,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -216,6 +233,8 @@ pub struct WbStrokeMeta {
     pub point_count: usize,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +261,8 @@ pub struct WbFillMeta {
     pub contour_point_counts: Vec<usize>,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,6 +296,8 @@ pub struct WbShapeMeta {
     pub label: String,
     #[serde(default)]
     pub z_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,8 +345,13 @@ pub struct WbMetaDoc {
     pub markdown_json: Option<String>,
 }
 
+#[inline]
+fn normalize_group_id(group_id: Option<String>) -> Option<String> {
+    group_id.filter(|s| !s.is_empty())
+}
+
 impl WbDocument {
-    pub fn into_meta_and_floats(&self) -> (WbMetaDoc, Vec<f64>) {
+    pub fn into_meta_and_floats(self) -> (WbMetaDoc, Vec<f64>) {
         let mut floats = Vec::with_capacity(
             self.strokes.len() * 8
                 + self.images.len() * 5
@@ -336,40 +364,42 @@ impl WbDocument {
 
         let strokes = self
             .strokes
-            .iter()
+            .into_iter()
             .map(|s| {
                 floats.extend_from_slice(&s.color);
                 floats.push(s.line_width);
-                for pt in &s.points {
+                let point_count = s.points.len();
+                for pt in s.points {
                     floats.push(pt[0]);
                     floats.push(pt[1]);
                 }
                 WbStrokeMeta {
-                    id: s.id.clone(),
+                    id: s.id,
                     preset_index: s.preset_index,
                     is_eraser: s.is_eraser,
                     is_catmull_rom: s.is_catmull_rom,
                     is_sharpie: s.is_sharpie,
                     is_highlighter: s.is_highlighter,
-                    point_count: s.points.len(),
+                    point_count,
                     z_order: s.z_order,
+                    group_id: normalize_group_id(s.group_id),
                 }
             })
             .collect();
 
         let images = self
             .images
-            .iter()
+            .into_iter()
             .map(|img| {
                 floats.extend_from_slice(&img.position);
                 floats.extend_from_slice(&img.size);
                 floats.push(img.rotation);
                 WbImageMeta {
-                    id: img.id.clone(),
+                    id: img.id,
                     blob_index: img.blob_index,
                     has_border: img.has_border,
                     blur_edges: img.blur_edges,
-                    caption: img.caption.clone(),
+                    caption: img.caption,
                     z_order: img.z_order,
                 }
             })
@@ -377,12 +407,12 @@ impl WbDocument {
 
         let fills = self
             .fills
-            .iter()
+            .into_iter()
             .map(|f| {
                 floats.extend_from_slice(&f.color);
                 floats.push(f.opacity);
                 let mut counts = Vec::with_capacity(f.contours.len());
-                for loop_pts in &f.contours {
+                for loop_pts in f.contours {
                     counts.push(loop_pts.len());
                     for pt in loop_pts {
                         floats.push(pt[0]);
@@ -390,30 +420,31 @@ impl WbDocument {
                     }
                 }
                 WbFillMeta {
-                    id: f.id.clone(),
+                    id: f.id,
                     preset_index: f.preset_index,
                     contour_point_counts: counts,
                     z_order: f.z_order,
+                    group_id: normalize_group_id(f.group_id),
                 }
             })
             .collect();
 
         let scenes = self
             .scenes
-            .iter()
+            .into_iter()
             .map(|sc| {
                 floats.extend_from_slice(&sc.center);
                 floats.push(sc.scale);
                 WbSceneMeta {
-                    id: sc.id.clone(),
-                    name: sc.name.clone(),
+                    id: sc.id,
+                    name: sc.name,
                 }
             })
             .collect();
 
         let shapes = self
             .shapes
-            .iter()
+            .into_iter()
             .map(|sh| {
                 floats.extend_from_slice(&sh.start);
                 floats.extend_from_slice(&sh.end);
@@ -421,33 +452,34 @@ impl WbDocument {
                 floats.push(sh.line_width);
                 floats.push(sh.rotation);
                 WbShapeMeta {
-                    id: sh.id.clone(),
+                    id: sh.id,
                     kind: sh.kind,
                     preset_index: sh.preset_index,
                     is_filled: sh.is_filled,
-                    start_binding: sh.start_binding.clone(),
-                    end_binding: sh.end_binding.clone(),
+                    start_binding: sh.start_binding,
+                    end_binding: sh.end_binding,
                     connector_style: sh.connector_style,
                     start_arrow_head: sh.start_arrow_head,
                     end_arrow_head: sh.end_arrow_head,
                     dash_style: sh.dash_style,
-                    label: sh.label.clone(),
+                    label: sh.label,
                     z_order: sh.z_order,
+                    group_id: normalize_group_id(sh.group_id),
                 }
             })
             .collect();
 
         let text_labels = self
             .text_labels
-            .iter()
+            .into_iter()
             .map(|lbl| {
                 floats.extend_from_slice(&lbl.position);
                 floats.push(lbl.font_size);
                 floats.extend_from_slice(&lbl.color);
                 floats.push(lbl.rotation);
                 WbTextLabelMeta {
-                    id: lbl.id.clone(),
-                    text: lbl.text.clone(),
+                    id: lbl.id,
+                    text: lbl.text,
                     preset_index: lbl.preset_index,
                     is_bold: lbl.is_bold,
                     z_order: lbl.z_order,
@@ -455,9 +487,10 @@ impl WbDocument {
             })
             .collect();
 
-        let pdf_document = self.pdf_document.as_ref().map(|pdf| {
+        let pdf_document = self.pdf_document.map(|pdf| {
             floats.push(pdf.page_gap);
-            for sz in &pdf.page_sizes {
+            let page_count = pdf.page_sizes.len();
+            for sz in pdf.page_sizes {
                 floats.push(sz[0]);
                 floats.push(sz[1]);
             }
@@ -465,8 +498,8 @@ impl WbDocument {
                 pdf_blob_index: pdf.pdf_blob_index,
                 scroll_mode: pdf.scroll_mode,
                 appearance_mode: pdf.appearance_mode,
-                page_count: pdf.page_sizes.len(),
-                extras_json: pdf.extras_json.clone(),
+                page_count,
+                extras_json: pdf.extras_json,
             }
         });
 
@@ -479,7 +512,7 @@ impl WbDocument {
                 shapes,
                 text_labels,
                 pdf_document,
-                markdown_json: self.markdown_json.clone(),
+                markdown_json: self.markdown_json,
             },
             floats,
         )
@@ -489,6 +522,9 @@ impl WbDocument {
         let mut cursor = 0usize;
         let next_f64 = |c: &mut usize| -> Result<f64, CodecError> {
             let v = floats.get(*c).copied().ok_or(CodecError::InvalidInput)?;
+            if !v.is_finite() {
+                return Err(CodecError::InvalidInput);
+            }
             *c += 1;
             Ok(v)
         };
@@ -499,10 +535,16 @@ impl WbDocument {
             Ok([next_f64(c)?, next_f64(c)?, next_f64(c)?, next_f64(c)?])
         };
 
+        if floats.len().saturating_sub(cursor) / 5 < meta.strokes.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut strokes = Vec::with_capacity(meta.strokes.len());
         for s in meta.strokes {
             let color = next_color(&mut cursor)?;
             let line_width = next_f64(&mut cursor)?;
+            if floats.len().saturating_sub(cursor) / 2 < s.point_count {
+                return Err(CodecError::InvalidInput);
+            }
             let mut points = Vec::with_capacity(s.point_count);
             for _ in 0..s.point_count {
                 points.push(next_pt(&mut cursor)?);
@@ -518,9 +560,13 @@ impl WbDocument {
                 is_highlighter: s.is_highlighter,
                 points,
                 z_order: s.z_order,
+                group_id: normalize_group_id(s.group_id),
             });
         }
 
+        if floats.len().saturating_sub(cursor) / 5 < meta.images.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut images = Vec::with_capacity(meta.images.len());
         for img in meta.images {
             let position = next_pt(&mut cursor)?;
@@ -539,12 +585,18 @@ impl WbDocument {
             });
         }
 
+        if floats.len().saturating_sub(cursor) / 5 < meta.fills.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut fills = Vec::with_capacity(meta.fills.len());
         for f in meta.fills {
             let color = next_color(&mut cursor)?;
             let opacity = next_f64(&mut cursor)?;
             let mut contours = Vec::with_capacity(f.contour_point_counts.len());
             for count in f.contour_point_counts {
+                if floats.len().saturating_sub(cursor) / 2 < count {
+                    return Err(CodecError::InvalidInput);
+                }
                 let mut loop_pts = Vec::with_capacity(count);
                 for _ in 0..count {
                     loop_pts.push(next_pt(&mut cursor)?);
@@ -558,9 +610,13 @@ impl WbDocument {
                 preset_index: f.preset_index,
                 contours,
                 z_order: f.z_order,
+                group_id: normalize_group_id(f.group_id),
             });
         }
 
+        if floats.len().saturating_sub(cursor) / 3 < meta.scenes.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut scenes = Vec::with_capacity(meta.scenes.len());
         for sc in meta.scenes {
             let center = next_pt(&mut cursor)?;
@@ -573,6 +629,9 @@ impl WbDocument {
             });
         }
 
+        if floats.len().saturating_sub(cursor) / 10 < meta.shapes.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut shapes = Vec::with_capacity(meta.shapes.len());
         for sh in meta.shapes {
             let start = next_pt(&mut cursor)?;
@@ -598,9 +657,13 @@ impl WbDocument {
                 dash_style: sh.dash_style,
                 label: sh.label,
                 z_order: sh.z_order,
+                group_id: normalize_group_id(sh.group_id),
             });
         }
 
+        if floats.len().saturating_sub(cursor) / 8 < meta.text_labels.len() {
+            return Err(CodecError::InvalidInput);
+        }
         let mut text_labels = Vec::with_capacity(meta.text_labels.len());
         for lbl in meta.text_labels {
             let position = next_pt(&mut cursor)?;
@@ -622,6 +685,9 @@ impl WbDocument {
 
         let pdf_document = if let Some(pdf) = meta.pdf_document {
             let page_gap = next_f64(&mut cursor)?;
+            if floats.len().saturating_sub(cursor) / 2 < pdf.page_count {
+                return Err(CodecError::InvalidInput);
+            }
             let mut page_sizes = Vec::with_capacity(pdf.page_count);
             for _ in 0..pdf.page_count {
                 page_sizes.push(next_pt(&mut cursor)?);
@@ -637,6 +703,10 @@ impl WbDocument {
         } else {
             None
         };
+
+        if cursor != floats.len() {
+            return Err(CodecError::InvalidInput);
+        }
 
         Ok(WbDocument {
             strokes,
@@ -739,22 +809,26 @@ fn write_i32_le(buf: &mut Vec<u8>, v: i32) {
 }
 
 #[inline]
-fn write_f64_le(buf: &mut Vec<u8>, v: f64) {
+fn write_f64_le(buf: &mut Vec<u8>, v: f64) -> Result<(), CodecError> {
+    if !v.is_finite() {
+        return Err(CodecError::InvalidInput);
+    }
     buf.extend_from_slice(&v.to_le_bytes());
+    Ok(())
 }
 
 #[inline]
-fn write_point_le(buf: &mut Vec<u8>, p: [f64; 2]) {
-    write_f64_le(buf, p[0]);
-    write_f64_le(buf, p[1]);
+fn write_point_le(buf: &mut Vec<u8>, p: [f64; 2]) -> Result<(), CodecError> {
+    write_f64_le(buf, p[0])?;
+    write_f64_le(buf, p[1])
 }
 
 #[inline]
-fn write_color_le(buf: &mut Vec<u8>, c: [f64; 4]) {
-    write_f64_le(buf, c[0]);
-    write_f64_le(buf, c[1]);
-    write_f64_le(buf, c[2]);
-    write_f64_le(buf, c[3]);
+fn write_color_le(buf: &mut Vec<u8>, c: [f64; 4]) -> Result<(), CodecError> {
+    write_f64_le(buf, c[0])?;
+    write_f64_le(buf, c[1])?;
+    write_f64_le(buf, c[2])?;
+    write_f64_le(buf, c[3])
 }
 
 fn write_str(buf: &mut Vec<u8>, s: &str) -> Result<(), CodecError> {
@@ -762,6 +836,26 @@ fn write_str(buf: &mut Vec<u8>, s: &str) -> Result<(), CodecError> {
     let len = u32::try_from(bytes.len()).map_err(|_| CodecError::InvalidLength)?;
     write_u32_le(buf, len);
     buf.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn write_sparse_group_ids<'a, I>(buf: &mut Vec<u8>, iter: I) -> Result<(), CodecError>
+where
+    I: Iterator<Item = (usize, Option<&'a str>)>,
+{
+    let mut entries: Vec<(u32, &'a str)> = Vec::new();
+    for (idx, g) in iter {
+        if let Some(s) = g.filter(|s| !s.is_empty()) {
+            let idx_u32 = u32::try_from(idx).map_err(|_| CodecError::InvalidLength)?;
+            entries.push((idx_u32, s));
+        }
+    }
+    let count = u32::try_from(entries.len()).map_err(|_| CodecError::InvalidLength)?;
+    write_u32_le(buf, count);
+    for (idx, gid) in entries {
+        write_u32_le(buf, idx);
+        write_str(buf, gid)?;
+    }
     Ok(())
 }
 
@@ -819,6 +913,9 @@ impl<'a> Reader<'a> {
     fn read_f64_le(&mut self) -> Result<f64, CodecError> {
         self.ensure(8)?;
         let v = f64::from_le_bytes(self.data[self.pos..self.pos + 8].try_into().unwrap());
+        if !v.is_finite() {
+            return Err(CodecError::InvalidInput);
+        }
         self.pos += 8;
         Ok(v)
     }
@@ -865,6 +962,18 @@ impl<'a> Reader<'a> {
         }
         Ok(count)
     }
+
+    fn read_capped_count(
+        &mut self,
+        item_min_bytes: usize,
+        max_count: usize,
+    ) -> Result<usize, CodecError> {
+        let count = self.read_count(item_min_bytes)?;
+        if count > max_count {
+            return Err(CodecError::InvalidLength);
+        }
+        Ok(count)
+    }
 }
 
 pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, CodecError> {
@@ -896,6 +1005,10 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
         || doc.fills.iter().any(|f| f.z_order.is_some())
         || doc.shapes.iter().any(|s| s.z_order.is_some())
         || doc.text_labels.iter().any(|t| t.z_order.is_some());
+    let has_non_empty_group = |g: &Option<String>| g.as_deref().map_or(false, |s| !s.is_empty());
+    let has_group_ids = doc.strokes.iter().any(|s| has_non_empty_group(&s.group_id))
+        || doc.fills.iter().any(|f| has_non_empty_group(&f.group_id))
+        || doc.shapes.iter().any(|s| has_non_empty_group(&s.group_id));
 
     let mut flags: u16 = 0;
     if has_image_styles {
@@ -912,6 +1025,9 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
     }
     if has_z_order {
         flags |= FLAG_Z_ORDER;
+    }
+    if has_group_ids {
+        flags |= FLAG_GROUP_IDS;
     }
 
     let mut vector_buf = Vec::with_capacity(4096);
@@ -945,8 +1061,8 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
     // Strokes
     for s in &doc.strokes {
         write_str(&mut vector_buf, &s.id)?;
-        write_color_le(&mut vector_buf, s.color);
-        write_f64_le(&mut vector_buf, s.line_width);
+        write_color_le(&mut vector_buf, s.color)?;
+        write_f64_le(&mut vector_buf, s.line_width)?;
         write_i32_le(&mut vector_buf, s.preset_index);
         let mut s_flags = 0u8;
         if s.is_eraser {
@@ -967,24 +1083,24 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
             u32::try_from(s.points.len()).map_err(|_| CodecError::InvalidLength)?,
         );
         for &pt in &s.points {
-            write_point_le(&mut vector_buf, pt);
+            write_point_le(&mut vector_buf, pt)?;
         }
     }
 
     // PlacedImages
     for (img, &blob_idx) in doc.images.iter().zip(image_blob_indices.iter()) {
         write_str(&mut vector_buf, &img.id)?;
-        write_point_le(&mut vector_buf, img.position);
-        write_point_le(&mut vector_buf, img.size);
-        write_f64_le(&mut vector_buf, img.rotation);
+        write_point_le(&mut vector_buf, img.position)?;
+        write_point_le(&mut vector_buf, img.size)?;
+        write_f64_le(&mut vector_buf, img.rotation)?;
         write_u32_le(&mut vector_buf, blob_idx);
     }
 
     // Fills
     for fill in &doc.fills {
         write_str(&mut vector_buf, &fill.id)?;
-        write_color_le(&mut vector_buf, fill.color);
-        write_f64_le(&mut vector_buf, fill.opacity);
+        write_color_le(&mut vector_buf, fill.color)?;
+        write_f64_le(&mut vector_buf, fill.opacity)?;
         write_i32_le(&mut vector_buf, fill.preset_index);
         write_u32_le(
             &mut vector_buf,
@@ -996,7 +1112,7 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
                 u32::try_from(contour.len()).map_err(|_| CodecError::InvalidLength)?,
             );
             for &pt in contour {
-                write_point_le(&mut vector_buf, pt);
+                write_point_le(&mut vector_buf, pt)?;
             }
         }
     }
@@ -1005,19 +1121,19 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
     for scene in &doc.scenes {
         write_str(&mut vector_buf, &scene.id)?;
         write_str(&mut vector_buf, &scene.name)?;
-        write_point_le(&mut vector_buf, scene.center);
-        write_f64_le(&mut vector_buf, scene.scale);
+        write_point_le(&mut vector_buf, scene.center)?;
+        write_f64_le(&mut vector_buf, scene.scale)?;
     }
 
     // Shapes
     for shape in &doc.shapes {
         write_str(&mut vector_buf, &shape.id)?;
         write_u8(&mut vector_buf, shape.kind);
-        write_point_le(&mut vector_buf, shape.start);
-        write_point_le(&mut vector_buf, shape.end);
-        write_color_le(&mut vector_buf, shape.color);
+        write_point_le(&mut vector_buf, shape.start)?;
+        write_point_le(&mut vector_buf, shape.end)?;
+        write_color_le(&mut vector_buf, shape.color)?;
         write_i32_le(&mut vector_buf, shape.preset_index);
-        write_f64_le(&mut vector_buf, shape.line_width);
+        write_f64_le(&mut vector_buf, shape.line_width)?;
 
         let default_end: u8 = if shape.kind == 5 { 1 } else { 0 };
         let has_extras = shape.start_arrow_head != 0
@@ -1044,7 +1160,7 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
             sh_flags |= 0x40;
         }
         write_u8(&mut vector_buf, sh_flags);
-        write_f64_le(&mut vector_buf, shape.rotation);
+        write_f64_le(&mut vector_buf, shape.rotation)?;
 
         if let Some(ref b) = shape.start_binding {
             write_str(&mut vector_buf, &b.shape_id)?;
@@ -1068,12 +1184,12 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
     for label in &doc.text_labels {
         write_str(&mut vector_buf, &label.id)?;
         write_str(&mut vector_buf, &label.text)?;
-        write_point_le(&mut vector_buf, label.position);
-        write_f64_le(&mut vector_buf, label.font_size);
-        write_color_le(&mut vector_buf, label.color);
+        write_point_le(&mut vector_buf, label.position)?;
+        write_f64_le(&mut vector_buf, label.font_size)?;
+        write_color_le(&mut vector_buf, label.color)?;
         write_i32_le(&mut vector_buf, label.preset_index);
         write_u8(&mut vector_buf, if label.is_bold { 0x01 } else { 0x00 });
-        write_f64_le(&mut vector_buf, label.rotation);
+        write_f64_le(&mut vector_buf, label.rotation)?;
     }
 
     // Optional section 1: FLAG_IMAGE_STYLES
@@ -1094,7 +1210,7 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
     // Optional section 2: FLAG_PDF_DOCUMENT (+ FLAG_PDF_EXTRAS)
     if let Some(ref pdf) = doc.pdf_document {
         write_u32_le(&mut vector_buf, pdf_blob_idx);
-        write_f64_le(&mut vector_buf, pdf.page_gap);
+        write_f64_le(&mut vector_buf, pdf.page_gap)?;
         write_u8(&mut vector_buf, pdf.scroll_mode);
         write_u8(&mut vector_buf, pdf.appearance_mode);
         write_u32_le(
@@ -1102,7 +1218,7 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
             u32::try_from(pdf.page_sizes.len()).map_err(|_| CodecError::InvalidLength)?,
         );
         for &sz in &pdf.page_sizes {
-            write_point_le(&mut vector_buf, sz);
+            write_point_le(&mut vector_buf, sz)?;
         }
         if let Some(ref extras_json) = pdf.extras_json {
             write_str(&mut vector_buf, extras_json)?;
@@ -1131,6 +1247,31 @@ pub fn encode_wb(doc: &WbDocument, input_blobs: &[&[u8]]) -> Result<Vec<u8>, Cod
         for t in &doc.text_labels {
             write_i32_le(&mut vector_buf, t.z_order.unwrap_or(i32::MIN));
         }
+    }
+
+    // Optional section 5: FLAG_GROUP_IDS (sparse [u32 count, (u32 index, str group_id)...] per collection)
+    if has_group_ids {
+        write_sparse_group_ids(
+            &mut vector_buf,
+            doc.strokes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, s.group_id.as_deref())),
+        )?;
+        write_sparse_group_ids(
+            &mut vector_buf,
+            doc.fills
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (i, f.group_id.as_deref())),
+        )?;
+        write_sparse_group_ids(
+            &mut vector_buf,
+            doc.shapes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, s.group_id.as_deref())),
+        )?;
     }
 
     let uncompressed_len =
@@ -1229,22 +1370,25 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
     };
 
     // Parse trailing blob table first so we can validate blob indices while decoding
-    let blob_count = top.read_count(4)?;
+    let blob_count = top.read_capped_count(4, MAX_ITEMS_PER_SECTION)?;
     let mut blobs = Vec::with_capacity(blob_count);
     for _ in 0..blob_count {
         let len = top.read_u32_le()? as usize;
         let slice = top.read_slice(len)?;
         blobs.push(slice);
     }
+    if top.pos != data.len() {
+        return Err(CodecError::InvalidLength);
+    }
 
     // Parse vector section
     let mut vr = Reader::new(vector_bytes);
-    let stroke_count = vr.read_count(44)?;
-    let image_count = vr.read_count(48)?;
-    let fill_count = vr.read_count(52)?;
-    let scene_count = vr.read_count(32)?;
-    let shape_count = vr.read_count(86)?;
-    let text_label_count = vr.read_count(65)?;
+    let stroke_count = vr.read_capped_count(44, MAX_ITEMS_PER_SECTION)?;
+    let image_count = vr.read_capped_count(48, MAX_ITEMS_PER_SECTION)?;
+    let fill_count = vr.read_capped_count(52, MAX_ITEMS_PER_SECTION)?;
+    let scene_count = vr.read_capped_count(32, MAX_ITEMS_PER_SECTION)?;
+    let shape_count = vr.read_capped_count(86, MAX_ITEMS_PER_SECTION)?;
+    let text_label_count = vr.read_capped_count(65, MAX_ITEMS_PER_SECTION)?;
 
     let mut strokes = Vec::with_capacity(stroke_count);
     for _ in 0..stroke_count {
@@ -1269,6 +1413,7 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
             is_highlighter: (s_flags & 0x08) != 0,
             points,
             z_order: None,
+            group_id: None,
         });
     }
 
@@ -1300,12 +1445,19 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
     }
 
     let mut fills = Vec::with_capacity(fill_count);
+    let mut total_contours = 0usize;
     for _ in 0..fill_count {
         let id = vr.read_str()?;
         let color = vr.read_color_le()?;
         let opacity = vr.read_f64_le()?;
         let preset_index = vr.read_i32_le()?;
-        let contour_count = vr.read_count(4)?;
+        let contour_count = vr.read_capped_count(4, MAX_CONTOURS_PER_DOC)?;
+        total_contours = total_contours
+            .checked_add(contour_count)
+            .ok_or(CodecError::InvalidLength)?;
+        if total_contours > MAX_CONTOURS_PER_DOC {
+            return Err(CodecError::InvalidLength);
+        }
         let mut contours = Vec::with_capacity(contour_count);
         for _ in 0..contour_count {
             let pt_count = vr.read_count(16)?;
@@ -1322,6 +1474,7 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
             preset_index,
             contours,
             z_order: None,
+            group_id: None,
         });
     }
 
@@ -1407,6 +1560,7 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
             dash_style,
             label,
             z_order: None,
+            group_id: None,
         });
     }
 
@@ -1457,7 +1611,7 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
         let page_gap = vr.read_f64_le()?;
         let scroll_mode = vr.read_u8()?;
         let appearance_mode = vr.read_u8()?;
-        let page_count = vr.read_count(16)?;
+        let page_count = vr.read_capped_count(16, MAX_ITEMS_PER_SECTION)?;
         let mut page_sizes = Vec::with_capacity(page_count);
         for _ in 0..page_count {
             page_sizes.push(vr.read_point_le()?);
@@ -1504,6 +1658,47 @@ pub fn decode_wb<'a>(data: &'a [u8]) -> Result<DecodedWb<'a>, CodecError> {
         for t in &mut text_labels {
             t.z_order = decode_z(vr.read_i32_le()?);
         }
+    }
+
+    // Optional section 5: FLAG_GROUP_IDS
+    if (flags & FLAG_GROUP_IDS) != 0 {
+        let grouped_strokes = vr.read_capped_count(8, strokes.len())?;
+        for _ in 0..grouped_strokes {
+            let idx = vr.read_u32_le()? as usize;
+            if idx >= strokes.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let gid = vr.read_str()?;
+            if !gid.is_empty() {
+                strokes[idx].group_id = Some(gid);
+            }
+        }
+        let grouped_fills = vr.read_capped_count(8, fills.len())?;
+        for _ in 0..grouped_fills {
+            let idx = vr.read_u32_le()? as usize;
+            if idx >= fills.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let gid = vr.read_str()?;
+            if !gid.is_empty() {
+                fills[idx].group_id = Some(gid);
+            }
+        }
+        let grouped_shapes = vr.read_capped_count(8, shapes.len())?;
+        for _ in 0..grouped_shapes {
+            let idx = vr.read_u32_le()? as usize;
+            if idx >= shapes.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let gid = vr.read_str()?;
+            if !gid.is_empty() {
+                shapes[idx].group_id = Some(gid);
+            }
+        }
+    }
+
+    if (flags & !KNOWN_FLAGS) == 0 && vr.pos != vector_bytes.len() {
+        return Err(CodecError::InvalidLength);
     }
 
     Ok(DecodedWb {

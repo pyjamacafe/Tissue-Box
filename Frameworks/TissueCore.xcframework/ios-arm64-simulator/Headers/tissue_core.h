@@ -93,6 +93,7 @@ TcPointBuffer tc_recognize_shape(const TcPoint *pts_ptr, size_t pts_len);
 
 TcF64Buffer tc_erase_strokes_ops(
     const TcPoint *strokes_pts,
+    size_t strokes_pts_len,
     const uint32_t *stroke_pt_counts,
     const double *stroke_widths,
     const uint8_t *stroke_flags,
@@ -107,6 +108,7 @@ TcF64Buffer tc_erase_strokes_ops(
 
 TcU32Buffer tc_erase_fills_kept_indices(
     const TcPoint *fills_pts,
+    size_t fills_pts_len,
     const uint32_t *contour_pt_counts,
     const uint32_t *fill_contour_counts,
     size_t fill_count,
@@ -134,6 +136,7 @@ TcContourBuffer tc_compute_fill_contours(
     bool has_clip_bounds,
     TcRect clip_bounds,
     const TcPoint *poly_pts,
+    size_t poly_pts_len,
     const uint32_t *poly_counts,
     const double *poly_widths,
     const uint8_t *poly_modes,
@@ -144,9 +147,11 @@ TcContourBuffer tc_compute_fill_contours(
 
 TcContourBuffer tc_subtract_fill_contours(
     const TcPoint *existing_pts,
+    size_t existing_pts_len,
     const uint32_t *existing_counts,
     size_t existing_count,
     const TcPoint *cut_pts,
+    size_t cut_pts_len,
     const uint32_t *cut_counts,
     size_t cut_count,
     uint8_t *out_status

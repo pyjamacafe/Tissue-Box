@@ -251,11 +251,11 @@ final class MarkdownFileWatcher {
             }
             guard metadataChanged else { return }
 
+            guard let diskText = MarkdownFileWatcher.readText(at: url) else { return }
             lastKnownMTime = mtime
             lastKnownSize = size
             lastKnownInode = inode
 
-            guard let diskText = MarkdownFileWatcher.readText(at: url) else { return }
             let newHash = MarkdownFileWatcher.contentHash(diskText)
             if Date() < suppressUntil && newHash == lastKnownHash {
                 return

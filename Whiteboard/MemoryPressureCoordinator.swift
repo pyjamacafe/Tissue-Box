@@ -200,6 +200,8 @@ final class MemoryPressureCoordinator {
             PDFCanvasCache.clearMetadataDocumentCache()
             PDFTextEngine.clearCache()
             StrokeRenderer.clearFeatheredImageCache()
+            MarkdownDocumentEngine.clearCaches()
+            MarkdownTextEngine.clearCaches()
             NotificationCenter.default.post(name: DrawingModel.trimCanvasCachesNotification, object: nil)
         }
     }

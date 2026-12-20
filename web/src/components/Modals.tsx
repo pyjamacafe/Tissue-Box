@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Icon, type IconName } from './Icons';
 import { formatDesktopPlatformLabel, getDesktopBridge } from '../utils/desktopBridge';
 import { buildGitHubIssueUrl } from '../utils/diagnosticsLogger';
@@ -6,10 +6,60 @@ import { buildGitHubIssueUrl } from '../utils/diagnosticsLogger';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
 
+function useDialogA11y(ref: React.RefObject<HTMLElement | null>, onEscape: () => void): void {
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const container = ref.current;
+    const focusables = () =>
+      container
+        ? Array.from(
+            container.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+        : [];
+    if (container && !container.contains(document.activeElement)) {
+      const list = focusables();
+      (list[0] ?? container).focus?.();
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onEscape();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const list = focusables();
+        if (list.length === 0) return;
+        const first = list[0];
+        const last = list[list.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !container?.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container?.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      previouslyFocused?.focus?.();
+    };
+  }, [ref, onEscape]);
+}
+
 export const HelpModal: React.FC<{
   onClose: () => void;
   onStartWalkthrough?: () => void;
 }> = ({ onClose, onStartWalkthrough }) => {
+  const cardRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(cardRef, onClose);
   const tools: { icon: IconName; color: string; title: string; key: string; detail: string }[] = [
     {
       icon: 'pen',
@@ -113,13 +163,24 @@ export const HelpModal: React.FC<{
   const reportIssueHref = buildGitHubIssueUrl();
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="glass-surface modal-card help-modal" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="help-modal-title"
+      onClick={onClose}
+    >
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        className="glass-surface modal-card help-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-brand">
             <img src={`${import.meta.env.BASE_URL}logo.png`} alt="CafeScribble" className="modal-logo-sm" />
             <div>
-              <h2>CafeScribble Guide</h2>
+              <h2 id="help-modal-title">CafeScribble Guide</h2>
               <p>Quick sketching like on a café napkin — everything you need at a glance.</p>
             </div>
           </div>
@@ -245,12 +306,25 @@ export const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, [licenseTab, thirdPartyText, thirdPartyError]);
 
   const thirdPartyUrl = 'https://github.com/pyjamacafe/Tissue-Box/blob/main/THIRD_PARTY_LICENSES.txt';
+  const cardRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(cardRef, onClose);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="glass-surface modal-card about-modal" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="about-modal-title"
+      onClick={onClose}
+    >
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        className="glass-surface modal-card about-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
-          <h2>About CafeScribble</h2>
+          <h2 id="about-modal-title">About CafeScribble</h2>
           <button type="button" className="primary-pill-btn" onClick={onClose}>
             Done
           </button>
@@ -357,26 +431,41 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   destructive = true,
   onConfirm,
   onCancel,
-}) => (
-  <div className="modal-backdrop" onClick={onCancel}>
-    <div className="glass-surface modal-card confirm-modal" onClick={(e) => e.stopPropagation()}>
-      <h3>{title}</h3>
-      <p>{message}</p>
-      <div className="confirm-actions">
-        <button type="button" className="secondary-pill-btn" onClick={onCancel}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className={destructive ? 'danger-pill-btn' : 'primary-pill-btn'}
-          onClick={onConfirm}
-        >
-          {confirmLabel}
-        </button>
+}) => {
+  const cardRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(cardRef, onCancel);
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-modal-title"
+      onClick={onCancel}
+    >
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        className="glass-surface modal-card confirm-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="confirm-modal-title">{title}</h3>
+        <p>{message}</p>
+        <div className="confirm-actions">
+          <button type="button" className="secondary-pill-btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={destructive ? 'danger-pill-btn' : 'primary-pill-btn'}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};
 
 interface PromptModalProps {
   title: string;
@@ -398,19 +487,19 @@ export const PromptModal: React.FC<PromptModalProps> = ({
   onCancel,
 }) => {
   const [value, setValue] = React.useState(initialValue);
+  const formRef = useRef<HTMLFormElement>(null);
+  useDialogA11y(formRef, onCancel);
   return (
     <div
       className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="prompt-modal-title"
       onClick={onCancel}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          onCancel();
-        }
-      }}
     >
       <form
+        ref={formRef}
+        tabIndex={-1}
         className="glass-surface modal-card confirm-modal"
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
@@ -419,7 +508,7 @@ export const PromptModal: React.FC<PromptModalProps> = ({
           if (trimmed || allowEmpty) onSubmit(trimmed);
         }}
       >
-        <h3>{title}</h3>
+        <h3 id="prompt-modal-title">{title}</h3>
         <input
           autoFocus
           className="modal-text-input"

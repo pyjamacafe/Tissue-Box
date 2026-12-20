@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import type { PDFDocumentInfo } from '../engine/pdfFormsAndSecurity';
 import type { PDFSignatureVerificationReport } from '../engine/pdfDigitalSignature';
 import type { PDFDocumentMetadata } from '../types/model';
+import { ChunkErrorBoundary } from './ChunkErrorBoundary';
 import { Icon } from './Icons';
-import { PDFDigitalSignaturesSection } from './PDFDigitalSignatureUI';
+
+const LazyPDFDigitalSignaturesSection = React.lazy(() =>
+  import('./PDFDigitalSignatureUI').then((m) => ({ default: m.PDFDigitalSignaturesSection }))
+);
 
 export interface PDFInspectorAnnotationCounts {
   strokes: number;
@@ -559,16 +563,33 @@ export const PDFInspectorModal: React.FC<PDFInspectorModalProps> = ({
               )}
             </div>
           ) : (
-            <PDFDigitalSignaturesSection
-              report={signatureReport}
-              verifying={verifyingSignatures}
-              onReverify={() => onReverifySignatures?.()}
-              onTrustCertificate={(derB64, label) => onTrustCertificate?.(derB64, label)}
-              onRemoveTrustedRoot={(fp) => onRemoveTrustedRoot?.(fp)}
-              onToggleBuiltInCCA={(en) => onToggleBuiltInCCA?.(en)}
-              onJumpToPage={(idx) => onJumpToPage?.(idx)}
-              onOpenSignModal={() => onOpenDigitalSign?.()}
-            />
+            <ChunkErrorBoundary inline fallbackTitle="Digital Signatures Unavailable" resetKey={tab}>
+              <Suspense
+                fallback={
+                  <div
+                    style={{
+                      padding: '24px 0',
+                      textAlign: 'center',
+                      color: 'var(--text-secondary)',
+                      fontSize: 13,
+                    }}
+                  >
+                    Loading digital signature inspector…
+                  </div>
+                }
+              >
+                <LazyPDFDigitalSignaturesSection
+                  report={signatureReport}
+                  verifying={verifyingSignatures}
+                  onReverify={() => onReverifySignatures?.()}
+                  onTrustCertificate={(derB64, label) => onTrustCertificate?.(derB64, label)}
+                  onRemoveTrustedRoot={(fp) => onRemoveTrustedRoot?.(fp)}
+                  onToggleBuiltInCCA={(en) => onToggleBuiltInCCA?.(en)}
+                  onJumpToPage={(idx) => onJumpToPage?.(idx)}
+                  onOpenSignModal={() => onOpenDigitalSign?.()}
+                />
+              </Suspense>
+            </ChunkErrorBoundary>
           )}
         </div>
       </div>

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 /// Lossless, image-optimized binary container codec for `.wb` files (`TBWB` v2),
@@ -97,11 +98,12 @@ nonisolated enum WBBinaryCodec {
                 isSharpie: s.isSharpie,
                 isHighlighter: s.isHighlighter,
                 pointCount: s.points.count,
-                zOrder: s.zOrder.map { Int32(clamping: $0) }
+                zOrder: s.zOrder.map { Int32(clamping: $0) },
+                groupId: s.groupId?.uuidString
             )
         }
 
-        let rustImages: [RustWbImageMeta] = saveData.placedImages.map { img in
+        let rustImages: [RustWbImageMeta] = try saveData.placedImages.map { img in
             floats.append(Double(img.position.x))
             floats.append(Double(img.position.y))
             floats.append(Double(img.size.x))
@@ -111,7 +113,10 @@ nonisolated enum WBBinaryCodec {
             if img.imageData.isEmpty {
                 blobIdx = nil
             } else {
-                blobIdx = UInt32(blobs.count)
+                guard let idx = UInt32(exactly: blobs.count), idx != emptyBlobIndex else {
+                    throw CodecError.invalidBlobIndex
+                }
+                blobIdx = idx
                 blobs.append(img.imageData)
             }
             return RustWbImageMeta(
@@ -140,7 +145,8 @@ nonisolated enum WBBinaryCodec {
                 id: f.id.uuidString,
                 presetIndex: Int32(clamping: f.presetIndex),
                 contourPointCounts: counts,
-                zOrder: f.zOrder.map { Int32(clamping: $0) }
+                zOrder: f.zOrder.map { Int32(clamping: $0) },
+                groupId: f.groupId?.uuidString
             )
         }
 
@@ -175,7 +181,8 @@ nonisolated enum WBBinaryCodec {
                 endArrowHead: sh.endArrowhead.code,
                 dashStyle: sh.strokeDash.code,
                 label: (sh.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                zOrder: sh.zOrder.map { Int32(clamping: $0) }
+                zOrder: sh.zOrder.map { Int32(clamping: $0) },
+                groupId: sh.groupId?.uuidString
             )
         }
 
@@ -205,7 +212,10 @@ nonisolated enum WBBinaryCodec {
             if pdf.pdfData.isEmpty {
                 pdfBlobIdx = nil
             } else {
-                pdfBlobIdx = UInt32(blobs.count)
+                guard let idx = UInt32(exactly: blobs.count), idx != emptyBlobIndex else {
+                    throw CodecError.invalidBlobIndex
+                }
+                pdfBlobIdx = idx
                 blobs.append(pdf.pdfData)
             }
             let extras = pdf.extrasPayload
@@ -249,6 +259,42 @@ nonisolated enum WBBinaryCodec {
     static func decode(_ data: Data) throws -> SaveData {
         let (meta, floats, blobs) = try TissueCoreBridge.decodeWB(data)
         var cursor = 0
+        var nonUUIDMap: [String: UUID] = [:]
+
+        func resolveUUID(_ raw: String) -> UUID {
+            if let u = UUID(uuidString: raw) {
+                return u
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return UUID()
+            }
+            if let u = UUID(uuidString: trimmed) {
+                return u
+            }
+            if let cached = nonUUIDMap[trimmed] {
+                return cached
+            }
+            let digest = Array(SHA256.hash(data: Data(trimmed.utf8)))
+            let bytes: uuid_t = (
+                digest[0], digest[1], digest[2], digest[3],
+                digest[4], digest[5],
+                (digest[6] & 0x0F) | 0x50,
+                (digest[7] & 0x3F) | 0x80,
+                digest[8], digest[9], digest[10], digest[11],
+                digest[12], digest[13], digest[14], digest[15]
+            )
+            let mapped = UUID(uuid: bytes)
+            nonUUIDMap[trimmed] = mapped
+            return mapped
+        }
+
+        func resolveOptionalUUID(_ raw: String?) -> UUID? {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return resolveUUID(raw)
+        }
 
         @inline(__always)
         func nextDouble() throws -> Double {
@@ -262,7 +308,7 @@ nonisolated enum WBBinaryCodec {
         func nextPoint() throws -> CGPoint {
             let x = try nextDouble()
             let y = try nextDouble()
-            return CGPoint(x: x, y: y)
+            return CGPoint(x: x.isFinite ? x : 0, y: y.isFinite ? y : 0)
         }
 
         @inline(__always)
@@ -271,19 +317,26 @@ nonisolated enum WBBinaryCodec {
             let g = try nextDouble()
             let b = try nextDouble()
             let a = try nextDouble()
-            return CodableColor(r: r, g: g, b: b, a: a)
+            return CodableColor(
+                r: r.isFinite ? r : 0,
+                g: g.isFinite ? g : 0,
+                b: b.isFinite ? b : 0,
+                a: (a.isFinite && a >= 0) ? min(a, 1.0) : 1.0
+            )
         }
 
         let strokes: [Stroke] = try meta.strokes.map { s in
-            let id = UUID(uuidString: s.id) ?? UUID()
+            let id = resolveUUID(s.id)
             let color = try nextColor()
-            let lineWidth = CGFloat(try nextDouble())
+            let rawLineWidth = try nextDouble()
+            let lineWidth = CGFloat((rawLineWidth.isFinite && rawLineWidth > 0) ? rawLineWidth : 2.0)
+            guard s.pointCount >= 0 else { throw CodecError.invalidLength }
             var pts: [CGPoint] = []
             pts.reserveCapacity(s.pointCount)
             for _ in 0..<s.pointCount {
                 pts.append(try nextPoint())
             }
-            var stroke = Stroke(
+            let stroke = Stroke(
                 id: id,
                 points: pts,
                 codableColor: color,
@@ -292,17 +345,19 @@ nonisolated enum WBBinaryCodec {
                 presetIndex: Int(s.presetIndex),
                 isCatmullRom: s.isCatmullRom,
                 isSharpie: s.isSharpie,
-                isHighlighter: s.isHighlighter
+                isHighlighter: s.isHighlighter,
+                zOrder: s.zOrder.map { Int($0) },
+                groupId: resolveOptionalUUID(s.groupId)
             )
-            stroke.zOrder = s.zOrder.map { Int($0) }
             return stroke
         }
 
         let placedImages: [PlacedImage] = try meta.images.map { img in
-            let id = UUID(uuidString: img.id) ?? UUID()
+            let id = resolveUUID(img.id)
             let pos = try nextPoint()
             let szPt = try nextPoint()
-            let rotation = try nextDouble()
+            let rawRotation = try nextDouble()
+            let rotation = rawRotation.isFinite ? rawRotation : 0
             let imgData: Data
             if let bIdx = img.blobIndex {
                 let i = Int(bIdx)
@@ -311,10 +366,12 @@ nonisolated enum WBBinaryCodec {
             } else {
                 imgData = Data()
             }
+            let safeW = (szPt.x.isFinite && szPt.x > 0) ? szPt.x : (szPt.x == 0 ? 0 : 1)
+            let safeH = (szPt.y.isFinite && szPt.y > 0) ? szPt.y : (szPt.y == 0 ? 0 : 1)
             var placed = PlacedImage(
                 id: id,
                 position: pos,
-                size: CGSize(width: szPt.x, height: szPt.y),
+                size: CGSize(width: safeW, height: safeH),
                 imageData: imgData,
                 rotation: rotation
             )
@@ -327,12 +384,14 @@ nonisolated enum WBBinaryCodec {
         }
 
         let fills: [FillShape] = try meta.fills.map { f in
-            let id = UUID(uuidString: f.id) ?? UUID()
+            let id = resolveUUID(f.id)
             let color = try nextColor()
-            let opacity = try nextDouble()
+            let rawOpacity = try nextDouble()
+            let opacity = (rawOpacity.isFinite && rawOpacity > 0) ? min(rawOpacity, 1.0) : 1.0
             var contours: [[CGPoint]] = []
             contours.reserveCapacity(f.contourPointCounts.count)
             for count in f.contourPointCounts {
+                guard count >= 0 else { throw CodecError.invalidLength }
                 var loop: [CGPoint] = []
                 loop.reserveCapacity(count)
                 for _ in 0..<count {
@@ -346,12 +405,13 @@ nonisolated enum WBBinaryCodec {
                 codableColor: color,
                 opacity: opacity,
                 presetIndex: Int(f.presetIndex),
-                zOrder: f.zOrder.map { Int($0) }
+                zOrder: f.zOrder.map { Int($0) },
+                groupId: resolveOptionalUUID(f.groupId)
             )
         }
 
         let scenes: [CanvasScene] = try meta.scenes.map { sc in
-            let id = UUID(uuidString: sc.id) ?? UUID()
+            let id = resolveUUID(sc.id)
             let center = try nextPoint()
             let rawScale = try nextDouble()
             return CanvasScene(
@@ -359,28 +419,32 @@ nonisolated enum WBBinaryCodec {
                 name: sc.name,
                 centerX: center.x,
                 centerY: center.y,
-                scale: rawScale > 0 ? rawScale : 1.0
+                scale: (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
             )
         }
 
         let shapes: [CanvasShape] = try meta.shapes.map { sh in
-            let id = UUID(uuidString: sh.id) ?? UUID()
+            let id = resolveUUID(sh.id)
             let kind = decodeShapeKind(sh.kind)
             let start = try nextPoint()
             let end = try nextPoint()
             let color = try nextColor()
-            let lineWidth = CGFloat(try nextDouble())
-            let rotation = try nextDouble()
+            let rawLineWidth = try nextDouble()
+            let lineWidth = CGFloat((rawLineWidth.isFinite && rawLineWidth > 0) ? rawLineWidth : 2.5)
+            let rawRotation = try nextDouble()
+            let rotation = rawRotation.isFinite ? rawRotation : 0
             let startBind = sh.startBinding.flatMap { b -> ConnectorBinding? in
-                guard let targetId = UUID(uuidString: b.shapeId) else { return nil }
-                return ConnectorBinding(shapeId: targetId, anchor: decodeConnectorAnchor(b.anchor))
+                let trimmed = b.shapeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return ConnectorBinding(shapeId: resolveUUID(trimmed), anchor: decodeConnectorAnchor(b.anchor))
             }
             let endBind = sh.endBinding.flatMap { b -> ConnectorBinding? in
-                guard let targetId = UUID(uuidString: b.shapeId) else { return nil }
-                return ConnectorBinding(shapeId: targetId, anchor: decodeConnectorAnchor(b.anchor))
+                let trimmed = b.shapeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return ConnectorBinding(shapeId: resolveUUID(trimmed), anchor: decodeConnectorAnchor(b.anchor))
             }
             let trimmedLabel = sh.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            var shape = CanvasShape(
+            let shape = CanvasShape(
                 id: id,
                 kind: kind,
                 start: start,
@@ -396,23 +460,25 @@ nonisolated enum WBBinaryCodec {
                 startArrowhead: ConnectorArrowhead.fromCode(sh.startArrowHead),
                 endArrowhead: ConnectorArrowhead.fromCode(sh.endArrowHead),
                 strokeDash: StrokeDashStyle.fromCode(sh.dashStyle),
-                label: trimmedLabel.isEmpty ? nil : trimmedLabel
+                label: trimmedLabel.isEmpty ? nil : trimmedLabel,
+                zOrder: sh.zOrder.map { Int($0) },
+                groupId: resolveOptionalUUID(sh.groupId)
             )
-            shape.zOrder = sh.zOrder.map { Int($0) }
             return shape
         }
 
         let textLabels: [TextLabel] = try meta.textLabels.map { lbl in
-            let id = UUID(uuidString: lbl.id) ?? UUID()
+            let id = resolveUUID(lbl.id)
             let pos = try nextPoint()
             let rawFontSize = try nextDouble()
             let color = try nextColor()
-            let rotation = try nextDouble()
+            let rawRotation = try nextDouble()
+            let rotation = rawRotation.isFinite ? rawRotation : 0
             var tl = TextLabel(
                 id: id,
                 text: lbl.text,
                 position: pos,
-                fontSize: CGFloat(rawFontSize > 0 ? rawFontSize : 22),
+                fontSize: CGFloat((rawFontSize.isFinite && rawFontSize > 0) ? rawFontSize : 22),
                 codableColor: color,
                 presetIndex: Int(lbl.presetIndex),
                 isBold: lbl.isBold,
@@ -424,7 +490,9 @@ nonisolated enum WBBinaryCodec {
 
         var pdfDocument: PDFCanvasDocument? = nil
         if let pdf = meta.pdfDocument {
-            let pageGap = try nextDouble()
+            let rawPageGap = try nextDouble()
+            let pageGap = (rawPageGap.isFinite && rawPageGap > 0) ? rawPageGap : (rawPageGap == 0 ? 0 : 24)
+            guard pdf.pageCount >= 0 else { throw CodecError.invalidLength }
             var pageSizes: [CodablePoint] = []
             pageSizes.reserveCapacity(pdf.pageCount)
             for _ in 0..<pdf.pageCount {
@@ -451,6 +519,10 @@ nonisolated enum WBBinaryCodec {
                 pdfDoc.applyExtras(extras)
             }
             pdfDocument = pdfDoc
+        }
+
+        guard cursor == floats.count else {
+            throw CodecError.invalidLength
         }
 
         var markdownDocument: MarkdownDocument? = nil

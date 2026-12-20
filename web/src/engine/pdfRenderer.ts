@@ -648,6 +648,7 @@ export async function renderPDFPageCanvasFromDoc(
       annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
     });
     await task.promise;
+    page.cleanup?.();
     return canvas;
   } catch (err) {
     if (!isRenderCancellationError(err)) {
@@ -1010,10 +1011,12 @@ export class PDFPageTileCache {
         if (job.cancelled || this.disposed) {
           canvas.width = 0;
           canvas.height = 0;
+          page.cleanup?.();
           return;
         }
 
         this.putTile(job.key, job.pageIndex, job.bucket, canvas);
+        page.cleanup?.();
         const cbs = Array.from(job.callbacks);
         for (const cb of cbs) cb();
       } catch (err) {

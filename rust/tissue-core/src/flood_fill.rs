@@ -3,6 +3,12 @@ use std::f64::consts::PI;
 use crate::geometry::{point_segment_distance_squared, simplify_rdp, smooth_catmull_rom, Point, Rect};
 
 const MAX_GRID_DIMENSION: f64 = 1024.0;
+const MAX_FLATTEN_DEPTH: u8 = 12;
+
+#[inline]
+fn is_finite_point(p: Point) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierCurveMode {
@@ -30,12 +36,35 @@ pub struct BarrierEllipse {
     pub line_width: f64,
 }
 
-fn flatten_cubic_segment(p0: Point, p1: Point, p2: Point, p3: Point, tol_sq: f64, out: &mut Vec<Point>) {
+fn flatten_cubic_segment(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    p3: Point,
+    tol_sq: f64,
+    depth: u8,
+    out: &mut Vec<Point>,
+) {
+    if !is_finite_point(p0) || !is_finite_point(p1) || !is_finite_point(p2) || !is_finite_point(p3)
+    {
+        if is_finite_point(p3) {
+            out.push(p3);
+        }
+        return;
+    }
     // Subdivide adaptively via de Casteljau when control points deviate from chord p0->p3
     let d1 = point_segment_distance_squared(p1, p0, p3);
     let d2 = point_segment_distance_squared(p2, p0, p3);
-    if d1 <= tol_sq && d2 <= tol_sq {
-        out.push(p3);
+    if !d1.is_finite() || !d2.is_finite() {
+        if is_finite_point(p3) {
+            out.push(p3);
+        }
+        return;
+    }
+    if depth >= MAX_FLATTEN_DEPTH || out.len() > 8192 || (d1 <= tol_sq && d2 <= tol_sq) {
+        if is_finite_point(p3) {
+            out.push(p3);
+        }
         return;
     }
     let m01 = Point::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
@@ -44,43 +73,69 @@ fn flatten_cubic_segment(p0: Point, p1: Point, p2: Point, p3: Point, tol_sq: f64
     let m012 = Point::new((m01.x + m12.x) * 0.5, (m01.y + m12.y) * 0.5);
     let m123 = Point::new((m12.x + m23.x) * 0.5, (m12.y + m23.y) * 0.5);
     let mid = Point::new((m012.x + m123.x) * 0.5, (m012.y + m123.y) * 0.5);
-    // Depth guard via output size check
-    if out.len() > 8192 {
-        out.push(p3);
+    if !is_finite_point(mid) {
+        if is_finite_point(p3) {
+            out.push(p3);
+        }
         return;
     }
-    flatten_cubic_segment(p0, m01, m012, mid, tol_sq, out);
-    flatten_cubic_segment(mid, m123, m23, p3, tol_sq, out);
+    flatten_cubic_segment(p0, m01, m012, mid, tol_sq, depth + 1, out);
+    flatten_cubic_segment(mid, m123, m23, p3, tol_sq, depth + 1, out);
 }
 
-fn flatten_quad_segment(p0: Point, pc: Point, p1: Point, tol_sq: f64, out: &mut Vec<Point>) {
+fn flatten_quad_segment(
+    p0: Point,
+    pc: Point,
+    p1: Point,
+    tol_sq: f64,
+    depth: u8,
+    out: &mut Vec<Point>,
+) {
+    if !is_finite_point(p0) || !is_finite_point(pc) || !is_finite_point(p1) {
+        if is_finite_point(p1) {
+            out.push(p1);
+        }
+        return;
+    }
     let d = point_segment_distance_squared(pc, p0, p1);
-    if d <= tol_sq || out.len() > 8192 {
-        out.push(p1);
+    if !d.is_finite() || depth >= MAX_FLATTEN_DEPTH || out.len() > 8192 || d <= tol_sq {
+        if is_finite_point(p1) {
+            out.push(p1);
+        }
         return;
     }
     let m0 = Point::new((p0.x + pc.x) * 0.5, (p0.y + pc.y) * 0.5);
     let m1 = Point::new((pc.x + p1.x) * 0.5, (pc.y + p1.y) * 0.5);
     let mid = Point::new((m0.x + m1.x) * 0.5, (m0.y + m1.y) * 0.5);
-    flatten_quad_segment(p0, m0, mid, tol_sq, out);
-    flatten_quad_segment(mid, m1, p1, tol_sq, out);
+    if !is_finite_point(mid) {
+        if is_finite_point(p1) {
+            out.push(p1);
+        }
+        return;
+    }
+    flatten_quad_segment(p0, m0, mid, tol_sq, depth + 1, out);
+    flatten_quad_segment(mid, m1, p1, tol_sq, depth + 1, out);
 }
 
 fn flatten_cubic_sequence(pts: &[Point], tol_sq: f64) -> Vec<Point> {
     if pts.len() < 4 {
-        return pts.to_vec();
+        return pts.iter().copied().filter(|&p| is_finite_point(p)).collect();
     }
     let mut out = Vec::with_capacity(pts.len() * 3);
-    out.push(pts[0]);
+    if is_finite_point(pts[0]) {
+        out.push(pts[0]);
+    }
     let mut cur = pts[0];
     let mut i = 1;
     while i + 2 < pts.len() {
-        flatten_cubic_segment(cur, pts[i], pts[i + 1], pts[i + 2], tol_sq, &mut out);
+        flatten_cubic_segment(cur, pts[i], pts[i + 1], pts[i + 2], tol_sq, 0, &mut out);
         cur = pts[i + 2];
         i += 3;
     }
     while i < pts.len() {
-        out.push(pts[i]);
+        if is_finite_point(pts[i]) {
+            out.push(pts[i]);
+        }
         i += 1;
     }
     out
@@ -89,14 +144,16 @@ fn flatten_cubic_sequence(pts: &[Point], tol_sq: f64) -> Vec<Point> {
 fn flatten_barrier_polyline(item: &BarrierPolyline<'_>, tol_canvas: f64) -> Vec<Point> {
     let pts = item.points;
     if pts.len() < 2 {
-        return pts.to_vec();
+        return pts.iter().copied().filter(|&p| is_finite_point(p)).collect();
     }
     let tol_sq = (tol_canvas * tol_canvas).max(1e-4);
     match item.mode {
-        BarrierCurveMode::Polyline => pts.to_vec(),
+        BarrierCurveMode::Polyline => pts.iter().copied().filter(|&p| is_finite_point(p)).collect(),
         BarrierCurveMode::ClosedPolygon => {
-            let mut out = pts.to_vec();
-            out.push(pts[0]);
+            let mut out: Vec<Point> = pts.iter().copied().filter(|&p| is_finite_point(p)).collect();
+            if let Some(&first) = out.first() {
+                out.push(first);
+            }
             out
         }
         BarrierCurveMode::CatmullRomStroke => {
@@ -106,20 +163,24 @@ fn flatten_barrier_polyline(item: &BarrierPolyline<'_>, tol_canvas: f64) -> Vec<
                     return flatten_cubic_sequence(&smoothed, tol_sq);
                 }
             }
-            pts.to_vec()
+            pts.iter().copied().filter(|&p| is_finite_point(p)).collect()
         }
         BarrierCurveMode::QuadSplineStroke => {
             let mut out = Vec::with_capacity(pts.len() * 2);
-            out.push(pts[0]);
+            if is_finite_point(pts[0]) {
+                out.push(pts[0]);
+            }
             let mut cur = pts[0];
             let mut prev = pts[0];
             for &pt in pts.iter().skip(1) {
                 let mid = Point::new((prev.x + pt.x) * 0.5, (prev.y + pt.y) * 0.5);
-                flatten_quad_segment(cur, prev, mid, tol_sq, &mut out);
+                flatten_quad_segment(cur, prev, mid, tol_sq, 0, &mut out);
                 cur = mid;
                 prev = pt;
             }
-            out.push(prev);
+            if is_finite_point(prev) {
+                out.push(prev);
+            }
             out
         }
         BarrierCurveMode::CubicBezier => flatten_cubic_sequence(pts, tol_sq),
@@ -137,8 +198,20 @@ fn rasterize_capsule_segment(
     by: f64,
     radius_px: f64,
 ) {
+    if !ax.is_finite()
+        || !ay.is_finite()
+        || !bx.is_finite()
+        || !by.is_finite()
+        || !radius_px.is_finite()
+        || radius_px < 0.0
+    {
+        return;
+    }
     let eff_r = radius_px + 0.25;
     let r_sq = eff_r * eff_r;
+    if !r_sq.is_finite() {
+        return;
+    }
     let min_x = ((ax.min(bx) - eff_r).floor() as isize).max(0) as usize;
     let max_x = ((ax.max(bx) + eff_r).ceil() as isize).min(w as isize - 1);
     let min_y = ((ay.min(by) - eff_r).floor() as isize).max(0) as usize;
@@ -151,7 +224,15 @@ fn rasterize_capsule_segment(
 
     let abx = bx - ax;
     let aby = by - ay;
-    let len_sq = abx * abx + aby * aby;
+    let seg_len = abx.hypot(aby);
+    if !seg_len.is_finite() {
+        return;
+    }
+    let (ux, uy) = if seg_len > 0.0 {
+        (abx / seg_len, aby / seg_len)
+    } else {
+        (0.0, 0.0)
+    };
 
     for y in min_y..=max_y {
         let py = y as f64 + 0.5;
@@ -161,14 +242,14 @@ fn rasterize_capsule_segment(
                 continue;
             }
             let px = x as f64 + 0.5;
-            let dist_sq = if len_sq <= 0.0 {
+            let dist_sq = if seg_len <= 0.0 {
                 let dx = px - ax;
                 let dy = py - ay;
                 dx * dx + dy * dy
             } else {
-                let t = (((px - ax) * abx + (py - ay) * aby) / len_sq).clamp(0.0, 1.0);
-                let cx = ax + t * abx;
-                let cy = ay + t * aby;
+                let proj = ((px - ax) * ux + (py - ay) * uy).clamp(0.0, seg_len);
+                let cx = ax + proj * ux;
+                let cy = ay + proj * uy;
                 let dx = px - cx;
                 let dy = py - cy;
                 dx * dx + dy * dy
@@ -216,7 +297,18 @@ fn rasterize_ellipse_pixels(
     grid_scale: f64,
     extra_width: f64,
 ) {
-    let line_w = (ell.line_width + extra_width).max(1.5 / grid_scale);
+    if !ell.cx.is_finite()
+        || !ell.cy.is_finite()
+        || !ell.rx.is_finite()
+        || !ell.ry.is_finite()
+        || !ell.rotation.is_finite()
+        || !ell.line_width.is_finite()
+        || ell.rx < 0.0
+        || ell.ry < 0.0
+    {
+        return;
+    }
+    let line_w = (ell.line_width.max(0.0) + extra_width).max(1.5 / grid_scale);
     let radius_px = (line_w * 0.5) * grid_scale;
     let perimeter_px = PI * (ell.rx + ell.ry).max(1.0) * grid_scale;
     let steps = (perimeter_px * 0.5).ceil().clamp(32.0, 180.0) as usize;
@@ -515,8 +607,16 @@ pub fn compute_fill_contours(
     polylines: &[BarrierPolyline<'_>],
     ellipses: &[BarrierEllipse],
 ) -> Option<Vec<Vec<Point>>> {
+    if !is_finite_point(tap_point)
+        || !gap_tolerance.is_finite()
+        || !region.is_valid()
+        || !region.max_x().is_finite()
+        || !region.max_y().is_finite()
+    {
+        return None;
+    }
     if let Some(cb) = clip_bounds {
-        if !cb.contains_point(tap_point) {
+        if !cb.is_valid() || !cb.contains_point(tap_point) {
             return None;
         }
     }
@@ -524,12 +624,20 @@ pub fn compute_fill_contours(
         return None;
     }
     let max_dim = region.width.max(region.height);
-    let grid_scale = (2.0f64).min(MAX_GRID_DIMENSION / max_dim);
-    let w = (region.width * grid_scale).ceil() as usize;
-    let h = (region.height * grid_scale).ceil() as usize;
-    if w < 4 || h < 4 {
+    if !max_dim.is_finite() || max_dim <= 0.0 {
         return None;
     }
+    let grid_scale = (2.0f64).min(MAX_GRID_DIMENSION / max_dim);
+    if !(grid_scale > 0.0 && grid_scale.is_finite() && (1.0 / grid_scale).is_finite()) {
+        return None;
+    }
+    let wf = (region.width * grid_scale).ceil();
+    let hf = (region.height * grid_scale).ceil();
+    if !(wf.is_finite() && hf.is_finite() && wf >= 4.0 && hf >= 4.0 && wf <= 4096.0 && hf <= 4096.0) {
+        return None;
+    }
+    let w = wf as usize;
+    let h = hf as usize;
 
     let mut barrier = vec![0u8; w * h];
     let extra_width = gap_tolerance.max(0.0) * 2.0;
@@ -537,7 +645,12 @@ pub fn compute_fill_contours(
 
     for item in polylines {
         let flat = flatten_barrier_polyline(item, flatten_tol);
-        let line_w = (item.line_width + extra_width).max(1.5 / grid_scale);
+        let raw_lw = if item.line_width.is_finite() {
+            item.line_width.max(0.0)
+        } else {
+            0.0
+        };
+        let line_w = (raw_lw + extra_width).max(1.5 / grid_scale);
         let radius_px = (line_w * 0.5) * grid_scale;
         rasterize_polyline_pixels(&mut barrier, w, h, &flat, region, grid_scale, radius_px);
     }
@@ -657,9 +770,20 @@ fn fill_polygon_even_odd(
             for i in 0..n {
                 let pi = lp[i];
                 let pj = lp[j];
+                if !is_finite_point(pi) || !is_finite_point(pj) {
+                    j = i;
+                    continue;
+                }
                 if (pi.y > scan_y) != (pj.y > scan_y) {
-                    let ix = pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y);
-                    crossings.push((ix - region.x) * grid_scale);
+                    let dy = pj.y - pi.y;
+                    if dy != 0.0 && dy.is_finite() {
+                        let t = (scan_y - pi.y) / dy;
+                        let ix = (1.0 - t) * pi.x + t * pj.x;
+                        let gx = (ix - region.x) * grid_scale;
+                        if gx.is_finite() {
+                            crossings.push(gx);
+                        }
+                    }
                 }
                 j = i;
             }
@@ -691,6 +815,9 @@ fn contour_bbox(contours: &[Vec<Point>]) -> Option<Rect> {
     let mut found = false;
     for lp in contours {
         for &p in lp {
+            if !is_finite_point(p) {
+                continue;
+            }
             if p.x < min_x { min_x = p.x; }
             if p.x > max_x { max_x = p.x; }
             if p.y < min_y { min_y = p.y; }
@@ -699,7 +826,13 @@ fn contour_bbox(contours: &[Vec<Point>]) -> Option<Rect> {
         }
     }
     if found {
-        Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+        let w = max_x - min_x;
+        let h = max_y - min_y;
+        if w.is_finite() && h.is_finite() {
+            Some(Rect::new(min_x, min_y, w, h))
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -727,14 +860,25 @@ pub fn subtract_fill_contours(
         return SubtractFillResult::Unchanged;
     }
     let region = old_box.inset(-4.0, -4.0);
+    if !region.is_valid() || !region.max_x().is_finite() || !region.max_y().is_finite() {
+        return SubtractFillResult::Empty;
+    }
     let max_dim = region.width.max(region.height);
-    if max_dim <= 0.5 {
+    if !max_dim.is_finite() || max_dim <= 0.5 {
         return SubtractFillResult::Empty;
     }
 
     let grid_scale = (2.0f64).min(640.0 / max_dim);
-    let w = ((region.width * grid_scale).ceil() as usize).max(4);
-    let h = ((region.height * grid_scale).ceil() as usize).max(4);
+    if !(grid_scale > 0.0 && grid_scale.is_finite() && (1.0 / grid_scale).is_finite()) {
+        return SubtractFillResult::Empty;
+    }
+    let wf = (region.width * grid_scale).ceil();
+    let hf = (region.height * grid_scale).ceil();
+    if !(wf.is_finite() && hf.is_finite() && wf > 0.0 && hf > 0.0 && wf <= 4096.0 && hf <= 4096.0) {
+        return SubtractFillResult::Empty;
+    }
+    let w = (wf as usize).max(4);
+    let h = (hf as usize).max(4);
 
     let mut buf = vec![0u8; w * h];
     fill_polygon_even_odd(&mut buf, w, h, existing_contours, region, grid_scale, 1);

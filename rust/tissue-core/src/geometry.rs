@@ -203,48 +203,143 @@ pub fn simplify_rdp(points: &[Point], tolerance: f64) -> Vec<Point> {
     out
 }
 
-/// Gaussian pre-filtering (window radius 2) followed by centripetal Catmull-Rom to cubic Bézier
-/// control points `[start, cp1, cp2, p2, cp1, cp2, p3, ...]`.
+/// Corner-preserving, spacing-aware 3-point pre-filter (endpoints pinned) followed by
+/// centripetal Catmull-Rom (`alpha = 0.5`) to cubic Bézier control points
+/// `[start, cp1, cp2, p2, cp1, cp2, p3, ...]` with sharp-corner chord tangents and handle clamping.
 pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
     let n = points.len();
     if n < 3 {
         return points.to_vec();
     }
-    const GAUSS_WEIGHTS: [f64; 5] = [0.061, 0.242, 0.394, 0.242, 0.061];
+
+    // 1. Light, corner-preserving, spacing-aware 3-point filter (endpoints pinned)
     let mut smoothed = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut sx = 0.0;
-        let mut sy = 0.0;
-        let mut sw = 0.0;
-        for (wi, &weight) in GAUSS_WEIGHTS.iter().enumerate() {
-            let idx = i as isize + (wi as isize - 2);
-            if idx >= 0 && (idx as usize) < n {
-                let p = points[idx as usize];
-                sx += p.x * weight;
-                sy += p.y * weight;
-                sw += weight;
-            }
+    smoothed.push(points[0]);
+
+    let cos_sharp = (35.0 * PI / 180.0).cos();
+    let cos_gentle = (15.0 * PI / 180.0).cos();
+
+    for i in 1..(n - 1) {
+        let prev = points[i - 1];
+        let curr = points[i];
+        let next = points[i + 1];
+        let v1x = curr.x - prev.x;
+        let v1y = curr.y - prev.y;
+        let v2x = next.x - curr.x;
+        let v2y = next.y - curr.y;
+        let d1 = v1x.hypot(v1y);
+        let d2 = v2x.hypot(v2y);
+
+        if !(d1 >= 1e-4 && d2 >= 1e-4 && d1.is_finite() && d2.is_finite()) {
+            smoothed.push(curr);
+            continue;
         }
-        if sw > 0.0 {
-            smoothed.push(Point::new(sx / sw, sy / sw));
+        let dist_ratio = d1.max(d2) / d1.min(d2);
+        if dist_ratio > 2.2 {
+            smoothed.push(curr);
+            continue;
+        }
+
+        let cos_theta = (v1x * v2x + v1y * v2y) / (d1 * d2);
+        // Corner preservation: 0 smoothing at sharp bends (>35°), smoothly ramping to 1 on gentle curves (<=15°)
+        let corner_factor = ((cos_theta - cos_sharp) / (cos_gentle - cos_sharp)).clamp(0.0, 1.0);
+        // Spacing awareness: full light smoothing on dense points (<=6pt), fading on sparse fast points
+        let avg_dist = (d1 + d2) * 0.5;
+        let spacing_factor = (1.0 - (avg_dist - 6.0) / 14.0).clamp(0.12, 1.0);
+        let w = 0.22 * corner_factor * spacing_factor;
+
+        if !(w > 1e-4) {
+            smoothed.push(curr);
         } else {
-            smoothed.push(points[i]);
+            let center_w = 1.0 - 2.0 * w;
+            smoothed.push(Point::new(
+                prev.x * w + curr.x * center_w + next.x * w,
+                prev.y * w + curr.y * center_w + next.y * w,
+            ));
         }
+    }
+    smoothed.push(points[n - 1]);
+
+    // 2. Centripetal Catmull-Rom (alpha = 0.5) to cubic Bézier control points
+    //    with 45° sharp-corner chord-tangent preservation and 0.35 * seg_len handle clamping.
+    let corner_tangent_cos = (45.0 * PI / 180.0).cos();
+
+    let is_sharp_vertex = |idx: usize, pts: &[Point]| -> bool {
+        if idx == 0 || idx >= n - 1 {
+            return false;
+        }
+        let a = pts[idx - 1];
+        let b = pts[idx];
+        let c = pts[idx + 1];
+        let v1x = b.x - a.x;
+        let v1y = b.y - a.y;
+        let v2x = c.x - b.x;
+        let v2y = c.y - b.y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if !(l1 >= 1e-4 && l2 >= 1e-4 && l1.is_finite() && l2.is_finite()) {
+            return false;
+        }
+        (v1x * v2x + v1y * v2y) / (l1 * l2) < corner_tangent_cos
+    };
+
+    #[inline]
+    fn clamp_handle(anchor: Point, handle: Point, max_len: f64) -> Point {
+        let dx = handle.x - anchor.x;
+        let dy = handle.y - anchor.y;
+        let len = dx.hypot(dy);
+        if len <= max_len || len < 1e-6 || !len.is_finite() {
+            return handle;
+        }
+        let s = max_len / len;
+        Point::new(anchor.x + dx * s, anchor.y + dy * s)
     }
 
     let mut result = Vec::with_capacity(1 + (n - 1) * 3);
     result.push(smoothed[0]);
+
     for i in 0..(n - 1) {
-        let p0 = if i > 0 { smoothed[i - 1] } else { smoothed[i] };
         let p1 = smoothed[i];
         let p2 = smoothed[i + 1];
-        let p3 = if i + 2 < n { smoothed[i + 2] } else { smoothed[i + 1] };
-        let cp1 = Point::new(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
-        let cp2 = Point::new(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
+        let seg_len = (p2.x - p1.x).hypot(p2.y - p1.y);
+        let d12 = seg_len.sqrt().max(1e-4);
+        let max_handle_len = seg_len * 0.35;
+
+        let cp1 = if i == 0 || is_sharp_vertex(i, &smoothed) {
+            Point::new(p1.x + (p2.x - p1.x) / 3.0, p1.y + (p2.y - p1.y) / 3.0)
+        } else {
+            let p0 = smoothed[i - 1];
+            let d01 = (p1.x - p0.x).hypot(p1.y - p0.y).sqrt().max(1e-4);
+            let denom = d01 + d12;
+            let t1x = ((p1.x - p0.x) / d01) * (d12 / denom) + ((p2.x - p1.x) / d12) * (d01 / denom);
+            let t1y = ((p1.y - p0.y) / d01) * (d12 / denom) + ((p2.y - p1.y) / d12) * (d01 / denom);
+            clamp_handle(
+                p1,
+                Point::new(p1.x + (t1x * d12) / 3.0, p1.y + (t1y * d12) / 3.0),
+                max_handle_len,
+            )
+        };
+
+        let cp2 = if i + 2 >= n || is_sharp_vertex(i + 1, &smoothed) {
+            Point::new(p2.x - (p2.x - p1.x) / 3.0, p2.y - (p2.y - p1.y) / 3.0)
+        } else {
+            let p3 = smoothed[i + 2];
+            let d23 = (p3.x - p2.x).hypot(p3.y - p2.y).sqrt().max(1e-4);
+            let denom = d12 + d23;
+            let t2x = ((p2.x - p1.x) / d12) * (d23 / denom) + ((p3.x - p2.x) / d23) * (d12 / denom);
+            let t2y = ((p2.y - p1.y) / d12) * (d23 / denom) + ((p3.y - p2.y) / d23) * (d12 / denom);
+            clamp_handle(
+                p2,
+                Point::new(p2.x - (t2x * d12) / 3.0, p2.y - (t2y * d12) / 3.0),
+                max_handle_len,
+            )
+        };
+
         result.push(cp1);
         result.push(cp2);
         result.push(p2);
     }
+
     result
 }
 

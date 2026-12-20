@@ -6,6 +6,7 @@ import {
   type PDFPageTileCache,
 } from '../engine/pdfRenderer';
 import type { PDFCanvasDocument, PDFNormalizedRect } from '../types/model';
+import { downloadBlob } from '../utils/downloadBlob';
 import { Icon } from './Icons';
 import { PDFCropOverlay } from './PDFCropOverlay';
 
@@ -382,7 +383,6 @@ export const PDFPageOrganizer: React.FC<PDFPageOrganizerProps> = ({
       const copy = new Uint8Array(extracted.byteLength);
       copy.set(extracted);
       const blob = new Blob([copy], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
       const safeBase = (boardName || 'document')
         .replace(/\.pdf$/i, '')
         .replace(/[^a-z0-9\-_ ]+/gi, '_')
@@ -391,13 +391,7 @@ export const PDFPageOrganizer: React.FC<PDFPageOrganizerProps> = ({
         selectedList.length === 1
           ? `p${selectedList[0] + 1}`
           : `p${selectedList[0] + 1}-${selectedList[selectedList.length - 1] + 1}`;
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeBase}-${rangeLabel}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, `${safeBase}-${rangeLabel}.pdf`);
     }, `Extracted ${selectedList.length} ${selectedList.length === 1 ? 'page' : 'pages'}.`);
   };
 

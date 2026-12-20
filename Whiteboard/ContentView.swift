@@ -376,7 +376,7 @@ struct ContentView: View {
                             windowHeight: windowHeight,
                             toolbarTooltipEdge: toolbarTooltipEdge,
                             showZoomPill: showZoomPill,
-                            selectedObjectOverlayRect: selectedObjectOverlayRect,
+                            isCustomizingToolbar: isCustomizingToolbar,
                             showScenes: $showScenes,
                             showSettingsSidebar: $showSettingsSidebar,
                             showImageImporter: $showImageImporter,
@@ -783,26 +783,6 @@ struct ContentView: View {
         model.hasSelectedItems
     }
 
-    private var selectedObjectOverlayRect: CGRect? {
-        _ = model.imageOverlayRevision
-        guard model.isToolbarVisible,
-              !isCustomizingToolbar,
-              (!model.isPDFMode || model.isPDFAnnotationMode),
-              model.currentTool.isSelectionTool,
-              model.hasSelectedItems,
-              !model.isEditingText,
-              !model.isActivelyTransformingSelection,
-              let box = model.currentSelectionBoundsRect else { return nil }
-        let safeScale = max(model.currentViewportScale, 0.01)
-        let offset = model.currentViewportOffset
-        return CGRect(
-            x: box.minX * safeScale + offset.width,
-            y: box.minY * safeScale + offset.height,
-            width: max(0, box.width * safeScale),
-            height: max(0, box.height * safeScale)
-        )
-    }
-
     @ViewBuilder
     private var dockedSecondaryPanel: some View {
         let edge = model.appSettings.toolbarDockEdge
@@ -838,7 +818,7 @@ struct ContentView: View {
             } else if model.isToolbarVisible && model.isPDFMode && activePDFSubBar == .viewOptions {
                 pdfViewOptionsSubBar
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && selectedObjectOverlayRect == nil && !model.isEditingText {
+            } else if model.isToolbarVisible && (!model.isPDFMode || model.isPDFAnnotationMode) && model.currentTool.isSelectionTool && hasActiveSelection && model.isActivelyTransformingSelection && !model.isEditingText {
                 selectionActionPill
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isToolbarVisible, (!model.isPDFMode || model.isPDFAnnotationMode), let tool = settingsTool, !tool.isSelectionTool, tool != .text {
@@ -1327,138 +1307,14 @@ struct ContentView: View {
 
     @ViewBuilder
     private func pdfReaderZoomCluster(isVertical: Bool) -> some View {
-        let isZoomLocked = model.isCanvasZoomLocked
-        let zoomPct = Int((model.zoomDisplayScale * 100).rounded())
-        let zoomModeTooltip: String = {
-            if isZoomLocked { return "Zoom is locked (⌘L to unlock)" }
-            switch model.pdfZoomMode {
-            case .fitHeight: return "Fit Height (\(zoomPct)%) — Click for Fit Width"
-            case .fitWidth: return "Fit Width (\(zoomPct)%) — Click for Free Zoom"
-            case .free: return "Free Zoom (\(zoomPct)%) — Click for Fit Height"
-            }
-        }()
-        let zoomLayout = isVertical
-            ? AnyLayout(VStackLayout(spacing: 1))
-            : AnyLayout(HStackLayout(spacing: 1))
-
-        zoomLayout {
-            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
-                Button(action: {
-                    showSettings = false
-                    model.zoomOutPDF()
-                }) {
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
-                        .foregroundColor(.primary)
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                        .pencilHoverEffect()
-                }
-                .buttonStyle(.plain)
-                .disabled(isZoomLocked)
-                .opacity(isZoomLocked ? 0.42 : 1.0)
-                .fastTooltip(
-                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom Out",
-                    shortcut: isZoomLocked ? nil : "⌘-",
-                    edge: toolbarTooltipEdge
-                )
-                .pointingHand()
-            }
-
-            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
-                Button(action: {
-                    showSettings = false
-                    model.cyclePDFZoomMode()
-                }) {
-                    Group {
-                        switch model.pdfZoomMode {
-                        case .fitHeight:
-                            Image(systemName: "arrow.up.and.down")
-                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                        case .fitWidth:
-                            Image(systemName: "arrow.left.and.right")
-                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                        case .free:
-                            Text("\(zoomPct)%")
-                                .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, isVertical ? 4 : 7)
-                    .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
-                    .background(
-                        model.pdfZoomMode != .free
-                            ? Color.accentColor.opacity(0.12)
-                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
-                    )
-                    .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .pencilHoverEffect()
-                }
-                .buttonStyle(.plain)
-                .disabled(isZoomLocked)
-                .opacity(isZoomLocked ? 0.42 : 1.0)
-                .fastTooltip(zoomModeTooltip, edge: toolbarTooltipEdge)
-                .pointingHand()
-            }
-
-            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
-                Button(action: {
-                    showSettings = false
-                    model.zoomInPDF()
-                }) {
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
-                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
-                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
-                        .foregroundColor(.primary)
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                        .pencilHoverEffect()
-                }
-                .buttonStyle(.plain)
-                .disabled(isZoomLocked)
-                .opacity(isZoomLocked ? 0.42 : 1.0)
-                .fastTooltip(
-                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom In",
-                    shortcut: isZoomLocked ? nil : "⌘+",
-                    edge: toolbarTooltipEdge
-                )
-                .pointingHand()
-            }
-        }
-
-        ToolbarHoverTracker { isHovered in
-            Button(action: {
-                showSettings = false
-                model.toggleZoomLock()
-            }) {
-                Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
-                    .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
-                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
-                    .background(
-                        isZoomLocked
-                            ? Color.accentColor.opacity(0.18)
-                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
-                    )
-                    .foregroundColor(isZoomLocked ? .accentColor : .primary)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                    .freeformToolbarToolDepth(
-                        isActive: isZoomLocked,
-                        isHovered: isHovered,
-                        activeColor: .accentColor,
-                        isDark: model.appSettings.isDarkMode
-                    )
-                    .pencilHoverEffect()
-            }
-            .buttonStyle(.plain)
-            .fastTooltip(isZoomLocked ? "Unlock Zoom" : "Lock Zoom", shortcut: "⌘L", edge: toolbarTooltipEdge)
-            .pointingHand()
-        }
+        PDFZoomClusterView(
+            model: model,
+            isVertical: isVertical,
+            toolbarNavBtnW: toolbarNavBtnW,
+            toolbarBtnMinH: toolbarBtnMinH,
+            toolbarTooltipEdge: toolbarTooltipEdge,
+            showSettings: $showSettings
+        )
     }
 
     @ViewBuilder
@@ -5843,13 +5699,157 @@ private struct ContentPDFAnnotationSubBarView: View {
     }
 }
 
+private struct PDFZoomClusterView: View {
+    var model: DrawingModel
+    let isVertical: Bool
+    let toolbarNavBtnW: CGFloat
+    let toolbarBtnMinH: CGFloat
+    let toolbarTooltipEdge: Edge
+    @Binding var showSettings: Bool
+
+    var body: some View {
+        let isZoomLocked = model.isCanvasZoomLocked
+        let zoomPct = Int((model.zoomDisplayScale * 100).rounded())
+        let zoomModeTooltip: String = {
+            if isZoomLocked { return "Zoom is locked (⌘L to unlock)" }
+            switch model.pdfZoomMode {
+            case .fitHeight: return "Fit Height (\(zoomPct)%) — Click for Fit Width"
+            case .fitWidth: return "Fit Width (\(zoomPct)%) — Click for Free Zoom"
+            case .free: return "Free Zoom (\(zoomPct)%) — Click for Fit Height"
+            }
+        }()
+        let zoomLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 1))
+            : AnyLayout(HStackLayout(spacing: 1))
+
+        zoomLayout {
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.zoomOutPDF()
+                }) {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(
+                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom Out",
+                    shortcut: isZoomLocked ? nil : "⌘-",
+                    edge: toolbarTooltipEdge
+                )
+                .pointingHand()
+            }
+
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.cyclePDFZoomMode()
+                }) {
+                    Group {
+                        switch model.pdfZoomMode {
+                        case .fitHeight:
+                            Image(systemName: "arrow.up.and.down")
+                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        case .fitWidth:
+                            Image(systemName: "arrow.left.and.right")
+                                .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        case .free:
+                            Text("\(zoomPct)%")
+                                .font(.system(size: isVertical ? 10.5 : 11.5, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, isVertical ? 4 : 7)
+                    .frame(minWidth: isVertical ? toolbarNavBtnW + 2 : 46, minHeight: toolbarBtnMinH)
+                    .background(
+                        model.pdfZoomMode != .free
+                            ? Color.accentColor.opacity(0.12)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(model.pdfZoomMode != .free ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(zoomModeTooltip, edge: toolbarTooltipEdge)
+                .pointingHand()
+            }
+
+            ToolbarHoverTracker(enabled: !isZoomLocked) { isHovered in
+                Button(action: {
+                    showSettings = false
+                    model.zoomInPDF()
+                }) {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: toolbarNavBtnW > 30 ? 14 : 12.5, weight: .semibold))
+                        .frame(width: toolbarNavBtnW + 2, height: toolbarBtnMinH)
+                        .background(isHovered ? Color.primary.opacity(0.14) : .clear)
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .disabled(isZoomLocked)
+                .opacity(isZoomLocked ? 0.42 : 1.0)
+                .fastTooltip(
+                    isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Zoom In",
+                    shortcut: isZoomLocked ? nil : "⌘+",
+                    edge: toolbarTooltipEdge
+                )
+                .pointingHand()
+            }
+        }
+
+        ToolbarHoverTracker { isHovered in
+            Button(action: {
+                showSettings = false
+                model.toggleZoomLock()
+            }) {
+                Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
+                    .font(.system(size: toolbarNavBtnW > 30 ? 14.5 : 13, weight: .semibold))
+                    .frame(width: toolbarNavBtnW + 6, height: toolbarBtnMinH)
+                    .background(
+                        isZoomLocked
+                            ? Color.accentColor.opacity(0.18)
+                            : (isHovered ? Color.primary.opacity(0.14) : .clear)
+                    )
+                    .foregroundColor(isZoomLocked ? .accentColor : .primary)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .freeformToolbarToolDepth(
+                        isActive: isZoomLocked,
+                        isHovered: isHovered,
+                        activeColor: .accentColor,
+                        isDark: model.appSettings.isDarkMode
+                    )
+                    .pencilHoverEffect()
+            }
+            .buttonStyle(.plain)
+            .fastTooltip(isZoomLocked ? "Unlock Zoom" : "Lock Zoom", shortcut: "⌘L", edge: toolbarTooltipEdge)
+            .pointingHand()
+        }
+    }
+}
+
 private struct ContentCanvasHUDAndOverlaysView: View {
     var model: DrawingModel
     let windowWidth: CGFloat
     let windowHeight: CGFloat
     let toolbarTooltipEdge: Edge
     let showZoomPill: Bool
-    let selectedObjectOverlayRect: CGRect?
+    let isCustomizingToolbar: Bool
     @State private var selectionPillSize: CGSize = CGSize(width: 370, height: 42)
     @Binding var showScenes: Bool
     @Binding var showSettingsSidebar: Bool
@@ -5903,6 +5903,26 @@ private struct ContentCanvasHUDAndOverlaysView: View {
                 .zIndex(30)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
         }
+    }
+
+    private var selectedObjectOverlayRect: CGRect? {
+        _ = model.imageOverlayRevision
+        guard model.isToolbarVisible,
+              !isCustomizingToolbar,
+              (!model.isPDFMode || model.isPDFAnnotationMode),
+              model.currentTool.isSelectionTool,
+              model.hasSelectedItems,
+              !model.isEditingText,
+              !model.isActivelyTransformingSelection,
+              let box = model.currentSelectionBoundsRect else { return nil }
+        let safeScale = max(model.currentViewportScale, 0.01)
+        let offset = model.currentViewportOffset
+        return CGRect(
+            x: box.minX * safeScale + offset.width,
+            y: box.minY * safeScale + offset.height,
+            width: max(0, box.width * safeScale),
+            height: max(0, box.height * safeScale)
+        )
     }
 
     @ViewBuilder

@@ -19,7 +19,7 @@ const appVersion = process.env.VITE_APP_VERSION || pkg.version;
 function productionCspPlugin(): Plugin {
   const cspContent = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+    "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' blob:",
@@ -27,7 +27,9 @@ function productionCspPlugin(): Plugin {
     "worker-src 'self' blob:",
     "frame-src 'self' blob:",
     "object-src 'self' blob:",
-    "connect-src 'self' data: blob: https://api.dictionaryapi.dev",
+    isDesktopBuild
+      ? "connect-src 'self' data: blob: https://api.dictionaryapi.dev"
+      : "connect-src 'self' data: blob: https://api.dictionaryapi.dev https://api.github.com",
     "base-uri 'self'",
     "form-action 'none'",
   ].join('; ');
@@ -266,9 +268,15 @@ export default defineConfig({
             },
             workbox: {
               // Exclude `webmanifest` here because vite-plugin-pwa injects `manifest.webmanifest`
-              // via `additionalManifestEntries`; exclude `*_nowasm_fallback.js` (~461 KB) from eager precache.
-              globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,wasm,txt,woff2}'],
-              globIgnores: ['**/pdfjs/wasm/*_nowasm_fallback.js'],
+              // via `additionalManifestEntries`; exclude `*_nowasm_fallback.js` (~461 KB) and
+              // `node-forge-*.js` (~299 KB) from eager precache while precaching Standard 14 PDF fonts & ICCs.
+              globPatterns: [
+                '**/*.{js,mjs,css,html,png,svg,ico,wasm,txt,woff2}',
+                'pdfjs/standard_fonts/**/*.{pfb,ttf,otf}',
+                'pdfjs/iccs/**/*.icc',
+                'pdfjs/LICENSE',
+              ],
+              globIgnores: ['**/pdfjs/wasm/*_nowasm_fallback.js', '**/node-forge-*.js'],
               maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
               runtimeCaching: [
                 {
@@ -278,6 +286,20 @@ export default defineConfig({
                     cacheName: 'pdfjs-runtime-assets',
                     expiration: {
                       maxEntries: 256,
+                      maxAgeSeconds: 365 * 24 * 60 * 60,
+                    },
+                    cacheableResponse: {
+                      statuses: [0, 200],
+                    },
+                  },
+                },
+                {
+                  urlPattern: /node-forge-[^/]+\.js$/,
+                  handler: 'CacheFirst',
+                  options: {
+                    cacheName: 'lazy-crypto-chunks',
+                    expiration: {
+                      maxEntries: 8,
                       maxAgeSeconds: 365 * 24 * 60 * 60,
                     },
                     cacheableResponse: {

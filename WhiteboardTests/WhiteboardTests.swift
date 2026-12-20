@@ -5929,4 +5929,98 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.fills.count, 1)
         XCTAssertEqual(model.strokes.count, 1)
     }
+
+    func testAuditV3BinaryZeroIndexedPDFGroupIDsPersistenceAndMarkdownTraversal() throws {
+        // 1. WBBinaryCodec returns 0-indexed pdfData and preserves groupId across Stroke, FillShape, CanvasShape
+        let gid = UUID()
+        let rawPDF = Data("%PDF-1.7\n".utf8) + Data(repeating: 0x41, count: 200) + Data("\n%%EOF\n".utf8)
+        let pdfDoc = PDFCanvasDocument(pdfData: rawPDF, pageSizes: [CodablePoint(CGPoint(x: 612, y: 792))])
+        let stroke = Stroke(
+            points: [CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 40)],
+            color: .black,
+            lineWidth: 2,
+            isEraser: false,
+            presetIndex: 0,
+            groupId: gid
+        )
+        let fill = FillShape(
+            contours: [[CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 10), CGPoint(x: 40, y: 40)]],
+            color: .red,
+            opacity: 0.8,
+            presetIndex: 0,
+            groupId: gid
+        )
+        let shape = CanvasShape(
+            kind: .rectangle,
+            start: CGPoint(x: 10, y: 10),
+            end: CGPoint(x: 40, y: 40),
+            color: .blue,
+            presetIndex: 0,
+            lineWidth: 2,
+            isFilled: false,
+            groupId: gid
+        )
+        let saveData = SaveData(
+            strokes: [stroke],
+            placedImages: [],
+            fills: [fill],
+            scenes: [],
+            shapes: [shape],
+            textLabels: [],
+            pdfDocument: pdfDoc
+        )
+        let encoded = try WBBinaryCodec.encode(saveData)
+        let decoded = try WBBinaryCodec.decode(encoded)
+        XCTAssertEqual(decoded.pdfDocument?.pdfData.startIndex, 0)
+        XCTAssertEqual(decoded.pdfDocument?.pdfData, rawPDF)
+        XCTAssertEqual(decoded.strokes.first?.groupId, gid)
+        XCTAssertEqual(decoded.fills.first?.groupId, gid)
+        XCTAssertEqual(decoded.shapes.first?.groupId, gid)
+
+        // 2. BoardStore write-generation serialization prevents older async save from clobbering newer sync save
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-audit-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = BoardStore(baseDirectory: tmpDir)
+        let older = SaveData(
+            strokes: [Stroke(points: [CGPoint(x: 1, y: 1)], color: .black, lineWidth: 1, isEraser: false, presetIndex: 0)],
+            placedImages: [],
+            fills: [],
+            scenes: []
+        )
+        let newer = SaveData(
+            strokes: [
+                Stroke(points: [CGPoint(x: 1, y: 1)], color: .black, lineWidth: 1, isEraser: false, presetIndex: 0),
+                Stroke(points: [CGPoint(x: 9, y: 9)], color: .red, lineWidth: 3, isEraser: false, presetIndex: 1),
+            ],
+            placedImages: [],
+            fills: [],
+            scenes: []
+        )
+        let exp = expectation(description: "async save drained")
+        store.saveBoardAsync(id: "race-board", saveData: older) { _ in exp.fulfill() }
+        try store.saveBoardSync(id: "race-board", saveData: newer)
+        wait(for: [exp], timeout: 5.0)
+        store.drainPendingWrites()
+        let reloaded = try store.loadBoard(id: "race-board")
+        XCTAssertEqual(reloaded.strokes.count, 2, "Newer sync save must win over earlier async save")
+
+        // 3. Interior PDF byte mutation (identical length + head/tail 64 bytes) persists updated PDF asset
+        var mutatedPDF = rawPDF
+        mutatedPDF[100] = 0x5A // 'Z' inside interior
+        let mutatedDoc = PDFCanvasDocument(pdfData: mutatedPDF, pageSizes: [CodablePoint(CGPoint(x: 612, y: 792))])
+        try store.saveBoardSync(id: "pdf-mut", saveData: SaveData(strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: pdfDoc))
+        try store.saveBoardSync(id: "pdf-mut", saveData: SaveData(strokes: [], placedImages: [], fills: [], scenes: [], pdfDocument: mutatedDoc))
+        let reloadedPDF = try store.loadBoard(id: "pdf-mut")
+        XCTAssertEqual(reloadedPDF.pdfDocument?.pdfData[100], 0x5A)
+
+        // 4. MarkdownDocumentEngine.resolveImageSource blocks path traversal outside baseDirectoryURL
+        let rootDir = tmpDir.appendingPathComponent("md-root", isDirectory: true)
+        let subDir = rootDir.appendingPathComponent("notes/sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let secretPNG = rootDir.appendingPathComponent("secret.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: secretPNG)
+        let parsed = MarkdownDocumentEngine.parse("![leak](../../secret.png)", baseDirectoryURL: subDir)
+        XCTAssertFalse(parsed.bodyHTML.contains("data:image/png;base64,"))
+    }
 }

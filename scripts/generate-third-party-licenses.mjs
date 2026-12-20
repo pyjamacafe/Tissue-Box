@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Generates repo-root `THIRD_PARTY_LICENSES.txt` with verbatim copyright and license notices
- * for all shipped runtime dependencies and bundled assets across Web/PWA and Electron Desktop.
+ * Generates repo-root `THIRD_PARTY_LICENSES.txt` with copyright and license notices
+ * for all shipped runtime dependencies and bundled assets across CafeScribble
+ * (TissueCore Rust/WASM, Web/PWA, and Electron Desktop).
  *
  * Run whenever runtime dependencies are added or upgraded:
  *   node scripts/generate-third-party-licenses.mjs
@@ -86,11 +87,29 @@ function readNodeForgeBsdEntry() {
     ...entry,
     license: 'BSD-3-Clause (elected from dual license: BSD-3-Clause OR GPL-2.0)',
     text: [
-      'Tissue Box elects the BSD-3-Clause license option from node-forge\'s dual license',
+      'CafeScribble elects the BSD-3-Clause license option from node-forge\'s dual license',
       '(BSD-3-Clause OR GPL-2.0).',
       '',
       bsdBlock,
     ].join('\n'),
+  };
+}
+
+function readKatexEntry() {
+  const base = readPackageEntry(webModules, 'katex');
+  const fontNotice = [
+    'BUNDLED MATH FONTS NOTICE (SIL Open Font License 1.1):',
+    'KaTeX bundles KaTeX_*.woff2, KaTeX_*.woff, and KaTeX_*.ttf math fonts derived from',
+    'Computer Modern and AMSFonts (Copyright (c) 2014-2026 Khan Academy and contributors;',
+    'Copyright (c) American Mathematical Society). The bundled font files in katex/dist/fonts/',
+    'are licensed under the SIL Open Font License, Version 1.1 (OFL-1.1), available at:',
+    '  - https://github.com/KaTeX/katex-fonts/blob/main/LICENSE',
+    '  - https://openfontlicense.org/',
+  ].join('\n');
+  return {
+    ...base,
+    license: 'MIT AND OFL-1.1 (bundled KaTeX .woff2/.woff/.ttf math fonts)',
+    text: `${base.text}\n\n${fontNotice}`,
   };
 }
 
@@ -128,7 +147,7 @@ const webEntries = [
     filePath: join(pdfjsRoot, 'standard_fonts', 'LICENSE_LIBERATION'),
     preamble: [
       'SOURCE CODE AVAILABILITY NOTICE (GPL v2 Section 3):',
-      'Tissue Box redistributes the unmodified LiberationSans-*.ttf font files bundled with',
+      'CafeScribble redistributes the unmodified LiberationSans-*.ttf font files bundled with',
       'Mozilla pdfjs-dist under the GNU General Public License v2 with the Red Hat Font Exception',
       '(reproduced verbatim below). Corresponding upstream font source files are available at:',
       '  - https://github.com/liberationfonts/liberation-fonts',
@@ -197,6 +216,7 @@ const webEntries = [
     ].join('\n'),
   },
   readNodeForgeBsdEntry(),
+  readKatexEntry(),
   readPackageEntry(webModules, 'pdf-lib'),
   readPackageEntry(webModules, '@pdf-lib/standard-fonts'),
   readPackageEntry(webModules, '@pdf-lib/upng'),
@@ -272,20 +292,213 @@ function formatSection(title, entries) {
   return parts.join('\n');
 }
 
+function parseCargoLockVersions(lockPath) {
+  const raw = readFileSync(lockPath, 'utf8').replace(/\r\n/g, '\n');
+  const versions = new Map();
+  for (const block of raw.split('[[package]]')) {
+    const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(block);
+    const verMatch = /^\s*version\s*=\s*"([^"]+)"/m.exec(block);
+    if (nameMatch && verMatch && !versions.has(nameMatch[1])) {
+      versions.set(nameMatch[1], verMatch[1]);
+    }
+  }
+  return versions;
+}
+
+const repoMitBody = readFileSync(resolve(repoRoot, 'LICENSE'), 'utf8')
+  .replace(/\r\n/g, '\n')
+  .split('\n')
+  .filter((line) => !/^Copyright\s+\(c\)/i.test(line.trim()))
+  .join('\n')
+  .trim();
+
+const cargoLockVersions = parseCargoLockVersions(
+  resolve(repoRoot, 'rust', 'tissue-core', 'Cargo.lock')
+);
+
+const RUST_CRATE_SPECS = [
+  {
+    name: 'flate2',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rust-lang/flate2-rs',
+    copyright: 'Copyright (c) 2014 Alex Crichton and flate2 contributors',
+  },
+  {
+    name: 'miniz_oxide',
+    license: 'MIT OR Zlib OR Apache-2.0',
+    homepage: 'https://github.com/Frommi/miniz_oxide',
+    copyright: 'Copyright (c) 2017-2024 oyvindln, Rich Geldreich, and miniz_oxide contributors',
+  },
+  {
+    name: 'crc32fast',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/srijs/rust-crc32fast',
+    copyright: 'Copyright (c) 2018 Sam Rijs and Alex Crichton',
+  },
+  {
+    name: 'adler2',
+    license: '0BSD OR MIT OR Apache-2.0',
+    homepage: 'https://github.com/oyvindln/adler2',
+    copyright: 'Copyright (c) Jonas Schievink and oyvindln',
+  },
+  {
+    name: 'simd-adler32',
+    license: 'MIT',
+    homepage: 'https://github.com/mcountryman/simd-adler32',
+    copyright: 'Copyright (c) 2020 Marvin Countryman',
+  },
+  {
+    name: 'serde',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/serde-rs/serde',
+    copyright: 'Copyright (c) Erick Tryzelaar and David Tolnay',
+  },
+  {
+    name: 'serde_core',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/serde-rs/serde',
+    copyright: 'Copyright (c) Erick Tryzelaar and David Tolnay',
+  },
+  {
+    name: 'serde_derive',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/serde-rs/serde',
+    copyright: 'Copyright (c) Erick Tryzelaar and David Tolnay',
+  },
+  {
+    name: 'serde_json',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/serde-rs/json',
+    copyright: 'Copyright (c) Erick Tryzelaar and David Tolnay',
+  },
+  {
+    name: 'itoa',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/dtolnay/itoa',
+    copyright: 'Copyright (c) David Tolnay',
+  },
+  {
+    name: 'zmij',
+    license: 'MIT',
+    homepage: 'https://github.com/dtolnay/zmij',
+    copyright: 'Copyright (c) David Tolnay and Vitaut',
+  },
+  {
+    name: 'memchr',
+    license: 'Unlicense OR MIT',
+    homepage: 'https://github.com/BurntSushi/memchr',
+    copyright: 'Copyright (c) 2015 Andrew Gallant',
+  },
+  {
+    name: 'sha2',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/RustCrypto/hashes',
+    copyright: 'Copyright (c) 2016-2025 RustCrypto Developers',
+  },
+  {
+    name: 'digest',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/RustCrypto/traits',
+    copyright: 'Copyright (c) 2017-2025 RustCrypto Developers',
+  },
+  {
+    name: 'block-buffer',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/RustCrypto/utils',
+    copyright: 'Copyright (c) 2018-2025 RustCrypto Developers',
+  },
+  {
+    name: 'crypto-common',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/RustCrypto/traits',
+    copyright: 'Copyright (c) 2020-2025 RustCrypto Developers',
+  },
+  {
+    name: 'cpufeatures',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/RustCrypto/utils',
+    copyright: 'Copyright (c) 2020-2025 RustCrypto Developers',
+  },
+  {
+    name: 'generic-array',
+    license: 'MIT',
+    homepage: 'https://github.com/fizyk20/generic-array',
+    copyright: 'Copyright (c) 2015 Bartlomiej Kamiński and Aaron Trent',
+  },
+  {
+    name: 'typenum',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/paholg/typenum',
+    copyright: 'Copyright (c) 2015 Paho Lurie-Gregg and Andre Bogus',
+  },
+  {
+    name: 'cfg-if',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rust-lang/cfg-if',
+    copyright: 'Copyright (c) 2014 Alex Crichton',
+  },
+  {
+    name: 'libc',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rust-lang/libc',
+    copyright: 'Copyright (c) 2014-2025 The Rust Project Developers',
+  },
+  {
+    name: 'wasm-bindgen',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rustwasm/wasm-bindgen',
+    copyright: 'Copyright (c) 2014 Alex Crichton and The wasm-bindgen Developers',
+  },
+  {
+    name: 'wasm-bindgen-shared',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rustwasm/wasm-bindgen',
+    copyright: 'Copyright (c) 2014 Alex Crichton and The wasm-bindgen Developers',
+  },
+  {
+    name: 'once_cell',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/matklad/once_cell',
+    copyright: 'Copyright (c) 2018 Aleksey Kladov',
+  },
+  {
+    name: 'log',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/rust-lang/log',
+    copyright: 'Copyright (c) 2014 The Rust Project Developers',
+  },
+  {
+    name: 'bumpalo',
+    license: 'MIT OR Apache-2.0',
+    homepage: 'https://github.com/fitzgen/bumpalo',
+    copyright: 'Copyright (c) 2019 Nick Fitzgerald',
+  },
+];
+
+const tissueCoreEntries = RUST_CRATE_SPECS.map((spec) => ({
+  name: spec.name,
+  version: cargoLockVersions.get(spec.name) || 'bundled',
+  license: `${spec.license} (MIT elected where multi-licensed)`,
+  homepage: spec.homepage,
+  text: `${spec.copyright}\n\n${repoMitBody}`,
+}));
+
 const header = [
-  'TISSUE BOX — THIRD-PARTY SOFTWARE NOTICES AND LICENSES',
-  '======================================================',
+  'CAFESCRIBBLE — THIRD-PARTY SOFTWARE NOTICES AND LICENSES',
+  '========================================================',
   '',
-  'Tissue Box itself is licensed under the MIT License (see LICENSE).',
+  'CafeScribble itself is licensed under the MIT License (see LICENSE).',
   '',
-  '- Native macOS & iPadOS builds link exclusively against Apple system frameworks',
-  '  and include no third-party libraries.',
-  '- Web / PWA builds incorporate the open-source libraries and PDF runtime assets',
-  '  listed in Section 1 below.',
-  '- Windows & Linux Desktop builds incorporate both Section 1 (renderer/web) and',
-  '  Section 2 (Electron desktop runtime) below. Packaged Electron binaries also',
-  '  include Electron\'s `LICENSE` and Chromium\'s `LICENSES.chromium.html` alongside',
-  '  the application executable.',
+  '- Native macOS, iOS & iPadOS builds link against Apple system frameworks and',
+  '  incorporate the `TissueCore` Rust static library (`rust/tissue-core`), whose',
+  '  open-source crate dependencies are listed in Section 3 below.',
+  '- Web / PWA builds incorporate the open-source libraries, KaTeX math fonts, and',
+  '  PDF runtime assets listed in Section 1 below, plus `TissueCore` compiled to',
+  '  WebAssembly (Section 3 below).',
+  '- Windows & Linux Desktop builds incorporate Section 1 (renderer/web), Section 2',
+  '  (Electron desktop runtime), and Section 3 (`TissueCore` WebAssembly runtime)',
+  '  below. Packaged Electron binaries also include Electron\'s `LICENSE` and',
+  '  Chromium\'s `LICENSES.chromium.html` alongside the application executable.',
   '',
 ].join('\n');
 
@@ -298,14 +511,42 @@ function assertDirectRuntimeDepsCovered(pkgPath, entries, label) {
   }
 }
 
+function assertCargoTomlDepsCovered(cargoTomlPath, entries) {
+  const raw = readFileSync(cargoTomlPath, 'utf8').replace(/\r\n/g, '\n');
+  const covered = new Set(entries.map((e) => e.name));
+  const missing = [];
+  let inDeps = false;
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) {
+      inDeps = /^\[(.*\.)?dependencies\]$/i.test(trimmed);
+      continue;
+    }
+    if (inDeps) {
+      const m = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
+      if (m && !covered.has(m[1])) {
+        missing.push(m[1]);
+      }
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(`Missing direct Rust runtime crates in THIRD_PARTY_LICENSES.txt: ${missing.join(', ')}`);
+  }
+}
+
 assertDirectRuntimeDepsCovered(resolve(repoRoot, 'web', 'package.json'), webEntries, 'web');
 assertDirectRuntimeDepsCovered(resolve(repoRoot, 'desktop', 'package.json'), desktopEntries, 'desktop');
+assertCargoTomlDepsCovered(resolve(repoRoot, 'rust', 'tissue-core', 'Cargo.toml'), tissueCoreEntries);
 
 const output = [
   header,
   formatSection('SECTION 1 — WEB / PWA & RENDERER RUNTIME DEPENDENCIES', webEntries),
   formatSection('SECTION 2 — WINDOWS & LINUX ELECTRON DESKTOP DEPENDENCIES', desktopEntries),
+  formatSection('SECTION 3 — TISSUECORE (RUST STATICLIB & WEBASSEMBLY) RUNTIME CRATES', tissueCoreEntries),
 ].join('\n');
 
 writeFileSync(outFile, output, 'utf8');
-console.log(`Generated ${outFile} (${output.length} bytes, ${webEntries.length} web + ${desktopEntries.length} desktop notices).`);
+console.log(
+  `Generated ${outFile} (${output.length} bytes, ${webEntries.length} web + ${desktopEntries.length} desktop + ${tissueCoreEntries.length} rust notices).`
+);

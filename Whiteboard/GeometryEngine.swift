@@ -2,9 +2,10 @@ import CoreGraphics
 import Foundation
 
 /// 2D uniform-grid spatial hash backed by the shared Rust `tissue-core` grid.
-nonisolated final class SpatialHashGrid {
+nonisolated final class SpatialHashGrid: @unchecked Sendable {
     let cellSize: CGFloat
     fileprivate let rustGrid: RustSpatialHashGrid
+    private let lock = NSLock()
     private var indexedCount: Int = 0
     private var firstId: UUID?
     private var lastId: UUID?
@@ -22,6 +23,8 @@ nonisolated final class SpatialHashGrid {
 
     /// Rebuilds or incrementally updates the index to match `strokes`.
     func sync(with strokes: [Stroke]) {
+        lock.lock()
+        defer { lock.unlock() }
         if strokes.count == indexedCount,
            strokes.first?.id == firstId,
            strokes.last?.id == lastId {
@@ -31,19 +34,25 @@ nonisolated final class SpatialHashGrid {
         // Fast path: one or more strokes were appended to the end.
         if strokes.count > indexedCount {
             if indexedCount == 0 || (strokes.first?.id == firstId && strokes[indexedCount - 1].id == lastId) {
-                appendRange(of: strokes, from: indexedCount)
+                appendRangeLocked(of: strokes, from: indexedCount)
                 return
             }
         }
 
-        rebuild(with: strokes)
+        rebuildLocked(with: strokes)
     }
 
     /// Incrementally inserts newly appended strokes starting at `startIndex` without rebuilding the grid.
     /// Falls back to a full rebuild if the grid is out of sync with the prefix `0..<startIndex`.
     func appendRange(of strokes: [Stroke], from startIndex: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        appendRangeLocked(of: strokes, from: startIndex)
+    }
+
+    private func appendRangeLocked(of strokes: [Stroke], from startIndex: Int) {
         guard startIndex >= 0 && startIndex <= strokes.count else {
-            rebuild(with: strokes)
+            rebuildLocked(with: strokes)
             return
         }
         if startIndex == strokes.count {
@@ -52,12 +61,12 @@ nonisolated final class SpatialHashGrid {
                strokes.last?.id == lastId {
                 return
             }
-            rebuild(with: strokes)
+            rebuildLocked(with: strokes)
             return
         }
         guard startIndex == indexedCount,
               indexedCount == 0 || (strokes.first?.id == firstId && strokes[indexedCount - 1].id == lastId) else {
-            rebuild(with: strokes)
+            rebuildLocked(with: strokes)
             return
         }
         let rects: [CGRect] = (startIndex..<strokes.count).map { idx in
@@ -71,6 +80,12 @@ nonisolated final class SpatialHashGrid {
     }
 
     func rebuild(with strokes: [Stroke]) {
+        lock.lock()
+        defer { lock.unlock() }
+        rebuildLocked(with: strokes)
+    }
+
+    private func rebuildLocked(with strokes: [Stroke]) {
         let rects: [CGRect] = strokes.map { s in
             let b = GeometryEngine.strokeBounds(s)
             return b.isNull ? .zero : b
@@ -82,6 +97,8 @@ nonisolated final class SpatialHashGrid {
     }
 
     func invalidate() {
+        lock.lock()
+        defer { lock.unlock() }
         rustGrid.invalidate()
         indexedCount = 0
         firstId = nil
@@ -91,24 +108,25 @@ nonisolated final class SpatialHashGrid {
     /// Returns sorted stroke indices whose bounding boxes intersect `rect`.
     func queryIndices(in rect: CGRect) -> [Int] {
         guard !rect.isNull, !rect.isEmpty,
-              rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
-              indexedCount > 0 else { return [] }
+              rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite else { return [] }
+        lock.lock()
+        let count = indexedCount
+        lock.unlock()
+        guard count > 0 else { return [] }
         return rustGrid.queryIndices(in: rect)
     }
 }
 
-/// Incrementally builds a bit-identical Gaussian + Catmull-Rom (or quadratic)
-/// `CGPath` for the active in-progress stroke so 120–240Hz drag samples perform
-/// O(1) curve math instead of re-smoothing all prior points on every frame.
-final class IncrementalStrokePath {
-    private static let gaussWeights: [CGFloat] = [0.061, 0.242, 0.394, 0.242, 0.061]
-
+/// Incrementally builds a bit-identical pinned-endpoint centripetal Catmull-Rom
+/// (or quadratic) `CGPath` for the active in-progress stroke so 120–240Hz drag
+/// samples perform O(1) curve math via a bounded tail slice of `smoothCatmullRom`
+/// with zero shape jump on `endStroke()`.
+nonisolated final class IncrementalStrokePath {
     private(set) var strokeId: UUID?
     private(set) var pointCount: Int = 0
     private var isCatmullRom: Bool = false
     private var firstPoint: CGPoint = .zero
     private var lastPoint: CGPoint = .zero
-    private var smoothedPrefix: [CGPoint] = []
     private var finalizedSegmentCount: Int = 0
     private var finalizedPath = CGMutablePath()
     private var quadBuiltCount: Int = 0
@@ -121,27 +139,11 @@ final class IncrementalStrokePath {
         isCatmullRom = false
         firstPoint = .zero
         lastPoint = .zero
-        smoothedPrefix.removeAll(keepingCapacity: true)
         finalizedSegmentCount = 0
         finalizedPath = CGMutablePath()
         quadBuiltCount = 0
         quadLastPoint = .zero
         cachedPath = nil
-    }
-
-    @inline(__always)
-    private static func gaussianPoint(at i: Int, in points: [CGPoint]) -> CGPoint {
-        var sx: CGFloat = 0, sy: CGFloat = 0, sw: CGFloat = 0
-        let count = points.count
-        for w in -2...2 {
-            let idx = i + w
-            guard idx >= 0, idx < count else { continue }
-            let weight = gaussWeights[w + 2]
-            sx += points[idx].x * weight
-            sy += points[idx].y * weight
-            sw += weight
-        }
-        return sw > 0 ? CGPoint(x: sx / sw, y: sy / sw) : points[i]
     }
 
     func path(for stroke: Stroke) -> CGPath? {
@@ -216,40 +218,46 @@ final class IncrementalStrokePath {
             return outPath
         }
 
-        // Exact incremental 5-tap Gaussian + Catmull-Rom cubic Bézier builder:
-        // - Smoothed points 0..<(n - 2) never change when new points are appended.
-        // - Cubic segments 0..<max(0, n - 4) depend only on smoothed[0..<(n - 2)] and are invariant.
-        let targetSmoothed = n - 2
-        if smoothedPrefix.capacity < targetSmoothed {
-            smoothedPrefix.reserveCapacity(max(targetSmoothed, smoothedPrefix.count * 2))
-        }
-        while smoothedPrefix.count < targetSmoothed {
-            smoothedPrefix.append(Self.gaussianPoint(at: smoothedPrefix.count, in: pts))
+        // Exact incremental pinned-endpoint centripetal Catmull-Rom builder via bounded tail slice:
+        // - Segments 0..<max(0, n - 4) depend only on raw points up to index n - 1 and are invariant.
+        // - Passing pts[max(0, finalizedSegmentCount - 3)..<n] (<= 8 points on sequential samples)
+        //   preserves all 5 Gaussian taps + bend angles for segments finalizedSegmentCount..<(n - 1).
+        let targetFinalizedSegs = max(0, n - 4)
+        let sliceStart = max(0, finalizedSegmentCount - 3)
+        let tailSlice = sliceStart == 0 ? pts : Array(pts[sliceStart..<n])
+        let smoothed = GeometryEngine.smoothCatmullRom(tailSlice)
+        let totalTailSegs = tailSlice.count - 1
+        let expectedCount = 1 + totalTailSegs * 3
+
+        guard smoothed.count >= expectedCount, smoothed.count >= 4 else {
+            let p = CGMutablePath()
+            p.move(to: p0)
+            var prev = p0
+            for i in 1..<n {
+                let pt = pts[i]
+                let mid = CGPoint(x: (prev.x + pt.x) / 2, y: (prev.y + pt.y) / 2)
+                p.addQuadCurve(to: mid, control: prev)
+                prev = pt
+            }
+            p.addLine(to: pLast)
+            pointCount = n
+            lastPoint = pLast
+            cachedPath = p
+            return p
         }
 
-        let targetFinalizedSegs = max(0, n - 4)
         if targetFinalizedSegs > 0 && finalizedSegmentCount == 0 {
-            finalizedPath.move(to: smoothedPrefix[0])
+            finalizedPath.move(to: smoothed[0])
         }
         while finalizedSegmentCount < targetFinalizedSegs {
-            let i = finalizedSegmentCount
-            let s0 = i > 0 ? smoothedPrefix[i - 1] : smoothedPrefix[i]
-            let s1 = smoothedPrefix[i]
-            let s2 = smoothedPrefix[i + 1]
-            let s3 = smoothedPrefix[i + 2]
-            let cp1 = CGPoint(x: s1.x + (s2.x - s0.x) / 6, y: s1.y + (s2.y - s0.y) / 6)
-            let cp2 = CGPoint(x: s2.x - (s3.x - s1.x) / 6, y: s2.y - (s3.y - s1.y) / 6)
-            finalizedPath.addCurve(to: s2, control1: cp1, control2: cp2)
+            let localSeg = finalizedSegmentCount - sliceStart
+            let base = 1 + localSeg * 3
+            finalizedPath.addCurve(
+                to: smoothed[base + 2],
+                control1: smoothed[base],
+                control2: smoothed[base + 1]
+            )
             finalizedSegmentCount += 1
-        }
-
-        // Compute only the last 2 volatile Gaussian points and append the remaining 1..4 tail segments.
-        let tailS1 = Self.gaussianPoint(at: n - 2, in: pts)
-        let tailS2 = Self.gaussianPoint(at: n - 1, in: pts)
-        @inline(__always)
-        func smoothedAt(_ idx: Int) -> CGPoint {
-            if idx < smoothedPrefix.count { return smoothedPrefix[idx] }
-            return idx == n - 2 ? tailS1 : tailS2
         }
 
         let outPath: CGMutablePath
@@ -257,17 +265,24 @@ final class IncrementalStrokePath {
             outPath = finalizedPath.mutableCopy() ?? CGMutablePath()
         } else {
             outPath = CGMutablePath()
-            outPath.move(to: smoothedAt(0))
+            outPath.move(to: smoothed[0])
         }
 
-        for i in finalizedSegmentCount..<(n - 1) {
-            let s0 = i > 0 ? smoothedAt(i - 1) : smoothedAt(i)
-            let s1 = smoothedAt(i)
-            let s2 = smoothedAt(i + 1)
-            let s3 = i + 2 < n ? smoothedAt(i + 2) : smoothedAt(i + 1)
-            let cp1 = CGPoint(x: s1.x + (s2.x - s0.x) / 6, y: s1.y + (s2.y - s0.y) / 6)
-            let cp2 = CGPoint(x: s2.x - (s3.x - s1.x) / 6, y: s2.y - (s3.y - s1.y) / 6)
-            outPath.addCurve(to: s2, control1: cp1, control2: cp2)
+        let volatileStartSeg = finalizedSegmentCount - sliceStart
+        if volatileStartSeg < totalTailSegs {
+            for localSeg in volatileStartSeg..<totalTailSegs {
+                let base = 1 + localSeg * 3
+                outPath.addCurve(
+                    to: smoothed[base + 2],
+                    control1: smoothed[base],
+                    control2: smoothed[base + 1]
+                )
+            }
+        }
+        if expectedCount < smoothed.count {
+            for k in expectedCount..<smoothed.count {
+                outPath.addLine(to: smoothed[k])
+            }
         }
 
         pointCount = n
@@ -299,14 +314,14 @@ nonisolated enum GeometryEngine {
     }
 
     /// Returns the center point when `points` represents a single-point tap or
-    /// zero-length stroke (all vertices within sub-pixel tolerance).
+    /// micro-jitter dot stroke (all vertices within 0.5pt / 0.25 squared tolerance, matching Web).
     static func singleDotCenter(for points: [CGPoint]) -> CGPoint? {
         guard let first = points.first else { return nil }
         if points.count == 1 { return first }
         for i in 1..<points.count {
             let dx = points[i].x - first.x
             let dy = points[i].y - first.y
-            if dx * dx + dy * dy > 1e-8 { return nil }
+            if dx * dx + dy * dy > 0.25 { return nil }
         }
         return first
     }
@@ -485,14 +500,16 @@ nonisolated enum GeometryEngine {
         case .fill: targetCode = 4
         }
 
-        let ops = TissueCoreBridge.eraseStrokesOps(
+        guard let ops = TissueCoreBridge.eraseStrokesOps(
             strokes: strokes,
             eraserPoints: eraser.points,
             eraserLineWidth: eraser.lineWidth,
             mode: modeCode,
             target: targetCode,
             grid: spatialGrid?.rustGrid
-        )
+        ) else {
+            return strokes
+        }
 
         var result: [Stroke] = []
         result.reserveCapacity(strokes.count)
@@ -526,11 +543,40 @@ nonisolated enum GeometryEngine {
                     isCatmullRom: orig.isCatmullRom,
                     isSharpie: orig.isSharpie,
                     isHighlighter: orig.isHighlighter,
-                    zOrder: orig.zOrder
+                    zOrder: orig.zOrder,
+                    groupId: orig.groupId
                 ))
             }
         }
         return result
+    }
+
+    /// Erases fills touched or crossed by `eraser` using `TissueCoreBridge.eraseFillsKeptIndices`
+    /// so brush radius and fast segment crossings match Web identically.
+    static func eraseFills(
+        _ fills: [FillShape],
+        with eraser: Stroke,
+        target: EraseTarget
+    ) -> [FillShape] {
+        guard !fills.isEmpty, !eraser.points.isEmpty else { return fills }
+        let targetCode: UInt8
+        switch target {
+        case .all: targetCode = 0
+        case .pen: targetCode = 1
+        case .sharpie: targetCode = 2
+        case .highlighter: targetCode = 3
+        case .fill: targetCode = 4
+        }
+        guard targetCode == 0 || targetCode == 4 else { return fills }
+        let kept = TissueCoreBridge.eraseFillsKeptIndices(
+            fills: fills,
+            eraserPoints: eraser.points,
+            eraserLineWidth: eraser.lineWidth,
+            target: targetCode
+        )
+        return kept.compactMap { idx in
+            (idx >= 0 && idx < fills.count) ? fills[idx] : nil
+        }
     }
 
     // MARK: - Image Resizing

@@ -7,7 +7,7 @@ import AppKit
 
 // MARK: - Markdown AST & Shortcut Formatting Helper
 
-enum MarkdownLineKind: Equatable, Sendable {
+nonisolated enum MarkdownLineKind: Equatable, Sendable {
     case paragraph
     case heading(level: Int) // 1...3
     case bullet(indentLevel: Int)
@@ -17,7 +17,7 @@ enum MarkdownLineKind: Equatable, Sendable {
     case codeBlock(language: String?, isFirst: Bool, isLast: Bool)
 }
 
-struct MarkdownSpan: Equatable, Sendable {
+nonisolated struct MarkdownSpan: Equatable, Sendable {
     var text: String
     var isBold: Bool = false
     var isItalic: Bool = false
@@ -29,7 +29,7 @@ struct MarkdownSpan: Equatable, Sendable {
     var colorPresetIndex: Int? = nil
 }
 
-struct MarkdownLine: Equatable, Sendable {
+nonisolated struct MarkdownLine: Equatable, Sendable {
     var kind: MarkdownLineKind
     var spans: [MarkdownSpan]
 
@@ -59,7 +59,7 @@ struct MarkdownLine: Equatable, Sendable {
     }
 }
 
-struct MarkdownFormatResult: Equatable, Sendable {
+nonisolated struct MarkdownFormatResult: Equatable, Sendable {
     let text: String
     let selectionLocation: Int
     let selectionLength: Int
@@ -80,7 +80,7 @@ nonisolated struct SyntaxToken: Equatable, Sendable {
     let kind: SyntaxTokenKind
 }
 
-enum MarkdownTextEngine {
+nonisolated enum MarkdownTextEngine {
     static let lineHeightMultiplier: CGFloat = 1.28
     static let codePaddingX: CGFloat = 4
     static let codeBlockPaddingX: CGFloat = 10

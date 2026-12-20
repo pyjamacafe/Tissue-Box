@@ -40,7 +40,7 @@ export function ensureTissueCoreSync(): void {
 export async function initTissueCoreWasm(): Promise<void> {
   if (initialized) return;
   const proc = getNodeProcess();
-  if (proc?.versions?.node) {
+  if (proc?.versions?.node && typeof proc.getBuiltinModule === 'function') {
     ensureTissueCoreSync();
     return;
   }

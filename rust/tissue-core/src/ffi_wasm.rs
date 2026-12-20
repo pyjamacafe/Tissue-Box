@@ -567,14 +567,15 @@ impl WasmDecodedWb {
 #[wasm_bindgen]
 pub fn wasm_decode_wb(data: &[u8]) -> Result<WasmDecodedWb, JsValue> {
     let base_addr = data.as_ptr() as usize;
-    let decoded = decode_wb(data).map_err(|err| JsValue::from_str(err.message()))?;
-    let (meta, floats) = decoded.document.into_meta_and_floats();
+    let crate::wb_codec::DecodedWb { document, blobs } =
+        decode_wb(data).map_err(|err| JsValue::from_str(err.message()))?;
+    let (meta, floats) = document.into_meta_and_floats();
     let meta_json = serde_json::to_string(&meta)
         .map_err(|e| JsValue::from_str(&format!("JSON serialize failed: {e}")))?;
 
-    let mut blob_offsets = Vec::with_capacity(decoded.blobs.len());
-    let mut blob_lens = Vec::with_capacity(decoded.blobs.len());
-    for b in &decoded.blobs {
+    let mut blob_offsets = Vec::with_capacity(blobs.len());
+    let mut blob_lens = Vec::with_capacity(blobs.len());
+    for b in &blobs {
         let offset = (b.as_ptr() as usize) - base_addr;
         blob_offsets.push(offset as u32);
         blob_lens.push(b.len() as u32);

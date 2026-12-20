@@ -48,11 +48,15 @@ import {
 
 function decodePoint(raw: unknown): Point {
   if (Array.isArray(raw) && raw.length >= 2) {
-    return { x: Number(raw[0]) || 0, y: Number(raw[1]) || 0 };
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
   }
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
-    return { x: Number(obj.x) || 0, y: Number(obj.y) || 0 };
+    const x = Number(obj.x);
+    const y = Number(obj.y);
+    return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
   }
   return { x: 0, y: 0 };
 }
@@ -64,11 +68,15 @@ function encodeCGPoint(p: Point): [number, number] {
 function decodeColor(raw: unknown): CodableColor {
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
+    const r = Number(obj.r);
+    const g = Number(obj.g);
+    const b = Number(obj.b);
+    const a = obj.a !== undefined ? Number(obj.a) : 1;
     return {
-      r: Number(obj.r) || 0,
-      g: Number(obj.g) || 0,
-      b: Number(obj.b) || 0,
-      a: obj.a !== undefined ? Number(obj.a) : 1,
+      r: Number.isFinite(r) ? r : 0,
+      g: Number.isFinite(g) ? g : 0,
+      b: Number.isFinite(b) ? b : 0,
+      a: Number.isFinite(a) ? a : 1,
     };
   }
   return { r: 0, g: 0, b: 0, a: 1 };
@@ -512,9 +520,12 @@ export function stripDataUrlPrefix(b64: string): string {
 
 export function imageBase64ToDataUrl(b64: string): string {
   if (b64.startsWith('data:')) return b64;
-  // Detect JPEG magic (/9j/) vs WebP (UklGR) vs PNG default
+  // Detect JPEG magic (/9j/), WebP (UklGR), GIF (R0lGOD), SVG (PHN2Zy / PD94bW), BMP (Qk), else PNG default
   if (b64.startsWith('/9j/')) return `data:image/jpeg;base64,${b64}`;
   if (b64.startsWith('UklGR')) return `data:image/webp;base64,${b64}`;
+  if (b64.startsWith('R0lGOD')) return `data:image/gif;base64,${b64}`;
+  if (b64.startsWith('PHN2Zy') || b64.startsWith('PD94bW')) return `data:image/svg+xml;base64,${b64}`;
+  if (b64.startsWith('Qk')) return `data:image/bmp;base64,${b64}`;
   return `data:image/png;base64,${b64}`;
 }
 
@@ -526,6 +537,7 @@ export function imageBase64ToDataUrl(b64: string): string {
 const TBWB_MAGIC = [0x54, 0x42, 0x57, 0x42] as const; // "TBWB"
 export const TBWB_FLAG_MARKDOWN_DOCUMENT = 0x0010;
 export const TBWB_FLAG_Z_ORDER = 0x0020;
+export const TBWB_FLAG_GROUP_IDS = 0x0040;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -1004,6 +1016,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
       isHighlighter: Boolean(s.isHighlighter),
       pointCount: s.points.length,
       zOrder: pushZ(s.zOrder),
+      ...(s.groupId ? { groupId: s.groupId } : {}),
     };
   });
 
@@ -1041,6 +1054,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
       presetIndex: f.presetIndex | 0,
       contourPointCounts,
       zOrder: pushZ(f.zOrder),
+      ...(f.groupId ? { groupId: f.groupId } : {}),
     };
   });
 
@@ -1074,6 +1088,7 @@ export async function encodeWBBinary(data: SaveData): Promise<Uint8Array> {
       dashStyle: strokeDashToCode(dash),
       label: sh.label?.trim() ?? '',
       zOrder: pushZ(sh.zOrder),
+      ...(sh.groupId ? { groupId: sh.groupId } : {}),
     };
   });
 
@@ -1189,6 +1204,7 @@ interface DecodedWbMeta {
     isHighlighter: boolean;
     pointCount: number;
     zOrder?: number | null;
+    groupId?: string | null;
   }>;
   images: Array<{
     id: string;
@@ -1203,6 +1219,7 @@ interface DecodedWbMeta {
     presetIndex: number;
     contourPointCounts: number[];
     zOrder?: number | null;
+    groupId?: string | null;
   }>;
   scenes: Array<{
     id: string;
@@ -1221,6 +1238,7 @@ interface DecodedWbMeta {
     dashStyle: number;
     label: string;
     zOrder?: number | null;
+    groupId?: string | null;
   }>;
   textLabels: Array<{
     id: string;
@@ -1292,6 +1310,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
         isSharpie: s.isSharpie,
         ...(s.isHighlighter ? { isHighlighter: true } : {}),
         ...(s.zOrder !== null && s.zOrder !== undefined ? { zOrder: s.zOrder } : {}),
+        ...(typeof s.groupId === 'string' && s.groupId ? { groupId: s.groupId } : {}),
       };
     });
 
@@ -1338,6 +1357,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
         opacity,
         presetIndex: f.presetIndex,
         ...(f.zOrder !== null && f.zOrder !== undefined ? { zOrder: f.zOrder } : {}),
+        ...(typeof f.groupId === 'string' && f.groupId ? { groupId: f.groupId } : {}),
       };
     });
 
@@ -1403,6 +1423,7 @@ export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
         ...(endArrowhead !== undefined ? { endArrowhead } : {}),
         ...(strokeDash !== undefined ? { strokeDash } : {}),
         ...(label !== undefined ? { label } : {}),
+        ...(typeof sh.groupId === 'string' && sh.groupId ? { groupId: sh.groupId } : {}),
         ...(sh.zOrder !== null && sh.zOrder !== undefined ? { zOrder: sh.zOrder } : {}),
       };
     });

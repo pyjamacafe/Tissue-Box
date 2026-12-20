@@ -410,7 +410,8 @@ describe('iPad/Desktop UX Parity Features', () => {
     const newW = Math.max(...newXs) - Math.min(...newXs);
     expect(newW).toBeGreaterThan(oldW * 1.35);
 
-    // (c) Binary .wb round-trip drops groupId, yet geometric fallback still selects & moves together
+    // (c) Binary .wb round-trip preserves groupId via FLAG_GROUP_IDS (0x0040),
+    // and legacy files without groupId still fall back to geometric selection & move.
     const encoded = await encodeWBBinary({
       strokes: [],
       placedImages: [],
@@ -420,9 +421,15 @@ describe('iPad/Desktop UX Parity Features', () => {
       textLabels: [],
     });
     const decoded = await decodeWBBinary(encoded);
-    expect(decoded.fills[0].groupId).toBeUndefined();
+    expect(decoded.fills[0].groupId).toBe(fl.groupId);
+    expect(decoded.shapes?.[0].groupId).toBe(sh.groupId);
+    const legacyDecoded = {
+      ...decoded,
+      fills: decoded.fills.map(({ groupId: _g, ...rest }) => rest),
+      shapes: (decoded.shapes ?? []).map(({ groupId: _g, ...rest }) => rest),
+    };
     const s3 = new DrawingStore(false);
-    s3.loadSaveData(decoded);
+    s3.loadSaveData(legacyDecoded);
     expect(s3.selectElement({ x: 160, y: 135 }, 1)).toBe(true);
     expect(s3.getSnapshot().selectedShapeIds.length).toBe(1);
     expect(s3.getSnapshot().selectedFillIds.length).toBe(1);

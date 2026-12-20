@@ -119,7 +119,11 @@ nonisolated enum UpdateReleaseHelper {
             ?? lowerAssets.first(where: { $0.0.hasSuffix(".dmg") })?.1
 
         let zip = lowerAssets.first(where: { $0.0.contains("macos") && $0.0.hasSuffix(".zip") })?.1
-            ?? lowerAssets.first(where: { $0.0.hasSuffix(".zip") && !$0.0.contains("ios") })?.1
+            ?? lowerAssets.first(where: {
+                $0.0.hasSuffix(".zip")
+                    && !$0.0.contains("ios")
+                    && ($0.0.contains("mac") || $0.0.contains("darwin") || $0.0.contains("osx"))
+            })?.1
 
         let checksums = lowerAssets.first(where: { $0.0 == "sha256sums.txt" || $0.0.contains("sha256") })?.1
 
@@ -272,7 +276,7 @@ final class UpdateManager {
             do {
                 var request = URLRequest(url: UpdateReleaseHelper.latestReleaseAPIURL)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                request.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 20
 
                 let (data, response) = try await self.session.data(for: request)
@@ -353,17 +357,27 @@ final class UpdateManager {
         activeTask = Task { [weak self] in
             guard let self else { return }
             do {
+                let safeName = (asset.name as NSString).lastPathComponent
+                guard !safeName.isEmpty,
+                      safeName != "..",
+                      safeName != ".",
+                      !safeName.contains("/"),
+                      !safeName.contains("\\") else {
+                    self.state = .error("Invalid update asset filename.")
+                    return
+                }
+
                 let updatesDir = FileManager.default.temporaryDirectory
                     .appendingPathComponent("TissueBoxUpdates", isDirectory: true)
                 try FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
-                let destURL = updatesDir.appendingPathComponent(asset.name)
+                let destURL = updatesDir.appendingPathComponent(safeName)
                 if FileManager.default.fileExists(atPath: destURL.path) {
                     try? FileManager.default.removeItem(at: destURL)
                 }
 
                 // Stream download with live progress + incremental SHA-256 hashing
                 var req = URLRequest(url: asset.browserDownloadURL)
-                req.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                req.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                 let (bytes, response) = try await self.session.bytes(for: req)
                 try Task.checkCancellation()
 
@@ -411,26 +425,32 @@ final class UpdateManager {
 
                 let computedDigest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
 
-                // Verify SHA-256 against SHA256SUMS.txt if provided in the release
+                // Fail-closed SHA-256 verification against SHA256SUMS.txt
                 var checksumVerified = false
                 if let sumAsset = info.checksumAsset {
                     self.state = .verifying(info)
                     var sumReq = URLRequest(url: sumAsset.browserDownloadURL)
-                    sumReq.setValue("TissueBox-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                    sumReq.setValue("CafeScribble-macOS/\(self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
                     let (sumData, sumResp) = try await self.session.data(for: sumReq)
                     try Task.checkCancellation()
-                    if let http = sumResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                    if let http = sumResp as? HTTPURLResponse, http.statusCode == 200,
                        let sumText = String(data: sumData, encoding: .utf8) {
                         let table = UpdateReleaseHelper.parseSHA256Sums(sumText)
-                        if let expectedDigest = table[asset.name] {
+                        if let expectedDigest = table[safeName] ?? table[asset.name] {
                             guard expectedDigest == computedDigest else {
                                 try? FileManager.default.removeItem(at: destURL)
-                                self.state = .error("Checksum mismatch for \(asset.name). Download discarded for safety.")
+                                self.state = .error("Checksum mismatch for \(safeName). Download discarded for safety.")
                                 return
                             }
                             checksumVerified = true
                         }
                     }
+                }
+
+                guard checksumVerified else {
+                    try? FileManager.default.removeItem(at: destURL)
+                    self.state = .error("Could not verify SHA-256 checksum for \(safeName). Update aborted for safety.")
+                    return
                 }
 
                 if useSelfReplace {
@@ -451,6 +471,7 @@ final class UpdateManager {
     private func performInPlaceInstallAndRelaunch(zipURL: URL, onBeforeQuit: () -> Void) async throws {
         let stageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TissueBoxStage-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let expectedBundleID = Bundle.main.bundleIdentifier
 
         // Extract and prepare staged app off the main actor so the UI spinner stays smooth
         let newAppURL: URL = try await Task.detached(priority: .userInitiated) {
@@ -462,6 +483,7 @@ final class UpdateManager {
             try unzip.run()
             unzip.waitUntilExit()
             guard unzip.terminationStatus == 0 else {
+                try? FileManager.default.removeItem(at: stageDir)
                 throw NSError(domain: "TissueBoxUpdate", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "Failed to extract downloaded archive."
                 ])
@@ -469,8 +491,22 @@ final class UpdateManager {
 
             let extractedItems = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
             guard let appURL = extractedItems.first(where: { $0.pathExtension == "app" }) else {
+                try? FileManager.default.removeItem(at: stageDir)
                 throw NSError(domain: "TissueBoxUpdate", code: 2, userInfo: [
                     NSLocalizedDescriptionKey: "Downloaded archive did not contain CafeScribble.app."
+                ])
+            }
+
+            // Verify extracted bundle identifier matches the running app before swapping
+            let infoPlistURL = appURL.appendingPathComponent("Contents/Info.plist")
+            guard let expectedBundleID, !expectedBundleID.isEmpty,
+                  let plistData = try? Data(contentsOf: infoPlistURL),
+                  let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+                  let stagedBundleID = plist["CFBundleIdentifier"] as? String,
+                  stagedBundleID == expectedBundleID else {
+                try? FileManager.default.removeItem(at: stageDir)
+                throw NSError(domain: "TissueBoxUpdate", code: 5, userInfo: [
+                    NSLocalizedDescriptionKey: "Extracted app bundle identifier does not match the running application."
                 ])
             }
 
@@ -491,28 +527,40 @@ final class UpdateManager {
         }.value
 
         let currentAppURL = Bundle.main.bundleURL
+        let targetAppURL = currentAppURL.deletingLastPathComponent()
+            .appendingPathComponent(newAppURL.lastPathComponent)
         let pid = ProcessInfo.processInfo.processIdentifier
 
         if isAppParentWritable {
-            // Atomic swap-with-backup, quarantine cleanup, permissions fix, and relaunch — zero prompts
+            // Atomic swap-with-backup (supporting Tissue Box.app -> CafeScribble.app rename),
+            // quarantine cleanup, permissions fix, and relaunch — zero prompts
             let script = """
-            APP="$1"
-            NEW_APP="$2"
-            STAGE="$3"
-            ZIP="$4"
-            BACKUP="${APP}.backup.$$"
+            OLD_APP="$1"
+            TARGET_APP="$2"
+            NEW_APP="$3"
+            STAGE="$4"
+            ZIP="$5"
+            BACKUP="${OLD_APP}.backup.$$"
+            TARGET_BACKUP=""
             while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done
-            mv "$APP" "$BACKUP" || exit 1
-            if mv "$NEW_APP" "$APP" 2>/dev/null || ditto "$NEW_APP" "$APP"; then
+            mv "$OLD_APP" "$BACKUP" || exit 1
+            if [ "$TARGET_APP" != "$OLD_APP" ] && [ -e "$TARGET_APP" ]; then
+              TARGET_BACKUP="${TARGET_APP}.targetbackup.$$"
+              mv "$TARGET_APP" "$TARGET_BACKUP" || { mv "$BACKUP" "$OLD_APP"; exit 1; }
+            fi
+            if mv "$NEW_APP" "$TARGET_APP" 2>/dev/null || ditto "$NEW_APP" "$TARGET_APP"; then
               rm -rf "$BACKUP"
+              if [ -n "$TARGET_BACKUP" ]; then rm -rf "$TARGET_BACKUP"; fi
             else
-              mv "$BACKUP" "$APP"
+              rm -rf "$TARGET_APP"
+              if [ -n "$TARGET_BACKUP" ] && [ -e "$TARGET_BACKUP" ]; then mv "$TARGET_BACKUP" "$TARGET_APP"; fi
+              mv "$BACKUP" "$OLD_APP"
               exit 1
             fi
-            xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-            chmod +x "$APP/Contents/MacOS/"* 2>/dev/null || true
+            xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+            chmod +x "$TARGET_APP/Contents/MacOS/"* 2>/dev/null || true
             sleep 0.2
-            open "$APP"
+            open "$TARGET_APP"
             rm -rf "$STAGE" "$ZIP"
             """
 
@@ -520,7 +568,7 @@ final class UpdateManager {
 
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-            helper.arguments = ["-c", script, "update-helper", currentAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
+            helper.arguments = ["-c", script, "update-helper", currentAppURL.path, targetAppURL.path, newAppURL.path, stageDir.path, zipURL.path]
             helper.standardInput = FileHandle.nullDevice
             helper.standardOutput = FileHandle.nullDevice
             helper.standardError = FileHandle.nullDevice
@@ -529,25 +577,47 @@ final class UpdateManager {
             // Exit unconditionally (NSApp.terminate is blocked while a modal SwiftUI sheet is attached)
             exit(0)
         } else {
-            // Target directory requires administrator privileges — use native macOS Touch ID / password prompt
+            // Target directory requires administrator privileges — authenticate first via NSAppleScript
+            // launching a detached background PID waiter, then flush state and exit cleanly.
             func shQuote(_ s: String) -> String {
                 "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
             }
-            let appQ = shQuote(currentAppURL.path)
+            let oldQ = shQuote(currentAppURL.path)
+            let targetQ = shQuote(targetAppURL.path)
             let newQ = shQuote(newAppURL.path)
             let stageQ = shQuote(stageDir.path)
             let zipQ = shQuote(zipURL.path)
             let backupQ = shQuote(currentAppURL.path + ".backup.\(pid)")
+            let targetBackupQ = shQuote(targetAppURL.path + ".targetbackup.\(pid)")
+            let isRename = targetAppURL.standardizedFileURL.path != currentAppURL.standardizedFileURL.path
 
-            let privilegedCmd = """
-            mv \(appQ) \(backupQ) && ((mv \(newQ) \(appQ) 2>/dev/null || ditto \(newQ) \(appQ)) && rm -rf \(backupQ) || (mv \(backupQ) \(appQ); exit 1)) && (xattr -dr com.apple.quarantine \(appQ) 2>/dev/null || true) && (chmod +x \(appQ)/Contents/MacOS/* 2>/dev/null || true) && rm -rf \(stageQ) \(zipQ)
-            """
+            let swapBody: String
+            if isRename {
+                swapBody = """
+                mv \(oldQ) \(backupQ) || { rm -rf \(stageQ) \(zipQ); exit 1; }; \
+                if [ -e \(targetQ) ]; then mv \(targetQ) \(targetBackupQ) || { mv \(backupQ) \(oldQ); rm -rf \(stageQ) \(zipQ); exit 1; }; fi; \
+                if mv \(newQ) \(targetQ) 2>/dev/null || ditto \(newQ) \(targetQ); then \
+                rm -rf \(backupQ) \(targetBackupQ); \
+                else \
+                rm -rf \(targetQ); if [ -e \(targetBackupQ) ]; then mv \(targetBackupQ) \(targetQ); fi; mv \(backupQ) \(oldQ); rm -rf \(stageQ) \(zipQ); exit 1; \
+                fi
+                """
+            } else {
+                swapBody = """
+                mv \(oldQ) \(backupQ) || { rm -rf \(stageQ) \(zipQ); exit 1; }; \
+                if mv \(newQ) \(targetQ) 2>/dev/null || ditto \(newQ) \(targetQ); then \
+                rm -rf \(backupQ); \
+                else \
+                mv \(backupQ) \(oldQ); rm -rf \(stageQ) \(zipQ); exit 1; \
+                fi
+                """
+            }
+
+            let privilegedCmd = "(while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done; \(swapBody); xattr -dr com.apple.quarantine \(targetQ) 2>/dev/null || true; chmod +x \(targetQ)/Contents/MacOS/* 2>/dev/null || true; rm -rf \(stageQ) \(zipQ)) </dev/null >/dev/null 2>&1 &"
             let escapedForAppleScript = privilegedCmd
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\"", with: "\\\"")
             let appleScriptSource = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
-
-            onBeforeQuit()
 
             var errDict: NSDictionary?
             guard let scriptObj = NSAppleScript(source: appleScriptSource) else {
@@ -561,10 +631,18 @@ final class UpdateManager {
                 throw NSError(domain: "TissueBoxUpdate", code: 4, userInfo: [NSLocalizedDescriptionKey: msg])
             }
 
-            // Relaunch the newly installed app and exit unconditionally
+            onBeforeQuit()
+
+            // Relaunch the newly installed app as the logged-in user once PID exits and stageDir cleanup completes
             let relaunch = Process()
             relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-            relaunch.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done; sleep 0.2; open \"$1\"", "relaunch-helper", currentAppURL.path]
+            relaunch.arguments = [
+                "-c",
+                "while kill -0 \(pid) 2>/dev/null || [ -e \"$2\" ]; do sleep 0.15; done; sleep 0.15; [ -d \"$1\" ] && open \"$1\"",
+                "relaunch-helper",
+                targetAppURL.path,
+                stageDir.path
+            ]
             relaunch.standardInput = FileHandle.nullDevice
             relaunch.standardOutput = FileHandle.nullDevice
             relaunch.standardError = FileHandle.nullDevice

@@ -1,6 +1,9 @@
 export const PRIVACY_BANNER_DISMISSED_VERSION_KEY =
   'tissuebox.dismissedPrivacyBannerVersion.v1';
 
+export const GITHUB_RELEASES_LIST_API_URL =
+  'https://api.github.com/repos/pyjamacafe/Tissue-Box/releases?per_page=15';
+
 export const GITHUB_RELEASES_API_URL =
   'https://api.github.com/repos/pyjamacafe/Tissue-Box/releases/latest';
 
@@ -15,6 +18,13 @@ export interface ReleaseAssetInfo {
   size?: number;
 }
 
+export interface GitHubReleaseEntry {
+  tag_name?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: readonly ReleaseAssetInfo[];
+}
+
 export interface OSDownloadPackage {
   id: string;
   os: DownloadOSId;
@@ -23,6 +33,8 @@ export interface OSDownloadPackage {
   format: string;
   filename: string;
   downloadUrl: string;
+  available: boolean;
+  releaseTag?: string;
   sizeBytes?: number;
   isPrimary?: boolean;
 }
@@ -83,7 +95,10 @@ export function detectUserOS(
 ): DownloadOSId | null {
   const ua = (userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')).toLowerCase();
   const plat = (platform ?? (typeof navigator !== 'undefined' ? navigator.platform : '')).toLowerCase();
-  if (/iphone|ipad|ipod/.test(ua) || (plat === 'macintel' && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)) {
+  if (
+    /iphone|ipad|ipod/.test(ua) ||
+    (plat === 'macintel' && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
+  ) {
     return 'ios';
   }
   if (ua.includes('win') || plat.includes('win')) return 'windows';
@@ -106,7 +121,7 @@ export function formatPackageSize(bytes?: number): string | null {
 function normalizeVersion(rawTagOrVersion: string): { version: string; tagName: string } {
   const trimmed = rawTagOrVersion.trim();
   const version = trimmed.replace(/^v/i, '') || '0.0.0';
-  const tagName = trimmed.startsWith('v') || trimmed.startsWith('V') ? `v${version}` : `v${version}`;
+  const tagName = `v${version}`;
   return { version, tagName };
 }
 
@@ -114,33 +129,77 @@ function matchAsset(
   assets: readonly ReleaseAssetInfo[],
   predicate: (lowerName: string) => boolean
 ): ReleaseAssetInfo | undefined {
-  return assets.find((a) => predicate(a.name.toLowerCase()));
+  return assets.find(
+    (a) =>
+      typeof a.name === 'string' &&
+      typeof a.browser_download_url === 'string' &&
+      a.browser_download_url.length > 0 &&
+      predicate(a.name.toLowerCase())
+  );
 }
 
-export function buildReleaseDownloadGroups(
-  rawTagOrVersion: string,
-  assets: readonly ReleaseAssetInfo[] = [],
-  fromLiveRelease = false
-): ResolvedReleaseDownloads {
-  const { version, tagName } = normalizeVersion(rawTagOrVersion);
-  const fallbackUrl = (filename: string) =>
-    `${GITHUB_RELEASE_DOWNLOAD_BASE}/${encodeURIComponent(tagName)}/${encodeURIComponent(filename)}`;
+interface PackageSpec {
+  id: string;
+  os: DownloadOSId;
+  label: string;
+  arch: string;
+  format: string;
+  filename: string;
+  isPrimary?: boolean;
+  matcher: (lowerName: string) => boolean;
+}
 
-  const resolvePkg = (
-    spec: Omit<OSDownloadPackage, 'downloadUrl' | 'sizeBytes'> & {
-      matcher: (lowerName: string) => boolean;
+/**
+ * Resolves each platform package from the newest non-draft release that actually
+ * contains a matching binary asset (preventing synthesized 404 URLs when the latest
+ * tag is a platform-specific hotfix, and marking packages `available: false` if no
+ * release provides them).
+ */
+export function buildReleaseDownloadGroupsFromReleases(
+  releases: readonly GitHubReleaseEntry[],
+  fallbackTagOrVersion: string,
+  fromLiveRelease = true
+): ResolvedReleaseDownloads {
+  const validReleases = releases.filter((r) => r && !r.draft);
+  const primaryRawTag =
+    validReleases.find((r) => typeof r.tag_name === 'string' && r.tag_name.trim())?.tag_name ??
+    fallbackTagOrVersion;
+  const { version, tagName } = normalizeVersion(primaryRawTag);
+
+  const resolvePkg = (spec: PackageSpec): OSDownloadPackage => {
+    for (const rel of validReleases) {
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const matched = matchAsset(assets, spec.matcher);
+      if (matched) {
+        const relTag =
+          typeof rel.tag_name === 'string' && rel.tag_name.trim()
+            ? normalizeVersion(rel.tag_name).tagName
+            : tagName;
+        return {
+          id: spec.id,
+          os: spec.os,
+          label: spec.label,
+          arch: spec.arch,
+          format: spec.format,
+          filename: matched.name,
+          downloadUrl: matched.browser_download_url,
+          available: true,
+          releaseTag: relTag,
+          sizeBytes: matched.size,
+          isPrimary: spec.isPrimary,
+        };
+      }
     }
-  ): OSDownloadPackage => {
-    const matched = matchAsset(assets, spec.matcher);
+
     return {
       id: spec.id,
       os: spec.os,
       label: spec.label,
       arch: spec.arch,
       format: spec.format,
-      filename: matched?.name ?? spec.filename,
-      downloadUrl: matched?.browser_download_url ?? fallbackUrl(spec.filename),
-      sizeBytes: matched?.size,
+      filename: spec.filename,
+      downloadUrl: `${GITHUB_RELEASE_DOWNLOAD_BASE}/${encodeURIComponent(tagName)}/${encodeURIComponent(spec.filename)}`,
+      available: !fromLiveRelease,
       isPrimary: spec.isPrimary,
     };
   };
@@ -187,7 +246,9 @@ export function buildReleaseDownloadGroups(
           format: '.exe',
           filename: `CafeScribble-${version}-Windows-x64.exe`,
           isPrimary: true,
-          matcher: (n) => n.endsWith('.exe') && (n.includes('x64') || n.includes('x86_64') || n.includes('amd64')),
+          matcher: (n) =>
+            n.endsWith('.exe') &&
+            (n.includes('x64') || n.includes('x86_64') || n.includes('amd64')),
         }),
         resolvePkg({
           id: 'win-arm64',
@@ -214,7 +275,9 @@ export function buildReleaseDownloadGroups(
           format: '.deb',
           filename: `CafeScribble-${version}-Linux-amd64.deb`,
           isPrimary: true,
-          matcher: (n) => n.endsWith('.deb') && (n.includes('amd64') || n.includes('x64') || n.includes('x86_64')),
+          matcher: (n) =>
+            n.endsWith('.deb') &&
+            (n.includes('amd64') || n.includes('x64') || n.includes('x86_64')),
         }),
         resolvePkg({
           id: 'linux-appimage-x64',
@@ -223,7 +286,9 @@ export function buildReleaseDownloadGroups(
           arch: 'x64 (x86_64)',
           format: '.AppImage',
           filename: `CafeScribble-${version}-Linux-x86_64.AppImage`,
-          matcher: (n) => n.endsWith('.appimage') && (n.includes('x86_64') || n.includes('x64') || n.includes('amd64')),
+          matcher: (n) =>
+            n.endsWith('.appimage') &&
+            (n.includes('x86_64') || n.includes('x64') || n.includes('amd64')),
         }),
         resolvePkg({
           id: 'linux-deb-arm64',
@@ -241,7 +306,8 @@ export function buildReleaseDownloadGroups(
           arch: 'ARM64',
           format: '.AppImage',
           filename: `CafeScribble-${version}-Linux-arm64.AppImage`,
-          matcher: (n) => n.endsWith('.appimage') && (n.includes('arm64') || n.includes('aarch64')),
+          matcher: (n) =>
+            n.endsWith('.appimage') && (n.includes('arm64') || n.includes('aarch64')),
         }),
       ],
     },
@@ -259,7 +325,9 @@ export function buildReleaseDownloadGroups(
           format: '.ipa',
           filename: `CafeScribble-${version}-iOS-arm64.ipa`,
           isPrimary: true,
-          matcher: (n) => n.endsWith('.ipa'),
+          matcher: (n) =>
+            n.endsWith('.ipa') &&
+            (n.includes('-ios-') || (!n.includes('-ipad-') && !n.includes('-iphone-'))),
         }),
       ],
     },
@@ -268,8 +336,24 @@ export function buildReleaseDownloadGroups(
   return { version, tagName, fromLiveRelease, groups };
 }
 
+export function buildReleaseDownloadGroups(
+  rawTagOrVersion: string,
+  assets: readonly ReleaseAssetInfo[] = [],
+  fromLiveRelease = false
+): ResolvedReleaseDownloads {
+  return buildReleaseDownloadGroupsFromReleases(
+    [{ tag_name: rawTagOrVersion, assets }],
+    rawTagOrVersion,
+    fromLiveRelease
+  );
+}
+
 let cachedRelease: { fetchedAt: number; data: ResolvedReleaseDownloads } | null = null;
 const CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function clearReleaseDownloadsCache(): void {
+  cachedRelease = null;
+}
 
 export async function fetchLatestReleaseDownloads(
   fallbackVersion: string
@@ -277,6 +361,29 @@ export async function fetchLatestReleaseDownloads(
   if (cachedRelease && Date.now() - cachedRelease.fetchedAt < CACHE_TTL_MS) {
     return cachedRelease.data;
   }
+
+  // 1. Query recent releases (`?per_page=15`) so each platform resolves from the newest
+  //    release that actually ships an asset for that platform.
+  try {
+    const listRes = await fetch(GITHUB_RELEASES_LIST_API_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (listRes.ok) {
+      const listJson = (await listRes.json()) as unknown;
+      if (Array.isArray(listJson)) {
+        const valid = (listJson as GitHubReleaseEntry[]).filter((r) => r && !r.draft);
+        if (valid.length > 0) {
+          const resolved = buildReleaseDownloadGroupsFromReleases(valid, fallbackVersion, true);
+          cachedRelease = { fetchedAt: Date.now(), data: resolved };
+          return resolved;
+        }
+      }
+    }
+  } catch {
+    // Fall through to `/releases/latest` fallback
+  }
+
+  // 2. Fallback to `/releases/latest`
   try {
     const res = await fetch(GITHUB_RELEASES_API_URL, {
       headers: { Accept: 'application/vnd.github+json' },
@@ -284,15 +391,8 @@ export async function fetchLatestReleaseDownloads(
     if (!res.ok) {
       throw new Error(`GitHub Releases API returned HTTP ${res.status}`);
     }
-    const json = (await res.json()) as {
-      tag_name?: string;
-      assets?: ReleaseAssetInfo[];
-    };
-    const tag = typeof json.tag_name === 'string' && json.tag_name.trim()
-      ? json.tag_name
-      : fallbackVersion;
-    const assets = Array.isArray(json.assets) ? json.assets : [];
-    const resolved = buildReleaseDownloadGroups(tag, assets, true);
+    const json = (await res.json()) as GitHubReleaseEntry;
+    const resolved = buildReleaseDownloadGroupsFromReleases([json], fallbackVersion, true);
     cachedRelease = { fetchedAt: Date.now(), data: resolved };
     return resolved;
   } catch {
@@ -304,6 +404,7 @@ export async function fetchLatestReleaseDownloads(
  * Initiates a direct package download in the browser without navigating away from the app.
  */
 export function triggerPackageDownload(url: string, filename: string): void {
+  if (!url) return;
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;

@@ -154,16 +154,13 @@ export function computeFillContours(
 
   for (const s of localStrokes) {
     if (s.points.length >= 3 && s.isCatmullRom) {
-      const smoothed = getCachedSmoothedCatmullRom(s.points);
-      if (smoothed.length >= 4) {
-        polyModes.push(4);
-        polyWidths.push(s.lineWidth);
-        polyCounts.push(smoothed.length);
-        for (const p of smoothed) {
-          polyFlatPts.push(p.x, p.y);
-        }
-        continue;
+      polyModes.push(2);
+      polyWidths.push(s.lineWidth);
+      polyCounts.push(s.points.length);
+      for (const p of s.points) {
+        polyFlatPts.push(p.x, p.y);
       }
+      continue;
     }
     const mode = s.points.length >= 3 ? 3 : 0;
     polyModes.push(mode);

@@ -98,9 +98,7 @@ nonisolated enum PDFDSCKeyProviders {
 
     // MARK: - 2. Load PFX / P12 Software Certificate (macOS + iPadOS — Isolated, Never Pollutes Login Keychain)
 
-    /// Imports a `.pfx`/`.p12` archive in complete isolation so it NEVER persists into the user's macOS login Keychain.
-    /// On iOS/iPadOS `SecPKCS12Import` is already strictly in-memory; on macOS it would otherwise write into
-    /// `login.keychain-db`, so we bind the import to a disposable ephemeral keychain deleted immediately in `defer`.
+    /// Imports a `.pfx`/`.p12` archive strictly in memory so it NEVER persists into the user's macOS login Keychain.
     private static func withIsolatedPFXImport<T>(
         pfxData: Data,
         password: String,
@@ -111,34 +109,14 @@ nonisolated enum PDFDSCKeyProviders {
         }
 
         #if os(macOS)
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TissueBox-PFX-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let kcPath = tempDir.appendingPathComponent("ephemeral.keychain-db").path
-        var randBytes = [UInt8](repeating: 0, count: 24)
-        _ = SecRandomCopyBytes(kSecRandomDefault, randBytes.count, &randBytes)
-        let ephemeralPass = randBytes.map { String(format: "%02x", $0) }.joined()
-
-        var tempKeychain: SecKeychain?
-        let createStatus = ephemeralPass.withCString { cPass in
-            SecKeychainCreate(kcPath, UInt32(ephemeralPass.utf8.count), cPass, false, nil, &tempKeychain)
-        }
-        guard createStatus == errSecSuccess, let kc = tempKeychain else {
-            throw PDFDigitalSignatureError.pfxImportFailed("Could not initialize isolated temporary keychain (OSStatus \(createStatus)).")
-        }
-        defer {
-            SecKeychainDelete(kc)
-            try? FileManager.default.removeItem(atPath: kcPath)
-        }
-
-        let options: [CFString: Any] = [
-            kSecImportExportPassphrase: password,
-            kSecImportExportKeychain: kc,
+        let options: [String: Any] = [
+            kSecImportExportPassphrase as String: password,
+            kSecImportToMemoryOnly as String: kCFBooleanTrue as Any,
         ]
         #else
-        let options: [CFString: Any] = [kSecImportExportPassphrase: password]
+        let options: [String: Any] = [
+            kSecImportExportPassphrase as String: password,
+        ]
         #endif
 
         var itemsCF: CFArray?
@@ -1220,11 +1198,28 @@ if __name__ == "__main__":
             )
         }
 
-        inPipe.fileHandleForWriting.write(jsonData)
+        var outData = Data()
+        var errData = Data()
+        let drainGroup = DispatchGroup()
+
+        drainGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outData = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+            drainGroup.leave()
+        }
+
+        drainGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+            drainGroup.leave()
+        }
+
+        try? inPipe.fileHandleForWriting.write(contentsOf: jsonData)
         try? inPipe.fileHandleForWriting.close()
+
+        drainGroup.wait()
         proc.waitUntilExit()
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         if let parsed = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] {
             if let err = parsed["error"] as? String {
                 if err == "PIN_INCORRECT" {
@@ -1237,7 +1232,7 @@ if __name__ == "__main__":
             }
             return parsed
         }
-        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let errText = String(data: errData, encoding: .utf8) ?? ""
         throw PDFDigitalSignatureError.pkcs11ArchitectureMismatch(
             "Could not run x86_64 DSC driver bridge (\(errText.trimmingCharacters(in: .whitespacesAndNewlines))). Ensure Rosetta 2 is installed or use an ARM64/Universal DSC driver."
         )

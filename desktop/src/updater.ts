@@ -63,6 +63,7 @@ export class DesktopUpdaterController {
   private initialTimer: NodeJS.Timeout | null = null;
   private periodicTimer: NodeJS.Timeout | null = null;
   private checkInFlight = false;
+  private lastCheckUserInitiated = false;
 
   constructor() {
     this.settingsPath = join(app.getPath('userData'), 'desktop-update-settings.json');
@@ -206,6 +207,10 @@ export class DesktopUpdaterController {
     });
 
     updater.on('error', (err) => {
+      if (!this.lastCheckUserInitiated) {
+        this.setStatus({ state: 'idle' });
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.setStatus({
         state: 'error',
@@ -255,11 +260,12 @@ export class DesktopUpdaterController {
     if (this.checkInFlight) return;
 
     this.checkInFlight = true;
+    this.lastCheckUserInitiated = !silentOnOffline;
     try {
       this.updater.autoDownload = this.settings.autoDownload;
       await this.updater.checkForUpdates();
     } catch (err) {
-      if (silentOnOffline) {
+      if (!this.lastCheckUserInitiated) {
         // Stay quietly idle if user is offline during background check
         this.setStatus({ state: 'idle' });
       } else {
@@ -273,6 +279,7 @@ export class DesktopUpdaterController {
 
   public async downloadUpdate(): Promise<void> {
     if (!this.updater) return;
+    this.lastCheckUserInitiated = true;
     try {
       await this.updater.downloadUpdate();
     } catch (err) {

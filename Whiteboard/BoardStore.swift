@@ -814,7 +814,13 @@ nonisolated final class PDFPageLayoutIndex: Sendable {
 
 /// Backing PDF document and deterministic vertical page-stack geometry for Bounded PDF Canvas Mode.
 nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
-    var pdfData: Data
+    var pdfData: Data {
+        didSet {
+            if pdfData != oldValue {
+                contentRevision = UUID()
+            }
+        }
+    }
     var pageSizes: [CodablePoint] {
         didSet {
             if pageSizes != oldValue {
@@ -849,6 +855,8 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
 
     /// Transient cached prefix-sum layout index (never serialized into Codable/TBWB).
     private(set) var layoutIndex: PDFPageLayoutIndex
+    /// Transient revision bumped whenever `pdfData` mutates so `BoardStore` re-hashes full SHA-256 on change.
+    private(set) var contentRevision = UUID()
 
     static func == (lhs: PDFCanvasDocument, rhs: PDFCanvasDocument) -> Bool {
         lhs.pageGap == rhs.pageGap &&
@@ -929,6 +937,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         self.formFields = formFields
         self.metadata = metadata
         self.layoutIndex = PDFPageLayoutIndex(pageSizes: pageSizes, pageGap: pageGap, scrollMode: scrollMode)
+        self.contentRevision = UUID()
     }
 
     init(from decoder: Decoder) throws {
@@ -963,6 +972,7 @@ nonisolated struct PDFCanvasDocument: Codable, Equatable, Sendable {
         formFields = try c.decodeIfPresent([PDFStoredFormField].self, forKey: .formFields) ?? []
         metadata = try c.decodeIfPresent(PDFDocumentMetadata.self, forKey: .metadata)
         layoutIndex = PDFPageLayoutIndex(pageSizes: decodedPageSizes, pageGap: decodedPageGap, scrollMode: decodedScrollMode)
+        contentRevision = UUID()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -2148,11 +2158,16 @@ enum BoardStoreError: LocalizedError {
 /// Explicitly `nonisolated` so background `ioQueue` and `thumbnailQueue` work
 /// never contends with or deadlocks against `@MainActor`.
 nonisolated final class BoardStore: @unchecked Sendable {
+    static let shared = BoardStore()
+
     let baseDirectory: URL
     private let fileManager: FileManager
     private let ioQueue = DispatchQueue(label: "com.whiteboard.boardstore.io", qos: .utility)
+    private let ioQueueKey = DispatchSpecificKey<Bool>()
+    private let writeGenLock = NSLock()
+    private var boardWriteGenerations: [String: UInt64] = [:]
     private let hashCacheLock = NSLock()
-    /// Caches `(byteCount, head64, tail64)` -> `"pdf_<sha256>.pdf"` so auto-saves skip re-hashing large PDFs.
+    /// Caches `(contentRevision, byteCount)` -> `"pdf_<sha256>.pdf"` so auto-saves skip re-hashing unchanged PDFs.
     private var pdfHashCache: [PDFHashKey: String] = [:]
     /// Tracks image asset IDs confirmed present on disk in `.assets/` during this session to skip redundant `fileExists` syscalls.
     private var persistedImageAssetIds: Set<UUID> = []
@@ -2186,9 +2201,33 @@ nonisolated final class BoardStore: @unchecked Sendable {
     }
 
     private struct PDFHashKey: Hashable {
+        let revision: UUID
         let count: Int
-        let head: Data
-        let tail: Data
+    }
+
+    @discardableResult
+    private func nextWriteGeneration(for id: String) -> UInt64 {
+        writeGenLock.lock()
+        let next = (boardWriteGenerations[id] ?? 0) &+ 1
+        boardWriteGenerations[id] = next
+        writeGenLock.unlock()
+        return next
+    }
+
+    private func isLatestWriteGeneration(_ gen: UInt64, for id: String) -> Bool {
+        writeGenLock.lock()
+        let matches = (boardWriteGenerations[id] ?? 0) == gen
+        writeGenLock.unlock()
+        return matches
+    }
+
+    private static func isSafeAssetFilename(_ name: String) -> Bool {
+        !name.isEmpty
+            && name != "."
+            && name != ".."
+            && !name.contains("/")
+            && !name.contains("\\")
+            && (name as NSString).lastPathComponent == name
     }
 
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
@@ -2244,14 +2283,8 @@ nonisolated final class BoardStore: @unchecked Sendable {
         return refs
     }
 
-    private func cachedPDFAssetName(for data: Data) -> String {
-        let headLen = min(data.count, 64)
-        let tailLen = min(data.count, 64)
-        let key = PDFHashKey(
-            count: data.count,
-            head: data.prefix(headLen),
-            tail: data.suffix(tailLen)
-        )
+    private func cachedPDFAssetName(for pdf: PDFCanvasDocument) -> String {
+        let key = PDFHashKey(revision: pdf.contentRevision, count: pdf.pdfData.count)
         hashCacheLock.lock()
         if let hit = pdfHashCache[key] {
             hashCacheLock.unlock()
@@ -2259,7 +2292,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         hashCacheLock.unlock()
 
-        let hex = Self.sha256Hex(data)
+        let hex = Self.sha256Hex(pdf.pdfData)
         let name = "pdf_\(hex).pdf"
 
         hashCacheLock.lock()
@@ -2321,6 +2354,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
             self.baseDirectory = target
         }
         ensureDirectoryExists(self.baseDirectory)
+        ioQueue.setSpecific(key: ioQueueKey, value: true)
     }
 
     static func defaultBoardsDirectory(fileManager: FileManager = .default) -> URL {
@@ -2562,7 +2596,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
                     )
                     if let extras = pdfRef.extras { doc.applyExtras(extras) }
                     pdfDocument = doc
-                } else if !pdfRef.assetName.isEmpty {
+                } else if Self.isSafeAssetFilename(pdfRef.assetName) {
                     let pdfURL = pdfAssetURL(named: pdfRef.assetName)
                     if let rawPDF = try? Data(contentsOf: pdfURL, options: .mappedIfSafe) {
                         var doc = PDFCanvasDocument(
@@ -2581,7 +2615,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
             if let mdRef = binary.markdownRef {
                 var resolvedAssets = mdRef.embeddedAssets ?? [:]
                 if let assetRefs = mdRef.embeddedAssetRefs, !assetRefs.isEmpty {
-                    for (key, assetName) in assetRefs {
+                    for (key, assetName) in assetRefs where Self.isSafeAssetFilename(assetName) {
                         let url = markdownAssetURL(named: assetName)
                         if let raw = try? Data(contentsOf: url, options: .mappedIfSafe),
                            let str = String(data: raw, encoding: .utf8) {
@@ -2677,7 +2711,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
             let extras = pdf.extrasPayload
             if !pdf.pdfData.isEmpty {
                 // Always store full PDF bytes in the local deduplicated asset store.
-                let assetName = cachedPDFAssetName(for: pdf.pdfData)
+                let assetName = cachedPDFAssetName(for: pdf)
                 let pdfURL = pdfAssetURL(named: assetName)
                 if !fileManager.fileExists(atPath: pdfURL.path) {
                     try pdf.pdfData.write(to: pdfURL, options: .atomic)
@@ -2783,8 +2817,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
         try? await loadBoardAsync(id: id)
     }
 
-    func saveBoardSync(id: String, saveData: SaveData) throws {
-        invalidatePreloadedBoard(for: id)
+    private func writeBoardToDiskOnIOQueue(id: String, saveData: SaveData) throws {
         ensureDirectoryExists(baseDirectory)
         let url = boardURL(for: id)
         do {
@@ -2795,12 +2828,29 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
     }
 
+    func saveBoardSync(id: String, saveData: SaveData) throws {
+        invalidatePreloadedBoard(for: id)
+        nextWriteGeneration(for: id)
+        if DispatchQueue.getSpecific(key: ioQueueKey) == true {
+            try writeBoardToDiskOnIOQueue(id: id, saveData: saveData)
+        } else {
+            try ioQueue.sync {
+                try self.writeBoardToDiskOnIOQueue(id: id, saveData: saveData)
+            }
+        }
+    }
+
     func saveBoardAsync(id: String, saveData: SaveData, completion: @escaping (Result<Void, Error>) -> Void) {
         invalidatePreloadedBoard(for: id)
+        let gen = nextWriteGeneration(for: id)
         ioQueue.async { [weak self] in
             guard let self else { return }
+            guard self.isLatestWriteGeneration(gen, for: id) else {
+                DispatchQueue.main.async { completion(.success(())) }
+                return
+            }
             do {
-                try self.saveBoardSync(id: id, saveData: saveData)
+                try self.writeBoardToDiskOnIOQueue(id: id, saveData: saveData)
                 DispatchQueue.main.async { completion(.success(())) }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -2856,6 +2906,7 @@ nonisolated final class BoardStore: @unchecked Sendable {
 
     func trashBoard(id: String, name: String, now: Date = Date()) throws -> [TrashEntry] {
         invalidatePreloadedBoard(for: id)
+        nextWriteGeneration(for: id)
         ensureDirectoryExists(trashDirectory)
         let fileName = "\(id)_\(Int64(now.timeIntervalSince1970 * 1000)).wb"
         let src = boardURL(for: id)
@@ -2906,6 +2957,9 @@ nonisolated final class BoardStore: @unchecked Sendable {
 
         if remaining.count != entries.count {
             try? saveTrashIndex(remaining)
+            ioQueue.async { [weak self] in
+                self?.pruneUnreferencedAssets()
+            }
         }
         return remaining.sorted { $0.deletedAt > $1.deletedAt }
     }
@@ -2978,6 +3032,9 @@ nonisolated final class BoardStore: @unchecked Sendable {
         }
         entries.removeAll { $0.id == id }
         try? saveTrashIndex(entries)
+        ioQueue.async { [weak self] in
+            self?.pruneUnreferencedAssets()
+        }
         return entries.sorted { $0.deletedAt > $1.deletedAt }
     }
 
@@ -2989,6 +3046,81 @@ nonisolated final class BoardStore: @unchecked Sendable {
             try? fileManager.removeItem(at: file)
         }
         try? saveTrashIndex([])
+        ioQueue.async { [weak self] in
+            self?.pruneUnreferencedAssets()
+        }
         return []
+    }
+
+    /// Mark-and-sweep garbage collection for unreferenced files inside `.assets/`.
+    /// Inspects every `.wb` board file in `baseDirectory` and `.trash/` before deleting orphaned assets.
+    func pruneUnreferencedAssets() {
+        guard fileManager.fileExists(atPath: assetsDirectory.path) else { return }
+        guard let assetFiles = try? fileManager.contentsOfDirectory(
+            at: assetsDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ), !assetFiles.isEmpty else {
+            return
+        }
+
+        var referencedNames = Set<String>()
+        var referencedImageIds = Set<UUID>()
+
+        var boardURLs: [URL] = []
+        if let topFiles = try? fileManager.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            boardURLs.append(contentsOf: topFiles.filter { $0.pathExtension == "wb" })
+        }
+        if let trashFiles = try? fileManager.contentsOfDirectory(at: trashDirectory, includingPropertiesForKeys: nil) {
+            boardURLs.append(contentsOf: trashFiles.filter { $0.pathExtension == "wb" })
+        }
+
+        let plistDecoder = PropertyListDecoder()
+        for url in boardURLs {
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
+            if data.starts(with: Self.binaryPlistMagic),
+               let binary = try? plistDecoder.decode(BinaryBoardData.self, from: data) {
+                for ref in binary.imageRefs {
+                    referencedNames.insert("\(ref.id.uuidString).img")
+                    referencedImageIds.insert(ref.id)
+                }
+                if let pdfAsset = binary.pdfRef?.assetName, Self.isSafeAssetFilename(pdfAsset) {
+                    referencedNames.insert(pdfAsset)
+                }
+                if let mdAssets = binary.markdownRef?.embeddedAssetRefs {
+                    for assetName in mdAssets.values where Self.isSafeAssetFilename(assetName) {
+                        referencedNames.insert(assetName)
+                    }
+                }
+            } else if let decoded = try? decodeBoardData(data) {
+                for img in decoded.placedImages {
+                    referencedNames.insert("\(img.id.uuidString).img")
+                    referencedImageIds.insert(img.id)
+                }
+                if let pdf = decoded.pdfDocument, !pdf.pdfData.isEmpty {
+                    referencedNames.insert(cachedPDFAssetName(for: pdf))
+                }
+                if let mdAssets = decoded.markdownDocument?.embeddedAssets {
+                    for val in mdAssets.values {
+                        referencedNames.insert("md_\(Self.sha256Hex(Data(val.utf8))).asset")
+                    }
+                }
+            } else {
+                // Fail safe: if any board file cannot be parsed, abort sweep to avoid deleting live assets.
+                return
+            }
+        }
+
+        for file in assetFiles {
+            let name = file.lastPathComponent
+            if !referencedNames.contains(name) {
+                try? fileManager.removeItem(at: file)
+            }
+        }
+
+        hashCacheLock.lock()
+        persistedImageAssetIds.formIntersection(referencedImageIds)
+        persistedMarkdownAssetNames.formIntersection(referencedNames)
+        hashCacheLock.unlock()
     }
 }

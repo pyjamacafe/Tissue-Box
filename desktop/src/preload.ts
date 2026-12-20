@@ -228,7 +228,11 @@ const desktopApi = {
 
   getPathForFile(file: File): string {
     try {
-      return webUtils.getPathForFile(file) || '';
+      const resolved = webUtils.getPathForFile(file) || '';
+      if (resolved && /\.(md|markdown)$/i.test(resolved)) {
+        ipcRenderer.send('desktop:authorize-dropped-markdown', resolved);
+      }
+      return resolved;
     } catch {
       return '';
     }

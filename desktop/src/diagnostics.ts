@@ -1,11 +1,14 @@
 import {
   appendFileSync,
+  lstatSync,
+  mkdirSync,
   renameSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
 import {
   appendFile,
+  lstat,
   mkdir,
   readFile,
   rename,
@@ -13,13 +16,13 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { homedir, release as osRelease } from 'node:os';
+import { release as osRelease } from 'node:os';
 import { dirname, join } from 'node:path';
 import { app, shell } from 'electron';
 import type { DesktopDiagnosticsStatus, DiagnosticLogLevel } from './types';
 import { detectPackageType } from './updater';
 
-export const DIAGNOSTIC_LOG_FILENAME = 'tissue-box-diagnostics.log';
+export const DIAGNOSTIC_LOG_FILENAME = 'cafescribble-diagnostics.log';
 const MAX_LOG_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB rotation ceiling
 const MAX_MESSAGE_CHARS = 4096;
 
@@ -33,20 +36,51 @@ function sanitizeLine(input: string, maxLen = MAX_MESSAGE_CHARS): string {
   return `${cleaned.slice(0, maxLen)}… [truncated ${cleaned.length - maxLen} chars]`;
 }
 
+function assertNotSymlinkSync(targetPath: string): void {
+  try {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error('Diagnostic log target is a symbolic link or non-regular file.');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+}
+
+async function assertNotSymlinkAsync(targetPath: string): Promise<void> {
+  try {
+    const st = await lstat(targetPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error('Diagnostic log target is a symbolic link or non-regular file.');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+}
+
 export class DesktopDiagnosticsController {
   private enabled = false;
   private initialized = false;
   private packageType: string | null = null;
-  private readonly logPath: string;
-  private readonly rotatedLogPath: string;
+  private cachedLogPath: string | null = null;
   private pendingLines: string[] = [];
   private approxLogSizeBytes: number | null = null;
   private flushScheduled = false;
   private writeQueue: Promise<void> = Promise.resolve();
 
-  constructor() {
-    this.logPath = join(homedir(), DIAGNOSTIC_LOG_FILENAME);
-    this.rotatedLogPath = `${this.logPath}.1`;
+  private resolveLogPath(): string {
+    if (this.cachedLogPath === null) {
+      this.cachedLogPath = join(app.getPath('logs'), DIAGNOSTIC_LOG_FILENAME);
+    }
+    return this.cachedLogPath;
+  }
+
+  private resolveRotatedLogPath(): string {
+    return `${this.resolveLogPath()}.1`;
   }
 
   private getConfigPath(): string {
@@ -77,16 +111,17 @@ export class DesktopDiagnosticsController {
   }
 
   getLogPath(): string {
-    return this.logPath;
+    return this.resolveLogPath();
   }
 
   async getStatus(): Promise<DesktopDiagnosticsStatus> {
     await this.writeQueue;
+    const logPath = this.resolveLogPath();
     let exists = false;
     let sizeBytes = 0;
     try {
-      const st = await stat(this.logPath);
-      if (st.isFile()) {
+      const st = await lstat(logPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
         exists = true;
         sizeBytes = st.size;
         this.approxLogSizeBytes = st.size;
@@ -96,7 +131,7 @@ export class DesktopDiagnosticsController {
     }
     return {
       enabled: this.enabled,
-      logPath: this.logPath,
+      logPath,
       exists,
       sizeBytes,
     };
@@ -115,10 +150,11 @@ export class DesktopDiagnosticsController {
       this.enqueueRawLine(this.buildSessionHeader('Diagnostic logging enabled in Settings'));
       await this.writeQueue;
     } else {
+      const logPath = this.resolveLogPath();
       let logExists = false;
       try {
-        const st = await stat(this.logPath);
-        logExists = st.isFile();
+        const st = await lstat(logPath);
+        logExists = !st.isSymbolicLink() && st.isFile();
       } catch {
         logExists = false;
       }
@@ -158,25 +194,31 @@ export class DesktopDiagnosticsController {
     if (this.pendingLines.length === 0) return;
     const batch = this.pendingLines.splice(0, this.pendingLines.length).join('');
     try {
+      const logPath = this.resolveLogPath();
+      mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+      assertNotSymlinkSync(logPath);
       this.rotateIfNeededSync();
-      appendFileSync(this.logPath, batch, 'utf8');
+      assertNotSymlinkSync(logPath);
+      appendFileSync(logPath, batch, { encoding: 'utf8', mode: 0o600 });
       this.approxLogSizeBytes = (this.approxLogSizeBytes ?? 0) + Buffer.byteLength(batch, 'utf8');
     } catch {
-      // Never crash the app if home directory is temporarily unwritable
+      // Never crash the app if logs directory is temporarily unwritable
     }
   }
 
   async clearLog(): Promise<DesktopDiagnosticsStatus> {
     await this.writeQueue;
+    const logPath = this.resolveLogPath();
+    const rotatedLogPath = this.resolveRotatedLogPath();
     this.pendingLines.length = 0;
     this.approxLogSizeBytes = 0;
     try {
-      await unlink(this.logPath);
+      await unlink(logPath);
     } catch {
       // ignore ENOENT or permission errors
     }
     try {
-      await unlink(this.rotatedLogPath);
+      await unlink(rotatedLogPath);
     } catch {
       // ignore
     }
@@ -189,12 +231,15 @@ export class DesktopDiagnosticsController {
 
   async revealLogFile(): Promise<boolean> {
     try {
-      const st = await stat(this.logPath).catch(() => null);
-      if (st?.isFile()) {
-        shell.showItemInFolder(this.logPath);
+      const logPath = this.resolveLogPath();
+      const st = await lstat(logPath).catch(() => null);
+      if (st && !st.isSymbolicLink() && st.isFile()) {
+        shell.showItemInFolder(logPath);
         return true;
       }
-      const err = await shell.openPath(homedir());
+      const logsDir = dirname(logPath);
+      await mkdir(logsDir, { recursive: true, mode: 0o700 }).catch(() => {});
+      const err = await shell.openPath(logsDir);
       return err.length === 0;
     } catch {
       return false;
@@ -222,15 +267,16 @@ export class DesktopDiagnosticsController {
   }
 
   private buildSessionHeader(reason: string): string {
+    const logPath = this.resolveLogPath();
     return [
       '',
       '========================================================================',
-      `Tissue Box Diagnostic Log — ${new Date().toISOString()}`,
+      `CafeScribble Diagnostic Log — ${new Date().toISOString()}`,
       `Reason:   ${reason}`,
       `Version:  ${app.getVersion()} (${this.getPackageType()})`,
       `Platform: ${process.platform} ${process.arch} (OS ${osRelease()})`,
       `Runtime:  Electron ${process.versions.electron ?? 'unknown'} · Chromium ${process.versions.chrome ?? 'unknown'} · Node ${process.versions.node ?? 'unknown'}`,
-      `Log File: ${this.logPath}`,
+      `Log File: ${logPath}`,
       '========================================================================',
       '',
     ].join('\n');
@@ -249,23 +295,29 @@ export class DesktopDiagnosticsController {
 
   private async drainQueueAsync(): Promise<void> {
     this.flushScheduled = false;
+    const logPath = this.resolveLogPath();
     while (this.pendingLines.length > 0) {
       const batch = this.pendingLines.splice(0, this.pendingLines.length).join('');
       try {
+        await mkdir(dirname(logPath), { recursive: true, mode: 0o700 });
+        await assertNotSymlinkAsync(logPath);
         await this.rotateIfNeededAsync();
-        await appendFile(this.logPath, batch, 'utf8');
+        await assertNotSymlinkAsync(logPath);
+        await appendFile(logPath, batch, { encoding: 'utf8', mode: 0o600 });
         this.approxLogSizeBytes = (this.approxLogSizeBytes ?? 0) + Buffer.byteLength(batch, 'utf8');
       } catch {
-        // Never crash the app if home directory is temporarily unwritable
+        // Never crash the app if logs directory is temporarily unwritable
       }
     }
   }
 
   private async rotateIfNeededAsync(): Promise<void> {
     try {
+      const logPath = this.resolveLogPath();
+      const rotatedLogPath = this.resolveRotatedLogPath();
       if (this.approxLogSizeBytes === null) {
         try {
-          const st = await stat(this.logPath);
+          const st = await stat(logPath);
           this.approxLogSizeBytes = st.size;
         } catch {
           this.approxLogSizeBytes = 0;
@@ -274,13 +326,14 @@ export class DesktopDiagnosticsController {
       }
       if (this.approxLogSizeBytes < MAX_LOG_SIZE_BYTES) return;
       // Confirm actual file size on disk before rotating
-      const st = await stat(this.logPath);
+      const st = await stat(logPath);
       if (st.size < MAX_LOG_SIZE_BYTES) {
         this.approxLogSizeBytes = st.size;
         return;
       }
-      await unlink(this.rotatedLogPath).catch(() => {});
-      await rename(this.logPath, this.rotatedLogPath);
+      await assertNotSymlinkAsync(rotatedLogPath);
+      await unlink(rotatedLogPath).catch(() => {});
+      await rename(logPath, rotatedLogPath);
       this.approxLogSizeBytes = 0;
     } catch {
       // ignore rotation errors
@@ -289,18 +342,21 @@ export class DesktopDiagnosticsController {
 
   private rotateIfNeededSync(): void {
     try {
+      const logPath = this.resolveLogPath();
+      const rotatedLogPath = this.resolveRotatedLogPath();
       if (this.approxLogSizeBytes !== null && this.approxLogSizeBytes < MAX_LOG_SIZE_BYTES) {
         return;
       }
-      const st = statSync(this.logPath);
+      const st = statSync(logPath);
       this.approxLogSizeBytes = st.size;
       if (st.size < MAX_LOG_SIZE_BYTES) return;
+      assertNotSymlinkSync(rotatedLogPath);
       try {
-        unlinkSync(this.rotatedLogPath);
+        unlinkSync(rotatedLogPath);
       } catch {
         // ignore if rotated file does not exist
       }
-      renameSync(this.logPath, this.rotatedLogPath);
+      renameSync(logPath, rotatedLogPath);
       this.approxLogSizeBytes = 0;
     } catch {
       // ignore rotation errors (e.g. ENOENT when log doesn't exist yet)
@@ -322,7 +378,7 @@ export class DesktopDiagnosticsController {
     try {
       const cfgPath = this.getConfigPath();
       await mkdir(dirname(cfgPath), { recursive: true });
-      await writeFile(cfgPath, JSON.stringify({ enabled }, null, 2), 'utf8');
+      await writeFile(cfgPath, JSON.stringify({ enabled }, null, 2), { encoding: 'utf8', mode: 0o600 });
     } catch {
       // non-fatal
     }

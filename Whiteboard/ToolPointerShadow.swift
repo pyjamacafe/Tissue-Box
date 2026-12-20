@@ -262,25 +262,30 @@ final class ToolPointerShadowSpriteCache {
         // 1. Rasterize ONE single clean silhouette into an 8-bit grayscale mask.
         var grayBytes = [UInt8](repeating: 0, count: pixelCount)
         let graySpace = CGColorSpaceCreateDeviceGray()
-        guard let maskCtx = CGContext(
-            data: &grayBytes,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width,
-            space: graySpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            return nil
-        }
+        let maskRendered: Bool = grayBytes.withUnsafeMutableBytes { rawBuf in
+            guard let baseAddress = rawBuf.baseAddress,
+                  let maskCtx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width,
+                      space: graySpace,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  ) else {
+                return false
+            }
 
-        // Flip to top-left coordinate system matching iOS UIView & macOS isFlipped NSView.
-        maskCtx.translateBy(x: 0, y: CGFloat(height))
-        maskCtx.scaleBy(x: scale, y: -scale)
-        maskCtx.setAllowsAntialiasing(true)
-        maskCtx.addPath(makeSilhouettePath(for: tool))
-        maskCtx.setFillColor(gray: 1.0, alpha: 1.0)
-        maskCtx.fillPath()
+            // Flip to top-left coordinate system matching iOS UIView & macOS isFlipped NSView.
+            maskCtx.translateBy(x: 0, y: CGFloat(height))
+            maskCtx.scaleBy(x: scale, y: -scale)
+            maskCtx.setAllowsAntialiasing(true)
+            maskCtx.addPath(makeSilhouettePath(for: tool))
+            maskCtx.setFillColor(gray: 1.0, alpha: 1.0)
+            maskCtx.fillPath()
+            return true
+        }
+        guard maskRendered else { return nil }
 
         // 2. Convert mask to Float [0, 1] and precompute continuous per-column blur radius.
         var src = [Float](repeating: 0, count: pixelCount)
@@ -363,19 +368,22 @@ final class ToolPointerShadowSpriteCache {
             }
         }
 
-        let rgbSpace = CGColorSpaceCreateDeviceRGB()
-        guard let rgbaCtx = CGContext(
-            data: &rgba,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: rgbSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
+        let rgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        return rgba.withUnsafeMutableBytes { rawBuf -> CGImage? in
+            guard let baseAddress = rawBuf.baseAddress,
+                  let rgbaCtx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width * 4,
+                      space: rgbSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return nil
+            }
+            return rgbaCtx.makeImage()
         }
-        return rgbaCtx.makeImage()
     }
 }
 

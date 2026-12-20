@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CryptoKit
 import Foundation
 import PDFKit
 import SwiftUI
@@ -17,36 +18,19 @@ struct PDFOutlineItem: Identifiable, Hashable, Sendable {
     let children: [PDFOutlineItem]
 }
 
-/// Fast O(1) content fingerprint for keying per-lane `PDFDocument` caches without hashing multi-MB PDFs.
+/// Content fingerprint for keying per-lane `PDFDocument` caches.
+/// Uses full SHA-256 so interior byte mutations of identical length are never served stale.
 nonisolated struct PDFDataFingerprint: Hashable, Sendable {
     let byteCount: Int
-    let headHash: UInt64
-    let midHash: UInt64
-    let tailHash: UInt64
+    let digest: Data
 
     init(_ data: Data) {
         self.byteCount = data.count
         guard !data.isEmpty else {
-            self.headHash = 0
-            self.midHash = 0
-            self.tailHash = 0
+            self.digest = Data()
             return
         }
-        let sampleLen = 128
-        self.headHash = Self.fnv1a(data.prefix(sampleLen))
-        let midStart = max(0, (data.count - sampleLen) / 2)
-        let midEnd = min(data.count, midStart + sampleLen)
-        self.midHash = Self.fnv1a(data[midStart..<midEnd])
-        self.tailHash = Self.fnv1a(data.suffix(sampleLen))
-    }
-
-    private static func fnv1a(_ slice: Data.SubSequence) -> UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in slice {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        return hash
+        self.digest = Data(SHA256.hash(data: data))
     }
 }
 
@@ -178,13 +162,13 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
     private var tileByteCosts: [TileKey: Int] = [:]
     private var tileCacheBytes: Int = 0
     private var tileLRUOrder: [TileKey] = []
-    private var inFlightTiles: Set<TileKey> = []
+    private var inFlightTileCompletions: [TileKey: [@MainActor () -> Void]] = [:]
 
     private var thumbCGImages: [ThumbKey: CGImage] = [:]
     private var thumbByteCosts: [ThumbKey: Int] = [:]
     private var thumbCacheBytes: Int = 0
     private var thumbLRUOrder: [ThumbKey] = []
-    private var inFlightThumbs: Set<ThumbKey> = []
+    private var inFlightThumbCompletions: [ThumbKey: [@MainActor () -> Void]] = [:]
 
     private var pendingJobs: [QueuedJob] = []
     private var isRenderLoopActive: Bool = false
@@ -481,7 +465,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 if matchesStyle && (isVisible || (job.priority == .prefetch && isAdjacent)) {
                     kept.append(job)
                 } else {
-                    inFlightTiles.remove(tileKey)
+                    inFlightTileCompletions.removeValue(forKey: tileKey)
                 }
             case .thumb:
                 kept.append(job)
@@ -538,11 +522,12 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             lock.unlock()
             return
         }
-        if inFlightTiles.contains(key) {
+        if inFlightTileCompletions[key] != nil {
+            inFlightTileCompletions[key]?.append(completion)
             lock.unlock()
             return
         }
-        inFlightTiles.insert(key)
+        inFlightTileCompletions[key] = [completion]
         nextJobSequence &+= 1
         pendingJobs.append(QueuedJob(
             key: jobKey,
@@ -650,11 +635,12 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             lock.unlock()
             return nil
         }
-        if inFlightThumbs.contains(key) {
+        if inFlightThumbCompletions[key] != nil {
+            inFlightThumbCompletions[key]?.append(completion)
             lock.unlock()
             return nil
         }
-        inFlightThumbs.insert(key)
+        inFlightThumbCompletions[key] = [completion]
         nextJobSequence &+= 1
         pendingJobs.append(QueuedJob(
             key: jobKey,
@@ -676,7 +662,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             for idx in toDrop {
                 let removed = pendingJobs.remove(at: idx)
                 if case .thumb(let tKey) = removed.key {
-                    inFlightThumbs.remove(tKey)
+                    inFlightThumbCompletions.removeValue(forKey: tKey)
                 }
             }
         }
@@ -736,7 +722,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                     stillRelevant = true
                 }
                 if !stillRelevant {
-                    inFlightTiles.remove(tileKey)
+                    inFlightTileCompletions.removeValue(forKey: tileKey)
                     lock.unlock()
                     continue
                 }
@@ -789,8 +775,13 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 }
 
                 var shouldNotify = false
+                var callbacks: [@MainActor () -> Void] = []
                 lock.lock()
-                inFlightTiles.remove(key)
+                if let extra = inFlightTileCompletions.removeValue(forKey: key) {
+                    callbacks = job.completions + extra
+                } else {
+                    callbacks = job.completions
+                }
                 if let cgImg = rendered, cacheGeneration == startGen {
                     insertTileUnlocked(cgImg, for: key)
                     shouldNotify = true
@@ -798,9 +789,9 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 lock.unlock()
 
                 if shouldNotify {
-                    let callbacks = job.completions
+                    let allCallbacks = callbacks
                     Task { @MainActor in
-                        for cb in callbacks { cb() }
+                        for cb in allCallbacks { cb() }
                     }
                 }
 
@@ -837,8 +828,13 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 }
 
                 var shouldNotify = false
+                var callbacks: [@MainActor () -> Void] = []
                 lock.lock()
-                inFlightThumbs.remove(key)
+                if let extra = inFlightThumbCompletions.removeValue(forKey: key) {
+                    callbacks = job.completions + extra
+                } else {
+                    callbacks = job.completions
+                }
                 if let cgImg = rendered, cacheGeneration == startGen {
                     insertThumbUnlocked(cgImg, for: key)
                     shouldNotify = true
@@ -846,9 +842,9 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
                 lock.unlock()
 
                 if shouldNotify {
-                    let callbacks = job.completions
+                    let allCallbacks = callbacks
                     Task { @MainActor in
-                        for cb in callbacks { cb() }
+                        for cb in allCallbacks { cb() }
                     }
                 }
             }
@@ -867,8 +863,8 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         thumbCacheBytes = 0
         thumbLRUOrder.removeAll()
         pendingJobs.removeAll()
-        inFlightTiles.removeAll()
-        inFlightThumbs.removeAll()
+        inFlightTileCompletions.removeAll()
+        inFlightThumbCompletions.removeAll()
         for item in debouncedWorkItems.values { item.cancel() }
         debouncedWorkItems.removeAll()
         _cgPDFDocument = nil
@@ -900,8 +896,8 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
             tileCacheBytes = 0
             tileLRUOrder.removeAll()
             pendingJobs.removeAll()
-            inFlightTiles.removeAll()
-            inFlightThumbs.removeAll()
+            inFlightTileCompletions.removeAll()
+            inFlightThumbCompletions.removeAll()
             for item in debouncedWorkItems.values { item.cancel() }
             debouncedWorkItems.removeAll()
             _cgPDFDocument = nil
@@ -1178,7 +1174,7 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
 }
 
 /// Shared CoreGraphics renderer for Bounded PDF Canvas Mode used identically on macOS and iOS.
-enum PDFCanvasRenderer {
+nonisolated enum PDFCanvasRenderer {
     static func deskBackdropCGColor(isDarkMode: Bool) -> CGColor {
         if isDarkMode {
             return CGColor(red: 26.0 / 255.0, green: 27.0 / 255.0, blue: 30.0 / 255.0, alpha: 1.0)

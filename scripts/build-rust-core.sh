@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CRATE_DIR="$ROOT_DIR/rust/tissue-core"
@@ -35,6 +35,11 @@ for f in "$MAC_LIB" "$IOS_LIB" "$SIM_LIB"; do
   fi
 done
 
+echo "==> Stripping debug symbols from Apple static libraries"
+for f in "$MAC_LIB" "$IOS_LIB" "$SIM_LIB"; do
+  xcrun strip -S -x "$f" 2>/dev/null || xcrun strip -S "$f"
+done
+
 echo "==> Packaging $XCFRAMEWORK_OUT"
 mkdir -p "$ROOT_DIR/Frameworks"
 rm -rf "$XCFRAMEWORK_OUT"
@@ -46,7 +51,7 @@ xcodebuild -create-xcframework \
 
 echo "==> Building WebAssembly module"
 cargo rustc --manifest-path "$MANIFEST" \
-  --target wasm32-unknown-unknown --release --lib -- --crate-type cdylib
+  --target wasm32-unknown-unknown --release --lib -- --crate-type cdylib -C opt-level=s
 
 WASM_FILE="$TARGET_DIR/wasm32-unknown-unknown/release/tissue_core.wasm"
 if [ ! -f "$WASM_FILE" ]; then
@@ -58,6 +63,14 @@ rm -rf "$WASM_PKG_DIR"
 mkdir -p "$WASM_PKG_DIR"
 wasm-bindgen --target web --out-dir "$WASM_PKG_DIR" "$WASM_FILE"
 rm -f "$WASM_PKG_DIR/.gitignore"
+
+WASM_BG="$WASM_PKG_DIR/tissue_core_bg.wasm"
+if command -v wasm-opt >/dev/null 2>&1; then
+  echo "==> Optimizing WASM with wasm-opt"
+  wasm-opt --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+    -Os --strip-debug --strip-producers "$WASM_BG" -o "$WASM_BG" \
+    || wasm-opt -Os --strip-debug --strip-producers "$WASM_BG" -o "$WASM_BG"
+fi
 
 echo "==> Done:"
 echo "    XCFramework: $XCFRAMEWORK_OUT"

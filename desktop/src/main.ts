@@ -1,20 +1,38 @@
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
+  existsSync,
   mkdirSync,
+  realpathSync,
+  statSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from 'node:fs';
 import {
+  chmod,
+  lstat,
   mkdir,
+  mkdtemp,
   readFile,
+  realpath,
+  rm,
   stat,
-  unlink,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  screen,
+  session,
+  shell,
+} from 'electron';
 import {
   APP_ORIGIN,
   installRendererOfflineFirewall,
@@ -67,6 +85,188 @@ const SELF_WRITE_SUPPRESS_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 1500;
 const TRANSIENT_RENAME_RETRY_MS = 350;
 const DESKTOP_META_ARG_PREFIX = '--tissuebox-meta=';
+const LEGACY_MIGRATION_MARKER = '.migrated-from-tissue-box';
+const PRINT_SANDBOX_PARTITION = 'print-sandbox';
+const PRINT_HTML_CSP_META =
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:;">';
+const ALLOWED_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
+
+const approvedPkcs11Paths = new Set<string>();
+const authorizedMarkdownPaths = new Set<string>();
+const allowedPrintFileUrls = new Set<string>();
+let printSandboxSessionInitialized = false;
+
+function migrateLegacyUserDataIfNeeded(): void {
+  try {
+    const legacyDir = join(app.getPath('appData'), 'Tissue Box');
+    const currentDir = app.getPath('userData');
+    if (
+      legacyDir !== currentDir &&
+      existsSync(legacyDir) &&
+      !existsSync(join(currentDir, 'IndexedDB')) &&
+      !existsSync(join(currentDir, LEGACY_MIGRATION_MARKER))
+    ) {
+      try {
+        mkdirSync(currentDir, { recursive: true });
+        cpSync(legacyDir, currentDir, {
+          recursive: true,
+          force: false,
+          errorOnExist: false,
+        });
+        writeFileSync(
+          join(currentDir, LEGACY_MIGRATION_MARKER),
+          `${new Date().toISOString()}\n`,
+          { encoding: 'utf8', mode: 0o600 }
+        );
+      } catch {
+        try {
+          app.setPath('userData', legacyDir);
+        } catch {
+          // ignore path fallback edge cases
+        }
+      }
+    }
+  } catch {
+    // never crash startup on permission edge cases
+  }
+}
+
+function seedSystemPkcs11Drivers(): void {
+  try {
+    for (const drv of discoverDesktopPKCS11Drivers()) {
+      try {
+        const canonical = realpathSync(drv.path);
+        approvedPkcs11Paths.add(canonical);
+      } catch {
+        // ignore inaccessible candidate
+      }
+    }
+  } catch {
+    // ignore driver discovery errors
+  }
+}
+
+function resolveApprovedPkcs11Path(rawPath: string): string | null {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  try {
+    const canonical = realpathSync(rawPath.trim());
+    return approvedPkcs11Paths.has(canonical) ? canonical : null;
+  } catch {
+    return null;
+  }
+}
+
+function authorizeMarkdownPath(rawPath: string): void {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+  const absPath = resolve(rawPath);
+  const ext = extname(absPath).toLowerCase();
+  if (!MARKDOWN_EXTENSIONS.has(ext)) return;
+  try {
+    const real = realpathSync(absPath);
+    if (MARKDOWN_EXTENSIONS.has(extname(real).toLowerCase())) {
+      authorizedMarkdownPaths.add(real);
+      return;
+    }
+  } catch {
+    // File may not exist on disk yet; authorize canonical parent + basename
+  }
+  try {
+    const realParent = realpathSync(dirname(absPath));
+    authorizedMarkdownPaths.add(join(realParent, basename(absPath)));
+  } catch {
+    authorizedMarkdownPaths.add(absPath);
+  }
+}
+
+function isAuthorizedMarkdownPath(rawPath: string): boolean {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false;
+  const absPath = resolve(rawPath);
+  const ext = extname(absPath).toLowerCase();
+  if (!MARKDOWN_EXTENSIONS.has(ext)) return false;
+  try {
+    const real = realpathSync(absPath);
+    if (!MARKDOWN_EXTENSIONS.has(extname(real).toLowerCase())) return false;
+    return authorizedMarkdownPaths.has(real);
+  } catch {
+    try {
+      const realParent = realpathSync(dirname(absPath));
+      return authorizedMarkdownPaths.has(join(realParent, basename(absPath)));
+    } catch {
+      return false;
+    }
+  }
+}
+
+function extractCanonicalOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'app:') {
+      return parsed.host ? `${parsed.protocol}//${parsed.host.toLowerCase()}` : null;
+    }
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedAppUrlOrigin(rawUrl: string): boolean {
+  const origin = extractCanonicalOrigin(rawUrl);
+  if (!origin) return false;
+  if (origin === APP_ORIGIN) return true;
+  const devUrl = process.env.TISSUEBOX_DEV_URL;
+  if (devUrl) {
+    const devOrigin = extractCanonicalOrigin(devUrl);
+    if (devOrigin && origin === devOrigin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function installDefaultSessionPermissions(): void {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(ALLOWED_PERMISSIONS.has(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+    return ALLOWED_PERMISSIONS.has(permission);
+  });
+}
+
+function getPrintSandboxSession(): Electron.Session {
+  const printSession = session.fromPartition(PRINT_SANDBOX_PARTITION, { cache: false });
+  if (!printSandboxSessionInitialized) {
+    printSandboxSessionInitialized = true;
+    printSession.setPermissionRequestHandler((_wc, _perm, callback) => {
+      callback(false);
+    });
+    printSession.setPermissionCheckHandler(() => false);
+    printSession.webRequest.onBeforeRequest((details, callback) => {
+      const url = details.url;
+      if (allowedPrintFileUrls.has(url) || url.startsWith('data:')) {
+        callback({ cancel: false });
+        return;
+      }
+      callback({ cancel: true });
+    });
+  }
+  return printSession;
+}
+
+function injectPrintHtmlCsp(html: string): string {
+  if (
+    /http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*default-src\s+'none'/i.test(html)
+  ) {
+    return html;
+  }
+  if (/<head(\s[^>]*)?>/i.test(html)) {
+    return html.replace(/<head(\s[^>]*)?>/i, (match) => `${match}\n${PRINT_HTML_CSP_META}`);
+  }
+  return `${PRINT_HTML_CSP_META}\n${html}`;
+}
 
 interface MarkdownWatchEntry {
   filePath: string;
@@ -356,8 +556,9 @@ interface WindowState {
   isMaximized?: boolean;
 }
 
-// Must run before app.whenReady()
+// Must run before app.whenReady(), before single-instance lock, and before controllers read userData
 registerAppScheme();
+migrateLegacyUserDataIfNeeded();
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -375,6 +576,30 @@ const startupFilePaths: string[] = [];
 let appIsReady = false;
 const diagnosticsController = new DesktopDiagnosticsController();
 const updaterController = new DesktopUpdaterController();
+
+function assertTrustedIpcSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
+  const sender = event.sender;
+  const senderFrame = event.senderFrame;
+  if (!sender || sender.isDestroyed() || !senderFrame) {
+    throw new Error('Rejected IPC from destroyed or unknown sender frame.');
+  }
+  const mainFrame = sender.mainFrame;
+  if (
+    !mainFrame ||
+    (senderFrame !== mainFrame &&
+      (senderFrame.processId !== mainFrame.processId ||
+        senderFrame.routingId !== mainFrame.routingId))
+  ) {
+    throw new Error('Rejected IPC from non-main frame.');
+  }
+  const win = BrowserWindow.fromWebContents(sender);
+  if (!win || win.isDestroyed() || !openWindows.has(win)) {
+    throw new Error('Rejected IPC from untrusted window.');
+  }
+  if (!isAllowedAppUrlOrigin(senderFrame.url)) {
+    throw new Error('Rejected IPC from untrusted origin.');
+  }
+}
 
 let cachedPackageType: string | null = null;
 let cachedDesktopMetaArg: string | null = null;
@@ -530,6 +755,7 @@ async function extractSupportedFilesFromArgv(
     try {
       const st = await stat(abs);
       if (st.isFile()) {
+        authorizeMarkdownPath(abs);
         results.push(abs);
       }
     } catch {
@@ -546,6 +772,7 @@ async function readOpenFilePayload(
   try {
     const st = await stat(filePath);
     if (!st.isFile()) return null;
+    authorizeMarkdownPath(filePath);
     const buf = await readFile(filePath);
     const bytes = bufferToStandaloneUint8Array(buf);
     return {
@@ -574,12 +801,20 @@ function getAnchorWindow(): BrowserWindow | null {
 }
 
 function dispatchOrQueueFile(filePath: string): void {
-  const ext = extname(filePath).toLowerCase();
+  const absPath = resolve(filePath);
+  const ext = extname(absPath).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) return;
+  try {
+    if (statSync(absPath).isFile()) {
+      authorizeMarkdownPath(absPath);
+    }
+  } catch {
+    // ignore if transiently unavailable
+  }
 
   if (!appIsReady) {
-    if (!startupFilePaths.includes(filePath)) {
-      startupFilePaths.push(filePath);
+    if (!startupFilePaths.includes(absPath)) {
+      startupFilePaths.push(absPath);
     }
     return;
   }
@@ -602,13 +837,13 @@ function dispatchOrQueueFile(filePath: string): void {
       if (readyWindows.has(onlyWin)) {
         if (onlyWin.isMinimized()) onlyWin.restore();
         onlyWin.focus();
-        void readOpenFilePayload(filePath, true).then((payload) => {
+        void readOpenFilePayload(absPath, true).then((payload) => {
           if (payload && !onlyWin.isDestroyed()) {
             onlyWin.webContents.send('desktop:open-file', payload);
           }
         });
       } else {
-        pendingFilesByWindow.set(onlyWin, [filePath]);
+        pendingFilesByWindow.set(onlyWin, [absPath]);
       }
       return;
     }
@@ -616,7 +851,7 @@ function dispatchOrQueueFile(filePath: string): void {
 
   // Otherwise spawn a dedicated new cascaded window for this file so open documents are never replaced.
   const anchor = getAnchorWindow();
-  createMainWindow([filePath], anchor);
+  createMainWindow([absPath], anchor);
 }
 
 function buildSaveFilters(defaultName: string, mimeType?: string): Electron.FileFilter[] {
@@ -666,7 +901,25 @@ async function preloadAppIcon(): Promise<void> {
 }
 
 function registerIpcHandlers(): void {
+  seedSystemPkcs11Drivers();
+
+  ipcMain.on('desktop:authorize-dropped-markdown', (event, rawPath: unknown) => {
+    try {
+      assertTrustedIpcSender(event);
+      if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+      const absPath = resolve(rawPath);
+      if (!MARKDOWN_EXTENSIONS.has(extname(absPath).toLowerCase())) return;
+      const st = statSync(absPath);
+      if (st.isFile()) {
+        authorizeMarkdownPath(absPath);
+      }
+    } catch {
+      // ignore invalid or unauthorized sender
+    }
+  });
+
   ipcMain.handle('desktop:consume-pending-files', async (event): Promise<DesktopOpenFilePayload[]> => {
+    assertTrustedIpcSender(event);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return [];
     readyWindows.add(win);
@@ -683,6 +936,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('desktop:open-file-dialog', async (event): Promise<DesktopOpenFilePayload[]> => {
+    assertTrustedIpcSender(event);
     try {
       const senderWin = BrowserWindow.fromWebContents(event.sender);
       const win =
@@ -708,6 +962,7 @@ function registerIpcHandlers(): void {
       }
       const payloads: DesktopOpenFilePayload[] = [];
       for (const filePath of result.filePaths) {
+        authorizeMarkdownPath(filePath);
         const payload = await readOpenFilePayload(filePath);
         if (payload) {
           payloads.push(payload);
@@ -734,6 +989,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('desktop:save-file', async (event, req: DesktopSaveFileRequest): Promise<DesktopSaveFileResult> => {
+    assertTrustedIpcSender(event);
     try {
       const senderWin = BrowserWindow.fromWebContents(event.sender);
       const win =
@@ -756,6 +1012,7 @@ function registerIpcHandlers(): void {
         ? new Uint8Array(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
         : new Uint8Array(req.bytes);
       await writeFile(result.filePath, bytes);
+      authorizeMarkdownPath(result.filePath);
       return { saved: true, filePath: result.filePath };
     } catch (err) {
       diagnosticsController.log(
@@ -773,15 +1030,18 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:print-pdf',
-    async (_event, req: { bytes: Uint8Array; title?: string }): Promise<boolean> => {
+    async (event, req: { bytes: Uint8Array; title?: string }): Promise<boolean> => {
+      assertTrustedIpcSender(event);
+      if (!req || !req.bytes) return false;
       const bytes = ArrayBuffer.isView(req.bytes)
         ? new Uint8Array(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
         : new Uint8Array(req.bytes);
       if (bytes.byteLength === 0) return false;
 
-      const tmpName = `tissue-box-print-${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`;
-      const tmpPath = join(app.getPath('temp'), tmpName);
-      await writeFile(tmpPath, bytes);
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      await chmod(tmpDir, 0o700).catch(() => {});
+      const tmpPath = join(tmpDir, 'document.pdf');
+      await writeFile(tmpPath, bytes, { mode: 0o600 });
 
       const printWin = new BrowserWindow({
         show: false,
@@ -793,12 +1053,22 @@ function registerIpcHandlers(): void {
           nodeIntegration: false,
         },
       });
+      printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      printWin.webContents.on('will-navigate', (navEvent) => {
+        navEvent.preventDefault();
+      });
+      printWin.webContents.on('will-frame-navigate', (details) => {
+        details.preventDefault();
+      });
 
+      let cleaned = false;
       const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         if (!printWin.isDestroyed()) {
           printWin.destroy();
         }
-        void unlink(tmpPath).catch(() => {
+        void rm(tmpDir, { recursive: true, force: true }).catch(() => {
           // ignore cleanup failure
         });
       };
@@ -827,7 +1097,8 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle('desktop:open-external', async (_event, rawUrl: string): Promise<void> => {
+  ipcMain.handle('desktop:open-external', async (event, rawUrl: string): Promise<void> => {
+    assertTrustedIpcSender(event);
     try {
       const parsed = new URL(rawUrl);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -839,6 +1110,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('desktop:open-board-window', (event, rawBoardId: string): boolean => {
+    assertTrustedIpcSender(event);
     if (typeof rawBoardId !== 'string') return false;
     const boardId = rawBoardId.trim();
     if (!boardId || boardId.length > 128) return false;
@@ -855,6 +1127,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('desktop:close-current-window', (event): boolean => {
+    assertTrustedIpcSender(event);
     const senderWin = BrowserWindow.fromWebContents(event.sender);
     if (!senderWin || senderWin.isDestroyed()) return false;
     const isExternal = standaloneExternalWindows.has(senderWin);
@@ -863,22 +1136,45 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('desktop:get-update-status', () => updaterController.getStatus());
-  ipcMain.handle('desktop:get-update-settings', () => updaterController.getSettings());
-  ipcMain.handle('desktop:set-update-settings', (_event, patch: Partial<DesktopUpdateSettings>) =>
-    updaterController.setSettings(patch)
-  );
-  ipcMain.handle('desktop:check-for-updates', () => updaterController.checkForUpdates(false));
-  ipcMain.handle('desktop:download-update', () => updaterController.downloadUpdate());
-  ipcMain.handle('desktop:quit-and-install-update', () => {
+  ipcMain.handle('desktop:get-update-status', (event) => {
+    assertTrustedIpcSender(event);
+    return updaterController.getStatus();
+  });
+  ipcMain.handle('desktop:get-update-settings', (event) => {
+    assertTrustedIpcSender(event);
+    return updaterController.getSettings();
+  });
+  ipcMain.handle('desktop:set-update-settings', (event, patch: Partial<DesktopUpdateSettings>) => {
+    assertTrustedIpcSender(event);
+    return updaterController.setSettings(patch && typeof patch === 'object' ? patch : {});
+  });
+  ipcMain.handle('desktop:check-for-updates', (event) => {
+    assertTrustedIpcSender(event);
+    return updaterController.checkForUpdates(false);
+  });
+  ipcMain.handle('desktop:download-update', (event) => {
+    assertTrustedIpcSender(event);
+    return updaterController.downloadUpdate();
+  });
+  ipcMain.handle('desktop:quit-and-install-update', (event) => {
+    assertTrustedIpcSender(event);
     updaterController.quitAndInstall();
   });
 
-  ipcMain.handle('desktop:get-diagnostics-status', () => diagnosticsController.getStatus());
-  ipcMain.handle('desktop:set-diagnostics-enabled', (_event, enabled: boolean) =>
-    diagnosticsController.setEnabled(Boolean(enabled))
-  );
-  ipcMain.on('desktop:write-diagnostic-log', (_event, entry: DesktopDiagnosticLogEntry) => {
+  ipcMain.handle('desktop:get-diagnostics-status', (event) => {
+    assertTrustedIpcSender(event);
+    return diagnosticsController.getStatus();
+  });
+  ipcMain.handle('desktop:set-diagnostics-enabled', (event, enabled: boolean) => {
+    assertTrustedIpcSender(event);
+    return diagnosticsController.setEnabled(Boolean(enabled));
+  });
+  ipcMain.on('desktop:write-diagnostic-log', (event, entry: DesktopDiagnosticLogEntry) => {
+    try {
+      assertTrustedIpcSender(event);
+    } catch {
+      return;
+    }
     if (!entry || typeof entry !== 'object') return;
     const level =
       entry.level === 'error' || entry.level === 'warn' || entry.level === 'info'
@@ -886,14 +1182,27 @@ function registerIpcHandlers(): void {
         : 'info';
     diagnosticsController.log(level, entry.scope || 'renderer', entry.message || '', entry.details);
   });
-  ipcMain.handle('desktop:clear-diagnostic-log', () => diagnosticsController.clearLog());
-  ipcMain.handle('desktop:reveal-diagnostic-log', () => diagnosticsController.revealLogFile());
+  ipcMain.handle('desktop:clear-diagnostic-log', (event) => {
+    assertTrustedIpcSender(event);
+    return diagnosticsController.clearLog();
+  });
+  ipcMain.handle('desktop:reveal-diagnostic-log', (event) => {
+    assertTrustedIpcSender(event);
+    return diagnosticsController.revealLogFile();
+  });
 
   // Digital Signature & DSC USB Token IPC Handlers
-  ipcMain.handle('desktop:dsc-discover-drivers', (_event, customPath?: string) =>
-    discoverDesktopPKCS11Drivers(customPath)
-  );
+  ipcMain.handle('desktop:dsc-discover-drivers', (event, customPath?: string) => {
+    assertTrustedIpcSender(event);
+    seedSystemPkcs11Drivers();
+    const approvedCustom =
+      typeof customPath === 'string' && customPath.trim()
+        ? resolveApprovedPkcs11Path(customPath)
+        : null;
+    return discoverDesktopPKCS11Drivers(approvedCustom ?? undefined);
+  });
   ipcMain.handle('desktop:dsc-pick-driver-file', async (event): Promise<string | null> => {
+    assertTrustedIpcSender(event);
     const senderWin = BrowserWindow.fromWebContents(event.sender);
     const win =
       (senderWin && !senderWin.isDestroyed() ? senderWin : null) ??
@@ -920,37 +1229,83 @@ function registerIpcHandlers(): void {
       filters,
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
-    return res.canceled || !res.filePaths[0] ? null : res.filePaths[0];
+    if (res.canceled || !res.filePaths[0]) return null;
+    try {
+      const canonical = realpathSync(res.filePaths[0]);
+      approvedPkcs11Paths.add(canonical);
+      return canonical;
+    } catch {
+      return null;
+    }
   });
-  ipcMain.handle('desktop:dsc-list-windows-certs', () => listWindowsCertStoreIdentities());
-  ipcMain.handle('desktop:dsc-sign-windows', (_event, req: DesktopWindowsSignRequest) =>
-    signWithWindowsCertStore(req)
-  );
+  ipcMain.handle('desktop:dsc-list-windows-certs', (event) => {
+    assertTrustedIpcSender(event);
+    return listWindowsCertStoreIdentities();
+  });
+  ipcMain.handle('desktop:dsc-sign-windows', (event, req: DesktopWindowsSignRequest) => {
+    assertTrustedIpcSender(event);
+    return signWithWindowsCertStore(req);
+  });
   ipcMain.handle(
     'desktop:dsc-list-pkcs11',
-    (_event, req?: { customDriverPath?: string; pin?: string }) =>
-      listDesktopPKCS11Identities(req?.customDriverPath, req?.pin)
+    (event, req?: { customDriverPath?: string; pin?: string }) => {
+      assertTrustedIpcSender(event);
+      seedSystemPkcs11Drivers();
+      const rawCustom = typeof req?.customDriverPath === 'string' ? req.customDriverPath.trim() : '';
+      let approvedCustom: string | undefined;
+      if (rawCustom) {
+        const canonical = resolveApprovedPkcs11Path(rawCustom);
+        if (!canonical) {
+          return {
+            items: [],
+            error: 'Unapproved PKCS#11 driver library path. Please browse and select the driver file.',
+          };
+        }
+        approvedCustom = canonical;
+      }
+      const safePin = typeof req?.pin === 'string' ? req.pin : undefined;
+      return listDesktopPKCS11Identities(approvedCustom, safePin);
+    }
   );
-  ipcMain.handle('desktop:dsc-sign-pkcs11', (_event, req: DesktopPKCS11SignRequest) =>
-    signWithDesktopPKCS11(req)
-  );
-  ipcMain.handle('desktop:dsc-verify-os-trust', (_event, chainDerBase64: string[]) =>
-    verifyCertificateChainWithOS(chainDerBase64)
-  );
-  ipcMain.handle('desktop:dsc-request-tsa', (_event, req: DesktopTSARequest) =>
-    requestRFC3161TimestampMain(req)
-  );
+  ipcMain.handle('desktop:dsc-sign-pkcs11', (event, req: DesktopPKCS11SignRequest) => {
+    assertTrustedIpcSender(event);
+    seedSystemPkcs11Drivers();
+    if (!req || typeof req !== 'object' || typeof req.libraryPath !== 'string') {
+      return { ok: false, error: 'Invalid PKCS#11 signing request.' };
+    }
+    const approvedLib = resolveApprovedPkcs11Path(req.libraryPath);
+    if (!approvedLib) {
+      return { ok: false, error: 'Unapproved PKCS#11 driver library path.' };
+    }
+    return signWithDesktopPKCS11({ ...req, libraryPath: approvedLib });
+  });
+  ipcMain.handle('desktop:dsc-verify-os-trust', (event, chainDerBase64: string[]) => {
+    assertTrustedIpcSender(event);
+    return verifyCertificateChainWithOS(chainDerBase64);
+  });
+  ipcMain.handle('desktop:dsc-request-tsa', (event, req: DesktopTSARequest) => {
+    assertTrustedIpcSender(event);
+    return requestRFC3161TimestampMain(req);
+  });
 
   // Markdown Live Reload, Disk Write, Local Asset Resolution, & HTML Print/PDF
   ipcMain.handle('desktop:watch-markdown', async (event, filePath: string): Promise<boolean> => {
+    assertTrustedIpcSender(event);
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed() || typeof filePath !== 'string' || !filePath.trim()) {
+    if (
+      !win ||
+      win.isDestroyed() ||
+      typeof filePath !== 'string' ||
+      !filePath.trim() ||
+      !isAuthorizedMarkdownPath(filePath)
+    ) {
       return false;
     }
     return startWatchingMarkdownForWindow(win, filePath);
   });
 
   ipcMain.handle('desktop:unwatch-markdown', (event, filePath: string): void => {
+    assertTrustedIpcSender(event);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
     unwatchMarkdownForWindow(win, typeof filePath === 'string' && filePath.trim() ? filePath : undefined);
@@ -959,6 +1314,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'desktop:write-markdown',
     async (event, req: { filePath: string; content: string }): Promise<DesktopMarkdownWriteResult> => {
+      assertTrustedIpcSender(event);
       try {
         if (!req || typeof req.filePath !== 'string' || typeof req.content !== 'string') {
           return { ok: false, error: 'Invalid write request.' };
@@ -966,6 +1322,19 @@ function registerIpcHandlers(): void {
         const absPath = resolve(req.filePath);
         if (!isAbsolute(absPath) || !MARKDOWN_EXTENSIONS.has(extname(absPath).toLowerCase())) {
           return { ok: false, error: 'Only .md and .markdown files can be written directly.' };
+        }
+        if (!isAuthorizedMarkdownPath(absPath)) {
+          return { ok: false, error: 'Unauthorized Markdown file path.' };
+        }
+        try {
+          const existingStat = await lstat(absPath);
+          if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+            return { ok: false, error: 'Refusing to write to a symbolic link or non-regular file.' };
+          }
+        } catch (statErr) {
+          if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            throw statErr;
+          }
         }
         const contentHash = recordSelfWrite(absPath, req.content);
         await writeFile(absPath, req.content, 'utf8');
@@ -992,21 +1361,39 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:resolve-local-asset',
-    async (_event, req: { markdownFilePath: string; relativeSrc: string }): Promise<string | null> => {
+    async (event, req: { markdownFilePath: string; relativeSrc: string }): Promise<string | null> => {
+      assertTrustedIpcSender(event);
       try {
         if (!req || typeof req.markdownFilePath !== 'string' || typeof req.relativeSrc !== 'string') {
           return null;
         }
+        if (!isAuthorizedMarkdownPath(req.markdownFilePath)) {
+          return null;
+        }
         const cleanSrc = decodeURIComponent(req.relativeSrc.split(/[?#]/)[0]).trim();
-        if (!cleanSrc) return null;
+        if (
+          !cleanSrc ||
+          isAbsolute(cleanSrc) ||
+          cleanSrc.startsWith('/') ||
+          cleanSrc.startsWith('\\') ||
+          /^[a-zA-Z]:/.test(cleanSrc)
+        ) {
+          return null;
+        }
         const baseDir = dirname(resolve(req.markdownFilePath));
         const candidate = resolve(baseDir, cleanSrc);
-        const ext = extname(candidate).toLowerCase();
+        const realBase = await realpath(baseDir);
+        const realCand = await realpath(candidate);
+        const basePrefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+        if (!realCand.startsWith(basePrefix)) {
+          return null;
+        }
+        const ext = extname(realCand).toLowerCase();
         const mime = LOCAL_ASSET_MIMES[ext];
         if (!mime) return null;
-        const st = await stat(candidate);
+        const st = await stat(realCand);
         if (!st.isFile() || st.size > MAX_LOCAL_ASSET_BYTES) return null;
-        const buf = await readFile(candidate);
+        const buf = await readFile(realCand);
         // Keep inline data: URIs so standalone HTML export and file:// print-html-to-pdf remain self-contained
         return `data:${mime};base64,${buf.toString('base64')}`;
       } catch {
@@ -1017,31 +1404,52 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:print-html-to-pdf',
-    async (_event, req: { html: string; title?: string }): Promise<Uint8Array | null> => {
+    async (event, req: { html: string; title?: string }): Promise<Uint8Array | null> => {
+      assertTrustedIpcSender(event);
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return null;
-      const tmpName = `tissue-box-md-pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
-      const tmpPath = join(app.getPath('temp'), tmpName);
-      await writeFile(tmpPath, req.html, 'utf8');
+
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      await chmod(tmpDir, 0o700).catch(() => {});
+      const tmpPath = join(tmpDir, 'document.html');
+      const safeHtml = injectPrintHtmlCsp(req.html);
+      await writeFile(tmpPath, safeHtml, { encoding: 'utf8', mode: 0o600 });
+
+      const allowedFileUrl = pathToFileURL(tmpPath).href;
+      allowedPrintFileUrls.add(allowedFileUrl);
+      const printSession = getPrintSandboxSession();
 
       const printWin = new BrowserWindow({
         show: false,
         title: req.title || 'CafeScribble',
         webPreferences: {
+          session: printSession,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
+          javascript: false,
         },
       });
+      printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      printWin.webContents.on('will-navigate', (navEvent) => {
+        navEvent.preventDefault();
+      });
+      printWin.webContents.on('will-frame-navigate', (details) => {
+        details.preventDefault();
+      });
 
+      let cleaned = false;
       const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        allowedPrintFileUrls.delete(allowedFileUrl);
         if (!printWin.isDestroyed()) printWin.destroy();
-        void unlink(tmpPath).catch(() => {
+        void rm(tmpDir, { recursive: true, force: true }).catch(() => {
           // ignore cleanup errors
         });
       };
 
       try {
-        await printWin.loadFile(tmpPath);
+        await printWin.loadURL(allowedFileUrl);
         await new Promise((r) => setTimeout(r, 320));
         const pdfBuf = await printWin.webContents.printToPDF({
           printBackground: true,
@@ -1060,31 +1468,52 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:print-html',
-    async (_event, req: { html: string; title?: string }): Promise<boolean> => {
+    async (event, req: { html: string; title?: string }): Promise<boolean> => {
+      assertTrustedIpcSender(event);
       if (!req || typeof req.html !== 'string' || req.html.length === 0) return false;
-      const tmpName = `tissue-box-md-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`;
-      const tmpPath = join(app.getPath('temp'), tmpName);
-      await writeFile(tmpPath, req.html, 'utf8');
+
+      const tmpDir = await mkdtemp(join(app.getPath('temp'), 'cafescribble-print-'));
+      await chmod(tmpDir, 0o700).catch(() => {});
+      const tmpPath = join(tmpDir, 'document.html');
+      const safeHtml = injectPrintHtmlCsp(req.html);
+      await writeFile(tmpPath, safeHtml, { encoding: 'utf8', mode: 0o600 });
+
+      const allowedFileUrl = pathToFileURL(tmpPath).href;
+      allowedPrintFileUrls.add(allowedFileUrl);
+      const printSession = getPrintSandboxSession();
 
       const printWin = new BrowserWindow({
         show: false,
         title: req.title || 'CafeScribble',
         webPreferences: {
+          session: printSession,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
+          javascript: false,
         },
       });
+      printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      printWin.webContents.on('will-navigate', (navEvent) => {
+        navEvent.preventDefault();
+      });
+      printWin.webContents.on('will-frame-navigate', (details) => {
+        details.preventDefault();
+      });
 
+      let cleaned = false;
       const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        allowedPrintFileUrls.delete(allowedFileUrl);
         if (!printWin.isDestroyed()) printWin.destroy();
-        void unlink(tmpPath).catch(() => {
+        void rm(tmpDir, { recursive: true, force: true }).catch(() => {
           // ignore cleanup errors
         });
       };
 
       try {
-        await printWin.loadFile(tmpPath);
+        await printWin.loadURL(allowedFileUrl);
         await new Promise((r) => setTimeout(r, 300));
         return await new Promise<boolean>((resolvePrint) => {
           printWin.webContents.print(
@@ -1108,6 +1537,7 @@ function registerIpcHandlers(): void {
 
   // Dictionary Look Up: macOS native system popover (offline) + Windows/Linux on-demand main-process lookup
   ipcMain.handle('desktop:show-definition-for-selection', (event): boolean => {
+    assertTrustedIpcSender(event);
     if (process.platform !== 'darwin') return false;
     try {
       event.sender.showDefinitionForSelection();
@@ -1119,7 +1549,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'desktop:lookup-word',
-    async (_event, word: string): Promise<DesktopDictionaryLookupResponse> => {
+    async (event, word: string): Promise<DesktopDictionaryLookupResponse> => {
+      assertTrustedIpcSender(event);
       const clean = typeof word === 'string' ? word.trim() : '';
       if (!clean || clean.length > 64) {
         return { status: 'not_found' };
@@ -1248,13 +1679,16 @@ function createMainWindow(
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    const devUrl = process.env.TISSUEBOX_DEV_URL;
-    if (url.startsWith(`${APP_ORIGIN}/`) || url === APP_ORIGIN) return;
-    if (devUrl && url.startsWith(devUrl)) return;
+    if (isAllowedAppUrlOrigin(url)) return;
     event.preventDefault();
     if (url.startsWith('https://') || url.startsWith('http://')) {
       void shell.openExternal(url);
     }
+  });
+
+  win.webContents.on('will-frame-navigate', (details) => {
+    if (isAllowedAppUrlOrigin(details.url)) return;
+    details.preventDefault();
   });
 
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
@@ -1387,6 +1821,7 @@ if (gotSingleInstanceLock) {
         diagnosticsController.log('error', 'protocol', msg, details);
       });
       installRendererOfflineFirewall(isDev);
+      installDefaultSessionPermissions();
       registerIpcHandlers();
 
       appIsReady = true;

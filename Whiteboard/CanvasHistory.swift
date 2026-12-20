@@ -18,6 +18,7 @@ struct CanvasSnapshot {
     let pdfStickyNotes: [PDFStickyNote]
     let pdfRedactions: [PDFRedaction]
     let pdfLoupes: [PDFLoupe]
+    let pdfFormFields: [PDFStoredFormField]
 
     init(
         strokes: [Stroke],
@@ -34,7 +35,8 @@ struct CanvasSnapshot {
         pdfTextMarkups: [PDFTextMarkup] = [],
         pdfStickyNotes: [PDFStickyNote] = [],
         pdfRedactions: [PDFRedaction] = [],
-        pdfLoupes: [PDFLoupe] = []
+        pdfLoupes: [PDFLoupe] = [],
+        pdfFormFields: [PDFStoredFormField] = []
     ) {
         self.strokes = strokes
         self.placedImages = placedImages
@@ -51,6 +53,7 @@ struct CanvasSnapshot {
         self.pdfStickyNotes = pdfStickyNotes
         self.pdfRedactions = pdfRedactions
         self.pdfLoupes = pdfLoupes
+        self.pdfFormFields = pdfFormFields
     }
 }
 

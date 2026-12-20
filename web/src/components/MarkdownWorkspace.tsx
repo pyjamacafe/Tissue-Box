@@ -13,12 +13,6 @@ import {
   toggleTaskListItemInSource,
   type MarkdownHeading,
 } from '../engine/markdownDocument';
-import {
-  exportMarkdownAsHTML,
-  exportMarkdownAsMD,
-  exportMarkdownAsPDF,
-  printMarkdownDocument,
-} from '../engine/markdownExport';
 import type { MermaidTheme } from '../engine/mermaidRenderer';
 import { drawingStore } from '../store/drawingStore';
 import { getDesktopBridge } from '../utils/desktopBridge';
@@ -873,6 +867,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
             perm = await webHandle.requestPermission({ mode: 'readwrite' });
           }
           if (perm !== 'granted') {
+            const { exportMarkdownAsMD } = await import('../engine/markdownExport');
             exportMarkdownAsMD(cur.source, boardName);
             showToast('Downloaded .md copy');
             return;
@@ -912,6 +907,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       return;
     }
 
+    const { exportMarkdownAsMD } = await import('../engine/markdownExport');
     exportMarkdownAsMD(cur.source, boardName);
     showToast('Saved .md file');
   }, [boardName, webHandle, showToast]);
@@ -954,6 +950,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   );
 
   const handlePrint = useCallback(async () => {
+    const { printMarkdownDocument } = await import('../engine/markdownExport');
     const ok = await printMarkdownDocument(buildExportOpts());
     if (!ok) {
       drawingStore.setError('Could not open print dialog.');
@@ -964,6 +961,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     if (isSavingPDF) return;
     setIsSavingPDF(true);
     try {
+      const { exportMarkdownAsPDF } = await import('../engine/markdownExport');
       const outcome = await exportMarkdownAsPDF(buildExportOpts());
       if (outcome === 'saved') {
         showToast('Saved PDF');
@@ -1028,10 +1026,17 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
           return;
         }
         const extHref = anchor.getAttribute('data-md-external-href') || anchor.getAttribute('href');
-        if (extHref && /^https?:\/\//i.test(extHref)) {
+        if (!extHref) {
           e.preventDefault();
+          return;
+        }
+        if (extHref.startsWith('#')) {
+          return;
+        }
+        e.preventDefault();
+        if (/^(https?:|mailto:)/i.test(extHref)) {
           const desktop = getDesktopBridge();
-          if (desktop) {
+          if (desktop && /^https?:\/\//i.test(extHref)) {
             void desktop.openExternal(extHref);
           } else {
             window.open(extHref, '_blank', 'noopener,noreferrer');
@@ -1378,6 +1383,25 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
+  // Per-document Markdown undo/redo stack (keeps toolbar formatting & typing cleanly undoable)
+  const mdUndoStackRef = useRef<Array<{ source: string; start: number; end: number }>>([]);
+  const mdRedoStackRef = useRef<Array<{ source: string; start: number; end: number }>>([]);
+  const lastUndoBoardRef = useRef<string>(boardId);
+  if (lastUndoBoardRef.current !== boardId) {
+    lastUndoBoardRef.current = boardId;
+    mdUndoStackRef.current = [];
+    mdRedoStackRef.current = [];
+  }
+
+  const pushMarkdownUndo = useCallback((source: string, start: number, end: number) => {
+    const stack = mdUndoStackRef.current;
+    const prev = stack[stack.length - 1];
+    if (prev && prev.source === source) return;
+    stack.push({ source, start, end });
+    if (stack.length > 100) stack.shift();
+    mdRedoStackRef.current = [];
+  }, []);
+
   // Editor formatting helpers
   const applyEditorEdit = useCallback(
     (
@@ -1392,6 +1416,9 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       const s = ta ? ta.selectionStart : curText.length;
       const e = ta ? ta.selectionEnd : curText.length;
       const next = transform(curText, s, e);
+      if (next.text !== curText) {
+        pushMarkdownUndo(curText, s, e);
+      }
       drawingStore.updateMarkdownSource(next.text);
       requestAnimationFrame(() => {
         if (!editorRef.current) return;
@@ -1399,7 +1426,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
         editorRef.current.setSelectionRange(next.start, next.end);
       });
     },
-    [mdDoc.source]
+    [mdDoc.source, pushMarkdownUndo]
   );
 
   const wrapSelection = useCallback(
@@ -1448,6 +1475,44 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     const key = e.key.toLowerCase();
 
     if (mod && !e.altKey) {
+      if (key === 'z' && !e.shiftKey) {
+        const entry = mdUndoStackRef.current.pop();
+        if (entry) {
+          e.preventDefault();
+          const ta = e.currentTarget;
+          mdRedoStackRef.current.push({
+            source: mdDoc.source,
+            start: ta.selectionStart,
+            end: ta.selectionEnd,
+          });
+          drawingStore.updateMarkdownSource(entry.source);
+          requestAnimationFrame(() => {
+            if (!editorRef.current) return;
+            editorRef.current.focus();
+            editorRef.current.setSelectionRange(entry.start, entry.end);
+          });
+          return;
+        }
+      }
+      if ((key === 'z' && e.shiftKey) || key === 'y') {
+        const entry = mdRedoStackRef.current.pop();
+        if (entry) {
+          e.preventDefault();
+          const ta = e.currentTarget;
+          mdUndoStackRef.current.push({
+            source: mdDoc.source,
+            start: ta.selectionStart,
+            end: ta.selectionEnd,
+          });
+          drawingStore.updateMarkdownSource(entry.source);
+          requestAnimationFrame(() => {
+            if (!editorRef.current) return;
+            editorRef.current.focus();
+            editorRef.current.setSelectionRange(entry.start, entry.end);
+          });
+          return;
+        }
+      }
       if (key === 'b') {
         e.preventDefault();
         wrapSelection('**', '**', 'bold text');
@@ -2166,7 +2231,9 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                       type="button"
                       onClick={() => {
                         setShowExportMenu(false);
-                        exportMarkdownAsHTML(buildExportOpts());
+                        void import('../engine/markdownExport').then(({ exportMarkdownAsHTML }) =>
+                          exportMarkdownAsHTML(buildExportOpts())
+                        );
                       }}
                     >
                       <Icon name="htmlDoc" size={14} />
@@ -2176,7 +2243,9 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                       type="button"
                       onClick={() => {
                         setShowExportMenu(false);
-                        exportMarkdownAsMD(mdDoc.source, boardName);
+                        void import('../engine/markdownExport').then(({ exportMarkdownAsMD }) =>
+                          exportMarkdownAsMD(mdDoc.source, boardName)
+                        );
                       }}
                     >
                       <Icon name="markdown" size={14} />
@@ -2425,6 +2494,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Bold (Ctrl/⌘B)"
+                  aria-label="Bold"
                   onClick={() => wrapSelection('**', '**', 'bold')}
                 >
                   <Icon name="bold" size={13} />
@@ -2432,6 +2502,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Italic (Ctrl/⌘I)"
+                  aria-label="Italic"
                   onClick={() => wrapSelection('*', '*', 'italic')}
                 >
                   <Icon name="italic" size={13} />
@@ -2439,6 +2510,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Strikethrough"
+                  aria-label="Strikethrough"
                   onClick={() => wrapSelection('~~', '~~', 'strike')}
                 >
                   <Icon name="strikethrough" size={13} />
@@ -2446,6 +2518,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Inline Code (Ctrl/⌘E)"
+                  aria-label="Inline Code"
                   onClick={() => wrapSelection('`', '`', 'code')}
                 >
                   <Icon name="code" size={13} />
@@ -2454,6 +2527,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Heading"
+                  aria-label="Heading"
                   onClick={() => prefixCurrentLine('## ')}
                 >
                   <span className="md-fmt-text">H</span>
@@ -2461,6 +2535,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Link (Ctrl/⌘K)"
+                  aria-label="Insert link"
                   onClick={() =>
                     applyEditorEdit((text, s, eIdx) => {
                       const sel = text.slice(s, eIdx) || 'link text';
@@ -2475,6 +2550,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Bullet List"
+                  aria-label="Bullet List"
                   onClick={() => prefixCurrentLine('- ')}
                 >
                   <Icon name="list" size={13} />
@@ -2482,6 +2558,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Task List"
+                  aria-label="Task List"
                   onClick={() => prefixCurrentLine('- [ ] ')}
                 >
                   <Icon name="taskList" size={13} />
@@ -2489,6 +2566,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Blockquote"
+                  aria-label="Blockquote"
                   onClick={() => prefixCurrentLine('> ')}
                 >
                   <Icon name="quote" size={13} />
@@ -2497,6 +2575,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Code Block"
+                  aria-label="Insert code block"
                   onClick={() => insertSnippet('```ts\n// code\n```\n', 6, 7)}
                 >
                   <span className="md-fmt-text">{'{ }'}</span>
@@ -2504,6 +2583,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Table"
+                  aria-label="Insert table"
                   onClick={() =>
                     insertSnippet(
                       '| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n',
@@ -2517,6 +2597,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="LaTeX Math Block"
+                  aria-label="Insert LaTeX math block"
                   onClick={() => insertSnippet('$$\nE = mc^2\n$$\n', 3, 8)}
                 >
                   <Icon name="mathSigma" size={13} />
@@ -2524,6 +2605,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 <button
                   type="button"
                   title="Mermaid Diagram"
+                  aria-label="Insert Mermaid diagram"
                   onClick={() =>
                     insertSnippet('```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```\n', 11, 34)
                   }
@@ -2539,7 +2621,10 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                 spellCheck
                 value={mdDoc.source}
                 placeholder="Start writing Markdown…"
-                onChange={(e) => drawingStore.updateMarkdownSource(e.target.value)}
+                onChange={(e) => {
+                  pushMarkdownUndo(mdDoc.source, e.target.selectionStart, e.target.selectionEnd);
+                  drawingStore.updateMarkdownSource(e.target.value);
+                }}
                 onKeyDown={handleEditorKeyDown}
                 onScroll={handleEditorScroll}
               />

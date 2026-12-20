@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { drawingStore, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
   colorToHex,
@@ -45,7 +45,25 @@ const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
 };
 
 export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
-  const state = useDrawingState();
+  const state = useDrawingSelector((s) => ({
+    activeRichTextState: s.activeRichTextState,
+    editingTextSelection: s.editingTextSelection,
+    eraserSettings: s.eraserSettings,
+    fillPresetIndex: s.fillPresetIndex,
+    fillSettings: s.fillSettings,
+    highlighterPresetIndex: s.highlighterPresetIndex,
+    highlighterSettings: s.highlighterSettings,
+    isEditingText: s.isEditingText,
+    penPresetIndex: s.penPresetIndex,
+    penSettings: s.penSettings,
+    shapePresetIndex: s.shapePresetIndex,
+    shapeSettings: s.shapeSettings,
+    sharpiePresetIndex: s.sharpiePresetIndex,
+    sharpieSettings: s.sharpieSettings,
+    textPresetIndex: s.textPresetIndex,
+    appSettings: s.appSettings,
+    textSettings: s.textSettings,
+  }));
   const colorInputRef = useRef<HTMLInputElement>(null);
   const editingSlotRef = useRef<{ kind: PresetKind; index: number } | null>(null);
   const lastTapRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });

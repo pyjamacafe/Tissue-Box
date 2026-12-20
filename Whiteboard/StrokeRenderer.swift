@@ -12,7 +12,7 @@ import UIKit
 /// Shared Core Graphics rendering for exports (PNG/PDF) and board thumbnails so
 /// exported output matches the live canvas (Catmull-Rom smoothing, theme presets,
 /// Sharpie glow/core, and placed images on both iOS and macOS).
-enum StrokeRenderer {
+nonisolated enum StrokeRenderer {
 
     static func cgColor(from color: Color) -> CGColor {
         #if os(iOS)
@@ -1141,13 +1141,14 @@ enum StrokeRenderer {
         let h = Int((size.height * scale).rounded())
         guard w > 0, h > 0, w <= 8192, h <= 8192 else { return nil }
 
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
+        ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
 
         // Transparent background; flip Y to match canvas (y-down) coordinate space.
         ctx.translateBy(x: -offset.x * scale, y: CGFloat(h) + offset.y * scale)
@@ -1208,11 +1209,11 @@ enum StrokeRenderer {
         let h = Int((size.height * scale).rounded())
         guard w > 0, h > 0, w <= 8192, h <= 8192 else { return nil }
 
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -1486,7 +1487,9 @@ enum StrokeRenderer {
         textPresets: [Color] = []
     ) -> Data? {
         let kitDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData)
-        let cgDoc = PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfDocument.pdfData)
+        let cgDoc: CGPDFDocument? = kitDoc == nil
+            ? PDFCanvasCache.openUnlockedCGPDFDocument(from: pdfDocument.pdfData)
+            : nil
         let totalPages = kitDoc?.pageCount ?? cgDoc?.numberOfPages ?? 0
         guard totalPages > 0 else {
             return nil
@@ -1496,6 +1499,9 @@ enum StrokeRenderer {
 
         func naturalSize(forPageIndex pageIndex: Int) -> CGSize? {
             if let kitPage = kitDoc?.page(at: pageIndex) {
+                if let pageRef = kitPage.pageRef {
+                    return PDFCanvasCache.effectivePageSize(for: pageRef)
+                }
                 return PDFCanvasCache.effectivePageSize(for: kitPage)
             }
             if let cgPage = cgDoc?.page(at: pageIndex + 1) {
@@ -1509,7 +1515,7 @@ enum StrokeRenderer {
                 PDFCanvasCache.drawPDFPage(kitPage, into: targetRect, in: ctx)
                 return true
             }
-            if let cgPage = cgDoc?.page(at: pageIndex + 1) {
+            if let cgPage = kitDoc?.page(at: pageIndex)?.pageRef ?? cgDoc?.page(at: pageIndex + 1) {
                 PDFCanvasCache.drawPDFPage(cgPage, into: targetRect, in: ctx)
                 return true
             }
@@ -1605,45 +1611,47 @@ enum StrokeRenderer {
             return cfData as Data
         }
 
-        if let outDoc = PDFCanvasCache.openUnlockedPDFKitDocument(from: pdfDocument.pdfData),
+        if let outDoc = kitDoc,
            outDoc.pageCount == totalPages {
             var anyModified = false
             for pageIndex in 0..<totalPages {
-                guard let outSize = naturalSize(forPageIndex: pageIndex) else { continue }
-                let pageRect = pageIndex < pdfDocument.pageCount
-                    ? pdfDocument.pageRect(at: pageIndex)
-                    : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
+                autoreleasepool {
+                    guard let outSize = naturalSize(forPageIndex: pageIndex) else { return }
+                    let pageRect = pageIndex < pdfDocument.pageCount
+                        ? pdfDocument.pageRect(at: pageIndex)
+                        : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
 
-                let pageImages = placedImages.filter { $0.rotatedBoundingBox().intersects(pageRect) }
-                let pageFills = fills.filter {
-                    let b = $0.boundingBox()
-                    return !b.isNull && b.intersects(pageRect)
-                }
-                let pageShapes = shapes.filter { $0.rotatedBoundingBox().intersects(pageRect) }
-                let pageStrokes = strokes.filter { !$0.isEraser && GeometryEngine.strokeBounds($0).intersects(pageRect) }
-                let pageTexts = textLabels.filter { !$0.text.isEmpty && $0.rotatedBoundingBox().intersects(pageRect) }
-                let hasPageExtras = pdfDocument.textMarkups.contains(where: { $0.pageIndex == pageIndex })
-                    || pdfDocument.stickyNotes.contains(where: { $0.pageIndex == pageIndex })
-                    || pdfDocument.redactions.contains(where: { $0.pageIndex == pageIndex })
+                    let pageImages = placedImages.filter { $0.rotatedBoundingBox().intersects(pageRect) }
+                    let pageFills = fills.filter {
+                        let b = $0.boundingBox()
+                        return !b.isNull && b.intersects(pageRect)
+                    }
+                    let pageShapes = shapes.filter { $0.rotatedBoundingBox().intersects(pageRect) }
+                    let pageStrokes = strokes.filter { !$0.isEraser && GeometryEngine.strokeBounds($0).intersects(pageRect) }
+                    let pageTexts = textLabels.filter { !$0.text.isEmpty && $0.rotatedBoundingBox().intersects(pageRect) }
+                    let hasPageExtras = pdfDocument.textMarkups.contains(where: { $0.pageIndex == pageIndex })
+                        || pdfDocument.stickyNotes.contains(where: { $0.pageIndex == pageIndex })
+                        || pdfDocument.redactions.contains(where: { $0.pageIndex == pageIndex })
 
-                if pageImages.isEmpty && pageFills.isEmpty && pageShapes.isEmpty && pageStrokes.isEmpty && pageTexts.isEmpty && !hasPageExtras {
-                    continue
-                }
+                    if pageImages.isEmpty && pageFills.isEmpty && pageShapes.isEmpty && pageStrokes.isEmpty && pageTexts.isEmpty && !hasPageExtras {
+                        return
+                    }
 
-                if let singleData = renderSingleAnnotatedPage(
-                    pageIndex: pageIndex,
-                    outSize: outSize,
-                    pageRect: pageRect,
-                    pageImages: pageImages,
-                    pageFills: pageFills,
-                    pageShapes: pageShapes,
-                    pageStrokes: pageStrokes,
-                    pageTexts: pageTexts
-                ),
-                   let stampedPage = PDFKit.PDFDocument(data: singleData)?.page(at: 0) {
-                    outDoc.removePage(at: pageIndex)
-                    outDoc.insert(stampedPage, at: pageIndex)
-                    anyModified = true
+                    if let singleData = renderSingleAnnotatedPage(
+                        pageIndex: pageIndex,
+                        outSize: outSize,
+                        pageRect: pageRect,
+                        pageImages: pageImages,
+                        pageFills: pageFills,
+                        pageShapes: pageShapes,
+                        pageStrokes: pageStrokes,
+                        pageTexts: pageTexts
+                    ),
+                       let stampedPage = PDFKit.PDFDocument(data: singleData)?.page(at: 0) {
+                        outDoc.removePage(at: pageIndex)
+                        outDoc.insert(stampedPage, at: pageIndex)
+                        anyModified = true
+                    }
                 }
             }
             if !anyModified {
@@ -1672,51 +1680,53 @@ enum StrokeRenderer {
         }
 
         for pageIndex in 0..<totalPages {
-            guard let outSize = naturalSize(forPageIndex: pageIndex) else { continue }
-            var mediaBox = CGRect(origin: .zero, size: outSize)
-            let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
-            let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
+            autoreleasepool {
+                guard let outSize = naturalSize(forPageIndex: pageIndex) else { return }
+                var mediaBox = CGRect(origin: .zero, size: outSize)
+                let mediaBoxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size) as CFData
+                let pageInfo = [kCGPDFContextMediaBox: mediaBoxData] as CFDictionary
 
-            pdf.beginPDFPage(pageInfo)
-            _ = drawBasePage(at: pageIndex, into: mediaBox, in: pdf)
+                pdf.beginPDFPage(pageInfo)
+                _ = drawBasePage(at: pageIndex, into: mediaBox, in: pdf)
 
-            let pageRect = pageIndex < pdfDocument.pageCount
-                ? pdfDocument.pageRect(at: pageIndex)
-                : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
+                let pageRect = pageIndex < pdfDocument.pageCount
+                    ? pdfDocument.pageRect(at: pageIndex)
+                    : CGRect(x: -outSize.width / 2, y: 0, width: outSize.width, height: outSize.height)
 
-            if pageRect.width > 0, pageRect.height > 0 {
-                pdf.saveGState()
-                pdf.clip(to: mediaBox)
-                let sx = outSize.width / pageRect.width
-                let sy = outSize.height / pageRect.height
-                pdf.translateBy(x: 0, y: outSize.height)
-                pdf.scaleBy(x: sx, y: -sy)
-                pdf.translateBy(x: -pageRect.minX, y: -pageRect.minY)
+                if pageRect.width > 0, pageRect.height > 0 {
+                    pdf.saveGState()
+                    pdf.clip(to: mediaBox)
+                    let sx = outSize.width / pageRect.width
+                    let sy = outSize.height / pageRect.height
+                    pdf.translateBy(x: 0, y: outSize.height)
+                    pdf.scaleBy(x: sx, y: -sy)
+                    pdf.translateBy(x: -pageRect.minX, y: -pageRect.minY)
 
-                drawCanvasItemsInZOrder(
-                    in: pdf,
-                    strokes: strokes,
-                    placedImages: placedImages,
-                    fills: fills,
-                    shapes: shapes,
-                    textLabels: textLabels,
-                    penPresets: penPresets,
-                    sharpiePresets: sharpiePresets,
-                    highlighterPresets: highlighterPresets,
-                    fillPresets: fillPresets,
-                    shapePresets: shapePresets,
-                    textPresets: textPresets,
-                    isDarkMode: false,
-                    canvasBackgroundColor: whiteBg,
-                    pdfPageAppearance: .original,
-                    visibleRect: pageRect,
-                    skipEraserStrokes: true,
-                    simplifyStrokes: true
-                )
-                pdf.restoreGState()
+                    drawCanvasItemsInZOrder(
+                        in: pdf,
+                        strokes: strokes,
+                        placedImages: placedImages,
+                        fills: fills,
+                        shapes: shapes,
+                        textLabels: textLabels,
+                        penPresets: penPresets,
+                        sharpiePresets: sharpiePresets,
+                        highlighterPresets: highlighterPresets,
+                        fillPresets: fillPresets,
+                        shapePresets: shapePresets,
+                        textPresets: textPresets,
+                        isDarkMode: false,
+                        canvasBackgroundColor: whiteBg,
+                        pdfPageAppearance: .original,
+                        visibleRect: pageRect,
+                        skipEraserStrokes: true,
+                        simplifyStrokes: true
+                    )
+                    pdf.restoreGState()
+                }
+
+                pdf.endPDFPage()
             }
-
-            pdf.endPDFPage()
         }
 
         pdf.closePDF()
@@ -1756,11 +1766,11 @@ enum StrokeRenderer {
         let w = max(2, Int((pageRect.width * effScale).rounded()))
         let h = max(2, Int((pageRect.height * effScale).rounded()))
 
-        var pixels = [UInt8](repeating: 255, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -1857,11 +1867,11 @@ enum StrokeRenderer {
             : CGRect(origin: .zero, size: fallbackSize)
         guard pageRect.width > 0, pageRect.height > 0 else { return nil }
 
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -1975,11 +1985,11 @@ enum StrokeRenderer {
             return nil
         }
 
-        var pixels = [UInt8](repeating: 255, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -2038,7 +2048,7 @@ enum StrokeRenderer {
 }
 
 /// FileDocument wrapper used by SwiftUI `.fileExporter`.
-struct ExportDocument: FileDocument {
+nonisolated struct ExportDocument: FileDocument {
     let data: Data
 
     static var wbType: UTType {

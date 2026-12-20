@@ -336,7 +336,7 @@ struct WelcomeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundColor(isDark ? .white : .primary)
         .colorScheme(isDark ? .dark : .light)
-        .accentColor(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
+        .tint(isDark ? Color(red: 0.45, green: 0.78, blue: 1.0) : nil)
         .onAppear {
             refreshTrashAsync()
             syncWelcomeFolderName(for: selection)

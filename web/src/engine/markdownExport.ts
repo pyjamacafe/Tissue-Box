@@ -21,7 +21,7 @@ import {
   type MarkdownHeading,
 } from './markdownDocument';
 import type { MermaidTheme } from './mermaidRenderer';
-import { downloadBlob } from './pdfExport';
+import { downloadBlob } from '../utils/downloadBlob';
 
 export interface MarkdownExportOptions {
   source: string;
@@ -129,6 +129,7 @@ export function buildMarkdownExportHTML(opts: MarkdownExportOptions): string {
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:;" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtml(opts.title || 'Markdown Document')}</title>
 <style>
@@ -489,8 +490,8 @@ export async function exportMarkdownToPDFBytes(opts: {
   const doc = await PDFDocument.create();
   const safeTitle = toWinAnsiSafe(opts.title || 'Markdown Document');
   doc.setTitle(safeTitle);
-  doc.setCreator('Tissue Box');
-  doc.setProducer('Tissue Box Markdown Engine');
+  doc.setCreator('CafeScribble');
+  doc.setProducer('CafeScribble Markdown Engine');
 
   const isSerif = opts.fontFamily === 'serif';
   const fontRegular = await doc.embedFont(isSerif ? StandardFonts.TimesRoman : StandardFonts.Helvetica);
@@ -1112,6 +1113,7 @@ export async function printMarkdownDocument(opts: MarkdownExportOptions): Promis
   return new Promise<boolean>((resolve) => {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
+    iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
     iframe.style.bottom = '0';

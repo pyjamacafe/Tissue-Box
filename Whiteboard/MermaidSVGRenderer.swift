@@ -6,7 +6,20 @@ import Foundation
 /// `pie`, `gantt`, `mindmap`, `gitGraph`, and a clean styled fallback card for unsupported syntax.
 nonisolated enum MermaidSVGRenderer {
 
-    /// Renders a Mermaid diagram block into inline HTML containing a responsive, theme-adaptive `<svg>`.
+    /// Scopes all `<marker id="mm-...">` and `url(#mm-...)` references with a deterministic
+    /// 8-hex FNV-1a digest of the diagram source so multiple diagrams on one page never collide.
+    private static func scopeMarkerIDs(in svg: String, source: String) -> String {
+        var h: UInt32 = 2_166_136_261
+        for byte in source.utf8 {
+            h ^= UInt32(byte)
+            h &*= 16_777_619
+        }
+        let prefix = String(format: "mm-%08x-", h)
+        return svg
+            .replacingOccurrences(of: "id=\"mm-", with: "id=\"\(prefix)")
+            .replacingOccurrences(of: "url(#mm-", with: "url(#\(prefix)")
+    }
+
     static func render(_ source: String) -> String {
         let cleaned = stripCommentsAndDirectives(source)
         guard !cleaned.isEmpty else {
@@ -45,7 +58,8 @@ nonisolated enum MermaidSVGRenderer {
         }
 
         if let svg {
-            return "<div class=\"md-mermaid-container\">\(svg)</div>"
+            let scoped = scopeMarkerIDs(in: svg, source: source)
+            return "<div class=\"md-mermaid-container\">\(scoped)</div>"
         }
         return renderFallback(source, reason: "Unsupported Mermaid diagram type")
     }
@@ -602,6 +616,7 @@ nonisolated enum MermaidSVGRenderer {
         var queue: [String] = nodeOrder.filter { (indegree[$0] ?? 0) == 0 }
         if queue.isEmpty, let first = nodeOrder.first { queue = [first] }
         var visited = Set<String>()
+        var enqueued = Set<String>(queue)
         var head = 0
         while head < queue.count {
             let u = queue[head]; head += 1
@@ -611,7 +626,7 @@ nonisolated enum MermaidSVGRenderer {
                 if !visited.contains(v) {
                     rank[v] = max(rank[v] ?? 0, r + 1)
                     indegree[v, default: 1] -= 1
-                    if (indegree[v] ?? 0) <= 0 {
+                    if (indegree[v] ?? 0) <= 0 && enqueued.insert(v).inserted {
                         queue.append(v)
                     }
                 }

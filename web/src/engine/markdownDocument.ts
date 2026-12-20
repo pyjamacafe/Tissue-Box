@@ -75,87 +75,868 @@ function unescapeMarkdownEscapes(str: string): string {
   return str.replace(/\\([\\`*_{}[\]()#+\-.!~|<>:$])/g, '$1');
 }
 
-function isSafeLinkHref(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  // Decode control chars and spaces before protocol check
-  const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  sol: '/',
+  bsol: '\\',
+  lpar: '(',
+  rpar: ')',
+  semi: ';',
+  num: '#',
+};
+
+function decodeHtmlEntitiesOnce(input: string): string {
+  if (!input.includes('&')) return input;
+  return input.replace(
+    /&(?:#x([0-9a-fA-F]{1,7});?|#([0-9]{1,8});?|([a-zA-Z][a-zA-Z0-9]{1,15});?)/g,
+    (full, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (hex !== undefined) {
+        const cp = parseInt(hex, 16);
+        if (cp > 0 && cp <= 0x10ffff) {
+          try {
+            return String.fromCodePoint(cp);
+          } catch {
+            return full;
+          }
+        }
+        return '\ufffd';
+      }
+      if (dec !== undefined) {
+        const cp = parseInt(dec, 10);
+        if (cp > 0 && cp <= 0x10ffff) {
+          try {
+            return String.fromCodePoint(cp);
+          } catch {
+            return full;
+          }
+        }
+        return '\ufffd';
+      }
+      if (named !== undefined) {
+        const lower = named.toLowerCase();
+        // Only decode semicolon-less named entities for known scheme-obfuscation names
+        if (!full.endsWith(';') && lower !== 'colon' && lower !== 'tab' && lower !== 'newline') {
+          return full;
+        }
+        return NAMED_HTML_ENTITIES[lower] ?? full;
+      }
+      return full;
+    }
+  );
+}
+
+function decodeHtmlEntities(input: string): string {
+  const first = decodeHtmlEntitiesOnce(input);
+  return first.includes('&') ? decodeHtmlEntitiesOnce(first) : first;
+}
+
+/**
+ * Strict protocol allowlist for Markdown & HTML links:
+ * Allows only in-page `#...` anchors, `mailto:`, `tel:`, `http://`, and `https://`.
+ * Rejects protocol-relative `//...`, `javascript:`, `data:`, `vbscript:`, `file:`,
+ * `smb:`, custom OS schemes, and HTML-entity / control-char / whitespace obfuscations.
+ */
+export function isSafeLinkHref(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const decoded = decodeHtmlEntities(rawUrl).trim();
+  if (!decoded) return false;
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
+  if (!compact) return false;
   if (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:') ||
-    normalized.startsWith('file:')
+    compact.startsWith('//') ||
+    compact.startsWith('\\\\') ||
+    compact.startsWith('/\\') ||
+    compact.startsWith('\\/')
+  ) {
+    return false;
+  }
+  if (compact.startsWith('#')) {
+    return true;
+  }
+  const lower = compact.toLowerCase();
+  if (lower.startsWith('https://')) {
+    return compact.length > 8 && compact[8] !== '/' && compact[8] !== '\\';
+  }
+  if (lower.startsWith('http://')) {
+    return compact.length > 7 && compact[7] !== '/' && compact[7] !== '\\';
+  }
+  if (lower.startsWith('mailto:')) {
+    return compact.length > 7 && !lower.slice(7).startsWith('//');
+  }
+  if (lower.startsWith('tel:')) {
+    return compact.length > 4 && !lower.slice(4).startsWith('//');
+  }
+  return false;
+}
+
+export function isSafeImageSrc(
+  rawSrc: string
+): { kind: 'remote' | 'data' | 'blob' | 'local' | 'unsafe'; src: string } {
+  if (typeof rawSrc !== 'string') return { kind: 'unsafe', src: '' };
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return { kind: 'unsafe', src: '' };
+  const decoded = decodeHtmlEntities(trimmed).trim();
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
+  if (!compact) return { kind: 'unsafe', src: '' };
+  if (
+    compact.startsWith('//') ||
+    compact.startsWith('\\\\') ||
+    compact.startsWith('/\\') ||
+    compact.startsWith('\\/')
+  ) {
+    return { kind: 'unsafe', src: '' };
+  }
+  const lower = compact.toLowerCase();
+  if (lower.startsWith('https://')) {
+    return compact.length > 8 && compact[8] !== '/' && compact[8] !== '\\'
+      ? { kind: 'remote', src: compact }
+      : { kind: 'unsafe', src: '' };
+  }
+  if (lower.startsWith('http://')) {
+    return compact.length > 7 && compact[7] !== '/' && compact[7] !== '\\'
+      ? { kind: 'remote', src: compact }
+      : { kind: 'unsafe', src: '' };
+  }
+  if (lower.startsWith('blob:')) {
+    return compact.length > 5 && !/[<>"']/.test(compact)
+      ? { kind: 'blob', src: compact }
+      : { kind: 'unsafe', src: '' };
+  }
+  if (lower.startsWith('data:')) {
+    // Allow raster base64 data URLs only; explicitly disallow data:image/svg+xml
+    if (
+      /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/=]+$/i.test(
+        compact
+      )
+    ) {
+      return { kind: 'data', src: compact };
+    }
+    return { kind: 'unsafe', src: '' };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(lower) || lower.includes(':')) {
+    return { kind: 'unsafe', src: '' };
+  }
+  return { kind: 'local', src: trimmed };
+}
+
+const SANITIZE_DROP_WITH_CONTENT_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'style',
+  'form',
+  'base',
+  'meta',
+  'link',
+  'noscript',
+  'template',
+  'textarea',
+  'title',
+  'xmp',
+  'noembed',
+  'noframes',
+  'plaintext',
+  'foreignobject',
+  'animate',
+  'animatetransform',
+  'animatemotion',
+  'set',
+  'annotation-xml',
+  'mglyph',
+  'malignmark',
+]);
+
+const SANITIZE_RAWTEXT_IGNORE_SELF_CLOSE = new Set([
+  'script',
+  'style',
+  'textarea',
+  'title',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'plaintext',
+]);
+
+const SANITIZE_HTML_VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
+
+const SANITIZE_ALLOWED_TAGS: Record<string, string> = {
+  // Structural & text HTML
+  div: 'div',
+  span: 'span',
+  p: 'p',
+  br: 'br',
+  hr: 'hr',
+  h1: 'h1',
+  h2: 'h2',
+  h3: 'h3',
+  h4: 'h4',
+  h5: 'h5',
+  h6: 'h6',
+  blockquote: 'blockquote',
+  pre: 'pre',
+  code: 'code',
+  ul: 'ul',
+  ol: 'ol',
+  li: 'li',
+  dl: 'dl',
+  dt: 'dt',
+  dd: 'dd',
+  table: 'table',
+  thead: 'thead',
+  tbody: 'tbody',
+  tfoot: 'tfoot',
+  tr: 'tr',
+  th: 'th',
+  td: 'td',
+  caption: 'caption',
+  colgroup: 'colgroup',
+  col: 'col',
+  a: 'a',
+  img: 'img',
+  strong: 'strong',
+  b: 'b',
+  em: 'em',
+  i: 'i',
+  u: 'u',
+  s: 's',
+  del: 'del',
+  ins: 'ins',
+  mark: 'mark',
+  kbd: 'kbd',
+  sub: 'sub',
+  sup: 'sup',
+  small: 'small',
+  abbr: 'abbr',
+  cite: 'cite',
+  q: 'q',
+  dfn: 'dfn',
+  var: 'var',
+  samp: 'samp',
+  time: 'time',
+  details: 'details',
+  summary: 'summary',
+  section: 'section',
+  article: 'article',
+  aside: 'aside',
+  header: 'header',
+  footer: 'footer',
+  nav: 'nav',
+  figure: 'figure',
+  figcaption: 'figcaption',
+  label: 'label',
+  input: 'input',
+  button: 'button',
+  // KaTeX MathML
+  math: 'math',
+  semantics: 'semantics',
+  mrow: 'mrow',
+  mi: 'mi',
+  mo: 'mo',
+  mn: 'mn',
+  msup: 'msup',
+  msub: 'msub',
+  msubsup: 'msubsup',
+  mfrac: 'mfrac',
+  msqrt: 'msqrt',
+  mroot: 'mroot',
+  mtable: 'mtable',
+  mtr: 'mtr',
+  mtd: 'mtd',
+  mtext: 'mtext',
+  mspace: 'mspace',
+  mover: 'mover',
+  munder: 'munder',
+  munderover: 'munderover',
+  mpadded: 'mpadded',
+  mphantom: 'mphantom',
+  menclose: 'menclose',
+  mstyle: 'mstyle',
+  mmultiscripts: 'mmultiscripts',
+  mprescripts: 'mprescripts',
+  none: 'none',
+  annotation: 'annotation',
+  // Safe SVG subset (Mermaid, KaTeX delimiters, Alert icons)
+  svg: 'svg',
+  defs: 'defs',
+  marker: 'marker',
+  g: 'g',
+  path: 'path',
+  rect: 'rect',
+  circle: 'circle',
+  ellipse: 'ellipse',
+  line: 'line',
+  polyline: 'polyline',
+  polygon: 'polygon',
+  text: 'text',
+  tspan: 'tspan',
+  clippath: 'clipPath',
+  lineargradient: 'linearGradient',
+  radialgradient: 'radialGradient',
+  stop: 'stop',
+};
+
+const SANITIZE_CANONICAL_ATTRS: Record<string, string> = {
+  id: 'id',
+  class: 'class',
+  title: 'title',
+  role: 'role',
+  dir: 'dir',
+  lang: 'lang',
+  style: 'style',
+  open: 'open',
+  start: 'start',
+  colspan: 'colspan',
+  rowspan: 'rowspan',
+  align: 'align',
+  width: 'width',
+  height: 'height',
+  tabindex: 'tabindex',
+  href: 'href',
+  target: 'target',
+  rel: 'rel',
+  src: 'src',
+  alt: 'alt',
+  loading: 'loading',
+  decoding: 'decoding',
+  type: 'type',
+  checked: 'checked',
+  disabled: 'disabled',
+  // MathML
+  xmlns: 'xmlns',
+  display: 'display',
+  encoding: 'encoding',
+  mathvariant: 'mathvariant',
+  stretchy: 'stretchy',
+  fence: 'fence',
+  separator: 'separator',
+  accent: 'accent',
+  accentunder: 'accentunder',
+  columnalign: 'columnalign',
+  rowspacing: 'rowspacing',
+  columnspacing: 'columnspacing',
+  scriptlevel: 'scriptlevel',
+  displaystyle: 'displaystyle',
+  lspace: 'lspace',
+  rspace: 'rspace',
+  minsize: 'minsize',
+  maxsize: 'maxsize',
+  movablelimits: 'movablelimits',
+  symmetric: 'symmetric',
+  voffset: 'voffset',
+  // SVG
+  viewbox: 'viewBox',
+  preserveaspectratio: 'preserveAspectRatio',
+  x: 'x',
+  y: 'y',
+  x1: 'x1',
+  y1: 'y1',
+  x2: 'x2',
+  y2: 'y2',
+  cx: 'cx',
+  cy: 'cy',
+  r: 'r',
+  rx: 'rx',
+  ry: 'ry',
+  d: 'd',
+  points: 'points',
+  dx: 'dx',
+  dy: 'dy',
+  transform: 'transform',
+  fill: 'fill',
+  'fill-opacity': 'fill-opacity',
+  'fill-rule': 'fill-rule',
+  stroke: 'stroke',
+  'stroke-width': 'stroke-width',
+  'stroke-dasharray': 'stroke-dasharray',
+  'stroke-dashoffset': 'stroke-dashoffset',
+  'stroke-linecap': 'stroke-linecap',
+  'stroke-linejoin': 'stroke-linejoin',
+  'stroke-miterlimit': 'stroke-miterlimit',
+  'stroke-opacity': 'stroke-opacity',
+  opacity: 'opacity',
+  'font-family': 'font-family',
+  'font-size': 'font-size',
+  'font-weight': 'font-weight',
+  'font-style': 'font-style',
+  'text-anchor': 'text-anchor',
+  'dominant-baseline': 'dominant-baseline',
+  'letter-spacing': 'letter-spacing',
+  'marker-start': 'marker-start',
+  'marker-mid': 'marker-mid',
+  'marker-end': 'marker-end',
+  refx: 'refX',
+  refy: 'refY',
+  markerwidth: 'markerWidth',
+  markerheight: 'markerHeight',
+  markerunits: 'markerUnits',
+  orient: 'orient',
+  'clip-path': 'clip-path',
+  clippathunits: 'clipPathUnits',
+  offset: 'offset',
+  'stop-color': 'stop-color',
+  'stop-opacity': 'stop-opacity',
+  gradientunits: 'gradientUnits',
+  gradienttransform: 'gradientTransform',
+  'vector-effect': 'vector-effect',
+  focusable: 'focusable',
+  'xlink:href': 'xlink:href',
+  'xml:space': 'xml:space',
+};
+
+const SVG_URL_REF_ATTRS = new Set([
+  'fill',
+  'stroke',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'clip-path',
+]);
+
+const BOOLEAN_HTML_ATTRS = new Set(['open', 'checked', 'disabled']);
+
+function isSafeInlineStyle(rawStyle: string): boolean {
+  const decoded = decodeHtmlEntities(rawStyle)
+    .replace(/\\[0-9a-fA-F]{1,6}\s?/g, '')
+    .replace(/\\./g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[\u0000-\u0020\u007f]+/g, '')
+    .toLowerCase();
+  if (!decoded) return false;
+  if (
+    decoded.includes('url(') ||
+    decoded.includes('expression(') ||
+    decoded.includes('@import') ||
+    decoded.includes('javascript:') ||
+    decoded.includes('vbscript:') ||
+    decoded.includes('data:') ||
+    decoded.includes('behavior:') ||
+    decoded.includes('-moz-binding')
   ) {
     return false;
   }
   return true;
 }
 
-function isSafeImageSrc(rawSrc: string): { kind: 'remote' | 'data' | 'local' | 'unsafe'; src: string } {
-  const trimmed = rawSrc.trim();
-  if (!trimmed) return { kind: 'unsafe', src: '' };
-  const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
-    return { kind: 'unsafe', src: '' };
-  }
-  if (normalized.startsWith('https://') || normalized.startsWith('http://')) {
-    return { kind: 'remote', src: trimmed };
-  }
-  if (normalized.startsWith('data:')) {
-    if (
-      /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(
-        normalized
-      )
-    ) {
-      return { kind: 'data', src: trimmed };
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isAsciiAlpha(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isTagNameChar(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    ch === '-' ||
+    ch === ':'
+  );
+}
+
+function findMatchingForbiddenClose(html: string, fromIdx: number, lowerTag: string): number {
+  const n = html.length;
+  let k = fromIdx;
+  while (k < n) {
+    const lt = html.indexOf('<', k);
+    if (lt < 0) return n;
+    let p = lt + 1;
+    if (p < n && html[p] === '/') {
+      p++;
+      while (p < n && isAsciiWhitespace(html[p])) p++;
+      const nameStart = p;
+      while (p < n && isTagNameChar(html[p])) p++;
+      if (html.slice(nameStart, p).toLowerCase() === lowerTag) {
+        while (p < n && html[p] !== '>') p++;
+        return p < n ? p + 1 : n;
+      }
     }
-    return { kind: 'unsafe', src: '' };
+    k = lt + 1;
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
-    // Unknown or disallowed scheme (e.g. file:, ftp:)
-    return { kind: 'unsafe', src: '' };
-  }
-  return { kind: 'local', src: trimmed };
+  return n;
 }
 
 /**
- * Defense-in-depth HTML sanitizer ensuring zero script execution vectors
- * (`<script>`, `<iframe>`, `on*=` attributes, `javascript:`/`vbscript:` URLs).
+ * Portable state-machine HTML tokenizer & allowlist sanitizer that runs identically
+ * in both browser and headless Node/Vitest (without requiring `DOMParser`).
+ *
+ * Guarantees:
+ * - Escapes all non-allowlisted `<` / `>` as `&lt;` / `&gt;` so tag removal can NEVER
+ *   reassemble nested payloads like `<scr<script>ipt>`.
+ * - Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<base>`, `<meta>`,
+ *   `<link>`, `<style>`, `<svg><foreignObject>`, SMIL animation tags, and HTML comments.
+ * - Tokenizes attributes across whitespace, `/`, and quote boundaries (blocking
+ *   `<img/onerror=...>`, `<a href="x"onclick=...>`, unquoted/backtick handlers, etc.).
+ * - Drops all `on*` event attributes and validates `href`, `src`, `xlink:href`,
+ *   `action`, `formaction`, and `style` values after HTML entity decoding.
  */
 export function sanitizeHtml(html: string): string {
-  let clean = html;
-  // Remove dangerous block elements with their inner contents
-  clean = clean.replace(
-    /<\s*(script|iframe|object|embed|applet|style|form|meta|base|link)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
-    ''
-  );
-  // Remove any remaining unclosed/self-closing dangerous tags
-  clean = clean.replace(
-    /<\s*\/?\s*(script|iframe|object|embed|applet|style|form|meta|base|link)\b[^>]*\/?>/gi,
-    ''
-  );
-  // Strip inline event handler attributes (onclick=, onerror=, onload=, etc.)
-  clean = clean.replace(
-    /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-    ''
-  );
-  // Neutralize javascript:/vbscript:/data:text/html in href/src/xlink:href attributes
-  clean = clean.replace(
-    /\b(href|src|xlink:href)\s*=\s*("([^"]*)"|'([^']*)')/gi,
-    (full, attr: string, _quoted: string, dbl: string | undefined, sgl: string | undefined) => {
-      const val = (dbl ?? sgl ?? '').trim();
-      const compact = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-      if (
-        compact.startsWith('javascript:') ||
-        compact.startsWith('vbscript:') ||
-        compact.startsWith('data:text/html')
-      ) {
-        return `${attr}=""`;
-      }
-      return full;
+  if (!html) return '';
+  const n = html.length;
+  const out: string[] = [];
+  const openStack: string[] = [];
+  let i = 0;
+
+  const escapeTextChunk = (chunk: string): string =>
+    chunk.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out.push(escapeTextChunk(html.slice(i)));
+      break;
     }
-  );
-  return clean;
+    if (lt > i) {
+      out.push(escapeTextChunk(html.slice(i, lt)));
+    }
+
+    // HTML comment `<!-- ... -->`
+    if (html.startsWith('<!--', lt)) {
+      const closeComment = html.indexOf('-->', lt + 4);
+      i = closeComment >= 0 ? closeComment + 3 : n;
+      continue;
+    }
+
+    // CDATA `<![CDATA[ ... ]]>`
+    if (html.slice(lt, lt + 9).toUpperCase() === '<![CDATA[') {
+      const closeCdata = html.indexOf(']]>', lt + 9);
+      i = closeCdata >= 0 ? closeCdata + 3 : n;
+      continue;
+    }
+
+    // Declarations / bogus comments `<!...>` or processing instructions `<?...>`
+    if (lt + 1 < n && (html[lt + 1] === '!' || html[lt + 1] === '?')) {
+      const gt = html.indexOf('>', lt + 2);
+      i = gt >= 0 ? gt + 1 : n;
+      continue;
+    }
+
+    let pos = lt + 1;
+    let isClosing = false;
+    if (pos < n && html[pos] === '/') {
+      isClosing = true;
+      pos++;
+    }
+
+    if (pos >= n || !isAsciiAlpha(html[pos])) {
+      // Stray `<` (not a valid tag opener)
+      out.push('&lt;');
+      i = lt + 1;
+      continue;
+    }
+
+    const nameStart = pos;
+    while (pos < n && isTagNameChar(html[pos])) {
+      pos++;
+    }
+    const lowerTag = html.slice(nameStart, pos).toLowerCase();
+
+    // Scan attributes up to `>`; if an unquoted `<` appears before `>`, this `<` was
+    // malformed text (e.g. `<scr<script>ipt>`), so emit `&lt;` and advance by 1!
+    const rawAttrs: Array<{ name: string; value: string | null }> = [];
+    let malformedUnquotedLt = false;
+    let foundGt = false;
+    let selfClosing = false;
+
+    while (pos < n) {
+      while (pos < n && isAsciiWhitespace(html[pos])) pos++;
+      if (pos >= n) break;
+
+      const ch = html[pos];
+      if (ch === '>') {
+        foundGt = true;
+        pos++;
+        break;
+      }
+      if (ch === '<') {
+        malformedUnquotedLt = true;
+        break;
+      }
+      if (ch === '/') {
+        // `/` acts as an attribute separator in HTML5 (e.g. `<img/onerror=...>`)
+        // and marks `selfClosing` only when immediately followed by optional whitespace + `>`
+        pos++;
+        let look = pos;
+        while (look < n && isAsciiWhitespace(html[look])) look++;
+        if (look < n && html[look] === '>') {
+          selfClosing = true;
+          foundGt = true;
+          pos = look + 1;
+          break;
+        }
+        continue;
+      }
+
+      // Read attribute name
+      const attrStart = pos;
+      while (
+        pos < n &&
+        !isAsciiWhitespace(html[pos]) &&
+        html[pos] !== '=' &&
+        html[pos] !== '>' &&
+        html[pos] !== '/' &&
+        html[pos] !== '<' &&
+        html[pos] !== '"' &&
+        html[pos] !== "'"
+      ) {
+        pos++;
+      }
+      if (pos === attrStart) {
+        // Unexpected quote character outside attribute value; skip it safely
+        pos++;
+        continue;
+      }
+      const attrName = html.slice(attrStart, pos).toLowerCase();
+
+      while (pos < n && isAsciiWhitespace(html[pos])) pos++;
+      let attrValue: string | null = null;
+      if (pos < n && html[pos] === '=') {
+        pos++;
+        while (pos < n && isAsciiWhitespace(html[pos])) pos++;
+        if (pos < n && (html[pos] === '"' || html[pos] === "'")) {
+          const quote = html[pos];
+          pos++;
+          const valStart = pos;
+          while (pos < n && html[pos] !== quote) pos++;
+          attrValue = html.slice(valStart, pos);
+          if (pos < n && html[pos] === quote) pos++;
+        } else {
+          const valStart = pos;
+          while (
+            pos < n &&
+            !isAsciiWhitespace(html[pos]) &&
+            html[pos] !== '>' &&
+            html[pos] !== '<'
+          ) {
+            pos++;
+          }
+          if (pos < n && html[pos] === '<') {
+            malformedUnquotedLt = true;
+            break;
+          }
+          attrValue = html.slice(valStart, pos);
+          // Trim trailing `/` if unquoted value ended immediately before `/>`
+          if (attrValue.endsWith('/') && pos < n && html[pos] === '>') {
+            attrValue = attrValue.slice(0, -1);
+            selfClosing = true;
+          }
+        }
+      }
+      rawAttrs.push({ name: attrName, value: attrValue });
+    }
+
+    if (malformedUnquotedLt || !foundGt) {
+      // Unclosed tag or nested `<` before `>` — escape `<` so it can never form a tag
+      out.push('&lt;');
+      i = lt + 1;
+      continue;
+    }
+
+    // Drop dangerous elements along with their inner contents
+    if (SANITIZE_DROP_WITH_CONTENT_TAGS.has(lowerTag)) {
+      if (!isClosing && (!selfClosing || SANITIZE_RAWTEXT_IGNORE_SELF_CLOSE.has(lowerTag))) {
+        i = findMatchingForbiddenClose(html, pos, lowerTag);
+      } else {
+        i = pos;
+      }
+      continue;
+    }
+
+    const canonicalTag = SANITIZE_ALLOWED_TAGS[lowerTag];
+    if (!canonicalTag) {
+      // Strip unknown tag (its inner text will still be tokenized and escaped safely)
+      i = pos;
+      continue;
+    }
+
+    if (isClosing) {
+      if (!SANITIZE_HTML_VOID_TAGS.has(lowerTag)) {
+        const stackIdx = openStack.lastIndexOf(canonicalTag);
+        if (stackIdx >= 0) {
+          while (openStack.length > stackIdx) {
+            const popped = openStack.pop()!;
+            out.push(`</${popped}>`);
+          }
+        }
+      }
+      i = pos;
+      continue;
+    }
+
+    // `<input>` is strictly restricted to GFM task-list checkboxes (`type="checkbox"`)
+    if (lowerTag === 'input') {
+      const typeAttr = rawAttrs.find((a) => a.name === 'type');
+      const decodedType = typeAttr?.value ? decodeHtmlEntities(typeAttr.value).trim().toLowerCase() : '';
+      if (decodedType !== 'checkbox') {
+        i = pos;
+        continue;
+      }
+    }
+
+    // Filter and sanitize attributes
+    const cleanAttrs = new Map<string, string | null>();
+    for (const { name, value } of rawAttrs) {
+      if (!name || name.startsWith('on')) continue;
+      if (
+        name === 'action' ||
+        name === 'formaction' ||
+        name === 'srcdoc' ||
+        name === 'ping' ||
+        name === 'background' ||
+        name === 'dynsrc' ||
+        name === 'lowsrc' ||
+        name === 'manifest' ||
+        name === 'poster'
+      ) {
+        continue;
+      }
+
+      let canonicalAttr: string | undefined = SANITIZE_CANONICAL_ATTRS[name];
+      if (!canonicalAttr) {
+        if (/^aria-[a-z]+$/.test(name)) {
+          canonicalAttr = name;
+        } else if (/^data-[a-z0-9-]+$/.test(name)) {
+          canonicalAttr = name;
+        }
+      }
+      if (!canonicalAttr) continue;
+
+      // Restrict `<input>` attributes to safe checkbox props
+      if (
+        lowerTag === 'input' &&
+        canonicalAttr !== 'type' &&
+        canonicalAttr !== 'checked' &&
+        canonicalAttr !== 'disabled' &&
+        canonicalAttr !== 'class' &&
+        !canonicalAttr.startsWith('data-') &&
+        !canonicalAttr.startsWith('aria-')
+      ) {
+        continue;
+      }
+
+      if (BOOLEAN_HTML_ATTRS.has(canonicalAttr)) {
+        cleanAttrs.set(canonicalAttr, null);
+        continue;
+      }
+
+      const decodedVal = decodeHtmlEntities(value ?? '').trim();
+
+      if (canonicalAttr === 'href' || canonicalAttr === 'data-md-external-href') {
+        if (lowerTag !== 'a' || !isSafeLinkHref(decodedVal)) {
+          continue;
+        }
+        cleanAttrs.set(canonicalAttr, decodedVal);
+        continue;
+      }
+
+      if (canonicalAttr === 'xlink:href') {
+        if (/^#[-A-Za-z0-9_:.]+$/.test(decodedVal) || (lowerTag === 'a' && isSafeLinkHref(decodedVal))) {
+          cleanAttrs.set(canonicalAttr, decodedVal);
+        }
+        continue;
+      }
+
+      if (canonicalAttr === 'src') {
+        if (lowerTag !== 'img') continue;
+        const srcCheck = isSafeImageSrc(decodedVal);
+        if (srcCheck.kind === 'remote' || srcCheck.kind === 'data' || srcCheck.kind === 'blob') {
+          cleanAttrs.set('src', srcCheck.src);
+        }
+        continue;
+      }
+
+      if (canonicalAttr === 'xmlns') {
+        if (
+          (lowerTag === 'svg' && decodedVal === 'http://www.w3.org/2000/svg') ||
+          (lowerTag === 'math' && decodedVal === 'http://www.w3.org/1998/Math/MathML')
+        ) {
+          cleanAttrs.set('xmlns', decodedVal);
+        }
+        continue;
+      }
+
+      if (canonicalAttr === 'style') {
+        if (isSafeInlineStyle(decodedVal)) {
+          cleanAttrs.set('style', decodedVal);
+        }
+        continue;
+      }
+
+      if (canonicalAttr === 'tabindex') {
+        if (decodedVal === '0' || decodedVal === '-1') {
+          cleanAttrs.set('tabindex', decodedVal);
+        }
+        continue;
+      }
+
+      if (canonicalAttr === 'target') {
+        if (lowerTag === 'a' && decodedVal === '_blank') {
+          cleanAttrs.set('target', '_blank');
+        }
+        continue;
+      }
+
+      if (SVG_URL_REF_ATTRS.has(canonicalAttr)) {
+        const compactRef = decodedVal.replace(/[\u0000-\u0020\u007f]+/g, '');
+        if (compactRef.toLowerCase().includes('url(')) {
+          if (!/^url\(#[-A-Za-z0-9_:.]+\)$/i.test(compactRef)) {
+            continue;
+          }
+          cleanAttrs.set(canonicalAttr, compactRef);
+          continue;
+        }
+      }
+
+      cleanAttrs.set(canonicalAttr, decodedVal);
+    }
+
+    if (lowerTag === 'button') {
+      cleanAttrs.set('type', 'button');
+    }
+    if (lowerTag === 'a' && cleanAttrs.get('target') === '_blank') {
+      cleanAttrs.set('rel', 'noopener noreferrer');
+    }
+
+    let attrStr = '';
+    for (const [k, v] of cleanAttrs) {
+      if (v === null) {
+        attrStr += ` ${k}`;
+      } else {
+        attrStr += ` ${k}="${escapeHtml(v)}"`;
+      }
+    }
+
+    const isVoid = SANITIZE_HTML_VOID_TAGS.has(lowerTag);
+    if (isVoid || selfClosing) {
+      out.push(`<${canonicalTag}${attrStr} />`);
+    } else {
+      out.push(`<${canonicalTag}${attrStr}>`);
+      openStack.push(canonicalTag);
+    }
+
+    i = pos;
+  }
+
+  while (openStack.length > 0) {
+    out.push(`</${openStack.pop()!}>`);
+  }
+
+  return out.join('');
 }
 
 // ============================================================================
@@ -701,7 +1482,7 @@ function renderImageHtml(alt: string, rawSrc: string, title: string | undefined,
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
   const check = isSafeImageSrc(rawSrc);
 
-  if (check.kind === 'remote' || check.kind === 'data') {
+  if (check.kind === 'remote' || check.kind === 'data' || check.kind === 'blob') {
     return `<img src="${escapeHtml(check.src)}" alt="${safeAlt}"${titleAttr} loading="lazy" class="md-img" />`;
   }
   if (check.kind === 'local') {
@@ -709,7 +1490,15 @@ function renderImageHtml(alt: string, rawSrc: string, title: string | undefined,
       ctx.options.embeddedAssets?.[check.src] ??
       ctx.options.resolveAssetUrl?.(check.src);
     if (resolved) {
-      return `<img src="${escapeHtml(resolved)}" alt="${safeAlt}"${titleAttr} loading="lazy" class="md-img" />`;
+      const resolvedCheck = isSafeImageSrc(resolved);
+      if (
+        resolvedCheck.kind === 'remote' ||
+        resolvedCheck.kind === 'data' ||
+        resolvedCheck.kind === 'blob'
+      ) {
+        return `<img src="${escapeHtml(resolvedCheck.src)}" alt="${safeAlt}"${titleAttr} loading="lazy" class="md-img" />`;
+      }
+      return `<span class="md-img-blocked">[Image: ${safeAlt || 'blocked'}]</span>`;
     }
     return `<img data-md-local-src="${escapeHtml(check.src)}" alt="${safeAlt}"${titleAttr} class="md-img md-img-pending" />`;
   }
@@ -2238,5 +3027,8 @@ export function renderMarkdownThumbnailDataUrl(
     }
   }
 
-  return canvas.toDataURL('image/png');
+  const dataUrl = canvas.toDataURL('image/png');
+  canvas.width = 0;
+  canvas.height = 0;
+  return dataUrl;
 }

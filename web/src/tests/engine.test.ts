@@ -3995,4 +3995,123 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     const lastOp = ops[ops.length - 1];
     expect(lastOp).toEqual({ op: 'L', args: [0, 200] });
   });
+
+  it('preserves groupId across binary .wb round-trip, sanitizes malicious HTML/links, and resolves multi-release downloads', async () => {
+    const { isSafeLinkHref, sanitizeHtml } = await import('../engine/markdownDocument');
+    const { buildReleaseDownloadGroupsFromReleases } = await import('../utils/appDownloads');
+
+    // 1. TBWB v2 groupId round-trip on Stroke, FillShape, and CanvasShape
+    const gid = 'GRP-AUDIT-3-0-0';
+    const encoded = await encodeWBBinary({
+      strokes: [
+        {
+          id: 'st-grp-1',
+          points: [
+            { x: 10, y: 10 },
+            { x: 50, y: 50 },
+          ],
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          lineWidth: 2,
+          isEraser: false,
+          presetIndex: 0,
+          isCatmullRom: false,
+          isSharpie: false,
+          groupId: gid,
+        },
+      ],
+      placedImages: [],
+      fills: [
+        {
+          id: 'fl-grp-1',
+          contours: [
+            [
+              { x: 10, y: 10 },
+              { x: 50, y: 10 },
+              { x: 50, y: 50 },
+            ],
+          ],
+          color: { r: 1, g: 0, b: 0, a: 1 },
+          opacity: 0.8,
+          presetIndex: 0,
+          groupId: gid,
+        },
+      ],
+      scenes: [],
+      shapes: [
+        {
+          id: 'sh-grp-1',
+          kind: 'rectangle',
+          start: { x: 10, y: 10 },
+          end: { x: 50, y: 50 },
+          color: { r: 0, g: 0, b: 1, a: 1 },
+          presetIndex: 0,
+          lineWidth: 2,
+          isFilled: false,
+          rotation: 0,
+          groupId: gid,
+        },
+      ],
+      textLabels: [],
+    });
+    const decoded = await decodeWBBinary(encoded);
+    expect(decoded.strokes[0].groupId).toBe(gid);
+    expect(decoded.fills[0].groupId).toBe(gid);
+    expect(decoded.shapes?.[0].groupId).toBe(gid);
+
+    // 2. HTML sanitizer & URL protocol allowlist block XSS/smuggled schemes
+    const dirty = sanitizeHtml(
+      '<p>Hello <img/onerror=alert(1) src=x><svg onload=alert(1)></svg><a href="javascript:alert(1)">bad</a></p>'
+    );
+    expect(dirty.toLowerCase()).not.toContain('onerror');
+    expect(dirty.toLowerCase()).not.toContain('onload');
+    expect(dirty.toLowerCase()).not.toContain('javascript:');
+    expect(dirty).toContain('Hello');
+
+    expect(isSafeLinkHref('https://example.com')).toBe(true);
+    expect(isSafeLinkHref('mailto:test@example.com')).toBe(true);
+    expect(isSafeLinkHref('#section-1')).toBe(true);
+    expect(isSafeLinkHref('//evil.tld')).toBe(false);
+    expect(isSafeLinkHref('javascript:alert(1)')).toBe(false);
+    expect(isSafeLinkHref('smb://server/share')).toBe(false);
+
+    // 3. Multi-release download resolution falls back to newest release carrying each platform
+    const multi = buildReleaseDownloadGroupsFromReleases(
+      [
+        {
+          tag_name: 'v3.1.0',
+          assets: [
+            {
+              name: 'CafeScribble-3.1.0-macOS-arm64.dmg',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.1.0/CafeScribble-3.1.0-macOS-arm64.dmg',
+            },
+          ],
+        },
+        {
+          tag_name: 'v3.0.0',
+          assets: [
+            {
+              name: 'CafeScribble-3.0.0-Windows-x64.exe',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-Windows-x64.exe',
+            },
+            {
+              name: 'CafeScribble-3.0.0-Linux-amd64.deb',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-Linux-amd64.deb',
+            },
+            {
+              name: 'CafeScribble-3.0.0-iOS-arm64.ipa',
+              browser_download_url: 'https://github.com/pyjamacafe/Tissue-Box/releases/download/v3.0.0/CafeScribble-3.0.0-iOS-arm64.ipa',
+            },
+          ],
+        },
+      ],
+      '3.1.0',
+      true
+    );
+    const macPkg = multi.groups.find((g) => g.os === 'macos')?.packages[0];
+    const winPkg = multi.groups.find((g) => g.os === 'windows')?.packages[0];
+    const iosPkg = multi.groups.find((g) => g.os === 'ios')?.packages[0];
+    expect(macPkg?.releaseTag).toBe('v3.1.0');
+    expect(winPkg?.releaseTag).toBe('v3.0.0');
+    expect(iosPkg?.releaseTag).toBe('v3.0.0');
+  });
 });

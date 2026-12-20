@@ -2869,6 +2869,7 @@ final class DrawingModel {
     @ObservationIgnored private var inFlightSceneThumbnails: Set<String> = []
     @ObservationIgnored private var thumbnailKeys: Set<String> = []
     @ObservationIgnored private var inFlightThumbnails: Set<String> = []
+    @ObservationIgnored private var thumbnailGenerations: [String: UInt64] = [:]
     @ObservationIgnored private let thumbnailQueue = DispatchQueue(label: "com.whiteboard.thumbnails", qos: .userInitiated)
 
     // Move / Resize / Rotate state
@@ -2928,20 +2929,21 @@ final class DrawingModel {
 
     enum ExportFormat: String { case png, jpeg, pdf }
 
-    init(store: BoardStore = BoardStore(), userDefaults: UserDefaults = .standard) {
+    init(store: BoardStore = .shared, userDefaults: UserDefaults = .standard) {
         self.store = store
         self.userDefaults = userDefaults
         self.fileLocationStore = (userDefaults === UserDefaults.standard)
             ? .shared
             : FileLocationStore(userDefaults: userDefaults)
+        let activeWindows = max(1, ActiveWindowRegistry.shared.windowCount)
         thumbnailCache.countLimit = 128
-        thumbnailCache.totalCostLimit = MemoryBudget.thumbnailCacheLimitBytes()
+        thumbnailCache.totalCostLimit = MemoryBudget.thumbnailCacheLimitBytes(windowCount: activeWindows)
         sceneThumbnailCache.countLimit = 48
-        sceneThumbnailCache.totalCostLimit = MemoryBudget.sceneThumbnailCacheLimitBytes()
+        sceneThumbnailCache.totalCostLimit = MemoryBudget.sceneThumbnailCacheLimitBytes(windowCount: activeWindows)
         #if os(iOS)
-        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(), countLimit: 64)
+        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(windowCount: activeWindows), countLimit: 64)
         #else
-        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(), countLimit: 128)
+        imageCache.updateLimits(totalCostLimit: MemoryBudget.imageCacheLimitBytes(windowCount: activeWindows), countLimit: 128)
         #endif
         MemoryPressureCoordinator.shared.register(self)
 
@@ -5464,7 +5466,8 @@ final class DrawingModel {
             pdfTextMarkups: pdfDocument?.textMarkups ?? [],
             pdfStickyNotes: pdfDocument?.stickyNotes ?? [],
             pdfRedactions: pdfDocument?.redactions ?? [],
-            pdfLoupes: pdfDocument?.loupes ?? []
+            pdfLoupes: pdfDocument?.loupes ?? [],
+            pdfFormFields: pdfDocument?.formFields ?? []
         )
     }
 
@@ -6218,17 +6221,11 @@ final class DrawingModel {
             let eraserRawBounds = GeometryEngine.strokeBounds(stroke)
             let updatedFills: [FillShape]
             if (eraserSettings.eraseTarget == .all || eraserSettings.eraseTarget == .fill) && !fills.isEmpty {
-                updatedFills = fills.filter { fill in
-                    let fillBox = fill.boundingBox()
-                    guard !fillBox.isNull, fillBox.intersects(eraserRawBounds) else { return true }
-                    let path = fill.makeCGPath()
-                    for p in stroke.points {
-                        if fillBox.contains(p) && path.contains(p, using: .evenOdd) {
-                            return false
-                        }
-                    }
-                    return true
-                }
+                updatedFills = GeometryEngine.eraseFills(
+                    fills,
+                    with: stroke,
+                    target: eraserSettings.eraseTarget
+                )
             } else {
                 updatedFills = fills
             }
@@ -9422,6 +9419,7 @@ final class DrawingModel {
             pdf.stickyNotes = prev.pdfStickyNotes
             pdf.redactions = prev.pdfRedactions
             pdf.loupes = prev.pdfLoupes
+            pdf.formFields = prev.pdfFormFields
             pdfDocument = pdf
             if let noteId = activePDFStickyNoteId, !pdf.stickyNotes.contains(where: { $0.id == noteId }) {
                 activePDFStickyNoteId = nil
@@ -9455,6 +9453,7 @@ final class DrawingModel {
             pdf.stickyNotes = next.pdfStickyNotes
             pdf.redactions = next.pdfRedactions
             pdf.loupes = next.pdfLoupes
+            pdf.formFields = next.pdfFormFields
             pdfDocument = pdf
             if let noteId = activePDFStickyNoteId, !pdf.stickyNotes.contains(where: { $0.id == noteId }) {
                 activePDFStickyNoteId = nil
@@ -10044,7 +10043,8 @@ final class DrawingModel {
                 pdfTextMarkups: snap.pdfTextMarkups,
                 pdfStickyNotes: snap.pdfStickyNotes,
                 pdfRedactions: snap.pdfRedactions,
-                pdfLoupes: snap.pdfLoupes
+                pdfLoupes: snap.pdfLoupes,
+                pdfFormFields: snap.pdfFormFields
             )
         }
 
@@ -12460,6 +12460,7 @@ final class DrawingModel {
         }
         guard !inFlightThumbnails.contains(key) else { return nil }
         inFlightThumbnails.insert(key)
+        let expectedGen = thumbnailGenerations[boardId, default: 0]
 
         let penP = penPresets
         let sharpieP = sharpiePresets
@@ -12557,8 +12558,13 @@ final class DrawingModel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.inFlightThumbnails.remove(key)
+                guard self.thumbnailGenerations[boardId, default: 0] == expectedGen else {
+                    self.store.invalidateDiskThumbnailsAsync(for: boardId)
+                    return
+                }
                 if let rendered {
-                    self.thumbnailCache.setObject(rendered, forKey: key as NSString)
+                    let cost = BoundedImageCache.estimatedByteCost(of: rendered)
+                    self.thumbnailCache.setObject(rendered, forKey: key as NSString, cost: cost)
                     self.thumbnailKeys.insert(key)
                     self.thumbnailRevision &+= 1
                 }
@@ -12568,6 +12574,7 @@ final class DrawingModel {
     }
 
     func invalidateThumbnail(for boardId: String) {
+        thumbnailGenerations[boardId, default: 0] &+= 1
         let prefix = "\(boardId)|"
         for key in thumbnailKeys where key.hasPrefix(prefix) {
             thumbnailCache.removeObject(forKey: key as NSString)

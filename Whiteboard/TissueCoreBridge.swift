@@ -13,6 +13,7 @@ nonisolated struct RustWbStrokeMeta: Codable {
     let isHighlighter: Bool
     let pointCount: Int
     let zOrder: Int32?
+    let groupId: String?
 }
 
 nonisolated struct RustWbImageMeta: Codable {
@@ -29,6 +30,7 @@ nonisolated struct RustWbFillMeta: Codable {
     let presetIndex: Int32
     let contourPointCounts: [Int]
     let zOrder: Int32?
+    let groupId: String?
 }
 
 nonisolated struct RustWbSceneMeta: Codable {
@@ -54,6 +56,7 @@ nonisolated struct RustWbShapeMeta: Codable {
     let dashStyle: UInt8
     let label: String
     let zOrder: Int32?
+    let groupId: String?
 }
 
 nonisolated struct RustWbTextLabelMeta: Codable {
@@ -85,8 +88,9 @@ nonisolated struct RustWbMetaDoc: Codable {
 
 // MARK: - Spatial Hash Grid Wrapper
 
-nonisolated final class RustSpatialHashGrid {
-    fileprivate let raw: OpaquePointer
+nonisolated final class RustSpatialHashGrid: @unchecked Sendable {
+    private let raw: OpaquePointer
+    private let lock = NSLock()
 
     init(cellSize: CGFloat) {
         self.raw = tc_spatial_grid_new(Double(cellSize))
@@ -96,11 +100,21 @@ nonisolated final class RustSpatialHashGrid {
         tc_spatial_grid_free(raw)
     }
 
+    fileprivate func withRawPointer<R>(_ body: (OpaquePointer) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(raw)
+    }
+
     func invalidate() {
+        lock.lock()
+        defer { lock.unlock() }
         tc_spatial_grid_invalidate(raw)
     }
 
     func rebuild(_ rects: [CGRect]) {
+        lock.lock()
+        defer { lock.unlock() }
         if rects.isEmpty {
             tc_spatial_grid_rebuild(raw, nil, 0)
             return
@@ -114,6 +128,8 @@ nonisolated final class RustSpatialHashGrid {
     func append(_ rects: [CGRect]) {
         guard !rects.isEmpty else { return }
         let tcRects = rects.map { TcRect(x: Double($0.origin.x), y: Double($0.origin.y), width: Double($0.size.width), height: Double($0.size.height)) }
+        lock.lock()
+        defer { lock.unlock() }
         tcRects.withUnsafeBufferPointer { buf in
             tc_spatial_grid_append(raw, buf.baseAddress, buf.count)
         }
@@ -122,18 +138,25 @@ nonisolated final class RustSpatialHashGrid {
     func bounds(at index: Int) -> CGRect? {
         guard index >= 0 else { return nil }
         var out = TcRect(x: 0, y: 0, width: 0, height: 0)
-        guard tc_spatial_grid_bounds_at(raw, index, &out) else { return nil }
+        lock.lock()
+        let ok = tc_spatial_grid_bounds_at(raw, index, &out)
+        lock.unlock()
+        guard ok else { return nil }
         return CGRect(x: out.x, y: out.y, width: out.width, height: out.height)
     }
 
     var count: Int {
-        tc_spatial_grid_count(raw)
+        lock.lock()
+        defer { lock.unlock() }
+        return tc_spatial_grid_count(raw)
     }
 
     func queryIndices(in rect: CGRect) -> [Int] {
         guard !rect.isNull, !rect.isEmpty else { return [] }
         let tcRect = TcRect(x: Double(rect.origin.x), y: Double(rect.origin.y), width: Double(rect.size.width), height: Double(rect.size.height))
+        lock.lock()
         let buf = tc_spatial_grid_query(raw, tcRect)
+        lock.unlock()
         defer { tc_free_u32_buffer(buf) }
         guard let ptr = buf.ptr, buf.len > 0 else { return [] }
         let slice = UnsafeBufferPointer(start: ptr, count: buf.len)
@@ -164,10 +187,58 @@ nonisolated enum TissueCoreBridge {
         CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
     }
 
+    private static let isCGPointLayoutCompatibleWithTcPoint: Bool = {
+        MemoryLayout<CGPoint>.size == MemoryLayout<TcPoint>.size
+            && MemoryLayout<CGPoint>.stride == MemoryLayout<TcPoint>.stride
+            && MemoryLayout<CGPoint>.alignment == MemoryLayout<TcPoint>.alignment
+            && MemoryLayout<CGPoint>.offset(of: \CGPoint.x) == 0
+            && MemoryLayout<CGPoint>.offset(of: \CGPoint.y) == MemoryLayout<TcPoint>.offset(of: \TcPoint.y)
+    }()
+
+    @inline(__always)
+    private static func withTcPoints<R>(
+        _ points: [CGPoint],
+        _ body: (UnsafePointer<TcPoint>?, Int) -> R
+    ) -> R {
+        assert(
+            MemoryLayout<CGPoint>.size == MemoryLayout<TcPoint>.size
+                && MemoryLayout<CGPoint>.stride == MemoryLayout<TcPoint>.stride
+                && MemoryLayout<CGPoint>.offset(of: \CGPoint.x) == 0
+        )
+        if isCGPointLayoutCompatibleWithTcPoint {
+            return points.withUnsafeBufferPointer { cgBuf in
+                cgBuf.withMemoryRebound(to: TcPoint.self) { tcBuf in
+                    body(tcBuf.baseAddress, tcBuf.count)
+                }
+            }
+        } else {
+            let tcPts = points.map(toTcPoint)
+            return tcPts.withUnsafeBufferPointer { buf in
+                body(buf.baseAddress, buf.count)
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func withOptionalGridPointer<R>(
+        _ grid: RustSpatialHashGrid?,
+        _ body: (OpaquePointer?) -> R
+    ) -> R {
+        if let grid {
+            return grid.withRawPointer { body($0) }
+        } else {
+            return body(nil)
+        }
+    }
+
     private static func extractPoints(_ buf: TcPointBuffer) -> [CGPoint] {
         defer { tc_free_point_buffer(buf) }
         guard let ptr = buf.ptr, buf.len > 0 else { return [] }
-        return UnsafeBufferPointer(start: ptr, count: buf.len).map { CGPoint(x: $0.x, y: $0.y) }
+        let tcBuf = UnsafeBufferPointer(start: ptr, count: buf.len)
+        if isCGPointLayoutCompatibleWithTcPoint {
+            return tcBuf.withMemoryRebound(to: CGPoint.self) { Array($0) }
+        }
+        return tcBuf.map { CGPoint(x: $0.x, y: $0.y) }
     }
 
     private static func extractContours(_ buf: TcContourBuffer) -> [[CGPoint]] {
@@ -200,35 +271,31 @@ nonisolated enum TissueCoreBridge {
 
     static func simplifyRDP(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
         guard !points.isEmpty else { return [] }
-        let tcPts = points.map(toTcPoint)
-        return tcPts.withUnsafeBufferPointer { buf in
-            extractPoints(tc_simplify_rdp(buf.baseAddress, buf.count, Double(tolerance)))
+        return withTcPoints(points) { ptr, count in
+            extractPoints(tc_simplify_rdp(ptr, count, Double(tolerance)))
         }
     }
 
     static func smoothCatmullRom(_ points: [CGPoint]) -> [CGPoint] {
         guard !points.isEmpty else { return [] }
-        let tcPts = points.map(toTcPoint)
-        return tcPts.withUnsafeBufferPointer { buf in
-            extractPoints(tc_smooth_catmull_rom(buf.baseAddress, buf.count))
+        return withTcPoints(points) { ptr, count in
+            extractPoints(tc_smooth_catmull_rom(ptr, count))
         }
     }
 
     static func strokeBounds(_ points: [CGPoint], lineWidth: CGFloat, isSharpie: Bool) -> CGRect {
         guard !points.isEmpty else { return .null }
-        let tcPts = points.map(toTcPoint)
         var out = TcRect(x: 0, y: 0, width: 0, height: 0)
-        let ok = tcPts.withUnsafeBufferPointer { buf in
-            tc_stroke_bounds(buf.baseAddress, buf.count, Double(lineWidth), isSharpie, &out)
+        let ok = withTcPoints(points) { ptr, count in
+            tc_stroke_bounds(ptr, count, Double(lineWidth), isSharpie, &out)
         }
         return ok ? fromTcRect(out) : .null
     }
 
     static func pointInPolygon(_ point: CGPoint, _ polygon: [CGPoint]) -> Bool {
         guard !polygon.isEmpty else { return false }
-        let tcPoly = polygon.map(toTcPoint)
-        return tcPoly.withUnsafeBufferPointer { buf in
-            tc_point_in_polygon(toTcPoint(point), buf.baseAddress, buf.count)
+        return withTcPoints(polygon) { ptr, count in
+            tc_point_in_polygon(toTcPoint(point), ptr, count)
         }
     }
 
@@ -277,9 +344,8 @@ nonisolated enum TissueCoreBridge {
 
     static func recognizeShape(from points: [CGPoint]) -> [CGPoint]? {
         guard !points.isEmpty else { return nil }
-        let tcPts = points.map(toTcPoint)
-        let pts = tcPts.withUnsafeBufferPointer { buf in
-            extractPoints(tc_recognize_shape(buf.baseAddress, buf.count))
+        let pts = withTcPoints(points) { ptr, count in
+            extractPoints(tc_recognize_shape(ptr, count))
         }
         return pts.isEmpty ? nil : pts
     }
@@ -291,10 +357,10 @@ nonisolated enum TissueCoreBridge {
         mode: UInt8,
         target: UInt8,
         grid: RustSpatialHashGrid?
-    ) -> [Double] {
+    ) -> [Double]? {
         var totalPts = 0
         for s in strokes { totalPts += s.points.count }
-        var flatPts: [TcPoint] = []
+        var flatPts: [CGPoint] = []
         flatPts.reserveCapacity(totalPts)
         var counts: [UInt32] = []
         counts.reserveCapacity(strokes.count)
@@ -304,8 +370,9 @@ nonisolated enum TissueCoreBridge {
         flags.reserveCapacity(strokes.count)
 
         for s in strokes {
-            for p in s.points { flatPts.append(toTcPoint(p)) }
-            counts.append(UInt32(s.points.count))
+            guard let ptCount = UInt32(exactly: s.points.count) else { return nil }
+            flatPts.append(contentsOf: s.points)
+            counts.append(ptCount)
             widths.append(Double(s.lineWidth))
             var f: UInt8 = 0
             if s.isEraser { f |= 0x01 }
@@ -314,25 +381,27 @@ nonisolated enum TissueCoreBridge {
             flags.append(f)
         }
 
-        let tcEraser = eraserPoints.map(toTcPoint)
-        let buf: TcF64Buffer = flatPts.withUnsafeBufferPointer { ptsBuf in
+        let buf: TcF64Buffer = withTcPoints(flatPts) { ptsPtr, ptsLen in
             counts.withUnsafeBufferPointer { countsBuf in
                 widths.withUnsafeBufferPointer { widthsBuf in
                     flags.withUnsafeBufferPointer { flagsBuf in
-                        tcEraser.withUnsafeBufferPointer { erBuf in
-                            tc_erase_strokes_ops(
-                                ptsBuf.baseAddress,
-                                countsBuf.baseAddress,
-                                widthsBuf.baseAddress,
-                                flagsBuf.baseAddress,
-                                strokes.count,
-                                erBuf.baseAddress,
-                                erBuf.count,
-                                Double(eraserLineWidth),
-                                mode,
-                                target,
-                                grid?.raw
-                            )
+                        withTcPoints(eraserPoints) { erPtr, erLen in
+                            withOptionalGridPointer(grid) { gridPtr in
+                                tc_erase_strokes_ops(
+                                    ptsPtr,
+                                    ptsLen,
+                                    countsBuf.baseAddress,
+                                    widthsBuf.baseAddress,
+                                    flagsBuf.baseAddress,
+                                    strokes.count,
+                                    erPtr,
+                                    erLen,
+                                    Double(eraserLineWidth),
+                                    mode,
+                                    target,
+                                    gridPtr
+                                )
+                            }
                         }
                     }
                 }
@@ -341,6 +410,69 @@ nonisolated enum TissueCoreBridge {
         defer { tc_free_f64_buffer(buf) }
         guard let ptr = buf.ptr, buf.len > 0 else { return [] }
         return Array(UnsafeBufferPointer(start: ptr, count: buf.len))
+    }
+
+    static func eraseFillsKeptIndices(
+        fills: [FillShape],
+        eraserPoints: [CGPoint],
+        eraserLineWidth: CGFloat,
+        target: UInt8
+    ) -> [Int] {
+        guard !fills.isEmpty, !eraserPoints.isEmpty else {
+            return Array(0..<fills.count)
+        }
+        var totalPts = 0
+        var totalContours = 0
+        for fill in fills {
+            totalContours += fill.contours.count
+            for loop in fill.contours {
+                totalPts += loop.count
+            }
+        }
+
+        var flatPts: [CGPoint] = []
+        flatPts.reserveCapacity(totalPts)
+        var contourPtCounts: [UInt32] = []
+        contourPtCounts.reserveCapacity(totalContours)
+        var fillContourCounts: [UInt32] = []
+        fillContourCounts.reserveCapacity(fills.count)
+
+        for fill in fills {
+            guard let fillContourCount = UInt32(exactly: fill.contours.count) else {
+                return Array(0..<fills.count)
+            }
+            for loop in fill.contours {
+                guard let loopPtCount = UInt32(exactly: loop.count) else {
+                    return Array(0..<fills.count)
+                }
+                flatPts.append(contentsOf: loop)
+                contourPtCounts.append(loopPtCount)
+            }
+            fillContourCounts.append(fillContourCount)
+        }
+
+        let buf: TcU32Buffer = withTcPoints(flatPts) { ptsPtr, ptsLen in
+            contourPtCounts.withUnsafeBufferPointer { cPtBuf in
+                fillContourCounts.withUnsafeBufferPointer { fContourBuf in
+                    withTcPoints(eraserPoints) { erPtr, erLen in
+                        tc_erase_fills_kept_indices(
+                            ptsPtr,
+                            ptsLen,
+                            cPtBuf.baseAddress,
+                            fContourBuf.baseAddress,
+                            fills.count,
+                            erPtr,
+                            erLen,
+                            Double(eraserLineWidth),
+                            target
+                        )
+                    }
+                }
+            }
+        }
+        defer { tc_free_u32_buffer(buf) }
+        guard let ptr = buf.ptr, buf.len > 0 else { return [] }
+        return UnsafeBufferPointer(start: ptr, count: buf.len).map { Int($0) }
     }
 
     // MARK: - Flood Fill
@@ -370,7 +502,7 @@ nonisolated enum TissueCoreBridge {
     ) -> [[CGPoint]]? {
         var totalPts = 0
         for p in polylines { totalPts += p.points.count }
-        var flatPts: [TcPoint] = []
+        var flatPts: [CGPoint] = []
         flatPts.reserveCapacity(totalPts)
         var counts: [UInt32] = []
         counts.reserveCapacity(polylines.count)
@@ -380,8 +512,9 @@ nonisolated enum TissueCoreBridge {
         modes.reserveCapacity(polylines.count)
 
         for p in polylines {
-            for pt in p.points { flatPts.append(toTcPoint(pt)) }
-            counts.append(UInt32(p.points.count))
+            guard let ptCount = UInt32(exactly: p.points.count) else { return nil }
+            flatPts.append(contentsOf: p.points)
+            counts.append(ptCount)
             widths.append(Double(p.lineWidth))
             modes.append(p.mode)
         }
@@ -399,7 +532,7 @@ nonisolated enum TissueCoreBridge {
         let hasClip = clipBounds != nil
         let tcClip = clipBounds.map(toTcRect) ?? TcRect(x: 0, y: 0, width: 0, height: 0)
 
-        let resBuf = flatPts.withUnsafeBufferPointer { ptsBuf in
+        let resBuf = withTcPoints(flatPts) { ptsPtr, ptsLen in
             counts.withUnsafeBufferPointer { countsBuf in
                 widths.withUnsafeBufferPointer { widthsBuf in
                     modes.withUnsafeBufferPointer { modesBuf in
@@ -410,7 +543,8 @@ nonisolated enum TissueCoreBridge {
                                 Double(gapTolerance),
                                 hasClip,
                                 tcClip,
-                                ptsBuf.baseAddress,
+                                ptsPtr,
+                                ptsLen,
                                 countsBuf.baseAddress,
                                 widthsBuf.baseAddress,
                                 modesBuf.baseAddress,
@@ -428,30 +562,36 @@ nonisolated enum TissueCoreBridge {
     }
 
     static func subtractFillContours(existing: [[CGPoint]], cut: [[CGPoint]]) -> [[CGPoint]]? {
-        var ePts: [TcPoint] = []
+        var ePts: [CGPoint] = []
         var eCounts: [UInt32] = []
+        eCounts.reserveCapacity(existing.count)
         for loop in existing {
-            for p in loop { ePts.append(toTcPoint(p)) }
-            eCounts.append(UInt32(loop.count))
+            guard let loopCount = UInt32(exactly: loop.count) else { return existing }
+            ePts.append(contentsOf: loop)
+            eCounts.append(loopCount)
         }
 
-        var cPts: [TcPoint] = []
+        var cPts: [CGPoint] = []
         var cCounts: [UInt32] = []
+        cCounts.reserveCapacity(cut.count)
         for loop in cut {
-            for p in loop { cPts.append(toTcPoint(p)) }
-            cCounts.append(UInt32(loop.count))
+            guard let loopCount = UInt32(exactly: loop.count) else { return existing }
+            cPts.append(contentsOf: loop)
+            cCounts.append(loopCount)
         }
 
         var status: UInt8 = 0
-        let buf = ePts.withUnsafeBufferPointer { ePtsBuf in
+        let buf = withTcPoints(ePts) { ePtsPtr, ePtsLen in
             eCounts.withUnsafeBufferPointer { eCountsBuf in
-                cPts.withUnsafeBufferPointer { cPtsBuf in
+                withTcPoints(cPts) { cPtsPtr, cPtsLen in
                     cCounts.withUnsafeBufferPointer { cCountsBuf in
                         tc_subtract_fill_contours(
-                            ePtsBuf.baseAddress,
+                            ePtsPtr,
+                            ePtsLen,
                             eCountsBuf.baseAddress,
                             eCounts.count,
-                            cPtsBuf.baseAddress,
+                            cPtsPtr,
+                            cPtsLen,
                             cCountsBuf.baseAddress,
                             cCounts.count,
                             &status
@@ -562,10 +702,11 @@ nonisolated enum TissueCoreBridge {
             for i in 0..<res.blob_count {
                 let offset = offsetsPtr[i]
                 let len = lensPtr[i]
-                guard offset + len <= data.count else {
+                let (end, overflow) = offset.addingReportingOverflow(len)
+                guard !overflow, offset >= 0, len >= 0, end <= data.count else {
                     throw WBBinaryCodec.CodecError.truncatedData
                 }
-                blobs.append(data[(base + offset)..<(base + offset + len)])
+                blobs.append(data.subdata(in: (base + offset)..<(base + end)))
             }
         }
         return (meta, floats, blobs)

@@ -3,18 +3,18 @@ import SwiftUI
 import AppKit
 #endif
 
-enum TabbedSwipeSide: Equatable, Sendable {
+nonisolated enum TabbedSwipeSide: Equatable, Sendable {
     case leading
     case trailing
 }
 
-enum TabbedSwipeAxisDecision: Equatable, Sendable {
+nonisolated enum TabbedSwipeAxisDecision: Equatable, Sendable {
     case undecided
     case horizontal(initialExcessX: CGFloat)
     case vertical
 }
 
-enum TabbedSwipeReleaseOutcome: Equatable, Sendable {
+nonisolated enum TabbedSwipeReleaseOutcome: Equatable, Sendable {
     case closed
     case open(side: TabbedSwipeSide, targetOffset: CGFloat)
     case commitPrimary(side: TabbedSwipeSide)
@@ -484,12 +484,18 @@ private final class TabbedSwipeScrollDispatcher {
         entries.removeAll { $0.view == nil }
     }
 
+    private struct UncheckedNSEventBox: @unchecked Sendable {
+        let event: NSEvent?
+    }
+
     private func installMonitorIfNeeded() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleScrollWheel(event) ?? event
+            nonisolated(unsafe) let unsafeEvent = event
+            let box = MainActor.assumeIsolated {
+                UncheckedNSEventBox(event: self?.handleScrollWheel(unsafeEvent) ?? unsafeEvent)
             }
+            return box.event
         }
     }
 

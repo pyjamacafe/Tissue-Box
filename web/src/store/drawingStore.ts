@@ -555,6 +555,10 @@ export class DrawingStore {
     }, 350);
   }
 
+  hasPendingAutoSave(): boolean {
+    return this.autoSaveTimer !== null;
+  }
+
   flushAutoSave(): void {
     if (this.state.isEditingText) this.commitTextEditing();
     if (this.autoSaveTimer !== null && typeof window !== 'undefined') {
@@ -2014,6 +2018,7 @@ export class DrawingStore {
             pdfStickyNotes: doc.stickyNotes ?? [],
             pdfRedactions: doc.redactions ?? [],
             pdfLoupes: doc.loupes ?? [],
+            pdfFormFields: doc.formFields ?? [],
           }
         : {}),
     };
@@ -7864,19 +7869,28 @@ export class DrawingStore {
         img.onerror = reject;
         img.src = dataUrl;
       });
-      // Downsample very large images to max 1200px (3x retina of 400pt visual size)
+      // Downsample very large images to max 1200px (3x retina of 400pt visual size),
+      // and transcode non-PNG/non-JPEG formats (WebP, SVG, GIF, BMP, AVIF) to PNG so PDF export preserves them.
       let finalDataUrl = dataUrl;
+      const mime = (blob.type || '').toLowerCase();
+      const isNativePdfImage =
+        mime === 'image/png' ||
+        mime === 'image/jpeg' ||
+        dataUrl.startsWith('data:image/png;') ||
+        dataUrl.startsWith('data:image/jpeg;');
       const maxPx = 1200;
-      if (el.naturalWidth > maxPx || el.naturalHeight > maxPx) {
-        const sc = maxPx / Math.max(el.naturalWidth, el.naturalHeight);
+      if (el.naturalWidth > maxPx || el.naturalHeight > maxPx || !isNativePdfImage) {
+        const sc = Math.min(1, maxPx / Math.max(1, el.naturalWidth, el.naturalHeight));
         const c = document.createElement('canvas');
-        c.width = Math.round(el.naturalWidth * sc);
-        c.height = Math.round(el.naturalHeight * sc);
+        c.width = Math.max(1, Math.round(el.naturalWidth * sc));
+        c.height = Math.max(1, Math.round(el.naturalHeight * sc));
         const ctx = c.getContext('2d');
         if (ctx) {
           ctx.drawImage(el, 0, 0, c.width, c.height);
           finalDataUrl = c.toDataURL('image/png');
         }
+        c.width = 0;
+        c.height = 0;
       }
       this.addImageFromDataUrl(finalDataUrl, el.naturalWidth, el.naturalHeight, staggerIndex, centerOverride);
       return true;
@@ -7984,6 +7998,7 @@ export class DrawingStore {
             stickyNotes: prev.pdfStickyNotes ?? [],
             redactions: prev.pdfRedactions ?? [],
             loupes: prev.pdfLoupes ?? [],
+            ...(prev.pdfFormFields !== undefined ? { formFields: prev.pdfFormFields } : {}),
           }
         : this.state.pdfDocument;
     const nextStickyNoteId =
@@ -8036,6 +8051,7 @@ export class DrawingStore {
             stickyNotes: next.pdfStickyNotes ?? [],
             redactions: next.pdfRedactions ?? [],
             loupes: next.pdfLoupes ?? [],
+            ...(next.pdfFormFields !== undefined ? { formFields: next.pdfFormFields } : {}),
           }
         : this.state.pdfDocument;
     const nextStickyNoteId =

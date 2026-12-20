@@ -1678,6 +1678,10 @@ class DrawingCanvasView: UIView {
     var onBeginDraw: (() -> Void)?
     var lastTouchPoint: CGPoint = .zero
     private var marqueeStartPoint: CGPoint? = nil
+    var lastSelectTap: Date = .distantPast
+    var lastEmptyTap: Date = .distantPast
+    var lastTextTap: Date = .distantPast
+    var lastTextTapId: UUID? = nil
     private enum DraggingPDFOverlay {
         case loupe(id: String, pageIndex: Int, offsetNorm: CGPoint)
         case redaction(id: String, pageIndex: Int, offsetNorm: CGPoint)
@@ -3714,9 +3718,9 @@ class DrawingCanvasView: UIView {
             if (model.currentTool == .text || model.currentTool.isSelectionTool),
                let existing = model.hitTestTextLabel(at: cp) {
                 _ = model.selectElement(at: cp, scale: scale)
-                Self.lastTextTapId = existing.id
-                Self.lastTextTap = Date()
-                Self.lastSelectTap = Self.lastTextTap
+                self.lastTextTapId = existing.id
+                self.lastTextTap = Date()
+                self.lastSelectTap = self.lastTextTap
                 model.beginMove(at: cp, scale: scale)
                 markLiveOverlayNeedsDisplay()
             }
@@ -3739,29 +3743,29 @@ class DrawingCanvasView: UIView {
                 }
                 if model.hitTestResizeHandle(cp, scale: scale) != nil || model.hitTestShapeHandle(cp, scale: scale) != nil {
                     let now = Date()
-                    if now.timeIntervalSince(Self.lastSelectTap) < 0.4 {
-                        Self.lastSelectTap = .distantPast
+                    if now.timeIntervalSince(self.lastSelectTap) < 0.4 {
+                        self.lastSelectTap = .distantPast
                         model.showDeleteMenu = true
                         let tapLoc = touch.location(in: self)
                         model.deleteMenuLocation = CGPoint(x: tapLoc.x + 60, y: tapLoc.y)
                         markLiveOverlayNeedsDisplay()
                         return
                     }
-                    Self.lastSelectTap = now
+                    self.lastSelectTap = now
                     model.beginMove(at: cp, scale: scale)
                     markLiveOverlayNeedsDisplay()
                     return
                 }
                 if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: scale) {
                     if hitZone.zone == .interior {
-                        Self.lastSelectTap = .distantPast
+                        self.lastSelectTap = .distantPast
                         model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
                         syncInlineTextEditor()
                         committedLayer.setNeedsDisplay()
                         markLiveOverlayNeedsDisplay()
                         return
                     }
-                    Self.lastSelectTap = Date()
+                    self.lastSelectTap = Date()
                     model.beginMove(at: cp, scale: scale)
                     markLiveOverlayNeedsDisplay()
                     return
@@ -3769,8 +3773,8 @@ class DrawingCanvasView: UIView {
                 let onSelected = model.isPointOnSelectedItem(cp) || (!model.selectionBoundary.isEmpty && model.isPointInSelectionBoundary(cp))
                 if onSelected {
                     let now = Date()
-                    if now.timeIntervalSince(Self.lastSelectTap) < 0.4 {
-                        Self.lastSelectTap = .distantPast
+                    if now.timeIntervalSince(self.lastSelectTap) < 0.4 {
+                        self.lastSelectTap = .distantPast
                         if let lbl = model.hitTestTextLabel(at: cp), model.selectedTextIds.contains(lbl.id) {
                             model.beginTextEditing(at: lbl.cgPosition, existingId: lbl.id)
                             syncInlineTextEditor()
@@ -3789,11 +3793,11 @@ class DrawingCanvasView: UIView {
                         markLiveOverlayNeedsDisplay()
                         return
                     }
-                    Self.lastSelectTap = now
+                    self.lastSelectTap = now
                     model.beginMove(at: cp, scale: scale)
                 } else {
                     if model.currentTool == .pointer && model.selectElement(at: cp, scale: scale) {
-                        Self.lastSelectTap = Date()
+                        self.lastSelectTap = Date()
                         model.beginMove(at: cp, scale: scale)
                         markLiveOverlayNeedsDisplay()
                         return
@@ -3801,9 +3805,9 @@ class DrawingCanvasView: UIView {
                     if let hitOtherText = model.hitTestTextLabel(at: cp) {
                         let now = Date()
                         _ = model.selectElement(at: cp, scale: scale)
-                        Self.lastSelectTap = now
-                        Self.lastTextTapId = hitOtherText.id
-                        Self.lastTextTap = now
+                        self.lastSelectTap = now
+                        self.lastTextTapId = hitOtherText.id
+                        self.lastTextTap = now
                         model.beginMove(at: cp, scale: scale)
                         markLiveOverlayNeedsDisplay()
                         return
@@ -3820,7 +3824,7 @@ class DrawingCanvasView: UIView {
                 }
             } else {
                 if model.currentTool == .pointer && model.selectElement(at: cp, scale: scale) {
-                    Self.lastSelectTap = Date()
+                    self.lastSelectTap = Date()
                     model.beginMove(at: cp, scale: scale)
                     markLiveOverlayNeedsDisplay()
                     return
@@ -3828,24 +3832,24 @@ class DrawingCanvasView: UIView {
                 if let hitText = model.hitTestTextLabel(at: cp) {
                     let now = Date()
                     _ = model.selectElement(at: cp, scale: scale)
-                    Self.lastSelectTap = now
-                    Self.lastTextTapId = hitText.id
-                    Self.lastTextTap = now
+                    self.lastSelectTap = now
+                    self.lastTextTapId = hitText.id
+                    self.lastTextTap = now
                     model.beginMove(at: cp, scale: scale)
                     markLiveOverlayNeedsDisplay()
                     return
                 }
                 let now = Date()
                 let onElement = (model.currentTool == .pointer) ? false : model.hasElement(at: cp, scale: scale)
-                if !onElement, now.timeIntervalSince(Self.lastEmptyTap) < 0.4 {
-                    Self.lastEmptyTap = .distantPast
+                if !onElement, now.timeIntervalSince(self.lastEmptyTap) < 0.4 {
+                    self.lastEmptyTap = .distantPast
                     model.showDeleteMenu = true
                     let tapLoc = touch.location(in: self)
                     model.deleteMenuLocation = CGPoint(x: tapLoc.x + 60, y: tapLoc.y)
                     markLiveOverlayNeedsDisplay()
                     return
                 }
-                Self.lastEmptyTap = onElement ? .distantPast : now
+                self.lastEmptyTap = onElement ? .distantPast : now
                 if model.currentTool == .pointer {
                     marqueeStartPoint = cp
                     model.beginMarqueeSelection(at: cp)
@@ -3879,33 +3883,33 @@ class DrawingCanvasView: UIView {
             }
             if let hitZone = model.hitTestSelectedTextZone(at: cp, scale: scale) {
                 if hitZone.zone == .interior {
-                    Self.lastTextTapId = nil
-                    Self.lastTextTap = .distantPast
+                    self.lastTextTapId = nil
+                    self.lastTextTap = .distantPast
                     model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
                     syncInlineTextEditor()
                     committedLayer.setNeedsDisplay()
                     markLiveOverlayNeedsDisplay()
                     return
                 }
-                Self.lastTextTapId = hitZone.label.id
-                Self.lastTextTap = Date()
+                self.lastTextTapId = hitZone.label.id
+                self.lastTextTap = Date()
                 model.beginMove(at: cp, scale: scale)
                 markLiveOverlayNeedsDisplay()
                 return
             }
             if let existing = model.hitTestTextLabel(at: cp) {
                 let now = Date()
-                if Self.lastTextTapId == existing.id && now.timeIntervalSince(Self.lastTextTap) < 0.4 {
-                    Self.lastTextTapId = nil
-                    Self.lastTextTap = .distantPast
+                if self.lastTextTapId == existing.id && now.timeIntervalSince(self.lastTextTap) < 0.4 {
+                    self.lastTextTapId = nil
+                    self.lastTextTap = .distantPast
                     model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
                     syncInlineTextEditor()
                     committedLayer.setNeedsDisplay()
                     markLiveOverlayNeedsDisplay()
                     return
                 }
-                Self.lastTextTapId = existing.id
-                Self.lastTextTap = now
+                self.lastTextTapId = existing.id
+                self.lastTextTap = now
                 if model.selectedTextIds != [existing.id] {
                     _ = model.selectElement(at: cp, scale: scale)
                 }
@@ -3913,8 +3917,8 @@ class DrawingCanvasView: UIView {
                 markLiveOverlayNeedsDisplay()
                 return
             }
-            Self.lastTextTapId = nil
-            Self.lastTextTap = .distantPast
+            self.lastTextTapId = nil
+            self.lastTextTap = .distantPast
             if model.hasSelectedItems {
                 model.clearSelection()
                 markLiveOverlayNeedsDisplay()
@@ -4680,15 +4684,6 @@ extension DrawingCanvasView: UITextViewDelegate {
         committedLayer.setNeedsDisplay()
         markLiveOverlayNeedsDisplay()
     }
-}
-
-// MARK: - Tap Timestamps (iOS)
-
-extension DrawingCanvasView {
-    static var lastSelectTap: Date = .distantPast
-    static var lastEmptyTap: Date = .distantPast
-    static var lastTextTap: Date = .distantPast
-    static var lastTextTapId: UUID? = nil
 }
 
 // MARK: - macOS Canvas
@@ -5876,9 +5871,11 @@ private struct MacMarchingAntsOverlay: NSViewRepresentable {
                     object: win,
                     queue: .main
                 ) { [weak self] _ in
-                    guard let self else { return }
-                    let visible = self.window?.occlusionState.contains(.visible) ?? false
-                    self.antsGroup.update(paths: self.lastPaths, animate: self.lastCanAnimate && visible)
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let visible = self.window?.occlusionState.contains(.visible) ?? false
+                        self.antsGroup.update(paths: self.lastPaths, animate: self.lastCanAnimate && visible)
+                    }
                 }
             } else {
                 antsGroup.stopAnimations()
@@ -6007,11 +6004,11 @@ struct CanvasView: View {
     @State private var viewport = MacViewportState()
     @State private var liveTicker = MacLiveCanvasTicker()
 
-    static var lastSelectTap: Date = .distantPast
-    static var lastEmptyTap: Date = .distantPast
-    static var lastTextTap: Date = .distantPast
-    static var lastTextTapId: UUID? = nil
-    static var marqueeStartPoint: CGPoint? = nil
+    var lastSelectTap: Date = .distantPast
+    var lastEmptyTap: Date = .distantPast
+    var lastTextTap: Date = .distantPast
+    var lastTextTapId: UUID? = nil
+    var marqueeStartPoint: CGPoint? = nil
 
     @State private var keyMonitor: Any?
     @State private var scrollMonitor: Any?
@@ -8045,6 +8042,11 @@ final class CanvasPointerHandler {
     var onBeginDraw: (() -> Void)?
     let onPan: (CGSize) -> Void
     let onPanEnd: (() -> Void)?
+    var lastSelectTap: Date = .distantPast
+    var lastEmptyTap: Date = .distantPast
+    var lastTextTap: Date = .distantPast
+    var lastTextTapId: UUID? = nil
+    var marqueeStartPoint: CGPoint? = nil
 
     fileprivate init(
         model: DrawingModel,
@@ -8072,9 +8074,9 @@ final class CanvasPointerHandler {
                    let existing = model.hitTestTextLabel(at: canvas) {
                     let now = Date()
                     _ = model.selectElement(at: canvas, scale: scale)
-                    CanvasView.lastTextTapId = existing.id
-                    CanvasView.lastTextTap = now
-                    CanvasView.lastSelectTap = now
+                    self.lastTextTapId = existing.id
+                    self.lastTextTap = now
+                    self.lastSelectTap = now
                     model.beginMove(at: canvas, scale: scale)
                 }
                 return
@@ -8082,7 +8084,7 @@ final class CanvasPointerHandler {
         }
 
         if model.currentTool.isSelectionTool {
-            if let mStart = CanvasView.marqueeStartPoint, !drawing {
+            if let mStart = self.marqueeStartPoint, !drawing {
                 model.updateMarqueeSelection(from: mStart, to: canvas)
                 return
             }
@@ -8125,19 +8127,19 @@ final class CanvasPointerHandler {
                 }
                 if let hitZone = model.hitTestSelectedTextZone(at: canvas, scale: scale) {
                     if hitZone.zone == .interior {
-                        CanvasView.lastSelectTap = .distantPast
+                        self.lastSelectTap = .distantPast
                         model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
                         return
                     }
-                    CanvasView.lastSelectTap = Date()
+                    self.lastSelectTap = Date()
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
                 let onSelected = model.isPointOnSelectedItem(canvas) || (!model.selectionBoundary.isEmpty && model.isPointInSelectionBoundary(canvas))
                 if onSelected {
                     let now = Date()
-                    if now.timeIntervalSince(CanvasView.lastSelectTap) < 0.4 {
-                        CanvasView.lastSelectTap = .distantPast
+                    if now.timeIntervalSince(self.lastSelectTap) < 0.4 {
+                        self.lastSelectTap = .distantPast
                         if let lbl = model.hitTestTextLabel(at: canvas), model.selectedTextIds.contains(lbl.id) {
                             model.beginTextEditing(at: lbl.cgPosition, existingId: lbl.id)
                             return
@@ -8150,26 +8152,26 @@ final class CanvasPointerHandler {
                         model.deleteMenuLocation = CGPoint(x: canvas.x * scale + offset.width + 60, y: canvas.y * scale + offset.height)
                         return
                     }
-                    CanvasView.lastSelectTap = now
+                    self.lastSelectTap = now
                     model.beginMove(at: canvas, scale: scale)
                 } else {
                     if model.currentTool == .pointer && model.selectElement(at: canvas, scale: scale) {
-                        CanvasView.lastSelectTap = Date()
+                        self.lastSelectTap = Date()
                         model.beginMove(at: canvas, scale: scale)
                         return
                     }
                     if let hitOtherText = model.hitTestTextLabel(at: canvas) {
                         let now = Date()
                         _ = model.selectElement(at: canvas, scale: scale)
-                        CanvasView.lastSelectTap = now
-                        CanvasView.lastTextTapId = hitOtherText.id
-                        CanvasView.lastTextTap = now
+                        self.lastSelectTap = now
+                        self.lastTextTapId = hitOtherText.id
+                        self.lastTextTap = now
                         model.beginMove(at: canvas, scale: scale)
                         return
                     }
                     model.clearSelection()
                     if model.currentTool == .pointer {
-                        CanvasView.marqueeStartPoint = canvas
+                        self.marqueeStartPoint = canvas
                         model.beginMarqueeSelection(at: canvas)
                     } else {
                         model.pendingDeselectPoint = canvas
@@ -8179,30 +8181,30 @@ final class CanvasPointerHandler {
             }
             if drawing && model.selectionLasso.isEmpty {
                 if model.currentTool == .pointer && model.selectElement(at: canvas, scale: scale) {
-                    CanvasView.lastSelectTap = Date()
+                    self.lastSelectTap = Date()
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
                 if let hitText = model.hitTestTextLabel(at: canvas) {
                     let now = Date()
                     _ = model.selectElement(at: canvas, scale: scale)
-                    CanvasView.lastSelectTap = now
-                    CanvasView.lastTextTapId = hitText.id
-                    CanvasView.lastTextTap = now
+                    self.lastSelectTap = now
+                    self.lastTextTapId = hitText.id
+                    self.lastTextTap = now
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
                 let now = Date()
                 let onElement = (model.currentTool == .pointer) ? false : model.hasElement(at: canvas, scale: scale)
-                if !onElement, now.timeIntervalSince(CanvasView.lastEmptyTap) < 0.4 {
-                    CanvasView.lastEmptyTap = .distantPast
+                if !onElement, now.timeIntervalSince(self.lastEmptyTap) < 0.4 {
+                    self.lastEmptyTap = .distantPast
                     model.showDeleteMenu = true
                     model.deleteMenuLocation = CGPoint(x: canvas.x * scale + offset.width + 60, y: canvas.y * scale + offset.height)
                     return
                 }
-                CanvasView.lastEmptyTap = onElement ? .distantPast : now
+                self.lastEmptyTap = onElement ? .distantPast : now
                 if model.currentTool == .pointer {
-                    CanvasView.marqueeStartPoint = canvas
+                    self.marqueeStartPoint = canvas
                     model.beginMarqueeSelection(at: canvas)
                 } else {
                     model.beginLasso(at: canvas)
@@ -8239,34 +8241,34 @@ final class CanvasPointerHandler {
                 }
                 if let hitZone = model.hitTestSelectedTextZone(at: canvas, scale: scale) {
                     if hitZone.zone == .interior {
-                        CanvasView.lastTextTapId = nil
-                        CanvasView.lastTextTap = .distantPast
+                        self.lastTextTapId = nil
+                        self.lastTextTap = .distantPast
                         model.beginTextEditing(at: hitZone.label.cgPosition, existingId: hitZone.label.id)
                         return
                     }
-                    CanvasView.lastTextTapId = hitZone.label.id
-                    CanvasView.lastTextTap = Date()
+                    self.lastTextTapId = hitZone.label.id
+                    self.lastTextTap = Date()
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
                 if let existing = model.hitTestTextLabel(at: canvas) {
                     let now = Date()
-                    if CanvasView.lastTextTapId == existing.id && now.timeIntervalSince(CanvasView.lastTextTap) < 0.4 {
-                        CanvasView.lastTextTapId = nil
-                        CanvasView.lastTextTap = .distantPast
+                    if self.lastTextTapId == existing.id && now.timeIntervalSince(self.lastTextTap) < 0.4 {
+                        self.lastTextTapId = nil
+                        self.lastTextTap = .distantPast
                         model.beginTextEditing(at: existing.cgPosition, existingId: existing.id)
                         return
                     }
-                    CanvasView.lastTextTapId = existing.id
-                    CanvasView.lastTextTap = now
+                    self.lastTextTapId = existing.id
+                    self.lastTextTap = now
                     if model.selectedTextIds != [existing.id] {
                         _ = model.selectElement(at: canvas, scale: scale)
                     }
                     model.beginMove(at: canvas, scale: scale)
                     return
                 }
-                CanvasView.lastTextTapId = nil
-                CanvasView.lastTextTap = .distantPast
+                self.lastTextTapId = nil
+                self.lastTextTap = .distantPast
                 if model.hasSelectedItems {
                     model.clearSelection()
                     return
@@ -8310,8 +8312,8 @@ final class CanvasPointerHandler {
             return
         }
         if model.currentTool.isSelectionTool {
-            if CanvasView.marqueeStartPoint != nil {
-                CanvasView.marqueeStartPoint = nil
+            if self.marqueeStartPoint != nil {
+                self.marqueeStartPoint = nil
                 model.endMarqueeSelection(scale: scale)
             } else if model.isQuickConnecting {
                 model.endShape()

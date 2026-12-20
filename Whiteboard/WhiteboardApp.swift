@@ -100,7 +100,7 @@ struct WhiteboardApp: App {
             #endif
         }
 
-        WindowGroup("Tissue", id: Self.dedicatedBoardWindowID, for: String.self) { $boardId in
+        WindowGroup("CafeScribble", id: Self.dedicatedBoardWindowID, for: String.self) { $boardId in
             #if os(macOS)
             WindowSessionView(updater: updater, initialDedicatedBoardId: boardId)
             #else
@@ -202,10 +202,11 @@ private struct WindowSessionView: View {
                         model.showWelcome = true
                     }
                     #if os(macOS)
-                    model.onRequestCloseDedicatedWindow = { [weak hostWindow] in
+                    let currentHostWindow = hostWindow
+                    model.onRequestCloseDedicatedWindow = { [weak currentHostWindow] in
                         let windowCount = ActiveWindowRegistry.shared.windowCount
                         guard windowCount > 1 else { return false }
-                        let target = hostWindow ?? NSApp.keyWindow
+                        let target = currentHostWindow ?? NSApp.keyWindow
                         target?.performClose(nil)
                         return target != nil
                     }
@@ -218,8 +219,9 @@ private struct WindowSessionView: View {
                     }
                 }
                 #if os(macOS)
-                model.onRequestCloseExternalSession = { [weak hostWindow] in
-                    closeExternalSessionWindow(hostWindow)
+                let externalHostWindow = hostWindow
+                model.onRequestCloseExternalSession = { [weak externalHostWindow] in
+                    closeExternalSessionWindow(externalHostWindow)
                 }
                 #endif
                 setTitle()

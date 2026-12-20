@@ -1135,7 +1135,7 @@ nonisolated enum PDFDigitalSignatureEngine {
         var i = outerOpen.upperBound
         let end = dictString.endIndex
         var dictDepth = 1
-        var arrayDepth = 0
+        let arrayDepth = 0
 
         func skipWS() {
             while i < end && isPDFWhitespace(dictString[i]) {

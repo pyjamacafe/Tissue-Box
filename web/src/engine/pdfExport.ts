@@ -98,7 +98,6 @@ import {
   tokenizeCodeBlock,
 } from './markdown';
 import { base64ToBytes, stripDataUrlPrefix } from './wbCodec';
-import { getDesktopBridge } from '../utils/desktopBridge';
 
 function toPdfRgb(c: CodableColor) {
   return rgb(
@@ -242,20 +241,44 @@ async function drawPageContent(
       let embedded = resourceCache.images.get(imgCacheKey);
       if (!embedded) {
         let bytes = base64ToUint8Array(img.imageDataBase64);
-        let isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
-        if (img.blurEdges && typeof document !== 'undefined') {
+        const isPng =
+          bytes.length >= 8 &&
+          bytes[0] === 0x89 &&
+          bytes[1] === 0x50 &&
+          bytes[2] === 0x4e &&
+          bytes[3] === 0x47;
+        let isJpeg = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8;
+        if ((img.blurEdges || (!isPng && !isJpeg)) && typeof document !== 'undefined') {
           try {
             const { loadHtmlImage, getFeatheredImageCanvas } = await import('./renderer');
             const { imageBase64ToDataUrl } = await import('./wbCodec');
             const htmlImg = await loadHtmlImage(imageBase64ToDataUrl(img.imageDataBase64));
-            const feathered = getFeatheredImageCanvas(img.id, htmlImg);
-            if (feathered) {
-              const dataUrl = feathered.toDataURL('image/png');
-              const comma = dataUrl.indexOf(',');
-              if (comma >= 0) {
-                bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
-                isJpeg = false;
+            if (img.blurEdges) {
+              const feathered = getFeatheredImageCanvas(img.id, htmlImg);
+              if (feathered) {
+                const dataUrl = feathered.toDataURL('image/png');
+                const comma = dataUrl.indexOf(',');
+                if (comma >= 0) {
+                  bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
+                  isJpeg = false;
+                }
               }
+            } else {
+              const tmp = document.createElement('canvas');
+              tmp.width = Math.max(1, htmlImg.naturalWidth || Math.round(img.size.width));
+              tmp.height = Math.max(1, htmlImg.naturalHeight || Math.round(img.size.height));
+              const tCtx = tmp.getContext('2d');
+              if (tCtx) {
+                tCtx.drawImage(htmlImg, 0, 0, tmp.width, tmp.height);
+                const dataUrl = tmp.toDataURL('image/png');
+                const comma = dataUrl.indexOf(',');
+                if (comma >= 0) {
+                  bytes = base64ToUint8Array(dataUrl.slice(comma + 1));
+                  isJpeg = false;
+                }
+              }
+              tmp.width = 0;
+              tmp.height = 0;
             }
           } catch {
             // fallback to original bytes in headless / Node test environments
@@ -1696,25 +1719,4 @@ export async function exportAnnotatedPDFBytes(params: {
   return await doc.save({ useObjectStreams: true });
 }
 
-export function downloadBlob(blob: Blob, filename: string): void {
-  const desktop = getDesktopBridge();
-  if (desktop) {
-    void blob.arrayBuffer().then((buf) =>
-      desktop.saveFile({
-        defaultName: filename,
-        bytes: new Uint8Array(buf),
-        mimeType: blob.type || undefined,
-      })
-    );
-    return;
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+export { downloadBlob } from '../utils/downloadBlob';

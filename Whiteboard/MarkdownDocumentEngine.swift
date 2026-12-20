@@ -68,6 +68,10 @@ private nonisolated final class MarkdownBoundedStringCache: @unchecked Sendable 
     func setValue(_ value: String, forKey key: String) {
         cache.setObject(value as NSString, forKey: key as NSString, cost: max(1, value.utf8.count))
     }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
 }
 
 // MARK: - Pure-Swift CommonMark + GFM Parser & HTML Document Builder
@@ -110,6 +114,12 @@ nonisolated enum MarkdownDocumentEngine {
         return rendered
     }
 
+    static func clearCaches() {
+        localImageDataURICache.removeAll()
+        mathMLCache.removeAll()
+        mermaidSVGCache.removeAll()
+    }
+
     // Hoisted constant inline delimiter tokens & sanitizer tag sets (avoids per-char heap allocations)
     private static let tokCloseLatexParen: [Character] = ["\\", ")"]
     private static let tokDoubleDollar: [Character] = ["$", "$"]
@@ -132,7 +142,7 @@ nonisolated enum MarkdownDocumentEngine {
     static let defaultStarterTemplate: String = """
     # Untitled Document
 
-    Welcome to **Tissue Box Markdown** — write in clean Markdown with live preview, LaTeX math, and Mermaid diagrams.
+    Welcome to **CafeScribble Markdown** — write in clean Markdown with live preview, LaTeX math, and Mermaid diagrams.
 
     > [!TIP]
     > Switch between **Read**, **Split**, and **Edit** modes in the top bar, or click **Save as PDF** to save a paginated PDF copy.
@@ -1756,7 +1766,15 @@ nonisolated enum MarkdownDocumentEngine {
         // Resolve local relative image asset against linked file's directory -> inline base64 data URI (cached by path + size + mtime)
         if let baseDir = context.baseDirectoryURL, !lower.contains(":") {
             let decodedPath = trimmed.removingPercentEncoding ?? trimmed
-            let candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
+            if decodedPath.hasPrefix("/") || decodedPath.hasPrefix("\\") {
+                return nil
+            }
+            let resolvedBase = baseDir.resolvingSymlinksInPath().standardizedFileURL
+            let basePrefix = resolvedBase.path.hasSuffix("/") ? resolvedBase.path : resolvedBase.path + "/"
+            let candidate = baseDir.appendingPathComponent(decodedPath).resolvingSymlinksInPath().standardizedFileURL
+            guard candidate.path.hasPrefix(basePrefix) else {
+                return nil
+            }
             if let mime = safeImageMimeType(forExtension: candidate.pathExtension.lowercased()),
                let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
                let size = attrs[.size] as? NSNumber,

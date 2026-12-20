@@ -253,7 +253,8 @@ export class BoardStore {
       const tx = db.transaction(storeName, 'readwrite');
       tx.objectStore(storeName).put(value, key);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB put failed for ${storeName}`));
+      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB put aborted for ${storeName}`));
     });
   }
 
@@ -263,7 +264,8 @@ export class BoardStore {
       const tx = db.transaction(storeName, 'readwrite');
       tx.objectStore(storeName).delete(key);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB delete failed for ${storeName}`));
+      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB delete aborted for ${storeName}`));
     });
   }
 
@@ -298,7 +300,8 @@ export class BoardStore {
         store.delete(key);
       }
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB deleteMany failed for ${storeName}`));
+      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB deleteMany aborted for ${storeName}`));
     });
   }
 
@@ -584,11 +587,52 @@ export class BoardStore {
   }
 
   async saveBoard(id: string, data: SaveData): Promise<void> {
-    const record = await this.externalizeBoardRecord(data);
     if (this.useMemory) {
+      const record = await this.externalizeBoardRecord(data);
       this.memoryBoards.set(id, structuredClone(record));
       return;
     }
+
+    if (data.pdfDocument?.pdfDataBase64) {
+      const sanitizedPdf = { ...data.pdfDocument };
+      delete sanitizedPdf.isUnimported;
+      const blobKey = computePDFBlobKey(sanitizedPdf.pdfDataBase64);
+      const binaryBytes = base64ToBytes(sanitizedPdf.pdfDataBase64);
+      const record: StoredBoardRecord = {
+        ...data,
+        pdfDocument: {
+          ...sanitizedPdf,
+          pdfDataBase64: '',
+        },
+        pdfBlobKey: blobKey,
+      };
+      const db = await this.openDB();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([STORE_PDF_BLOBS, STORE_BOARDS], 'readwrite');
+        const pdfStore = tx.objectStore(STORE_PDF_BLOBS);
+        const keyReq = pdfStore.getKey(blobKey);
+        keyReq.onsuccess = () => {
+          if (keyReq.result === undefined) {
+            pdfStore.put(binaryBytes, blobKey);
+          }
+          tx.objectStore(STORE_BOARDS).put(record, id);
+        };
+        keyReq.onerror = () => {
+          // Fall back to writing both unconditionally within the same transaction
+          pdfStore.put(binaryBytes, blobKey);
+          tx.objectStore(STORE_BOARDS).put(record, id);
+        };
+        tx.oncomplete = () => {
+          this.persistedPDFKeys.add(blobKey);
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB saveBoard failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB saveBoard aborted'));
+      });
+      return;
+    }
+
+    const record = await this.externalizeBoardRecord(data);
     await this.idbPut(STORE_BOARDS, id, record);
   }
 
@@ -781,6 +825,11 @@ export class BoardStore {
     await this.saveTrash(remaining);
     await this.gcUnreferencedPDFBlobs();
     return remaining;
+  }
+
+  async loadTrashEntry(trashId: string): Promise<TrashEntry | null> {
+    const entries = await this.loadTrash();
+    return entries.find((e) => e.id === trashId) ?? null;
   }
 
   async emptyTrash(): Promise<TrashEntry[]> {

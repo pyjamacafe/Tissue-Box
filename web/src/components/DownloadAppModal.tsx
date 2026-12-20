@@ -95,6 +95,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ open, onClos
   if (!open) return null;
 
   const handleDownload = (pkg: OSDownloadPackage) => {
+    if (!pkg.available || !pkg.downloadUrl) return;
     triggerPackageDownload(pkg.downloadUrl, pkg.filename);
     setDownloadedId(pkg.id);
     window.setTimeout(() => {
@@ -164,12 +165,25 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ open, onClos
                   {group.packages.map((pkg) => {
                     const sizeStr = formatPackageSize(pkg.sizeBytes);
                     const isStarted = downloadedId === pkg.id;
+                    const isAvailable = pkg.available && Boolean(pkg.downloadUrl);
+                    const versionSuffix =
+                      pkg.releaseTag && pkg.releaseTag !== release.tagName
+                        ? ` · ${pkg.releaseTag}`
+                        : '';
                     return (
                       <button
                         key={pkg.id}
                         type="button"
+                        disabled={!isAvailable || loading}
                         className={`download-pkg-btn${pkg.isPrimary ? ' is-primary' : ''}${isStarted ? ' is-started' : ''}`}
-                        title={`Download ${pkg.filename}`}
+                        style={!isAvailable && !loading ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+                        title={
+                          loading
+                            ? 'Checking release availability…'
+                            : isAvailable
+                            ? `Download ${pkg.filename}`
+                            : `${pkg.label} (${pkg.arch}) is not available in recent releases`
+                        }
                         onClick={() => handleDownload(pkg)}
                       >
                         <div className="download-pkg-info">
@@ -178,13 +192,22 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ open, onClos
                             <span className="download-pkg-arch">{pkg.arch}</span>
                           </span>
                           <span className="download-pkg-file">
-                            {pkg.filename}
-                            {sizeStr ? ` · ${sizeStr}` : ''}
+                            {isAvailable
+                              ? `${pkg.filename}${versionSuffix}${sizeStr ? ` · ${sizeStr}` : ''}`
+                              : loading
+                              ? 'Checking availability…'
+                              : 'Not available in recent releases'}
                           </span>
                         </div>
                         <span className="download-pkg-action">
-                          <Icon name={isStarted ? 'check' : 'download'} size={13} />
-                          <span>{isStarted ? 'Started' : pkg.format}</span>
+                          {isAvailable ? (
+                            <>
+                              <Icon name={isStarted ? 'check' : 'download'} size={13} />
+                              <span>{isStarted ? 'Started' : pkg.format}</span>
+                            </>
+                          ) : (
+                            <span>{loading ? '…' : 'Unavailable'}</span>
+                          )}
                         </span>
                       </button>
                     );

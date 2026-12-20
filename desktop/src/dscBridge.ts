@@ -1,6 +1,16 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -14,6 +24,12 @@ import type {
   DesktopWindowsSignRequest,
   DesktopWindowsSignResult,
 } from './types';
+
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/=\r\n]+$/;
+const MAX_SIGN_BASE64_CHARS = 32 * 1024 * 1024;
+const MAX_CERT_BASE64_CHARS = 256 * 1024;
+const MAX_CERT_CHAIN_LEN = 16;
+const MAX_TSA_RESPONSE_BYTES = 64 * 1024;
 
 function execFileAsync(
   command: string,
@@ -101,12 +117,12 @@ export function discoverDesktopPKCS11Drivers(customPath?: string): DesktopPKCS11
   const seen = new Set<string>();
   const found: DesktopPKCS11DriverInfo[] = [];
   for (const c of candidates) {
-    if (seen.has(c.path)) continue;
     try {
-      if (existsSync(c.path)) {
-        seen.add(c.path);
-        found.push(c);
-      }
+      if (!existsSync(c.path)) continue;
+      const canonical = realpathSync(c.path);
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
+      found.push({ name: c.name, path: canonical });
     } catch {
       // ignore inaccessible paths
     }
@@ -172,25 +188,34 @@ export async function signWithWindowsCertStore(
   if (process.platform !== 'win32') {
     return { ok: false, error: 'Windows Certificate Store is only available on Windows.' };
   }
+  if (
+    !req ||
+    typeof req !== 'object' ||
+    typeof req.thumbprint !== 'string' ||
+    !req.thumbprint.trim() ||
+    typeof req.contentBase64 !== 'string' ||
+    req.contentBase64.length === 0 ||
+    req.contentBase64.length > MAX_SIGN_BASE64_CHARS ||
+    !STRICT_BASE64_RE.test(req.contentBase64)
+  ) {
+    return { ok: false, error: 'Invalid Windows Certificate Store signing request.' };
+  }
 
-  const workDir = join(tmpdir(), `tissuebox-win-sign-${Date.now()}-${randomBytes(4).toString('hex')}`);
-  mkdirSync(workDir, { recursive: true });
+  const workDir = mkdtempSync(join(tmpdir(), 'cafescribble-dsc-'));
+  try {
+    chmodSync(workDir, 0o700);
+  } catch {
+    // ignore chmod unsupported edge cases on Windows
+  }
   const contentPath = join(workDir, 'content.bin');
   const outCmsPath = join(workDir, 'sig.cms');
 
-  const cleanup = () => {
-    for (const f of [contentPath, outCmsPath]) {
-      try {
-        if (existsSync(f)) unlinkSync(f);
-      } catch {
-        // ignore
-      }
-    }
-  };
-
   try {
-    writeFileSync(contentPath, Buffer.from(req.contentBase64, 'base64'));
+    writeFileSync(contentPath, Buffer.from(req.contentBase64, 'base64'), { mode: 0o600 });
     const safeThumb = req.thumbprint.replace(/[^0-9a-fA-F]/g, '');
+    if (!safeThumb) {
+      return { ok: false, error: 'Invalid certificate thumbprint.' };
+    }
 
     const psSign = `
 $ErrorActionPreference = 'Stop'
@@ -243,17 +268,19 @@ try {
 
     if (res.code !== 0 || !existsSync(outCmsPath)) {
       const msg = (res.stderr || res.stdout || 'Windows DSC signing failed or was cancelled.').trim();
-      cleanup();
       return { ok: false, error: msg };
     }
 
-    const { readFileSync } = await import('node:fs');
     const cmsBytes = readFileSync(outCmsPath);
-    cleanup();
     return { ok: true, cmsBase64: cmsBytes.toString('base64') };
   } catch (err) {
-    cleanup();
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failure
+    }
   }
 }
 
@@ -460,6 +487,30 @@ export async function listDesktopPKCS11Identities(
 export async function signWithDesktopPKCS11(
   req: DesktopPKCS11SignRequest
 ): Promise<DesktopPKCS11SignResult> {
+  if (
+    !req ||
+    typeof req !== 'object' ||
+    typeof req.libraryPath !== 'string' ||
+    !req.libraryPath.trim() ||
+    typeof req.slotID !== 'number' ||
+    !Number.isInteger(req.slotID) ||
+    req.slotID < 0 ||
+    typeof req.objectIDHex !== 'string' ||
+    req.objectIDHex.length > 512 ||
+    req.objectIDHex.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]*$/.test(req.objectIDHex) ||
+    typeof req.pin !== 'string' ||
+    req.pin.length > 256 ||
+    typeof req.messageBase64 !== 'string' ||
+    req.messageBase64.length === 0 ||
+    req.messageBase64.length > MAX_SIGN_BASE64_CHARS ||
+    !STRICT_BASE64_RE.test(req.messageBase64) ||
+    typeof req.isEC !== 'boolean' ||
+    (req.tsaURL !== undefined && typeof req.tsaURL !== 'string')
+  ) {
+    return { ok: false, error: 'Invalid PKCS#11 signing request.' };
+  }
+
   const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
   const res = await execFileAsync(pyCmd, ['-c', PY_PKCS11_BRIDGE], {
     input: JSON.stringify({
@@ -504,14 +555,42 @@ export async function signWithDesktopPKCS11(
 export async function verifyCertificateChainWithOS(
   chainDerBase64: string[]
 ): Promise<{ trusted: boolean }> {
-  if (!Array.isArray(chainDerBase64) || chainDerBase64.length === 0) {
+  if (
+    !Array.isArray(chainDerBase64) ||
+    chainDerBase64.length === 0 ||
+    chainDerBase64.length > MAX_CERT_CHAIN_LEN
+  ) {
     return { trusted: false };
   }
+  for (const certB64 of chainDerBase64) {
+    if (
+      typeof certB64 !== 'string' ||
+      certB64.trim().length === 0 ||
+      certB64.length > MAX_CERT_BASE64_CHARS ||
+      !STRICT_BASE64_RE.test(certB64)
+    ) {
+      return { trusted: false };
+    }
+  }
+  const normalizedChain = chainDerBase64.map((c) => c.replace(/\s+/g, ''));
 
-  if (process.platform === 'win32') {
-    const psVerify = `
+  const workDir = mkdtempSync(join(tmpdir(), 'cafescribble-dsc-'));
+  try {
+    chmodSync(workDir, 0o700);
+  } catch {
+    // ignore chmod unsupported edge cases on Windows
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      const chainJsonPath = join(workDir, 'chain.json');
+      writeFileSync(chainJsonPath, JSON.stringify(normalizedChain), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      const psVerify = `
 $ErrorActionPreference = 'Stop'
-$items = ($env:TB_CHAIN_JSON | ConvertFrom-Json)
+$items = ([System.IO.File]::ReadAllText($env:TB_CHAIN_PATH) | ConvertFrom-Json)
 $leaf = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(,[Convert]::FromBase64String($items[0]))
 $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
 $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
@@ -522,34 +601,34 @@ for ($i = 1; $i -lt $items.Count; $i++) {
 $ok = $chain.Build($leaf)
 if ($ok) { Write-Output "TRUSTED" } else { Write-Output "UNTRUSTED" }
 `;
-    const res = await new Promise<{ stdout: string }>((resolve) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psVerify],
-        {
-          timeout: 15_000,
-          windowsHide: true,
-          env: { ...process.env, TB_CHAIN_JSON: JSON.stringify(chainDerBase64) },
-        },
-        (_err, stdout) => resolve({ stdout: String(stdout ?? '') })
-      );
-    });
-    return { trusted: res.stdout.trim() === 'TRUSTED' };
-  }
+      const res = await new Promise<{ stdout: string }>((resolve) => {
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psVerify],
+          {
+            timeout: 15_000,
+            windowsHide: true,
+            env: { ...process.env, TB_CHAIN_PATH: chainJsonPath },
+          },
+          (_err, stdout) => resolve({ stdout: String(stdout ?? '') })
+        );
+      });
+      return { trusted: res.stdout.trim() === 'TRUSTED' };
+    }
 
-  // Linux / macOS: write PEMs to temp files and verify with system OpenSSL trust store
-  const workDir = join(tmpdir(), `tissuebox-os-verify-${Date.now()}-${randomBytes(4).toString('hex')}`);
-  mkdirSync(workDir, { recursive: true });
-  const leafPem = join(workDir, 'leaf.pem');
-  const untrustedPem = join(workDir, 'untrusted.pem');
-  const toPem = (b64: string) =>
-    `-----BEGIN CERTIFICATE-----\n${b64.replace(/(.{64})/g, '$1\n')}\n-----END CERTIFICATE-----\n`;
+    // Linux / macOS: write PEMs to 0o700 temp directory and verify with system OpenSSL trust store
+    const leafPem = join(workDir, 'leaf.pem');
+    const untrustedPem = join(workDir, 'untrusted.pem');
+    const toPem = (b64: string) =>
+      `-----BEGIN CERTIFICATE-----\n${b64.replace(/(.{64})/g, '$1\n')}\n-----END CERTIFICATE-----\n`;
 
-  try {
-    writeFileSync(leafPem, toPem(chainDerBase64[0]), 'utf8');
+    writeFileSync(leafPem, toPem(normalizedChain[0]), { encoding: 'utf8', mode: 0o600 });
     const args = ['verify'];
-    if (chainDerBase64.length > 1) {
-      writeFileSync(untrustedPem, chainDerBase64.slice(1).map(toPem).join('\n'), 'utf8');
+    if (normalizedChain.length > 1) {
+      writeFileSync(untrustedPem, normalizedChain.slice(1).map(toPem).join('\n'), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
       args.push('-untrusted', untrustedPem);
     }
     args.push(leafPem);
@@ -558,17 +637,233 @@ if ($ok) { Write-Output "TRUSTED" } else { Write-Output "UNTRUSTED" }
   } catch {
     return { trusted: false };
   } finally {
-    for (const f of [leafPem, untrustedPem]) {
-      try {
-        if (existsSync(f)) unlinkSync(f);
-      } catch {
-        // ignore
-      }
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failure
     }
   }
 }
 
 // MARK: - 5. Optional RFC 3161 TSA Client (Runs in Main Process — Sends ONLY 32-byte Signature Hash)
+
+function isDisallowedIPv4(octets: [number, number, number, number]): boolean {
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8 ("this" network)
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && (b & 0xc0) === 64) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / metadata)
+  if (a === 172 && (b & 0xf0) === 16) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF protocol / TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmark)
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function parseIPv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number.parseInt(part, 10);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function parseIPv6Words(rawIp: string): Uint16Array | null {
+  const ip = rawIp.split('%')[0];
+  const dblParts = ip.split('::');
+  if (dblParts.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIPv4Octets(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  const left = parseSide(dblParts[0]);
+  if (!left) return null;
+
+  if (dblParts.length === 1) {
+    if (left.length !== 8) return null;
+    return Uint16Array.from(left);
+  }
+
+  const right = parseSide(dblParts[1]);
+  if (!right) return null;
+  const fillCount = 8 - (left.length + right.length);
+  if (fillCount < 1) return null;
+  const words = new Uint16Array(8);
+  for (let i = 0; i < left.length; i++) words[i] = left[i];
+  for (let i = 0; i < right.length; i++) words[left.length + fillCount + i] = right[i];
+  return words;
+}
+
+function isDisallowedTsaIp(rawAddress: string): boolean {
+  const cleaned = rawAddress.split('%')[0].trim();
+  const ver = isIP(cleaned);
+  if (ver === 4) {
+    const octets = parseIPv4Octets(cleaned);
+    return !octets || isDisallowedIPv4(octets);
+  }
+  if (ver === 6) {
+    const w = parseIPv6Words(cleaned);
+    if (!w) return true;
+    // Unspecified :: or loopback ::1
+    const firstSevenZero =
+      w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0 && w[6] === 0;
+    if (firstSevenZero && (w[7] === 0 || w[7] === 1)) return true;
+    // IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96, or Well-Known NAT64 64:ff9b::/96
+    const firstFiveZero = w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0;
+    const isV4MappedOrCompat = firstFiveZero && (w[5] === 0xffff || w[5] === 0);
+    const isNat64 = w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0;
+    if (isV4MappedOrCompat || isNat64) {
+      const embedded: [number, number, number, number] = [
+        (w[6] >>> 8) & 0xff,
+        w[6] & 0xff,
+        (w[7] >>> 8) & 0xff,
+        w[7] & 0xff,
+      ];
+      return isDisallowedIPv4(embedded);
+    }
+    if ((w[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+    if ((w[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((w[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+    if ((w[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (w[0] === 0x2001 && w[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    return false;
+  }
+  return true;
+}
+
+async function assertPublicHttpsTsaUrl(rawUrl: string): Promise<URL> {
+  const parsedUrl = new URL(rawUrl);
+  if (parsedUrl.protocol !== 'https:') {
+    throw new Error('TSA URL must use https://.');
+  }
+  if (parsedUrl.username || parsedUrl.password) {
+    throw new Error('TSA URL must not contain embedded credentials.');
+  }
+  const rawHost = parsedUrl.hostname.startsWith('[') && parsedUrl.hostname.endsWith(']')
+    ? parsedUrl.hostname.slice(1, -1)
+    : parsedUrl.hostname;
+  const lowerHost = rawHost.toLowerCase();
+  if (
+    !lowerHost ||
+    lowerHost === 'localhost' ||
+    lowerHost.endsWith('.localhost') ||
+    lowerHost.endsWith('.local')
+  ) {
+    throw new Error('TSA URL host is not permitted.');
+  }
+  if (rawHost.includes('%')) {
+    throw new Error('TSA URL host must not include an IPv6 zone identifier.');
+  }
+  if (isIP(rawHost) !== 0) {
+    if (isDisallowedTsaIp(rawHost)) {
+      throw new Error('TSA URL resolves to a private, loopback, or reserved IP address.');
+    }
+    return parsedUrl;
+  }
+  const records = await dnsLookup(rawHost, { all: true, verbatim: true });
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('Could not resolve TSA hostname.');
+  }
+  for (const rec of records) {
+    if (!rec?.address || isDisallowedTsaIp(rec.address)) {
+      throw new Error('TSA hostname resolves to a private, loopback, or reserved IP address.');
+    }
+  }
+  return parsedUrl;
+}
+
+async function readCappedResponseBuffer(response: Response, maxBytes: number): Promise<Buffer> {
+  const declaredLen = response.headers.get('content-length');
+  if (declaredLen !== null) {
+    const parsedLen = Number.parseInt(declaredLen, 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      throw new Error(`TSA response exceeds ${maxBytes} bytes limit.`);
+    }
+  }
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`TSA response exceeds ${maxBytes} bytes limit.`);
+    }
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`TSA response exceeds ${maxBytes} bytes limit.`);
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+interface DerTlvSlice {
+  tag: number;
+  headerLen: number;
+  contentLen: number;
+  valueStart: number;
+  valueEnd: number;
+}
+
+function readDerTlv(buf: Buffer, offset: number): DerTlvSlice | null {
+  if (offset < 0 || offset + 2 > buf.length) return null;
+  const tag = buf[offset];
+  const firstLen = buf[offset + 1];
+  let headerLen = 2;
+  let contentLen = 0;
+  if ((firstLen & 0x80) === 0) {
+    contentLen = firstLen;
+  } else {
+    const nb = firstLen & 0x7f;
+    if (nb < 1 || nb > 3) return null;
+    if (offset + 2 + nb > buf.length) return null;
+    for (let i = 0; i < nb; i++) {
+      contentLen = contentLen * 256 + buf[offset + 2 + i];
+    }
+    headerLen = 2 + nb;
+  }
+  const valueStart = offset + headerLen;
+  const valueEnd = valueStart + contentLen;
+  if (valueEnd > buf.length) return null;
+  return { tag, headerLen, contentLen, valueStart, valueEnd };
+}
 
 function derLen(n: number): Buffer {
   if (n < 0x80) return Buffer.from([n]);
@@ -587,11 +882,24 @@ function derTag(tag: number, body: Buffer): Buffer {
 
 export async function requestRFC3161TimestampMain(req: DesktopTSARequest): Promise<DesktopTSAResult> {
   try {
-    const parsedUrl = new URL(req.tsaURL);
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      return { ok: false, error: 'TSA URL must use http:// or https://.' };
+    if (
+      !req ||
+      typeof req !== 'object' ||
+      typeof req.tsaURL !== 'string' ||
+      !req.tsaURL.trim() ||
+      typeof req.signatureBase64 !== 'string' ||
+      req.signatureBase64.length === 0 ||
+      req.signatureBase64.length > MAX_SIGN_BASE64_CHARS ||
+      !STRICT_BASE64_RE.test(req.signatureBase64)
+    ) {
+      return { ok: false, error: 'Invalid RFC 3161 timestamp request.' };
     }
+
+    const parsedUrl = await assertPublicHttpsTsaUrl(req.tsaURL.trim());
     const sigBytes = Buffer.from(req.signatureBase64, 'base64');
+    if (sigBytes.byteLength === 0) {
+      return { ok: false, error: 'Invalid signature payload for timestamping.' };
+    }
     const hash = createHash('sha256').update(sigBytes).digest();
 
     // SHA-256 AlgorithmIdentifier: 30 0d 06 09 60 86 48 01 65 03 04 02 01 05 00
@@ -613,6 +921,7 @@ export async function requestRFC3161TimestampMain(req: DesktopTSARequest): Promi
       method: 'POST',
       headers: { 'Content-Type': 'application/timestamp-query' },
       body: new Uint8Array(tsReq),
+      redirect: 'error',
       signal: AbortSignal.timeout(15_000),
     });
 
@@ -620,33 +929,45 @@ export async function requestRFC3161TimestampMain(req: DesktopTSARequest): Promi
       return { ok: false, error: `Timestamp server returned HTTP ${response.status}.` };
     }
 
-    const respBuf = Buffer.from(await response.arrayBuffer());
-    // Unwrap outer TimeStampResp SEQUENCE { statusInfo SEQUENCE, timeStampToken ContentInfo }
-    if (respBuf.length < 16 || respBuf[0] !== 0x30) {
+    const respBuf = await readCappedResponseBuffer(response, MAX_TSA_RESPONSE_BYTES);
+    // Unwrap outer TimeStampResp SEQUENCE { status PKIStatusInfo, timeStampToken ContentInfo }
+    const outer = readDerTlv(respBuf, 0);
+    if (!outer || outer.tag !== 0x30 || respBuf.length < 16) {
       return { ok: false, error: 'Invalid RFC 3161 response from TSA.' };
     }
-    let pos = 1;
-    if (respBuf[pos] & 0x80) {
-      pos += 1 + (respBuf[pos] & 0x7f);
-    } else {
-      pos += 1;
-    }
-    // Skip statusInfo SEQUENCE
-    if (respBuf[pos] !== 0x30) {
+
+    const statusInfo = readDerTlv(respBuf, outer.valueStart);
+    if (!statusInfo || statusInfo.tag !== 0x30 || statusInfo.valueEnd > outer.valueEnd) {
       return { ok: false, error: 'Missing PKIStatusInfo in TSA response.' };
     }
-    pos += 1;
-    let statusLen = respBuf[pos++];
-    if (statusLen & 0x80) {
-      const nb = statusLen & 0x7f;
-      statusLen = 0;
-      for (let i = 0; i < nb; i++) statusLen = (statusLen << 8) | respBuf[pos++];
+
+    const statusInt = readDerTlv(respBuf, statusInfo.valueStart);
+    if (
+      !statusInt ||
+      statusInt.tag !== 0x02 ||
+      statusInt.contentLen < 1 ||
+      statusInt.contentLen > 2 ||
+      statusInt.valueEnd > statusInfo.valueEnd ||
+      (respBuf[statusInt.valueStart] & 0x80) !== 0
+    ) {
+      return { ok: false, error: 'Malformed PKIStatus integer in TSA response.' };
     }
-    const tokenStart = pos + statusLen;
-    if (tokenStart >= respBuf.length || respBuf[tokenStart] !== 0x30) {
-      return { ok: false, error: 'TSA server rejected timestamp request (no TimeStampToken returned).' };
+
+    let pkiStatus = 0;
+    for (let i = 0; i < statusInt.contentLen; i++) {
+      pkiStatus = pkiStatus * 256 + respBuf[statusInt.valueStart + i];
     }
-    const tokenDER = respBuf.subarray(tokenStart);
+    if (pkiStatus !== 0 && pkiStatus !== 1) {
+      return { ok: false, error: `TSA server rejected timestamp request (PKIStatus=${pkiStatus}).` };
+    }
+
+    const tokenStart = statusInfo.valueEnd;
+    const tokenTlv = readDerTlv(respBuf, tokenStart);
+    if (!tokenTlv || tokenTlv.tag !== 0x30 || tokenTlv.valueEnd > outer.valueEnd) {
+      return { ok: false, error: 'TSA server did not return a valid TimeStampToken.' };
+    }
+
+    const tokenDER = respBuf.subarray(tokenStart, tokenTlv.valueEnd);
     return { ok: true, tsaTokenBase64: tokenDER.toString('base64') };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

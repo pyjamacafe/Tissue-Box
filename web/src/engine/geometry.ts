@@ -30,6 +30,7 @@ import {
 } from './markdown';
 import {
   ensureTissueCoreSync,
+  isTissueCoreInitialized,
   WasmSpatialHashGrid,
   wasm_constrain_shape_end,
   wasm_erase_fills_kept_indices,
@@ -37,13 +38,12 @@ import {
   wasm_erase_strokes_ops_with_grid,
   wasm_normalize_angle,
   wasm_point_in_polygon,
-  wasm_point_segment_distance_squared,
   wasm_recognize_shape,
   wasm_resized_free_rect,
   wasm_resized_rect,
-  wasm_rotate_point,
   wasm_segment_segment_distance_squared,
   wasm_simplify_rdp,
+  wasm_smooth_catmull_rom,
   wasm_snap_rotation_angle,
   wasm_stroke_bounds,
 } from '../wasm/tissueCore';
@@ -220,6 +220,16 @@ export class SpatialHashGrid {
     return this.wasmGrid;
   }
 
+  dispose(): void {
+    if (this.wasmGrid) {
+      this.wasmGrid.free();
+      this.wasmGrid = null;
+    }
+    this.indexedCount = 0;
+    this.firstId = null;
+    this.lastId = null;
+  }
+
   getBounds(index: number): Rect | null {
     if (index < 0 || index >= this.indexedCount || !this.wasmGrid) return null;
     const arr = this.wasmGrid.bounds_at(index);
@@ -331,6 +341,9 @@ export function simplifyRDP(points: Point[], tolerance = 0.3): Point[] {
 export function smoothCatmullRom(points: Point[]): Point[] {
   const n = points.length;
   if (n < 3) return points;
+  if (isTissueCoreInitialized()) {
+    return unflattenPoints(wasm_smooth_catmull_rom(flattenPoints(points)));
+  }
 
   // 1. Light, corner-preserving, spacing-aware 3-point filter (endpoints pinned)
   const smoothed: Point[] = new Array(n);
@@ -1353,8 +1366,16 @@ export function pointInPolygon(point: Point, polygon: Point[]): boolean {
 }
 
 export function pointSegmentDistanceSquared(p: Point, a: Point, b: Point): number {
-  ensureTissueCoreSync();
-  return wasm_point_segment_distance_squared(p.x, p.y, a.x, a.y, b.x, b.y);
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const apx = p.x - a.x;
+  const apy = p.y - a.y;
+  const abLenSq = abx * abx + aby * aby;
+  if (abLenSq <= 1e-12) return apx * apx + apy * apy;
+  const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq));
+  const dx = p.x - (a.x + abx * t);
+  const dy = p.y - (a.y + aby * t);
+  return dx * dx + dy * dy;
 }
 
 export function segmentSegmentDistanceSquared(a: Point, b: Point, c: Point, d: Point): number {
@@ -1533,9 +1554,14 @@ export function normalizeAngle(radians: number): number {
 
 export function rotatePoint(point: Point, pivot: Point, radians: number): Point {
   if (radians === 0) return point;
-  ensureTissueCoreSync();
-  const out = wasm_rotate_point(point.x, point.y, pivot.x, pivot.y, radians);
-  return { x: out[0], y: out[1] };
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const dx = point.x - pivot.x;
+  const dy = point.y - pivot.y;
+  return {
+    x: pivot.x + dx * cos - dy * sin,
+    y: pivot.y + dx * sin + dy * cos,
+  };
 }
 
 export function snapRotationAngle(

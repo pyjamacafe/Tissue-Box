@@ -151,28 +151,7 @@ import {
   type TrashEntry,
 } from './types/model';
 
-function downloadBlobLocal(blob: Blob, filename: string): void {
-  const desktop = getDesktopBridge();
-  if (desktop) {
-    void blob.arrayBuffer().then((buf) =>
-      desktop.saveFile({
-        defaultName: filename,
-        bytes: new Uint8Array(buf),
-        mimeType: blob.type || undefined,
-      })
-    );
-    return;
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+import { downloadBlob as downloadBlobLocal } from './utils/downloadBlob';
 
 /**
  * Lightweight word counter matching `computeMarkdownStats(source).words` without pulling
@@ -831,7 +810,7 @@ export const App: React.FC = () => {
       }
       return;
     }
-    document.title = showWelcome ? 'CafeScribble' : `Tissue | ${currentBoardName}`;
+    document.title = showWelcome ? 'CafeScribble' : `CafeScribble | ${currentBoardName}`;
   }, [isTabbedMode, selectedTrashId, trashedBoards, showWelcome, currentBoardId, currentBoardName]);
 
   // Initial library load from IndexedDB + deep-link URL resolution
@@ -1036,10 +1015,26 @@ export const App: React.FC = () => {
     };
   }, [showWelcome, viewMode, thumbnailBoardsKey, state.appSettings.isDarkMode, state.appSettings.isWarmPaper]);
 
+  const seenSyncIdsRef = useRef<Set<string>>(new Set());
+  const openBoardSeqRef = useRef(0);
+
+  const recordSyncEventId = useCallback((eventId?: string): boolean => {
+    if (!eventId) return true;
+    const seen = seenSyncIdsRef.current;
+    if (seen.has(eventId)) return false;
+    seen.add(eventId);
+    if (seen.size > 128) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    return true;
+  }, []);
+
   // Broadcast index / board content changes across Electron windows / browser tabs
   const broadcastIndexSync = useCallback(() => {
     const payload = {
       type: 'index-updated' as const,
+      eventId: generateId(),
       sender: windowInstanceIdRef.current,
       ts: Date.now(),
     };
@@ -1058,6 +1053,7 @@ export const App: React.FC = () => {
   const broadcastBoardContentSync = useCallback((boardId: string) => {
     const payload = {
       type: 'board-updated' as const,
+      eventId: generateId(),
       boardId,
       sender: windowInstanceIdRef.current,
       ts: Date.now(),
@@ -1108,10 +1104,28 @@ export const App: React.FC = () => {
       if (!boardId || currentBoardIdRef.current !== boardId || showWelcomeRef.current) return;
       if (Date.now() - pendingLocalSaveAtRef.current < 450) return;
       const snap = drawingStore.getSnapshot();
-      if (snap.isEditingText) return;
+      if (
+        snap.isEditingText ||
+        snap.editingShapeLabelId !== null ||
+        snap.currentStroke !== null ||
+        snap.currentShape !== null ||
+        drawingStore.hasPendingAutoSave()
+      ) {
+        return;
+      }
       try {
         const fresh = await boardStore.loadBoard(boardId);
         if (!active || !fresh || currentBoardIdRef.current !== boardId) return;
+        const afterSnap = drawingStore.getSnapshot();
+        if (
+          afterSnap.isEditingText ||
+          afterSnap.editingShapeLabelId !== null ||
+          afterSnap.currentStroke !== null ||
+          afterSnap.currentShape !== null ||
+          drawingStore.hasPendingAutoSave()
+        ) {
+          return;
+        }
         drawingStore.loadSaveData(fresh, { preserveMarkdownViewMode: true });
       } catch {
         // non-fatal
@@ -1124,8 +1138,14 @@ export const App: React.FC = () => {
         channel = new BroadcastChannel('tissue-box-sync');
         syncChannelRef.current = channel;
         channel.onmessage = (event: MessageEvent) => {
-          const msg = event.data as { type?: string; boardId?: string; sender?: string } | null;
+          const msg = event.data as {
+            type?: string;
+            eventId?: string;
+            boardId?: string;
+            sender?: string;
+          } | null;
           if (!msg || msg.sender === windowInstanceIdRef.current) return;
+          if (!recordSyncEventId(msg.eventId)) return;
           if (msg.type === 'index-updated') {
             void reloadLibraryMetadata();
           } else if (msg.type === 'board-updated' && typeof msg.boardId === 'string') {
@@ -1140,16 +1160,22 @@ export const App: React.FC = () => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'tissuebox.sync.index' && e.newValue) {
         try {
-          const parsed = JSON.parse(e.newValue) as { sender?: string };
+          const parsed = JSON.parse(e.newValue) as { sender?: string; eventId?: string };
           if (parsed.sender === windowInstanceIdRef.current) return;
+          if (!recordSyncEventId(parsed.eventId)) return;
         } catch {
           // still reload on unrecognized token
         }
         void reloadLibraryMetadata();
       } else if (e.key === 'tissuebox.sync.board' && e.newValue) {
         try {
-          const parsed = JSON.parse(e.newValue) as { sender?: string; boardId?: string };
+          const parsed = JSON.parse(e.newValue) as {
+            sender?: string;
+            eventId?: string;
+            boardId?: string;
+          };
           if (parsed.sender === windowInstanceIdRef.current || !parsed.boardId) return;
+          if (!recordSyncEventId(parsed.eventId)) return;
           void reloadActiveBoardIfMatching(parsed.boardId);
         } catch {
           // ignore malformed payload
@@ -1418,6 +1444,7 @@ export const App: React.FC = () => {
   };
 
   const openBoard = useCallback(async (id: string, syncUrl = true) => {
+    const seq = ++openBoardSeqRef.current;
     flushPendingFileLocations();
     drawingStore.flushAutoSave();
     setSelectedTrashId(null);
@@ -1427,6 +1454,7 @@ export const App: React.FC = () => {
       fills: [],
       scenes: [],
     };
+    if (openBoardSeqRef.current !== seq) return;
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
       const label =
         data.pdfDocument.linkedFileName ||
@@ -1441,6 +1469,7 @@ export const App: React.FC = () => {
     let currentFolders = foldersRef.current;
     if (!currentBoards.some((b) => b.id === id)) {
       const fresh = await boardStore.loadIndex();
+      if (openBoardSeqRef.current !== seq) return;
       currentBoards = fresh.boards;
       currentFolders = fresh.folders;
     }
@@ -2341,7 +2370,9 @@ export const App: React.FC = () => {
         }
 
         let placedImageCount = 0;
-        if (imageEntries.length > 0 && docEntries.length === 0 && canPlaceImagesBefore) {
+        const canPlaceImagesAfter =
+          !showWelcomeRef.current && drawingStore.getSnapshot().markdownDocument === null;
+        if (imageEntries.length > 0 && (docEntries.length === 0 ? canPlaceImagesBefore : canPlaceImagesAfter)) {
           for (let i = 0; i < imageEntries.length; i++) {
             await drawingStore.addImageFromBlob(
               imageEntries[i].file,

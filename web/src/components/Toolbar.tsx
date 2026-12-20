@@ -4,12 +4,12 @@ import {
   colorToCss,
   isSelectionTool,
   type CanvasBackground,
+  type PDFZoomMode,
   type Tool,
   type ToolbarDockEdge,
   type ToolbarItemID,
 } from '../types/model';
-import { Icon, type IconName } from './Icons';
-import { SealShieldIcon } from './PDFDigitalSignatureUI';
+import { Icon, SealShieldIcon, type IconName } from './Icons';
 import type { PDFDigitalSignatureStatus } from '../engine/pdfDigitalSignature';
 import { parsePDFPageQuery } from './PDFNavigation';
 
@@ -150,8 +150,43 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   exportPDF: { title: 'Export PDF', icon: 'exportPDF' },
   openFile: { title: 'Open .wb', icon: 'openFile' },
   help: { title: 'Help & Shortcuts', icon: 'help' },
-  about: { title: 'About Tissue Box', icon: 'about' },
+  about: { title: 'About CafeScribble', icon: 'about' },
 };
+
+const ToolbarPDFZoomModeButton: React.FC<{
+  zoomMode: PDFZoomMode;
+  zoomLocked: boolean;
+  zoomLockedTip: string;
+}> = React.memo(({ zoomMode, zoomLocked, zoomLockedTip }) => {
+  const zoomPct = useDrawingSelector((s) => Math.round(s.zoomDisplayScale * 100));
+  const zoomModeTooltip = zoomLocked
+    ? zoomLockedTip
+    : zoomMode === 'fitHeight'
+      ? `Fit Height (${zoomPct}%) — Click for Fit Width`
+      : zoomMode === 'fitWidth'
+        ? `Fit Width (${zoomPct}%) — Click for Free Zoom`
+        : `Free Zoom (${zoomPct}%) — Click for Fit Height`;
+
+  return (
+    <button
+      type="button"
+      className={`toolbar-zoom-pct-btn ${zoomMode !== 'free' ? 'subtle-active' : ''}`}
+      disabled={zoomLocked}
+      data-tooltip={zoomModeTooltip}
+      title={zoomLocked ? zoomLockedTip : undefined}
+      aria-label={zoomModeTooltip}
+      onClick={() => drawingStore.cyclePDFZoomMode()}
+    >
+      {zoomMode === 'fitHeight' ? (
+        <Icon name="arrowsV" size={15} />
+      ) : zoomMode === 'fitWidth' ? (
+        <Icon name="arrowsH" size={15} />
+      ) : (
+        <span>{zoomPct}%</span>
+      )}
+    </button>
+  );
+});
 
 function contrastOnColor(c: { r: number; g: number; b: number }): string {
   const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
@@ -197,7 +232,6 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
         s.shapes.length === 0 &&
         s.textLabels.length === 0,
       sessionStylusMode: s.sessionStylusMode,
-      zoomPct: Math.round(s.zoomDisplayScale * 100),
       penPresetIndex: s.penPresetIndex,
       sharpiePresetIndex: s.sharpiePresetIndex,
       highlighterPresetIndex: s.highlighterPresetIndex,
@@ -697,16 +731,8 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               };
 
               const zm = state.pdfZoomMode;
-              const zoomPct = state.zoomPct;
               const zoomLocked = state.isPDFZoomLocked;
               const zoomLockedTip = `Zoom Locked (${modKey}L to unlock)`;
-              const zoomModeTooltip = zoomLocked
-                ? zoomLockedTip
-                : zm === 'fitHeight'
-                  ? `Fit Height (${zoomPct}%) — Click for Fit Width`
-                  : zm === 'fitWidth'
-                    ? `Fit Width (${zoomPct}%) — Click for Free Zoom`
-                    : `Free Zoom (${zoomPct}%) — Click for Fit Height`;
 
               return (
                 <>
@@ -849,23 +875,11 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     >
                       <Icon name="zoomOut" size={15} />
                     </button>
-                    <button
-                      type="button"
-                      className={`toolbar-zoom-pct-btn ${zm !== 'free' ? 'subtle-active' : ''}`}
-                      disabled={zoomLocked}
-                      data-tooltip={zoomModeTooltip}
-                      title={zoomLocked ? zoomLockedTip : undefined}
-                      aria-label={zoomModeTooltip}
-                      onClick={() => drawingStore.cyclePDFZoomMode()}
-                    >
-                      {zm === 'fitHeight' ? (
-                        <Icon name="arrowsV" size={15} />
-                      ) : zm === 'fitWidth' ? (
-                        <Icon name="arrowsH" size={15} />
-                      ) : (
-                        <span>{zoomPct}%</span>
-                      )}
-                    </button>
+                    <ToolbarPDFZoomModeButton
+                      zoomMode={zm}
+                      zoomLocked={zoomLocked}
+                      zoomLockedTip={zoomLockedTip}
+                    />
                     <button
                       type="button"
                       className="toolbar-btn compact"

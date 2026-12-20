@@ -5,8 +5,13 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      - "web/**"
+      - "rust/**"
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: build-desktop-${{ github.ref }}
@@ -24,12 +29,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
 
       - name: Install & test web
-        working-directory: web
-        run: |
-          npm ci
-          npm test
+        shell: bash
+        run: cd web && npm ci && npm test
 
       - name: Install desktop dependencies & typecheck
         working-directory: desktop
@@ -69,12 +74,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
 
       - name: Install & test web
-        working-directory: web
-        run: |
-          npm ci
-          npm test
+        run: cd web && npm ci && npm test
 
       - name: Install desktop dependencies & typecheck
         working-directory: desktop

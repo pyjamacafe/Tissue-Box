@@ -147,6 +147,9 @@ async function resolveDistFile(
   return null;
 }
 
+const APP_HTML_CSP =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
 export function registerAppProtocolHandler(
   webDistDir: string,
   onError?: (message: string, details?: string) => void
@@ -157,7 +160,6 @@ export function registerAppProtocolHandler(
 
   protocol.handle(APP_SCHEME, async (request) => {
     const baseHeaders: Record<string, string> = {
-      'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'same-origin',
       'Cache-Control': NO_CACHE_CONTROL,
     };
@@ -182,6 +184,9 @@ export function registerAppProtocolHandler(
     const responseHeaders: Record<string, string> = {
       ...baseHeaders,
       'Cache-Control': entry.cacheControl,
+      ...(entry.mimeType.startsWith('text/html')
+        ? { 'Content-Security-Policy': APP_HTML_CSP }
+        : {}),
     };
 
     try {
@@ -295,14 +300,12 @@ export function installRendererOfflineFirewall(isDev: boolean): void {
     }
 
     if (
-      details.resourceType === 'image' &&
-      (url.startsWith('https://') || url.startsWith('http://'))
+      isDev &&
+      (url.startsWith('http://localhost:') ||
+        url.startsWith('http://127.0.0.1:') ||
+        url.startsWith('ws://localhost:') ||
+        url.startsWith('ws://127.0.0.1:'))
     ) {
-      callback({ cancel: false });
-      return;
-    }
-
-    if (isDev && (url.startsWith('http://localhost:') || url.startsWith('http://127.0.0.1:') || url.startsWith('ws://localhost:') || url.startsWith('ws://127.0.0.1:'))) {
       callback({ cancel: false });
       return;
     }

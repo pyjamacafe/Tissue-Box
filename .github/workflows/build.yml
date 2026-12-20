@@ -5,49 +5,34 @@ on:
     branches: [ main ]
     paths:
       - "Whiteboard/**"
+      - "WhiteboardTests/**"
       - "Whiteboard.xcodeproj/**"
       - "Frameworks/**"
       - "Config/**"
+      - "rust/**"
       - ".github/workflows/build.yml"
   pull_request:
     branches: [ main ]
     paths:
       - "Whiteboard/**"
+      - "WhiteboardTests/**"
       - "Whiteboard.xcodeproj/**"
       - "Frameworks/**"
       - "Config/**"
+      - "rust/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: build-macos-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check-tag:
-    name: Check release tag
-    runs-on: ubuntu-latest
-    outputs:
-      skip_duplicate: ${{ steps.tag.outputs.skip_duplicate }}
-    steps:
-      - name: Checkout tags on push
-        if: github.event_name == 'push'
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Detect v* release tag on HEAD
-        id: tag
-        run: |
-          if [[ "${{ github.event_name }}" == "push" ]] && [[ -n "$(git tag --points-at HEAD 'v*')" ]]; then
-            echo "skip_duplicate=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_duplicate=false" >> "$GITHUB_OUTPUT"
-          fi
-
   build-macos:
-    name: Build macOS 27
-    needs: check-tag
-    if: needs.check-tag.outputs.skip_duplicate != 'true'
+    name: Build & Test macOS 27
     runs-on: xcode-27
 
     steps:
@@ -59,14 +44,39 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
+      - name: Run TissueCore Rust unit tests
+        run: |
+          if command -v cargo >/dev/null 2>&1; then
+            cargo test --manifest-path rust/tissue-core/Cargo.toml
+          else
+            echo "cargo not installed on runner; skipping TissueCore Rust tests."
+          fi
+
+      - name: Run macOS unit tests
+        env:
+          WORK_TEMP: ${{ runner.temp }}
+        run: |
+          xcodebuild \
+            -project Whiteboard.xcodeproj \
+            -scheme Whiteboard \
+            -destination "platform=macOS" \
+            -derivedDataPath "$WORK_TEMP/DerivedData-macOS-Tests" \
+            ARCHS=arm64 \
+            MACOSX_DEPLOYMENT_TARGET=27.0 \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            test
+
       - name: Build CafeScribble (Release, macOS 27 arm64)
+        env:
+          WORK_TEMP: ${{ runner.temp }}
         run: |
           xcodebuild \
             -project Whiteboard.xcodeproj \
             -scheme Whiteboard \
             -configuration Release \
             -destination "generic/platform=macOS" \
-            -derivedDataPath "${{ runner.temp }}/DerivedData-macOS" \
+            -derivedDataPath "$WORK_TEMP/DerivedData-macOS" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             MACOSX_DEPLOYMENT_TARGET=27.0 \
@@ -75,15 +85,21 @@ jobs:
             build
 
       - name: Package macOS DMG
+        env:
+          WORK_TEMP: ${{ runner.temp }}
         run: |
-          MAC_APP="${{ runner.temp }}/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
-          OUT="${{ runner.temp }}/dist"
+          MAC_APP="$WORK_TEMP/DerivedData-macOS/Build/Products/Release/CafeScribble.app"
+          DMG_STAGE="$WORK_TEMP/dmg-stage"
+          OUT="$WORK_TEMP/dist"
 
-          mkdir -p "$OUT"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE" "$OUT"
+          cp -R "$MAC_APP" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
 
           hdiutil create \
             -volname "CafeScribble" \
-            -srcfolder "$MAC_APP" \
+            -srcfolder "$DMG_STAGE" \
             -ov -format UDZO \
             "$OUT/CafeScribble-macOS-arm64.dmg"
 

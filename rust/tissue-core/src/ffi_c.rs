@@ -142,11 +142,21 @@ unsafe fn free_boxed_slice<T>(ptr: *mut T, len: usize) {
     }
 }
 
+/// Safely constructs a slice from raw C pointer + element count.
+/// Returns `&[]` if `len == 0`, `ptr` is null or misaligned, or `len * size_of::<T>()` exceeds `isize::MAX`.
 #[inline]
 unsafe fn slice_from_raw<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
-    if ptr.is_null() || len == 0 {
+    if len == 0
+        || ptr.is_null()
+        || !ptr.is_aligned()
+        || len
+            .checked_mul(std::mem::size_of::<T>())
+            .map_or(true, |b| b > isize::MAX as usize)
+    {
         &[]
     } else {
+        // SAFETY: caller guarantees `ptr` points to at least `len` initialized `T` elements;
+        // null, alignment, zero-length, and `isize::MAX` byte-size preconditions are checked above.
         unsafe { slice::from_raw_parts(ptr, len) }
     }
 }
@@ -395,6 +405,7 @@ pub extern "C" fn tc_recognize_shape(pts_ptr: *const TcPoint, pts_len: usize) ->
 #[no_mangle]
 pub extern "C" fn tc_erase_strokes_ops(
     strokes_pts: *const TcPoint,
+    strokes_pts_len: usize,
     stroke_pt_counts: *const u32,
     stroke_widths: *const f64,
     stroke_flags: *const u8,
@@ -407,20 +418,39 @@ pub extern "C" fn tc_erase_strokes_ops(
     grid_or_null: *mut TcSpatialHashGrid,
 ) -> TcF64Buffer {
     let counts = unsafe { slice_from_raw(stroke_pt_counts, stroke_count) };
-    let total_pts: usize = counts.iter().map(|&c| c as usize).sum();
-    let flat_pts = unsafe { points_from_raw(strokes_pts, total_pts) };
+    if stroke_count > 0 && counts.len() != stroke_count {
+        return TcF64Buffer {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+    }
+    let raw_pts = unsafe { slice_from_raw(strokes_pts, strokes_pts_len) };
+    if strokes_pts_len > 0 && raw_pts.is_empty() {
+        return TcF64Buffer {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+    }
+    let used_pts = counts
+        .iter()
+        .fold(0usize, |acc, &c| acc.saturating_add(c as usize))
+        .min(raw_pts.len());
+    let flat_pts: Vec<Point> = raw_pts[..used_pts].iter().map(|&p| p.into()).collect();
     let widths = unsafe { slice_from_raw(stroke_widths, stroke_count) };
     let flags = unsafe { slice_from_raw(stroke_flags, stroke_count) };
     let eraser = unsafe { points_from_raw(eraser_pts, eraser_len) };
 
-    let mut descriptors = Vec::with_capacity(stroke_count);
+    let mut descriptors = Vec::with_capacity(counts.len());
     let mut offset = 0usize;
-    for i in 0..stroke_count {
-        let count = counts[i] as usize;
-        let end = (offset + count).min(flat_pts.len());
+    for (i, &raw_count) in counts.iter().enumerate() {
+        let count = raw_count as usize;
+        let safe_off = offset.min(flat_pts.len());
+        let end = safe_off
+            .checked_add(count)
+            .map_or(flat_pts.len(), |e| e.min(flat_pts.len()));
         let f = flags.get(i).copied().unwrap_or(0);
         descriptors.push(StrokeDescriptor {
-            points: &flat_pts[offset..end],
+            points: &flat_pts[safe_off..end],
             line_width: widths.get(i).copied().unwrap_or(2.0),
             is_eraser: (f & 0x01) != 0,
             is_sharpie: (f & 0x02) != 0,
@@ -462,6 +492,7 @@ pub extern "C" fn tc_erase_strokes_ops(
 #[no_mangle]
 pub extern "C" fn tc_erase_fills_kept_indices(
     fills_pts: *const TcPoint,
+    fills_pts_len: usize,
     contour_pt_counts: *const u32,
     fill_contour_counts: *const u32,
     fill_count: usize,
@@ -471,23 +502,42 @@ pub extern "C" fn tc_erase_fills_kept_indices(
     target: u8,
 ) -> TcU32Buffer {
     let f_counts = unsafe { slice_from_raw(fill_contour_counts, fill_count) };
-    let total_contours: usize = f_counts.iter().map(|&c| c as usize).sum();
+    if fill_count > 0 && f_counts.len() != fill_count {
+        let kept: Vec<u32> = (0..fill_count).filter_map(|i| u32::try_from(i).ok()).collect();
+        let (ptr, len) = boxed_slice_into_raw(kept);
+        return TcU32Buffer { ptr, len };
+    }
+    let Some(total_contours) = f_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+    else {
+        let kept: Vec<u32> = (0..f_counts.len()).filter_map(|i| u32::try_from(i).ok()).collect();
+        let (ptr, len) = boxed_slice_into_raw(kept);
+        return TcU32Buffer { ptr, len };
+    };
     let c_counts = unsafe { slice_from_raw(contour_pt_counts, total_contours) };
-    let total_pts: usize = c_counts.iter().map(|&c| c as usize).sum();
-    let flat_pts = unsafe { points_from_raw(fills_pts, total_pts) };
+    let raw_pts = unsafe { slice_from_raw(fills_pts, fills_pts_len) };
+    let used_pts = c_counts
+        .iter()
+        .fold(0usize, |acc, &c| acc.saturating_add(c as usize))
+        .min(raw_pts.len());
+    let flat_pts: Vec<Point> = raw_pts[..used_pts].iter().map(|&p| p.into()).collect();
     let eraser = unsafe { points_from_raw(eraser_pts, eraser_len) };
 
-    let mut fills: Vec<Vec<Vec<Point>>> = Vec::with_capacity(fill_count);
+    let mut fills: Vec<Vec<Vec<Point>>> = Vec::with_capacity(f_counts.len());
     let mut pt_off = 0usize;
     let mut c_off = 0usize;
     for &cc in f_counts {
-        let cc_usize = cc as usize;
+        let cc_usize = (cc as usize).min(c_counts.len().saturating_sub(c_off));
         let mut contours = Vec::with_capacity(cc_usize);
         for _ in 0..cc_usize {
             let pc = c_counts.get(c_off).copied().unwrap_or(0) as usize;
-            c_off += 1;
-            let end = (pt_off + pc).min(flat_pts.len());
-            contours.push(flat_pts[pt_off..end].to_vec());
+            c_off = c_off.saturating_add(1);
+            let safe_off = pt_off.min(flat_pts.len());
+            let end = safe_off
+                .checked_add(pc)
+                .map_or(flat_pts.len(), |e| e.min(flat_pts.len()));
+            contours.push(flat_pts[safe_off..end].to_vec());
             pt_off = end;
         }
         fills.push(contours);
@@ -622,6 +672,7 @@ pub extern "C" fn tc_compute_fill_contours(
     has_clip_bounds: bool,
     clip_bounds: TcRect,
     poly_pts: *const TcPoint,
+    poly_pts_len: usize,
     poly_counts: *const u32,
     poly_widths: *const f64,
     poly_modes: *const u8,
@@ -629,17 +680,43 @@ pub extern "C" fn tc_compute_fill_contours(
     ellipses: *const TcBarrierEllipse,
     ellipse_count: usize,
 ) -> TcContourBuffer {
+    let empty_contours = || TcContourBuffer {
+        points_ptr: std::ptr::null_mut(),
+        points_len: 0,
+        counts_ptr: std::ptr::null_mut(),
+        contour_count: 0,
+    };
     let counts = unsafe { slice_from_raw(poly_counts, poly_count) };
-    let total_pts: usize = counts.iter().map(|&c| c as usize).sum();
-    let flat_pts = unsafe { points_from_raw(poly_pts, total_pts) };
+    if poly_count > 0 && counts.len() != poly_count {
+        return empty_contours();
+    }
+    let raw_pts = unsafe { slice_from_raw(poly_pts, poly_pts_len) };
+    if poly_pts_len > 0 && raw_pts.is_empty() {
+        return empty_contours();
+    }
+    let Some(total_pts) = counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+    else {
+        return empty_contours();
+    };
+    if total_pts > raw_pts.len() {
+        return empty_contours();
+    }
+    let flat_pts: Vec<Point> = raw_pts[..total_pts].iter().map(|&p| p.into()).collect();
     let widths = unsafe { slice_from_raw(poly_widths, poly_count) };
     let modes = unsafe { slice_from_raw(poly_modes, poly_count) };
 
-    let mut polylines = Vec::with_capacity(poly_count);
+    let mut polylines = Vec::with_capacity(counts.len());
     let mut off = 0usize;
-    for i in 0..poly_count {
-        let c = counts[i] as usize;
-        let end = (off + c).min(flat_pts.len());
+    for (i, &raw_count) in counts.iter().enumerate() {
+        let c = raw_count as usize;
+        let Some(end) = off.checked_add(c) else {
+            return empty_contours();
+        };
+        if end > flat_pts.len() {
+            return empty_contours();
+        }
         let mode = match modes.get(i).copied().unwrap_or(0) {
             1 => BarrierCurveMode::ClosedPolygon,
             2 => BarrierCurveMode::CatmullRomStroke,
@@ -694,33 +771,78 @@ pub extern "C" fn tc_compute_fill_contours(
 #[no_mangle]
 pub extern "C" fn tc_subtract_fill_contours(
     existing_pts: *const TcPoint,
+    existing_pts_len: usize,
     existing_counts: *const u32,
     existing_count: usize,
     cut_pts: *const TcPoint,
+    cut_pts_len: usize,
     cut_counts: *const u32,
     cut_count: usize,
     out_status: *mut u8,
 ) -> TcContourBuffer {
+    if !out_status.is_null() {
+        unsafe { *out_status = 0 };
+    }
     let e_counts = unsafe { slice_from_raw(existing_counts, existing_count) };
-    let e_total: usize = e_counts.iter().map(|&c| c as usize).sum();
-    let e_pts = unsafe { points_from_raw(existing_pts, e_total) };
+    if existing_count > 0 && e_counts.len() != existing_count {
+        return pack_contours(Vec::new());
+    }
+    let raw_e_pts = unsafe { slice_from_raw(existing_pts, existing_pts_len) };
+    if existing_pts_len > 0 && raw_e_pts.is_empty() {
+        return pack_contours(Vec::new());
+    }
+    let Some(e_total) = e_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+    else {
+        return pack_contours(Vec::new());
+    };
+    if e_total > raw_e_pts.len() {
+        return pack_contours(Vec::new());
+    }
+    let e_pts: Vec<Point> = raw_e_pts[..e_total].iter().map(|&p| p.into()).collect();
 
     let c_counts = unsafe { slice_from_raw(cut_counts, cut_count) };
-    let c_total: usize = c_counts.iter().map(|&c| c as usize).sum();
-    let c_pts = unsafe { points_from_raw(cut_pts, c_total) };
+    if cut_count > 0 && c_counts.len() != cut_count {
+        return pack_contours(Vec::new());
+    }
+    let raw_c_pts = unsafe { slice_from_raw(cut_pts, cut_pts_len) };
+    if cut_pts_len > 0 && raw_c_pts.is_empty() {
+        return pack_contours(Vec::new());
+    }
+    let Some(c_total) = c_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+    else {
+        return pack_contours(Vec::new());
+    };
+    if c_total > raw_c_pts.len() {
+        return pack_contours(Vec::new());
+    }
+    let c_pts: Vec<Point> = raw_c_pts[..c_total].iter().map(|&p| p.into()).collect();
 
-    let mut existing = Vec::with_capacity(existing_count);
+    let mut existing = Vec::with_capacity(e_counts.len());
     let mut off = 0usize;
     for &c in e_counts {
-        let end = (off + c as usize).min(e_pts.len());
+        let Some(end) = off.checked_add(c as usize) else {
+            return pack_contours(Vec::new());
+        };
+        if end > e_pts.len() {
+            return pack_contours(Vec::new());
+        }
         existing.push(e_pts[off..end].to_vec());
         off = end;
     }
 
-    let mut cut = Vec::with_capacity(cut_count);
+    let mut cut = Vec::with_capacity(c_counts.len());
     let mut off = 0usize;
     for &c in c_counts {
-        let end = (off + c as usize).min(c_pts.len());
+        let Some(end) = off.checked_add(c as usize) else {
+            return pack_contours(Vec::new());
+        };
+        if end > c_pts.len() {
+            return pack_contours(Vec::new());
+        }
         cut.push(c_pts[off..end].to_vec());
         off = end;
     }
@@ -770,10 +892,16 @@ pub extern "C" fn tc_encode_wb(
         return CodecError::InvalidInput as u32;
     }
     let meta_slice = unsafe { slice_from_raw(meta_json_ptr, meta_json_len) };
+    if meta_json_len > 0 && meta_slice.is_empty() {
+        return CodecError::InvalidInput as u32;
+    }
     let Ok(meta) = serde_json::from_slice::<WbMetaDoc>(meta_slice) else {
         return CodecError::InvalidInput as u32;
     };
     let floats = unsafe { slice_from_raw(floats_ptr, floats_len) };
+    if floats_len > 0 && floats.is_empty() {
+        return CodecError::InvalidInput as u32;
+    }
     let doc = match WbDocument::from_meta_and_floats(meta, floats) {
         Ok(d) => d,
         Err(err) => return err as u32,
@@ -781,9 +909,16 @@ pub extern "C" fn tc_encode_wb(
 
     let ptrs = unsafe { slice_from_raw(blob_ptrs, blob_count) };
     let lens = unsafe { slice_from_raw(blob_lens, blob_count) };
+    if blob_count > 0 && (ptrs.len() != blob_count || lens.len() != blob_count) {
+        return CodecError::InvalidInput as u32;
+    }
     let mut blobs: Vec<&[u8]> = Vec::with_capacity(blob_count);
     for i in 0..blob_count {
-        blobs.push(unsafe { slice_from_raw(ptrs[i], lens[i]) });
+        let b = unsafe { slice_from_raw(ptrs[i], lens[i]) };
+        if lens[i] > 0 && b.is_empty() {
+            return CodecError::InvalidInput as u32;
+        }
+        blobs.push(b);
     }
 
     match encode_wb(&doc, &blobs) {
@@ -816,16 +951,20 @@ pub extern "C" fn tc_decode_wb(data_ptr: *const u8, data_len: usize) -> TcWbDeco
     };
 
     let data = unsafe { slice_from_raw(data_ptr, data_len) };
+    if data_len > 0 && data.is_empty() {
+        return empty_err(CodecError::InvalidInput as u32);
+    }
     let base_addr = data.as_ptr() as usize;
     match decode_wb(data) {
         Ok(decoded) => {
-            let (meta, floats) = decoded.document.into_meta_and_floats();
+            let crate::wb_codec::DecodedWb { document, blobs } = decoded;
+            let (meta, floats) = document.into_meta_and_floats();
             let Ok(json_bytes) = serde_json::to_vec(&meta) else {
                 return empty_err(CodecError::InvalidInput as u32);
             };
-            let mut offsets = Vec::with_capacity(decoded.blobs.len());
-            let mut lens = Vec::with_capacity(decoded.blobs.len());
-            for b in &decoded.blobs {
+            let mut offsets = Vec::with_capacity(blobs.len());
+            let mut lens = Vec::with_capacity(blobs.len());
+            for b in &blobs {
                 offsets.push((b.as_ptr() as usize) - base_addr);
                 lens.push(b.len());
             }

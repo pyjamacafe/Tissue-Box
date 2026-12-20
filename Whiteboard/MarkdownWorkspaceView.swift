@@ -57,45 +57,45 @@ enum MarkdownFormatSnippet: String, CaseIterable, Identifiable {
         switch self {
         case .bold:
             let inner = sel.isEmpty ? "bold text" : sel
-            return ("**\(inner)**", sel.isEmpty ? 2 : 2 + inner.count + 2)
+            return ("**\(inner)**", sel.isEmpty ? 2 : 2 + inner.utf16.count + 2)
         case .italic:
             let inner = sel.isEmpty ? "italic text" : sel
-            return ("*\(inner)*", sel.isEmpty ? 1 : 1 + inner.count + 1)
+            return ("*\(inner)*", sel.isEmpty ? 1 : 1 + inner.utf16.count + 1)
         case .strike:
             let inner = sel.isEmpty ? "strikethrough" : sel
-            return ("~~\(inner)~~", sel.isEmpty ? 2 : 2 + inner.count + 2)
+            return ("~~\(inner)~~", sel.isEmpty ? 2 : 2 + inner.utf16.count + 2)
         case .code:
             let inner = sel.isEmpty ? "code" : sel
-            return ("`\(inner)`", sel.isEmpty ? 1 : 1 + inner.count + 1)
+            return ("`\(inner)`", sel.isEmpty ? 1 : 1 + inner.utf16.count + 1)
         case .heading:
             let inner = sel.isEmpty ? "Heading" : sel
-            return ("## \(inner)", 3 + inner.count)
+            return ("## \(inner)", 3 + inner.utf16.count)
         case .link:
             let inner = sel.isEmpty ? "link text" : sel
-            return ("[\(inner)](https://example.com)", inner.count + 3)
+            return ("[\(inner)](https://example.com)", inner.utf16.count + 3)
         case .bulletList:
             let inner = sel.isEmpty ? "List item" : sel
-            return ("- \(inner)", 2 + inner.count)
+            return ("- \(inner)", 2 + inner.utf16.count)
         case .taskList:
             let inner = sel.isEmpty ? "Task item" : sel
-            return ("- [ ] \(inner)", 6 + inner.count)
+            return ("- [ ] \(inner)", 6 + inner.utf16.count)
         case .quote:
             let inner = sel.isEmpty ? "Quoted note" : sel
-            return ("> \(inner)", 2 + inner.count)
+            return ("> \(inner)", 2 + inner.utf16.count)
         case .codeBlock:
             let inner = sel.isEmpty ? "// code here" : sel
             let block = "```swift\n\(inner)\n```"
-            return (block, 9 + inner.count)
+            return (block, 9 + inner.utf16.count)
         case .table:
             let tbl = "| Column A | Column B |\n| :--- | :--- |\n| Value 1 | Value 2 |"
-            return (tbl, tbl.count)
+            return (tbl, tbl.utf16.count)
         case .math:
             let inner = sel.isEmpty ? "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}" : sel
             let block = "$$\n\(inner)\n$$"
-            return (block, 3 + inner.count)
+            return (block, 3 + inner.utf16.count)
         case .mermaid:
             let block = "```mermaid\nflowchart LR\n    A[Start] --> B[End]\n```"
-            return (block, block.count)
+            return (block, block.utf16.count)
         }
     }
 }
@@ -152,6 +152,21 @@ final class MarkdownWebViewController {
     var onClearSelection: (() -> Void)?
     var onDropFilePayloads: (([DroppedFilePayload], Int) -> Void)?
     var onFileDragHover: ((Bool) -> Void)?
+
+    func detachCallbacks() {
+        onSearchResult = nil
+        onToggleTask = nil
+        onCopyCode = nil
+        onActiveHeading = nil
+        onHeadingNavigated = nil
+        onScrollRatio = nil
+        onScrollPosition = nil
+        onDoubleClickPreview = nil
+        onTextSelection = nil
+        onClearSelection = nil
+        onDropFilePayloads = nil
+        onFileDragHover = nil
+    }
 
     func clearSelection() {
         webView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges();", completionHandler: nil)
@@ -580,7 +595,7 @@ private final class OffscreenMarkdownPDFExporter: NSObject, WKNavigationDelegate
 
         return await withCheckedContinuation { cont in
             self.continuation = cont
-            wv.loadHTMLString(html, baseURL: baseURL)
+            wv.loadHTMLString(html, baseURL: nil)
 
             // Safety timeout (8s) in case a slow remote image stalls navigation
             self.timeoutTask = Task { @MainActor [weak self] in
@@ -1050,7 +1065,7 @@ private struct MarkdownWebPreview: NSViewRepresentable {
             lastAppliedStyle = style
             lastAppliedTitle = title
             pendingUpdate = nil
-            webView.loadHTMLString(html, baseURL: baseURL)
+            webView.loadHTMLString(html, baseURL: nil)
         }
 
         func fallbackFullHTML(bodyHTML: String, style: MarkdownPreviewStyle, title: String, baseURL: URL?) -> String {
@@ -1387,7 +1402,7 @@ private struct MarkdownWebPreview: UIViewRepresentable {
             lastAppliedStyle = style
             lastAppliedTitle = title
             pendingUpdate = nil
-            webView.loadHTMLString(html, baseURL: baseURL)
+            webView.loadHTMLString(html, baseURL: nil)
         }
 
         func fallbackFullHTML(bodyHTML: String, style: MarkdownPreviewStyle, title: String, baseURL: URL?) -> String {
@@ -3434,15 +3449,18 @@ struct MarkdownWorkspaceView: View {
     }
 
     private func wireWebControllerCallbacks() {
-        webController.onToggleTask = { line in
-            guard let current = model.markdownDocument?.source else { return }
+        let modelRef = model
+        let editorRef = editorController
+        let webRef = webController
+        webRef.onToggleTask = { [weak modelRef] line in
+            guard let modelRef, let current = modelRef.markdownDocument?.source else { return }
             let toggled = MarkdownDocumentEngine.toggleTaskCheckbox(in: current, atOneBasedLine: line)
             if toggled != current {
-                model.updateMarkdownDocument({ $0.source = toggled }, markDiskDirty: true)
+                modelRef.updateMarkdownDocument({ $0.source = toggled }, markDiskDirty: true)
             }
         }
-        webController.onCopyCode = { index in
-            guard parseResult.codeBlocks.indices.contains(index) else { return }
+        webRef.onCopyCode = { [weak modelRef] index in
+            guard let modelRef, parseResult.codeBlocks.indices.contains(index) else { return }
             let code = parseResult.codeBlocks[index]
             #if os(macOS)
             NSPasteboard.general.clearContents()
@@ -3450,27 +3468,30 @@ struct MarkdownWorkspaceView: View {
             #else
             UIPasteboard.general.string = code
             #endif
-            model.showMarkdownToast("Copied code to clipboard")
+            modelRef.showMarkdownToast("Copied code to clipboard")
         }
-        webController.onActiveHeading = { id in
-            if model.markdownActiveHeadingId != id {
-                model.markdownActiveHeadingId = id
+        webRef.onActiveHeading = { [weak modelRef] id in
+            guard let modelRef else { return }
+            if modelRef.markdownActiveHeadingId != id {
+                modelRef.markdownActiveHeadingId = id
             }
         }
-        webController.onHeadingNavigated = { id in
-            if let prev = model.markdownActiveHeadingId, prev != id {
-                model.markdownHeadingBackStack.append(prev)
-                model.markdownHeadingForwardStack.removeAll()
+        webRef.onHeadingNavigated = { [weak modelRef] id in
+            guard let modelRef else { return }
+            if let prev = modelRef.markdownActiveHeadingId, prev != id {
+                modelRef.markdownHeadingBackStack.append(prev)
+                modelRef.markdownHeadingForwardStack.removeAll()
             }
-            model.markdownActiveHeadingId = id
+            modelRef.markdownActiveHeadingId = id
         }
-        webController.onScrollRatio = { ratio in
-            if doc.viewMode == .split {
-                editorController.scrollToRatio(ratio)
+        webRef.onScrollRatio = { [weak modelRef, weak editorRef] ratio in
+            if modelRef?.markdownDocument?.viewMode == .split {
+                editorRef?.scrollToRatio(ratio)
             }
         }
-        webController.onScrollPosition = { ratio, scrollY, maxScroll in
-            let boardId = model.activeLocationBoardId ?? mountedBoardId
+        webRef.onScrollPosition = { [weak modelRef] ratio, scrollY, maxScroll in
+            guard let modelRef else { return }
+            let boardId = modelRef.activeLocationBoardId ?? mountedBoardId
             let next = FileLastLocation.markdown(
                 scrollRatio: ratio,
                 scrollTop: scrollY,
@@ -3478,31 +3499,32 @@ struct MarkdownWorkspaceView: View {
                 editorScrollRatio: latestMarkdownLocation?.editorScrollRatio
             )
             latestMarkdownLocation = next
-            model.fileLocationStore.scheduleSave(next, for: boardId)
+            modelRef.fileLocationStore.scheduleSave(next, for: boardId)
         }
-        webController.onSearchResult = { current, total in
+        webRef.onSearchResult = { current, total in
             searchCurrent = current
             searchTotal = total
         }
-        webController.onDoubleClickPreview = {
-            guard model.appSettings.markdownDoubleClickToEdit,
-                  model.markdownDocument?.viewMode == .read else { return }
+        webRef.onDoubleClickPreview = { [weak modelRef, weak webRef, weak editorRef] in
+            guard let modelRef,
+                  modelRef.appSettings.markdownDoubleClickToEdit,
+                  modelRef.markdownDocument?.viewMode == .read else { return }
             previewSelection = nil
-            webController.clearSelection()
-            model.updateMarkdownDocument({ $0.viewMode = .edit }, isContentModification: false)
-            editorController.requestFocus()
+            webRef?.clearSelection()
+            modelRef.updateMarkdownDocument({ $0.viewMode = .edit }, isContentModification: false)
+            editorRef?.requestFocus()
         }
-        webController.onTextSelection = { text, x, top, bottom in
+        webRef.onTextSelection = { text, x, top, bottom in
             previewSelection = MarkdownPreviewSelection(text: text, x: x, top: top, bottom: bottom)
         }
-        webController.onClearSelection = {
+        webRef.onClearSelection = {
             previewSelection = nil
         }
-        webController.onDropFilePayloads = { payloads, unsupported in
-            model.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
+        webRef.onDropFilePayloads = { [weak modelRef] payloads, unsupported in
+            modelRef?.handleDroppedFiles(payloads, unsupportedCount: unsupported, allowImages: false)
         }
-        webController.onFileDragHover = { hovering in
-            model.isExternalFileDragTargeted = hovering
+        webRef.onFileDragHover = { [weak modelRef] hovering in
+            modelRef?.isExternalFileDragTargeted = hovering
         }
     }
 
@@ -4013,6 +4035,7 @@ private struct MarkdownWorkspaceLifecycleModifier: ViewModifier {
                 }
             }
             .onDisappear {
+                webController.detachCallbacks()
                 renderTask?.cancel()
                 renderTask = nil
                 searchDebounceTask?.cancel()

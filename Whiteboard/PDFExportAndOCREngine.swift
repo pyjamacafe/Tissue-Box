@@ -643,7 +643,7 @@ enum PDFPrintManager {
     @discardableResult
     static func printPDF(data: Data, jobName: String) -> Bool {
         let safeJobName = jobName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Tissue Box PDF"
+            ? "CafeScribble PDF"
             : jobName
 
         #if os(macOS)

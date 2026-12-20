@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { downloadBlob } from '../engine/pdfExport';
-import { drawingStore, useDrawingState } from '../store/drawingStore';
+import { downloadBlob } from '../utils/downloadBlob';
+import { drawingStore, useDrawingSelector } from '../store/drawingStore';
 import {
   formatDesktopPlatformLabel,
   getDesktopBridge,
@@ -110,7 +110,18 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTab }) => {
-  const state = useDrawingState();
+  const state = useDrawingSelector((s) => ({
+    appSettings: s.appSettings,
+    currentTool: s.currentTool,
+    penSettings: s.penSettings,
+    sharpieSettings: s.sharpieSettings,
+    highlighterSettings: s.highlighterSettings,
+    fillSettings: s.fillSettings,
+    eraserSettings: s.eraserSettings,
+    shapeSettings: s.shapeSettings,
+    textSettings: s.textSettings,
+    pinnedToolbarItems: s.pinnedToolbarItems,
+  }));
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? 'appearance');
   useEffect(() => {

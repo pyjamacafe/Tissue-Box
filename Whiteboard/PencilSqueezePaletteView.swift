@@ -550,10 +550,10 @@ struct PencilSqueezePaletteView: View {
     #endif
 
     /// Two concentric rings: inner ring for tools (38...86 pt) and outer ring for the active tool's submenu (92...148 pt).
-    static let innerRadius: CGFloat = 38
-    static let outerRadius: CGFloat = 86
-    static let ringRadius: CGFloat = 62
-    static let ringDiameter: CGFloat = 172
+    nonisolated static let innerRadius: CGFloat = 38
+    nonisolated static let outerRadius: CGFloat = 86
+    nonisolated static let ringRadius: CGFloat = 62
+    nonisolated static let ringDiameter: CGFloat = 172
 
     static let submenuInnerRadius: CGFloat = 92
     static let submenuOuterRadius: CGFloat = 148
@@ -2137,7 +2137,7 @@ struct PencilSqueezePaletteView: View {
         ringsContent
             .liquidGlassCircle()
             .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
-            .onContinuousHover(coordinateSpace: .local) { phase in
+            .onContinuousHover { phase in
                 switch phase {
                 case .active(let pt):
                     let dx = pt.x - activeRadius
@@ -2177,7 +2177,7 @@ struct PencilSqueezePaletteView: View {
             .pointingHand()
         #else
         ringsContent
-            .onContinuousHover(coordinateSpace: .local) { phase in
+            .onContinuousHover { phase in
                 switch phase {
                 case .active(let pt):
                     let dx = pt.x - activeRadius
@@ -2511,6 +2511,7 @@ struct PencilSqueezePaletteView: View {
         removeMacEventMonitor()
         macEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { event in
             guard model.showPencilSqueezePalette else { return event }
+            if let win = event.window, !win.isKeyWindow { return event }
 
             if event.type == .scrollWheel {
                 let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)

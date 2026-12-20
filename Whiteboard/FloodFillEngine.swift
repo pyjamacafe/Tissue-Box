@@ -170,6 +170,9 @@ nonisolated enum FloodFillEngine {
             width: initialRadius * 2,
             height: initialRadius * 2
         )
+        if let clipBounds {
+            searchRect = searchRect.intersection(clipBounds)
+        }
 
         var localStrokes: [Stroke] = []
         var localShapes: [CanvasShape] = []
@@ -211,6 +214,9 @@ nonisolated enum FloodFillEngine {
         // If any included element extended beyond searchRect, pull in neighbors once more.
         if !searchRect.contains(unionBounds) {
             searchRect = unionBounds.insetBy(dx: -20, dy: -20)
+            if let clipBounds {
+                searchRect = searchRect.intersection(clipBounds)
+            }
             gatherLocal(in: searchRect)
         }
 
@@ -218,8 +224,11 @@ nonisolated enum FloodFillEngine {
 
         // Add margin around unionBounds so the outer border is guaranteed empty (bleed detector).
         let margin: CGFloat = max(12, gapTolerance * 2 + 6)
-        let region = unionBounds.insetBy(dx: -margin, dy: -margin)
-        guard region.width > 2, region.height > 2 else { return nil }
+        var region = unionBounds.insetBy(dx: -margin, dy: -margin)
+        if let clipBounds {
+            region = region.intersection(clipBounds.insetBy(dx: -margin, dy: -margin))
+        }
+        guard !region.isNull, region.width > 2, region.height > 2 else { return nil }
 
         var polylines: [TissueCoreBridge.BarrierPoly] = []
         polylines.reserveCapacity(localStrokes.count + localShapes.count)

@@ -1,6 +1,6 @@
-# Tissue Box
+# CafeScribble
 
-Tissue Box is a cross-platform vector sketching app for iPad and Mac — built with SwiftUI and Core Graphics — designed like a café napkin for quickly sketching and conveying ideas. Each canvas is a **Tissue**.
+CafeScribble is a cross-platform vector sketching, PDF annotation, and Markdown app for iPad, iPhone, Mac, Windows, Linux, and Web — designed like a café napkin for quickly sketching and conveying ideas. Each canvas is a **Tissue**.
 
 Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tissue-Box)
 
@@ -58,23 +58,23 @@ Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tis
 
 ## Releases & Installation
 Pre-built releases are published automatically via GitHub Actions on version tags (`v*`) with `SHA256SUMS.txt`:
-- **Windows (x64 & ARM64):** `.exe` installers (`TissueBox-*-Windows-x64.exe`, `TissueBox-*-Windows-arm64.exe`) with automatic updates from GitHub Releases.
-- **Linux (x64 & ARM64):** `.deb` packages (`TissueBox-*-Linux-amd64.deb`, `TissueBox-*-Linux-arm64.deb`) and `.AppImage` (`TissueBox-*-Linux-x86_64.AppImage`, `TissueBox-*-Linux-arm64.AppImage`) with automatic updates from GitHub Releases.
-- **macOS (Apple Silicon):** `.dmg` and `.zip` (`TissueBox-*-macOS-arm64.dmg`).
-- **iOS / iPadOS:** unsigned `.ipa`.
+- **Windows (x64 & ARM64):** `.exe` installers (`CafeScribble-*-Windows-x64.exe`, `CafeScribble-*-Windows-arm64.exe`) with automatic updates from GitHub Releases.
+- **Linux (x64 & ARM64):** `.deb` packages (`CafeScribble-*-Linux-amd64.deb`, `CafeScribble-*-Linux-arm64.deb`) and `.AppImage` (`CafeScribble-*-Linux-x86_64.AppImage`, `CafeScribble-*-Linux-arm64.AppImage`) with automatic updates from GitHub Releases.
+- **macOS (Apple Silicon):** `.dmg` and `.zip` (`CafeScribble-*-macOS-arm64.dmg`, `CafeScribble-*-macOS-arm64.zip`).
+- **iOS / iPadOS:** unsigned `.ipa` (`CafeScribble-*-iOS-arm64.ipa`, `CafeScribble-*-iPad-arm64.ipa`, `CafeScribble-*-iPhone-arm64.ipa`).
 - **Web / PWA:** [pyjamacafe.github.io/Tissue-Box](https://pyjamacafe.github.io/Tissue-Box/) (100% local, works offline).
 
 ### Windows & Linux Desktop Installation
 - **Windows:** Download the `x64` or `arm64` `.exe` installer from [GitHub Releases](https://github.com/pyjamacafe/Tissue-Box/releases/latest) and run it. Future updates download and apply automatically in the background (can be toggled off in **Settings → Desktop App & Updates**).
 - **Debian / Ubuntu (`.deb`):** Download the `amd64` or `arm64` `.deb` from [GitHub Releases](https://github.com/pyjamacafe/Tissue-Box/releases/latest) and install with:
   ```bash
-  sudo apt install ./TissueBox-*-Linux-*.deb
+  sudo apt install ./CafeScribble-*-Linux-*.deb
   ```
   Subsequent updates check GitHub Releases automatically and prompt for authorization to upgrade.
 - **Other Linux distros (`.AppImage`):** Download the `x86_64` or `arm64` `.AppImage`, mark it executable (`chmod +x`), and launch — updates apply automatically in-place without root privileges.
 
 ### Quick Install on macOS (Latest Release)
-Run this command in Terminal to download the latest macOS release, install **Tissue Box.app** into `/Applications`, remove the Gatekeeper quarantine flag, and set permissions:
+Run this command in Terminal to download the latest macOS release, install **CafeScribble.app** into `/Applications` (cleaning up any legacy `Tissue Box.app` installation afterwards), remove the Gatekeeper quarantine flag, and set permissions:
 
 ```bash
 (
@@ -84,19 +84,21 @@ Run this command in Terminal to download the latest macOS release, install **Tis
   URL="$(curl -fsSL https://api.github.com/repos/pyjamacafe/Tissue-Box/releases/latest \
     | sed -n 's/.*"browser_download_url": "\([^"]*-macOS-arm64\.zip\)".*/\1/p' | head -n 1)"
   test -n "$URL"
-  curl -fL "$URL" -o "$TMP/TissueBox.zip"
-  ditto -xk "$TMP/TissueBox.zip" "$TMP"
+  curl -fL "$URL" -o "$TMP/CafeScribble.zip"
+  ditto -xk "$TMP/CafeScribble.zip" "$TMP"
+  test -d "$TMP/CafeScribble.app"
+  rm -rf "/Applications/CafeScribble.app"
+  mv "$TMP/CafeScribble.app" "/Applications/CafeScribble.app"
   rm -rf "/Applications/Tissue Box.app"
-  mv "$TMP/Tissue Box.app" "/Applications/Tissue Box.app"
-  xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
-  chmod -R a+rX "/Applications/Tissue Box.app"
-  echo "Installed Tissue Box to /Applications/Tissue Box.app"
+  xattr -dr com.apple.quarantine "/Applications/CafeScribble.app"
+  chmod -R a+rX "/Applications/CafeScribble.app"
+  echo "Installed CafeScribble to /Applications/CafeScribble.app"
 )
 ```
 
 If you install manually from a `.dmg` or `.zip`, macOS Gatekeeper may prompt on first launch because releases are ad-hoc signed:
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
+xattr -dr com.apple.quarantine "/Applications/CafeScribble.app"
 ```
 
 ## Build Requirements
@@ -107,4 +109,4 @@ xattr -dr com.apple.quarantine "/Applications/Tissue Box.app"
 ## License
 Released under the [MIT License](LICENSE). Copyright © 2025-2026 Piyush Itankar.
 
-Native macOS and iPadOS builds link exclusively against Apple system frameworks with no third-party dependencies. Web / PWA and Windows / Linux Desktop builds include open-source third-party components; full verbatim copyright notices, licenses, and GPL v2 source availability information for bundled fonts are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) and accessible offline inside **About Tissue Box → Third-Party Licenses**.
+Native macOS, iOS, and iPadOS builds link against Apple system frameworks and the embedded `TissueCore` Rust static library (`rust/tissue-core`). Web / PWA and Windows / Linux Desktop builds incorporate `TissueCore` (compiled to WebAssembly) along with open-source third-party components; full verbatim copyright notices, licenses, SIL Open Font License 1.1 notices for bundled KaTeX math fonts, and GPL v2 source availability information for bundled PDF fonts are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) and accessible offline inside **About CafeScribble → Third-Party Licenses**.
