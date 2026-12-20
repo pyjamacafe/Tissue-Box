@@ -237,7 +237,7 @@ struct TabbedLibrarySidebarView: View {
     @State private var showingExporter: Bool = false
     @State private var exportDocument = ExportDocument(data: Data())
     @State private var exportType: UTType = .png
-    @State private var exportName: String = "Tissue.png"
+    @State private var exportName: String = "Board.png"
 
     @FocusState private var searchFieldFocused: Bool
 
@@ -554,7 +554,7 @@ struct TabbedLibrarySidebarView: View {
             // New menu
             Menu {
                 Button { onCreateTissue(nil) } label: {
-                    Label("New Tissue", systemImage: "scribble.variable")
+                    Label("New Board", systemImage: "scribble.variable")
                 }
                 Button { onCreateMarkdown(nil) } label: {
                     Label("New Markdown", systemImage: "doc.text")
@@ -576,7 +576,7 @@ struct TabbedLibrarySidebarView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("New Tissue, Markdown, or Folder")
+            .help("New Board, Markdown, or Folder")
             .accessibilityLabel("New item")
             .pointingHand()
         }
@@ -611,7 +611,7 @@ struct TabbedLibrarySidebarView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
-            TextField("Search notes & tissues…", text: $searchText)
+            TextField("Search notes & boards…", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .focused($searchFieldFocused)
@@ -670,7 +670,7 @@ struct TabbedLibrarySidebarView: View {
             .contextMenu {
                 if let folderId, let folder = model.folders.first(where: { $0.id == folderId }) {
                     Button { onCreateTissue(folderId) } label: {
-                        Label("New Tissue in Folder", systemImage: "scribble.variable")
+                        Label("New Board in Folder", systemImage: "scribble.variable")
                     }
                     Button { onCreateMarkdown(folderId) } label: {
                         Label("New Markdown in Folder", systemImage: "doc.text")
@@ -689,7 +689,7 @@ struct TabbedLibrarySidebarView: View {
                     }
                 } else if key == TabbedSidebarSpec.unfiledGroupKey {
                     Button { onCreateTissue(nil) } label: {
-                        Label("New Unfiled Tissue", systemImage: "scribble.variable")
+                        Label("New Unfiled Board", systemImage: "scribble.variable")
                     }
                     Button { onCreateMarkdown(nil) } label: {
                         Label("New Unfiled Markdown", systemImage: "doc.text")
@@ -795,7 +795,7 @@ struct TabbedLibrarySidebarView: View {
             if let folderId, isHovered {
                 Menu {
                     Button { onCreateTissue(folderId) } label: {
-                        Label("New Tissue in Folder", systemImage: "scribble.variable")
+                        Label("New Board in Folder", systemImage: "scribble.variable")
                     }
                     Button { onCreateMarkdown(folderId) } label: {
                         Label("New Markdown in Folder", systemImage: "doc.text")
@@ -1171,7 +1171,7 @@ struct TabbedLibrarySidebarView: View {
                     Button { exportBoard(board, kind: .pdf) } label: { Label("PDF…", systemImage: "doc.richtext") }
                     Button { exportBoard(board, kind: .html) } label: { Label("HTML…", systemImage: "globe") }
                     Button { exportBoard(board, kind: .markdown) } label: { Label("Markdown (.md)…", systemImage: "doc.text") }
-                    Button { exportBoard(board, kind: .wb) } label: { Label("Tissue (.wb)…", systemImage: "square.and.arrow.down") }
+                    Button { exportBoard(board, kind: .wb) } label: { Label("Board (.wb)…", systemImage: "square.and.arrow.down") }
                 } else {
                     Button { exportBoard(board, kind: .png) } label: { Label("PNG…", systemImage: "photo") }
                     Button { exportBoard(board, kind: .jpeg) } label: { Label("JPEG…", systemImage: "photo") }
@@ -1179,7 +1179,7 @@ struct TabbedLibrarySidebarView: View {
                     if board.pdfPageCount == nil {
                         Button { exportBoard(board, kind: .scenesPDF) } label: { Label("Scenes PDF…", systemImage: "rectangle.stack") }
                     }
-                    Button { exportBoard(board, kind: .wb) } label: { Label("Tissue (.wb)…", systemImage: "square.and.arrow.down") }
+                    Button { exportBoard(board, kind: .wb) } label: { Label("Board (.wb)…", systemImage: "square.and.arrow.down") }
                 }
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
@@ -1561,7 +1561,7 @@ struct TabbedLibrarySidebarView: View {
             }
             return "Markdown"
         }
-        return "Tissue"
+        return "Board"
     }
 
     private static let mediumDateFormatter: DateFormatter = {
@@ -1903,7 +1903,7 @@ struct TabbedEmptyDetailView: View {
                 Text(
                     hasBoards
                         ? "Click any entry in the sidebar to edit it here, or double-click to open a dedicated window."
-                        : "Create a new sketch tissue, write a Markdown note, or open a .wb, .pdf, or .md file."
+                        : "Create a new sketch board, write a Markdown note, or open a .wb, .pdf, or .md file."
                 )
                 .font(.system(size: 13))
                 .foregroundColor(.secondary)
@@ -1913,7 +1913,7 @@ struct TabbedEmptyDetailView: View {
                 LiquidGlassContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button(action: onCreateTissue) {
-                            Label("New Tissue", systemImage: "scribble.variable")
+                            Label("New Board", systemImage: "scribble.variable")
                                 .font(.system(size: 13, weight: .semibold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)

@@ -1,4 +1,73 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+
+/// Shared AppKit `NSColorPanel` coordinator so macOS color pickers open the native
+/// Colors window directly instead of attaching popovers to clipped/transparent `NSColorWell`s
+/// or presenting blank SwiftUI sheets.
+@MainActor
+final class MacColorPanelCoordinator: NSObject, NSWindowDelegate {
+    static let shared = MacColorPanelCoordinator()
+
+    private var activeOwnerID: UUID?
+    private var onColorChange: ((Color) -> Void)?
+    private var supportsOpacity: Bool = false
+    private var isApplyingInitialColor: Bool = false
+
+    func present(
+        initialColor: Color,
+        supportsOpacity: Bool = false,
+        owner: UUID,
+        onChange: @escaping (Color) -> Void
+    ) {
+        let panel = NSColorPanel.shared
+        // Detach previous callback before updating panel.color so the prior owner is never overwritten.
+        isApplyingInitialColor = true
+        activeOwnerID = owner
+        self.supportsOpacity = supportsOpacity
+        onColorChange = onChange
+
+        panel.showsAlpha = supportsOpacity
+        panel.isContinuous = true
+        panel.worksWhenModal = true
+        panel.setTarget(self)
+        panel.setAction(#selector(handleColorPanelChange(_:)))
+        panel.delegate = self
+
+        let nsColor = NSColor(initialColor)
+        panel.color = nsColor.usingColorSpace(.sRGB) ?? nsColor
+        isApplyingInitialColor = false
+
+        panel.orderFront(nil)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func detach(owner: UUID) {
+        guard activeOwnerID == owner else { return }
+        activeOwnerID = nil
+        onColorChange = nil
+    }
+
+    /// Testable helper invoked by `NSColorPanel` target-action.
+    func deliverColor(_ nsColor: NSColor) {
+        guard !isApplyingInitialColor, let callback = onColorChange else { return }
+        let resolved = nsColor.usingColorSpace(.sRGB) ?? nsColor
+        let finalColor = supportsOpacity
+            ? Color(nsColor: resolved)
+            : Color(nsColor: resolved.withAlphaComponent(1.0))
+        callback(finalColor)
+    }
+
+    @objc private func handleColorPanelChange(_ sender: NSColorPanel) {
+        deliverColor(sender.color)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        activeOwnerID = nil
+        onColorChange = nil
+    }
+}
+#endif
 
 struct ToolSettingsView: View {
     @Bindable var model: DrawingModel
@@ -31,6 +100,15 @@ struct ToolSettingsView: View {
         }
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         .fixedSize()
+        #if os(macOS)
+        .onDisappear {
+            MacColorPanelCoordinator.shared.detach(owner: colorPanelOwnerID)
+        }
+        #else
+        .sheet(item: $activeColorEdit) { edit in
+            ColorPickerView(currentColor: edit.initialColor, onSelect: edit.onSelect)
+        }
+        #endif
     }
 
     private func squarePresetRow(
@@ -55,8 +133,30 @@ struct ToolSettingsView: View {
                         .onTapGesture {
                             if lastTapIndex.wrappedValue == i {
                                 lastTapIndex.wrappedValue = nil
-                                colorPickerIndex = i
-                                showColorPicker = true
+                                let initialColor = presets.wrappedValue[i]
+                                #if os(macOS)
+                                MacColorPanelCoordinator.shared.present(
+                                    initialColor: initialColor,
+                                    supportsOpacity: false,
+                                    owner: colorPanelOwnerID
+                                ) { newColor in
+                                    if presets.wrappedValue.indices.contains(i) {
+                                        presets.wrappedValue[i] = newColor
+                                        if selectedIndex.wrappedValue == i {
+                                            selected.wrappedValue = newColor
+                                        }
+                                    }
+                                }
+                                #else
+                                activeColorEdit = ActiveColorEdit(index: i, initialColor: initialColor) { newColor in
+                                    if presets.wrappedValue.indices.contains(i) {
+                                        presets.wrappedValue[i] = newColor
+                                        if selectedIndex.wrappedValue == i {
+                                            selected.wrappedValue = newColor
+                                        }
+                                    }
+                                }
+                                #endif
                             } else {
                                 lastTapIndex.wrappedValue = i
                                 if let onSingleSelect {
@@ -76,22 +176,20 @@ struct ToolSettingsView: View {
                 }
             }
         }
-        .sheet(isPresented: $showColorPicker) {
-            if let idx = colorPickerIndex, presets.wrappedValue.indices.contains(idx) {
-                ColorPickerView(currentColor: presets.wrappedValue[idx]) { newColor in
-                    if presets.wrappedValue.indices.contains(idx) {
-                        presets.wrappedValue[idx] = newColor
-                        if selectedIndex.wrappedValue == idx {
-                            selected.wrappedValue = newColor
-                        }
-                    }
-                }
-            }
-        }
     }
 
-    @State private var colorPickerIndex: Int?
-    @State private var showColorPicker: Bool = false
+    #if os(macOS)
+    @State private var colorPanelOwnerID = UUID()
+    #else
+    private struct ActiveColorEdit: Identifiable {
+        let id = UUID()
+        let index: Int
+        let initialColor: Color
+        let onSelect: (Color) -> Void
+    }
+
+    @State private var activeColorEdit: ActiveColorEdit?
+    #endif
 
     private struct ColorPickerView: View {
         let currentColor: Color

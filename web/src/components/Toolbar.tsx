@@ -141,7 +141,7 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   fitContent: { title: 'Fit All Content', icon: 'fit' },
   darkMode: { title: 'Theme', icon: 'moon' },
   warmPaper: { title: 'Warm Paper', icon: 'warmPaper' },
-  renameTissue: { title: 'Rename Tissue', icon: 'rename' },
+  renameTissue: { title: 'Rename Board', icon: 'rename' },
   singleTapOptions: { title: 'Single-Tap Options', icon: 'handTap' },
   pencilOnly: { title: 'Stylus Only', icon: 'pencilOnly' },
   exportWB: { title: 'Save .wb', icon: 'saveWB' },
@@ -432,7 +432,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
   const getTooltip = (id: ToolbarItemID): string => {
     if (id === 'clear') {
       if (hasSelection) return 'Delete Selected';
-      return isPDFMode ? 'Clear Annotations' : 'Clear Tissue';
+      return isPDFMode ? 'Clear Annotations' : 'Clear Board';
     }
     if (id === 'fitContent') return isPDFMode ? 'Fit Page' : 'Fit All Content';
     if (id === 'scenes' && isPDFMode) return 'Pages';
@@ -454,7 +454,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
   const getMoreLabel = (id: ToolbarItemID): string => {
     if (id === 'clear') {
       if (hasSelection) return 'Delete Selected';
-      return isPDFMode ? 'Clear Annotations' : 'Clear Tissue';
+      return isPDFMode ? 'Clear Annotations' : 'Clear Board';
     }
     if (id === 'fitContent') return isPDFMode ? 'Fit Page' : 'Fit All Content';
     if (id === 'scenes' && isPDFMode) return 'Pages';
@@ -1232,9 +1232,9 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               type="button"
               data-tour-id="canvas-home-more"
               className="toolbar-btn"
-              data-tooltip="Close Tissue"
+              data-tooltip="Close Board"
               data-shortcut="H"
-              aria-label="Close Tissue (H)"
+              aria-label="Close Board (H)"
               onClick={() => {
                 props.setSettingsTool(null);
                 props.setShowScenes(false);

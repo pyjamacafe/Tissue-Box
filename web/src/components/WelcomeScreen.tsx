@@ -493,7 +493,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
   const sectionTitle =
     section.kind === 'all'
-      ? 'All Tissues'
+      ? 'All Boards'
       : section.kind === 'recents'
       ? 'Recents'
       : section.kind === 'trash'
@@ -506,7 +506,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   const countLabel =
     section.kind === 'trash'
       ? `${props.trashedBoards.length} ${props.trashedBoards.length === 1 ? 'item' : 'items'} · Kept 30 days`
-      : `${filteredBoards.length} ${filteredBoards.length === 1 ? 'tissue' : 'tissues'}${
+      : `${filteredBoards.length} ${filteredBoards.length === 1 ? 'board' : 'boards'}${
           selectedListCount > 1 ? ` · ${selectedListCount} selected` : ''
         }`;
 
@@ -565,7 +565,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         <button
           type="button"
           className="primary-pill-btn"
-          title={`New (${isMacPlatform ? '⌘N Tissue · ⇧⌘N Markdown' : 'Ctrl+N Tissue · Ctrl+Shift+N Markdown'})`}
+          title={`New (${isMacPlatform ? '⌘N Board · ⇧⌘N Markdown' : 'Ctrl+N Board · Ctrl+Shift+N Markdown'})`}
           aria-haspopup="menu"
           aria-expanded={isOpen}
           onClick={() => {
@@ -591,7 +591,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               }}
             >
               <Icon name="pen" size={14} />
-              <span className="menu-item-label">Tissue</span>
+              <span className="menu-item-label">Board</span>
               <span className="new-menu-shortcut">{isMacPlatform ? '⌘N' : 'Ctrl+N'}</span>
             </button>
             <button
@@ -864,7 +864,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             }}
           >
             <Icon name="thumbnails" size={15} />
-            <span className="sidebar-row-label">All Tissues</span>
+            <span className="sidebar-row-label">All Boards</span>
             <span className="sidebar-count">{uniqueBoards.length}</span>
           </button>
 
@@ -1056,7 +1056,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 <select
                   className="sort-select"
                   value={sortColumn}
-                  aria-label="Sort tissues"
+                  aria-label="Sort boards"
                   onChange={(e) => {
                     const col = e.target.value as BoardSortColumn;
                     setSortColumn(col);
@@ -1145,7 +1145,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <Icon name="lock" size={13} className="welcome-privacy-icon" />
               <span>
                 <strong>100% Local &amp; Private:</strong> No files are uploaded to any server —
-                all your tissues, PDFs, and data stay locally on this device (even offline).
+                all your boards, PDFs, and data stay locally on this device (even offline).
               </span>
             </div>
             <div className="welcome-privacy-actions">
@@ -1191,7 +1191,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               <div className="welcome-empty">
                 <Icon name="trash" size={38} className="muted-icon" />
                 <h2>Recently Deleted is Empty</h2>
-                <p>Deleted tissues stay here for 30 days before permanent removal.</p>
+                <p>Deleted boards stay here for 30 days before permanent removal.</p>
               </div>
             ) : (
               <div className="trash-list">
@@ -1234,10 +1234,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           ) : filteredBoards.length === 0 ? (
             <div className="welcome-empty">
               <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" className="empty-logo" />
-              <h2>{searchText ? 'No Matching Tissues' : 'Start Your First Tissue'}</h2>
+              <h2>{searchText ? 'No Matching Boards' : 'Start Your First Board'}</h2>
               <p>
                 {searchText
-                  ? `No tissues match "${searchText}".`
+                  ? `No boards match "${searchText}".`
                   : 'Sketch ideas like on a café napkin, write Markdown, or drop any .wb, .pdf, or .md file here.'}
               </p>
               <div className="empty-actions">
@@ -1315,7 +1315,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     <button
                       type="button"
                       className="card-menu-trigger"
-                      title="Tissue Actions"
+                      title="Board Actions"
                       onClick={(e) => {
                         e.stopPropagation();
                         cancelPendingOpen();
@@ -1390,7 +1390,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             <div
               className="finder-list-table"
               role="table"
-              aria-label="Tissues list"
+              aria-label="Boards list"
               style={
                 {
                   '--finder-col-name': `${columnWidths.name}px`,
@@ -1689,7 +1689,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                                       <button
                                         type="button"
                                         className="finder-export-btn is-icon"
-                                        data-tooltip="Save Tissue File (.wb)"
+                                        data-tooltip="Save Board File (.wb)"
                                         aria-label={`Save ${board.name} as .wb`}
                                         onClick={() => props.onExportBoardWB(board.id)}
                                       >
@@ -1739,7 +1739,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                                       <button
                                         type="button"
                                         className="finder-export-btn is-icon"
-                                        data-tooltip="Save Tissue File (.wb)"
+                                        data-tooltip="Save Board File (.wb)"
                                         aria-label={`Save ${board.name} as .wb`}
                                         onClick={() => props.onExportBoardWB(board.id)}
                                       >
@@ -1836,7 +1836,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                       onClick={() => handleBulkMoveToFolder(targetBoards, null)}
                     >
                       <Icon name="thumbnails" size={14} />
-                      <span className="menu-item-label">All Tissues</span>
+                      <span className="menu-item-label">All Boards</span>
                     </button>
                     {props.folders.length > 0 && <div className="context-menu-divider" />}
                     {props.folders.map((f) => (
@@ -1939,7 +1939,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                     }}
                   >
                     <Icon name="thumbnails" size={14} />
-                    <span className="menu-item-label">All Tissues</span>
+                    <span className="menu-item-label">All Boards</span>
                   </button>
                   {props.folders.length > 0 && <div className="context-menu-divider" />}
                   {props.folders.map((f) => (
@@ -2018,7 +2018,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         }}
                       >
                         <Icon name="saveWB" size={14} />
-                        <span className="menu-item-label">Tissue File (.wb)</span>
+                        <span className="menu-item-label">Board File (.wb)</span>
                       </button>
                     </>
                   ) : (
@@ -2071,7 +2071,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                         }}
                       >
                         <Icon name="saveWB" size={14} />
-                        <span className="menu-item-label">Tissue File (.wb)</span>
+                        <span className="menu-item-label">Board File (.wb)</span>
                       </button>
                     </>
                   )}
@@ -2189,8 +2189,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
 
       {renameBoard && (
         <PromptModal
-          title="Rename Tissue"
-          placeholder="Tissue name"
+          title="Rename Board"
+          placeholder="Board name"
           initialValue={renameBoard.name}
           submitLabel="Rename"
           onSubmit={(name) => {
@@ -2204,7 +2204,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
       {showEmptyTrashConfirm && (
         <ConfirmModal
           title="Empty Trash?"
-          message={`All ${props.trashedBoards.length} deleted tissues will be permanently removed. This cannot be undone.`}
+          message={`All ${props.trashedBoards.length} deleted boards will be permanently removed. This cannot be undone.`}
           confirmLabel="Empty Trash"
           onConfirm={() => {
             props.onEmptyTrash();

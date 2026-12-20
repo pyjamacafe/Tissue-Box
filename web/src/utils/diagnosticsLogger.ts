@@ -57,7 +57,7 @@ export function buildGitHubIssueUrl(): string {
     '2. ',
     '',
     '### Environment',
-    `- **Tissue Box Version:** v${version}`,
+    `- **Whiteboard Version:** v${version}`,
     `- **Platform:** ${platformLine}`,
     '',
     '### Diagnostic logs (optional)',
@@ -218,7 +218,7 @@ class DiagnosticsLogger {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
     const header = [
       '========================================================================',
-      `Tissue Box Diagnostic Log — ${new Date().toISOString()}`,
+      `Whiteboard Diagnostic Log — ${new Date().toISOString()}`,
       `Reason:   ${reason}`,
       `Version:  v${safeAppVersion()} (Web / PWA)`,
       `Agent:    ${ua}`,

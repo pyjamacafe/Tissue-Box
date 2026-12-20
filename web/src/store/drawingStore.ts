@@ -4035,7 +4035,7 @@ export class DrawingStore {
       }
       parsed = val as Record<string, unknown>;
     } catch {
-      throw new Error('The selected file is not a valid Tissue Box settings JSON file.');
+      throw new Error('The selected file is not a valid Whiteboard settings JSON file.');
     }
 
     if (typeof parsed.format === 'string' && parsed.format !== 'tissue-box-settings') {
@@ -4057,7 +4057,7 @@ export class DrawingStore {
       'pinnedToolbarItems',
     ];
     if (!recognizedKeys.some((k) => parsed[k] !== undefined)) {
-      throw new Error('This file does not contain any recognizable Tissue Box settings.');
+      throw new Error('This file does not contain any recognizable Whiteboard settings.');
     }
 
     const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);

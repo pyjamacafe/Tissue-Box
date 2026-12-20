@@ -38,9 +38,9 @@ const WELCOME_STEPS: WalkthroughStepSpec[] = [
   {
     title: 'Welcome to Whiteboard',
     subtitle:
-      'Each canvas is an infinite digital napkin. We created a "Getting Started" sample tissue you can explore or delete anytime — double-click any card to rename it.',
+      'Each canvas is an infinite digital napkin. We created a "Getting Started" sample board you can explore or delete anytime — double-click any card to rename it.',
     shortcuts: [
-      { label: 'New Tissue', key: `${MOD}N` },
+      { label: 'New Board', key: `${MOD}N` },
       { label: 'Search', key: `${MOD}F` },
     ],
     target: 'welcome-content',
@@ -49,7 +49,7 @@ const WELCOME_STEPS: WalkthroughStepSpec[] = [
   {
     title: 'Folders & Recently Deleted',
     subtitle:
-      'Organize tissues into folders by dragging cards onto the sidebar. Right-click Recently Deleted anytime to empty trash, or click Next to explore the canvas.',
+      'Organize boards into folders by dragging cards onto the sidebar. Right-click Recently Deleted anytime to empty trash, or click Next to explore the canvas.',
     shortcuts: [
       { label: 'Settings', key: `${MOD},` },
       { label: 'Open .wb', key: `${MOD}O` },
@@ -108,7 +108,7 @@ const CANVAS_STEPS: WalkthroughStepSpec[] = [
   {
     title: 'Scenes & Theme-Aware Export',
     subtitle:
-      'Bookmark regions of your tissue like slides. Jump smoothly with ‹ / › and export the active scene or all scenes as vector PDF in Match Theme or Always Light mode.',
+      'Bookmark regions of your board like slides. Jump smoothly with ‹ / › and export the active scene or all scenes as vector PDF in Match Theme or Always Light mode.',
     shortcuts: [
       { label: 'Add Scene', key: '⇧X' },
       { label: 'Prev / Next', key: ', / .' },

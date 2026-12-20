@@ -94,7 +94,7 @@ const TOOLBAR_ITEM_INFO: Record<ToolbarItemID, { label: string; icon: IconName }
   fitContent: { label: 'Fit All Content', icon: 'fit' },
   darkMode: { label: 'Theme', icon: 'moon' },
   warmPaper: { label: 'Warm Paper', icon: 'warmPaper' },
-  renameTissue: { label: 'Rename Tissue', icon: 'rename' },
+  renameTissue: { label: 'Rename Board', icon: 'rename' },
   singleTapOptions: { label: 'Single-Tap Options', icon: 'handTap' },
   pencilOnly: { label: 'Stylus Only', icon: 'pencilOnly' },
   exportWB: { label: 'Save .wb', icon: 'saveWB' },
@@ -1384,7 +1384,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                       </button>
                     ) : (
                       <div className="settings-reset-confirm">
-                        <span>Restore all settings and toolbar layout? Your tissues will not be affected.</span>
+                        <span>Restore all settings and toolbar layout? Your boards will not be affected.</span>
                         <div className="settings-reset-confirm-actions">
                           <button
                             type="button"

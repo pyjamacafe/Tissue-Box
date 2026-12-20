@@ -199,7 +199,7 @@ final class ExternalFileSessionTests: XCTestCase {
         XCTAssertEqual(model.recentFiles.map { $0.deletingPathExtension().lastPathComponent }, [boardId])
 
         // Trashing removes it from recentFiles too
-        model.trashBoard(id: boardId, name: "Untitled Tissue")
+        model.trashBoard(id: boardId, name: "Untitled Board")
         XCTAssertTrue(model.recentFiles.isEmpty)
     }
 }

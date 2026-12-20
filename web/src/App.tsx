@@ -507,7 +507,7 @@ export const App: React.FC = () => {
   const currentBoardName =
     boards.find((b) => b.id === currentBoardId)?.name ??
     pendingExternalFile?.displayName ??
-    'Tissue';
+    'Board';
 
   const { outline: pdfOutline, loading: pdfOutlineLoading } = usePDFOutline(
     state.pdfDocument?.pdfDataBase64 ?? null
@@ -1223,7 +1223,7 @@ export const App: React.FC = () => {
         ? 'Imported PDF'
         : pending.kind === 'markdown'
           ? 'Markdown Document'
-          : 'Imported Tissue';
+          : 'Imported Board';
     const baseName = pending.displayName.trim() || fallbackName;
     let candidate = baseName;
     let n = 2;
@@ -1363,7 +1363,7 @@ export const App: React.FC = () => {
     const id = generateId();
     const defaultName =
       customName?.trim() ||
-      `Tissue ${boardsRef.current.length + 1}`;
+      `Board ${boardsRef.current.length + 1}`;
     const pdfDoc = initialData?.pdfDocument ?? null;
     const mdDoc = initialData?.markdownDocument ?? null;
     const meta: BoardMeta = {
@@ -1791,7 +1791,7 @@ export const App: React.FC = () => {
         ...(linkedFilePath ? { linkedWBPath: linkedFilePath } : {}),
       });
     } catch {
-      drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
+      drawingStore.setError('Could not read .wb file. Ensure it is a valid Whiteboard (.wb) file.');
     }
   };
 
@@ -2011,7 +2011,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      const displayName = file.name.replace(/\.wb$/i, '').trim() || 'Tissue';
+      const displayName = file.name.replace(/\.wb$/i, '').trim() || 'Board';
       const locationKey = `ext:wb:${wbHash}`;
 
       flushPendingFileLocations();
@@ -2041,7 +2041,7 @@ export const App: React.FC = () => {
       setIsCustomizing(false);
       applyInitialBoardViewportLocation(locationKey, decoded);
     } catch {
-      drawingStore.setError('Could not read .wb file. Ensure it is a valid Tissue Box (.wb) file.');
+      drawingStore.setError('Could not read .wb file. Ensure it is a valid Whiteboard (.wb) file.');
     }
   };
 
@@ -2156,7 +2156,7 @@ export const App: React.FC = () => {
       scrollMode: appSettings.defaultPDFScrollMode ?? 'continuous',
       appearance: appSettings.defaultPDFAppearance ?? 'original',
     };
-    const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Tissue';
+    const baseName = fileName.replace(/\.pdf$/i, '') || 'PDF Board';
     await createBoard(
       folderId,
       {
@@ -2383,7 +2383,7 @@ export const App: React.FC = () => {
           }
         } else if (imageEntries.length > 0 && docEntries.length === 0) {
           drawingStore.setError(
-            'Open a Tissue or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.'
+            'Open a Board or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.'
           );
           return;
         }
@@ -2859,7 +2859,7 @@ export const App: React.FC = () => {
           multiple: false,
           types: [
             {
-              description: 'Tissue Box, PDF, or Markdown',
+              description: 'Whiteboard, PDF, or Markdown',
               accept: {
                 'application/pdf': ['.pdf'],
                 'text/markdown': ['.md', '.markdown'],
@@ -2897,11 +2897,11 @@ export const App: React.FC = () => {
         }
       : drawingStore.exportSaveData();
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
-      drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
+      drawingStore.setError('PDF data is missing for this board. Re-open the original PDF file to restore it.');
       return;
     }
     const name = overrideBoardId
-      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Board'
       : currentBoardName;
     const binary = await encodeWBBinary(data);
     downloadBlobLocal(new Blob([new Uint8Array(binary)], { type: 'application/octet-stream' }), `${name}.wb`);
@@ -2912,12 +2912,12 @@ export const App: React.FC = () => {
       ? await boardStore.loadBoard(overrideBoardId)
       : drawingStore.exportSaveData();
     const name = overrideBoardId
-      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Board'
       : currentBoardName;
     if (!data) return;
     if (data.pdfDocument) {
       if (!data.pdfDocument.pdfDataBase64) {
-        drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
+        drawingStore.setError('PDF data is missing for this board. Re-open the original PDF file to restore it.');
         return;
       }
       const snap = drawingStore.getSnapshot();
@@ -2957,7 +2957,7 @@ export const App: React.FC = () => {
       isWarmPaper: drawingStore.exportIsWarmPaper,
     });
     if (!blob) {
-      drawingStore.setError('Nothing on this tissue to export.');
+      drawingStore.setError('Nothing on this board to export.');
       return;
     }
     downloadBlobLocal(blob, `${name}.png`);
@@ -2968,12 +2968,12 @@ export const App: React.FC = () => {
       ? await boardStore.loadBoard(overrideBoardId)
       : drawingStore.exportSaveData();
     const name = overrideBoardId
-      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Board'
       : currentBoardName;
     if (!data) return;
     if (data.pdfDocument) {
       if (!data.pdfDocument.pdfDataBase64) {
-        drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
+        drawingStore.setError('PDF data is missing for this board. Re-open the original PDF file to restore it.');
         return;
       }
       const snap = drawingStore.getSnapshot();
@@ -3013,7 +3013,7 @@ export const App: React.FC = () => {
       isWarmPaper: drawingStore.exportIsWarmPaper,
     });
     if (!blob) {
-      drawingStore.setError('Nothing on this tissue to export.');
+      drawingStore.setError('Nothing on this board to export.');
       return;
     }
     downloadBlobLocal(blob, `${name}.jpg`);
@@ -3024,10 +3024,10 @@ export const App: React.FC = () => {
       ? await boardStore.loadBoard(overrideBoardId)
       : drawingStore.exportSaveData();
     const name = overrideBoardId
-      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Board'
       : currentBoardName;
     if (!data) {
-      drawingStore.setError('Nothing on this tissue to export.');
+      drawingStore.setError('Nothing on this board to export.');
       return;
     }
     if (data.markdownDocument) {
@@ -3045,7 +3045,7 @@ export const App: React.FC = () => {
       return;
     }
     if (data.pdfDocument && !data.pdfDocument.pdfDataBase64) {
-      drawingStore.setError('PDF data is missing for this tissue. Re-open the original PDF file to restore it.');
+      drawingStore.setError('PDF data is missing for this board. Re-open the original PDF file to restore it.');
       return;
     }
     const expPresets = drawingStore.exportPresets;
@@ -3073,7 +3073,7 @@ export const App: React.FC = () => {
           isWarmPaper: drawingStore.exportIsWarmPaper,
         });
     if (!bytes) {
-      drawingStore.setError('Nothing on this tissue to export.');
+      drawingStore.setError('Nothing on this board to export.');
       return;
     }
     downloadBlobLocal(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${name}.pdf`);
@@ -3122,7 +3122,7 @@ export const App: React.FC = () => {
       ? await boardStore.loadBoard(overrideBoardId)
       : drawingStore.exportSaveData();
     const name = overrideBoardId
-      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Tissue'
+      ? boardsRef.current.find((b) => b.id === overrideBoardId)?.name ?? 'Board'
       : currentBoardName;
     if (!data) {
       drawingStore.setError('Add at least one scene to export a slide deck PDF.');
@@ -4529,7 +4529,7 @@ export const App: React.FC = () => {
           message={
             state.pdfDocument
               ? 'This will remove all annotations on this PDF while keeping the original PDF pages intact (undoable with Ctrl/⌘Z).'
-              : 'This will permanently remove all strokes, fills, and images from this tissue (undoable with Ctrl/⌘Z).'
+              : 'This will permanently remove all strokes, fills, and images from this board (undoable with Ctrl/⌘Z).'
           }
           confirmLabel="Clear"
           onConfirm={() => {
@@ -4542,8 +4542,8 @@ export const App: React.FC = () => {
 
       {showRenameTissue && currentBoardId && (
         <PromptModal
-          title={state.markdownDocument ? 'Rename Markdown Document' : 'Rename Tissue'}
-          placeholder={state.markdownDocument ? 'Document name' : 'Tissue name'}
+          title={state.markdownDocument ? 'Rename Markdown Document' : 'Rename Board'}
+          placeholder={state.markdownDocument ? 'Document name' : 'Board name'}
           initialValue={currentBoardName}
           submitLabel="Rename"
           onSubmit={(name) => {
@@ -4637,8 +4637,8 @@ export const App: React.FC = () => {
               <Icon name="download" size={14} className="update-toast-icon" />
               <span>
                 {isReady
-                  ? `Tissue Box ${verLabel} is ready to install.`
-                  : `Tissue Box ${verLabel} is available.`}
+                  ? `Whiteboard ${verLabel} is ready to install.`
+                  : `Whiteboard ${verLabel} is available.`}
               </span>
               {isReady ? (
                 <button

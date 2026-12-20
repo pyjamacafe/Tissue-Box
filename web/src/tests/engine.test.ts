@@ -1167,15 +1167,20 @@ describe('Shapes & TextLabels Phase 1 (Geometry, FloodFill, .wb Codec)', () => {
     expect(store.getSnapshot().appSettings.pencilOnly).toBe(false);
   });
 
-  it('parses and builds per-tissue deep-link URLs cleanly', () => {
+  it('parses and builds per-board deep-link URLs cleanly (with legacy tissue fallback)', () => {
+    expect(parseBoardIdFromLocation('?board=abc-123', '')).toBe('abc-123');
+    expect(parseBoardIdFromLocation('', '#/board/xyz-789')).toBe('xyz-789');
+    expect(parseBoardIdFromLocation('', '#board=foo_42')).toBe('foo_42');
     expect(parseBoardIdFromLocation('?tissue=abc-123', '')).toBe('abc-123');
     expect(parseBoardIdFromLocation('', '#/tissue/xyz-789')).toBe('xyz-789');
     expect(parseBoardIdFromLocation('', '#tissue=foo_42')).toBe('foo_42');
     expect(parseBoardIdFromLocation('', '')).toBeNull();
 
-    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/', 'abc-123')).toBe('/?tissue=abc-123');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/', 'abc-123')).toBe('/?board=abc-123');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/?board=abc-123', null)).toBe('/');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/?tissue=old', 'new-1')).toBe('/?board=new-1');
     expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/?tissue=abc-123', null)).toBe('/');
-    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/#/tissue/old', 'new-1')).toBe('/?tissue=new-1');
+    expect(buildBoardUrl('https://tissuebox.pyjamacafe.com/#/tissue/old', 'new-1')).toBe('/?board=new-1');
   });
 
   it('exports, imports, validates, and resets portable cross-platform settings JSON', () => {
@@ -3439,7 +3444,7 @@ describe('PDF Jump History Stack, Deduplication, Scroll Sync & Universal PDF Set
     expect(defaultSortDirection('name')).toBe('asc');
     expect(defaultSortDirection('kind')).toBe('asc');
     expect(defaultSortDirection('folder')).toBe('asc');
-    expect(boardKindLabel(boards[0])).toBe('Tissue');
+    expect(boardKindLabel(boards[0])).toBe('Board');
     expect(boardKindLabel(boards[2])).toBe('PDF · 12p');
 
     // Name ascending sorts by folder name first (Design -> Work -> unfiled), then filename within folder

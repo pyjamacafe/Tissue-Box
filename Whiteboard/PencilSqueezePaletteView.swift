@@ -882,9 +882,43 @@ struct PencilSqueezePaletteView: View {
     }
 
     private func openCustomColorEditor(for idx: Int) {
+        let initial = activeToolPresets.indices.contains(idx) ? activeToolPresets[idx] : activeToolColor
+        #if os(macOS)
+        let targetModel = model
+        let isRecolor = isRecoloringSelection
+        let targetDark = targetModel.appSettings.isDarkMode
+        let targetTool: Tool = {
+            switch targetModel.currentTool {
+            case .pen, .sharpie, .highlighter, .fill, .shape, .text: return targetModel.currentTool
+            default: return .pen
+            }
+        }()
+        MacColorPanelCoordinator.shared.present(
+            initialColor: initial,
+            supportsOpacity: false,
+            owner: UUID()
+        ) { newColor in
+            if isRecolor {
+                targetModel.recolorSelected(to: newColor, presetIndex: -1)
+                return
+            }
+            targetModel.updatePresetColor(for: targetTool, index: idx, dark: targetDark, to: newColor)
+            switch targetTool {
+            case .pen: targetModel.selectPenPreset(idx)
+            case .sharpie: targetModel.selectSharpiePreset(idx)
+            case .highlighter: targetModel.selectHighlighterPreset(idx)
+            case .fill: targetModel.selectFillPreset(idx)
+            case .shape: targetModel.selectShapePreset(idx)
+            case .text: targetModel.selectTextPreset(idx)
+            default: targetModel.selectPenPreset(idx)
+            }
+        }
+        onDismiss()
+        #else
         editingColorSwatchIndex = idx
-        customColorDraft = activeToolPresets.indices.contains(idx) ? activeToolPresets[idx] : activeToolColor
+        customColorDraft = initial
         showCustomColorPopover = true
+        #endif
     }
 
     private func backLabel(for mode: RingMode) -> String {

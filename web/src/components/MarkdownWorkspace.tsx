@@ -2010,7 +2010,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                       </>
                     ) : (
                       <div className="md-info-sync-muted">
-                        Saved locally in Tissue Box library. Press Ctrl/⌘S to save a `.md` file to disk.
+                        Saved locally in Whiteboard library. Press Ctrl/⌘S to save a `.md` file to disk.
                       </div>
                     )}
                   </div>
@@ -2260,7 +2260,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
                       }}
                     >
                       <Icon name="saveWB" size={14} />
-                      <span>Tissue File (.wb)</span>
+                      <span>Board File (.wb)</span>
                     </button>
                   </div>
                 )}

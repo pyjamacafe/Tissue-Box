@@ -210,9 +210,9 @@ struct ContentView: View {
 
     private var canvasWindowTitle: String {
         if model.hasOpenDocument {
-            return isTabbedMode ? "Whiteboard | \(model.activeDisplayTitle)" : "Tissue | \(model.activeDisplayTitle)"
+            return isTabbedMode ? "Whiteboard | \(model.activeDisplayTitle)" : "Board | \(model.activeDisplayTitle)"
         }
-        return isTabbedMode ? "Whiteboard" : "Tissue"
+        return isTabbedMode ? "Whiteboard" : "Board"
     }
 
     @ViewBuilder
@@ -1814,7 +1814,7 @@ struct ContentView: View {
     fileprivate static func moreMenuLabel(for item: ToolbarItemID, model: DrawingModel) -> String {
         switch item {
         case .scenes: return model.isPDFMode ? "Pages" : "Scenes"
-        case .clear: return model.hasSelectedItems ? "Delete Selected" : "Clear Tissue"
+        case .clear: return model.hasSelectedItems ? "Delete Selected" : "Clear Board"
         case .darkMode: return "Theme: \(model.appSettings.themeMode.rawValue)"
         case .warmPaper: return model.appSettings.isWarmPaper ? "Crisp Paper" : "Warm Paper"
         case .singleTapOptions: return "Single-Tap Options"
@@ -1827,7 +1827,7 @@ struct ContentView: View {
         case .exportJPEG: return "Export JPEG"
         case .exportPDF: return "Export PDF"
         case .fitContent: return model.isPDFMode ? "Fit Page" : "Fit Content"
-        case .renameTissue: return "Rename Tissue"
+        case .renameTissue: return "Rename Board"
         case .help: return "Help & Shortcuts"
         case .about: return "About"
         default: return item.title
@@ -1841,11 +1841,11 @@ struct ContentView: View {
     private func dynamicTooltip(for item: ToolbarItemID) -> String {
         let hasSelection = model.hasSelectedItems
         switch item {
-        case .home: return model.isPDFMode ? "Close PDF" : "Close Tissue"
-        case .clear: return hasSelection ? "Delete Selected" : "Clear Tissue"
+        case .home: return model.isPDFMode ? "Close PDF" : "Close Board"
+        case .clear: return hasSelection ? "Delete Selected" : "Clear Board"
         case .darkMode: return model.appSettings.themeMode.toggleTooltip
         case .warmPaper: return model.appSettings.isWarmPaper ? "Switch to Crisp White Paper" : "Switch to Warm Café Napkin Paper"
-        case .renameTissue: return "Rename Tissue"
+        case .renameTissue: return "Rename Board"
         case .fitContent: return model.isPDFMode ? "Fit Page" : "Fit All Content"
         case .singleTapOptions: return "Show Options on Single Tap"
         case .pencilOnly: return "Draw with Apple Pencil Only"
@@ -2129,7 +2129,7 @@ struct ContentView: View {
                             .foregroundColor(.secondary.opacity(0.7))
                         Text("No Scenes Yet")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("Bookmark regions of your tissue to jump between ideas like slides.")
+                        Text("Bookmark regions of your board to jump between ideas like slides.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -3188,8 +3188,8 @@ private struct ContentViewAlertsModifier: ViewModifier {
             } message: {
                 Text("This will permanently delete all strokes and images.")
             }
-            .alert("Rename Tissue", isPresented: $showRenameTissue) {
-                TextField("Tissue name", text: $renameTissueText)
+            .alert("Rename Board", isPresented: $showRenameTissue) {
+                TextField("Board name", text: $renameTissueText)
                 Button("Rename") {
                     let trimmed = renameTissueText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty, let id = model.currentBoardId {
@@ -4002,6 +4002,9 @@ private struct ContentSelectionActionPillView: View {
     @Binding var selectionCustomColor: Color
     let onEditShapeLabel: (UUID, String) -> Void
     let onEditImageCaption: (String) -> Void
+    #if os(macOS)
+    @State private var selectionColorPanelOwnerID = UUID()
+    #endif
 
     private var selectionRecolorPresets: [Color] {
         if !model.selectedStrokeIds.isEmpty
@@ -4040,6 +4043,11 @@ private struct ContentSelectionActionPillView: View {
         .liquidGlassCapsule()
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
         .onTapGesture { }
+        #if os(macOS)
+        .onDisappear {
+            MacColorPanelCoordinator.shared.detach(owner: selectionColorPanelOwnerID)
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -4135,6 +4143,37 @@ private struct ContentSelectionActionPillView: View {
                     .pointingHand()
                     .pencilHoverEffectCircle()
                 }
+                #if os(macOS)
+                Button {
+                    MacColorPanelCoordinator.shared.present(
+                        initialColor: selectionCustomColor,
+                        supportsOpacity: false,
+                        owner: selectionColorPanelOwnerID
+                    ) { newColor in
+                        selectionCustomColor = newColor
+                        model.recolorSelected(to: newColor, presetIndex: -1)
+                    }
+                } label: {
+                    Circle()
+                        .fill(selectionCustomColor)
+                        .frame(width: 15, height: 15)
+                        .overlay(
+                            Circle().strokeBorder(
+                                AngularGradient(
+                                    colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
+                                    center: .center
+                                ),
+                                lineWidth: 1.5
+                            )
+                        )
+                        .frame(width: 20, height: 20)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Custom Recolor…")
+                .pointingHand()
+                .pencilHoverEffectCircle()
+                #else
                 ColorPicker(
                     "",
                     selection: Binding(
@@ -4171,6 +4210,7 @@ private struct ContentSelectionActionPillView: View {
                 .help("Custom Recolor…")
                 .pointingHand()
                 .pencilHoverEffectCircle()
+                #endif
             }
         }
     }

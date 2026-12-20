@@ -122,7 +122,7 @@ export const HelpModal: React.FC<{
       color: '#5856d6',
       title: 'Scenes',
       key: '⇧X',
-      detail: 'Bookmark regions of your tissue to jump between views like slides. Use ‹ / › (or , / .) to navigate, drag to reorder, and export all scenes as a multi-page PDF.',
+      detail: 'Bookmark regions of your board to jump between views like slides. Use ‹ / › (or , / .) to navigate, drag to reorder, and export all scenes as a multi-page PDF.',
     },
   ];
 

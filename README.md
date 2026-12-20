@@ -1,6 +1,8 @@
 # Whiteboard
 
-Whiteboard is a cross-platform vector sketching, PDF annotation, and Markdown app for iPad, iPhone, Mac, Windows, Linux, and Web — designed like a café napkin for quickly sketching and conveying ideas. Each canvas is a **Tissue**.
+![Whiteboard — Sketch, Annotate PDFs, and Write Markdown](assets/whiteboard-social-poster.png)
+
+Whiteboard is a cross-platform vector sketching, PDF annotation, and Markdown app for iPad, iPhone, Mac, Windows, Linux, and Web — designed like a café napkin for quickly sketching and conveying ideas. Each canvas is a **Board**.
 
 Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tissue-Box)
 
@@ -12,7 +14,7 @@ Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tis
 - **Fill (`F`)** — Fast local scanline flood fill converted into crisp vector polygons (supporting interior holes via the even-odd fill rule and sharp corner preservation). Includes zero-bleeding open-shape detection, a single cycling opacity swatch (`25% → 50% → 75% → 100%`), an icon-only gap-closing cycle button (**Strict**, **Auto**, **Wide**), an icon-only **Replace / Blend** mode toggle (Replace by default so refilling swaps colors cleanly without blending), and theme-adaptive colors.
 - **Eraser (`E`)** — Full-stroke or partial erase modes with adjustable size and segment-to-segment hit testing. Cycle the erase target with a single icon or `E` followed by `0`–`3` (**All**, **Pen**, **Sharpie**, or **Fill** only).
 - **Select (`⇧S`)** — Lasso-select strokes, fills, and placed images. Move, copy/paste (including fills, selecting only the newly pasted copy), resize images with corner handles, or double-tap for quick actions.
-- **Scenes (`⇧X`, `,` / `.`)** — Freeform-style viewport bookmarks saved inside each `.wb` tissue. Add scenes from the toolbar, smoothly pan & zoom between them with **`‹` / `›`** (or `,` / `.`), swipe left to delete, swipe right to rename, and hold-and-drag to reorder.
+- **Scenes (`⇧X`, `,` / `.`)** — Freeform-style viewport bookmarks saved inside each `.wb` board. Add scenes from the toolbar, smoothly pan & zoom between them with **`‹` / `›`** (or `,` / `.`), swipe left to delete, swipe right to rename, and hold-and-drag to reorder.
 
 ### Canvas
 - Infinite pannable/zoomable canvas with spatial-indexed viewport culling and cached vector paths.
@@ -22,8 +24,8 @@ Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tis
 
 ### Library & Interface
 - Native **Liquid Glass** styling (macOS 26 / iOS 26) with unified titlebar toolbar (`+`, Open, Search, Theme, Sort, View), floating glass sidebar, concentric capsule canvas toolbars, and compact icon-only More menu with hover tooltips.
-- Responsive `NavigationSplitView` welcome screen (minimum macOS window size `800×560`) with **All Tissues**, **Recents**, **Folders** (drag-and-drop), and **Recently Deleted** (30-day retention, Restore, Delete Permanently, Empty Trash, and Undo toast).
-- Instant **New Tissue (`⌘N`)** creation, time-grouped List view with mini thumbnails, uniform `4:3` Grid view with blank-canvas previews, search (`⌘F`), and sorting.
+- Responsive `NavigationSplitView` welcome screen (minimum macOS window size `800×560`) with **All Boards**, **Recents**, **Folders** (drag-and-drop), and **Recently Deleted** (30-day retention, Restore, Delete Permanently, Empty Trash, and Undo toast).
+- Instant **New Board (`⌘N`)** creation, time-grouped List view with mini thumbnails, uniform `4:3` Grid view with blank-canvas previews, search (`⌘F`), and sorting.
 - Fast atomic background auto-save using binary property lists + external image assets (with full backward compatibility for legacy JSON `.wb` files) and disk-cached thumbnails.
 - Bounded undo/redo history capturing strokes, fills, placed images, and selection state.
 - Import/export: portable `.wb` JSON format, transparent high-DPI PNG, and vector PDF.
@@ -42,8 +44,8 @@ Repository: [github.com/pyjamacafe/Tissue-Box](https://github.com/pyjamacafe/Tis
 | `⌘Z` / `⌘⇧Z` | Undo / Redo |
 | `⌘C` / `⌘V` | Copy / Paste selection |
 | `⌘I` | Import image |
-| `⌘S` / `⌘O` / `⌘W` | Save / Open / Close tissue |
-| `⌘N` / `⌘F` | New tissue / Search (Welcome screen) |
+| `⌘S` / `⌘O` / `⌘W` | Save / Open / Close board |
+| `⌘N` / `⌘F` | New board / Search (Welcome screen) |
 | `Tab` | Toggle toolbar |
 | `Delete` | Delete selected |
 

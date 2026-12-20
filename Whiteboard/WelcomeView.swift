@@ -275,7 +275,7 @@ struct WelcomeView: View {
     @State private var showingWelcomeExporter = false
     @State private var welcomeExportDocument = ExportDocument(data: Data())
     @State private var welcomeExportType: UTType = .png
-    @State private var welcomeExportName = "Tissue.png"
+    @State private var welcomeExportName = "Board.png"
 
     fileprivate enum BoardExportKind { case png, jpeg, pdf, scenesPDF, html, markdown, wb }
 
@@ -292,7 +292,7 @@ struct WelcomeView: View {
 
     private var sectionTitle: String {
         switch selection {
-        case .all: return "All Tissues"
+        case .all: return "All Boards"
         case .recents: return "Recents"
         case .trash: return "Recently Deleted"
         case .folder(let id):
@@ -553,7 +553,7 @@ struct WelcomeView: View {
                     sidebarRow(
                         target: .all,
                         icon: "square.grid.2x2",
-                        title: "All Tissues",
+                        title: "All Boards",
                         count: model.boards.count,
                         acceptsDrop: true,
                         onDropBoardIds: { ids in
@@ -936,7 +936,7 @@ struct WelcomeView: View {
             ToolbarItem(placement: .automatic) {
                 Menu {
                     Button(action: createNewBoard) {
-                        Label("Tissue", systemImage: "scribble.variable")
+                        Label("Board", systemImage: "scribble.variable")
                     }
                     Button(action: createNewMarkdownBoard) {
                         Label("Markdown", systemImage: "doc.text")
@@ -944,7 +944,7 @@ struct WelcomeView: View {
                 } label: {
                     Label("New", systemImage: "plus")
                 }
-                .help("New (Tissue ⌘N · Markdown ⌘⇧N)")
+                .help("New (Board ⌘N · Markdown ⌘⇧N)")
                 .pointingHand()
             }
 
@@ -1018,9 +1018,9 @@ struct WelcomeView: View {
     private func headerSubtitle(displayedCount: Int) -> String {
         if selection == .trash {
             let n = model.trashedBoards.count
-            return n == 0 ? "No deleted tissues" : "\(n) \(n == 1 ? "item" : "items") · Auto-deleted after 30 days"
+            return n == 0 ? "No deleted boards" : "\(n) \(n == 1 ? "item" : "items") · Auto-deleted after 30 days"
         }
-        let base = "\(displayedCount) \(displayedCount == 1 ? "tissue" : "tissues")"
+        let base = "\(displayedCount) \(displayedCount == 1 ? "board" : "boards")"
         if viewMode == .list && listSelection.selectedIds.count > 1 {
             return "\(base) · \(listSelection.selectedIds.count) selected"
         }
@@ -1490,7 +1490,7 @@ struct WelcomeView: View {
                         .foregroundColor(.secondary.opacity(0.6))
                     Text("Trash is Empty")
                         .font(.title3.weight(.semibold))
-                    Text("Deleted tissues stay here for 30 days before being permanently removed.")
+                    Text("Deleted boards stay here for 30 days before being permanently removed.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -1594,7 +1594,7 @@ struct WelcomeView: View {
                         model.moveBoard(boardId: target.id, toFolder: nil)
                     }
                 } label: {
-                    Label("All Tissues", systemImage: "square.grid.2x2")
+                    Label("All Boards", systemImage: "square.grid.2x2")
                 }
                 if !model.folders.isEmpty { Divider() }
                 ForEach(model.folders) { folder in
@@ -1636,7 +1636,7 @@ struct WelcomeView: View {
             Button {
                 model.moveBoard(boardId: board.id, toFolder: nil)
             } label: {
-                Label("All Tissues", systemImage: "square.grid.2x2")
+                Label("All Boards", systemImage: "square.grid.2x2")
             }
             if !model.folders.isEmpty { Divider() }
             ForEach(model.folders) { folder in
@@ -1661,7 +1661,7 @@ struct WelcomeView: View {
                     Label("Markdown (.md)", systemImage: "doc.text")
                 }
                 Button { exportBoard(board, kind: .wb) } label: {
-                    Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+                    Label("Board File (.wb)", systemImage: "square.and.arrow.down")
                 }
             } else {
                 Button { exportBoard(board, kind: .png) } label: {
@@ -1679,7 +1679,7 @@ struct WelcomeView: View {
                     }
                 }
                 Button { exportBoard(board, kind: .wb) } label: {
-                    Label("Tissue File (.wb)", systemImage: "square.and.arrow.down")
+                    Label("Board File (.wb)", systemImage: "square.and.arrow.down")
                 }
             }
         } label: {
@@ -1740,8 +1740,8 @@ struct WelcomeView: View {
         if !searchText.isEmpty { return "No results for \"\(searchText)\"" }
         switch selection {
         case .folder: return "\(sectionTitle) is empty"
-        case .recents: return "No recent tissues"
-        case .all, .trash: return "Pull out your first tissue"
+        case .recents: return "No recent boards"
+        case .all, .trash: return "Create your first board"
         }
     }
 
@@ -1749,13 +1749,13 @@ struct WelcomeView: View {
         if !searchText.isEmpty {
             return selection == .all
                 ? "Check the spelling or try a different keyword."
-                : "No matches in \(sectionTitle). Try another keyword or search across All Tissues."
+                : "No matches in \(sectionTitle). Try another keyword or search across All Boards."
         }
         switch selection {
         case .folder:
-            return "Create a new tissue here, or drag existing tissues from All Tissues onto \"\(sectionTitle)\" in the sidebar."
+            return "Create a new board here, or drag existing boards from All Boards onto \"\(sectionTitle)\" in the sidebar."
         case .recents:
-            return "Tissues, PDFs, and Markdown documents you open or edit will show up here for quick access."
+            return "Boards, PDFs, and Markdown documents you open or edit will show up here for quick access."
         case .all, .trash:
             return "Sketch ideas quickly like on a café napkin, write Markdown notes, or open an existing .wb, .pdf, or .md file."
         }
@@ -1852,7 +1852,7 @@ struct WelcomeView: View {
         }
         let msg = boardsToTrash.count == 1
             ? "Moved \"\(boardsToTrash[0].name)\" to Trash"
-            : "Moved \(boardsToTrash.count) tissues to Trash"
+            : "Moved \(boardsToTrash.count) boards to Trash"
         showUndoToast(message: msg, trashedIds: ids)
     }
 
@@ -2060,7 +2060,7 @@ struct WelcomeView: View {
         if board.isMarkdown {
             return "Markdown"
         }
-        return "Tissue"
+        return "Board"
     }
 
     private static func compareFolderNames(_ lf: String, _ rf: String, ascending: Bool) -> ComparisonResult {
@@ -2817,7 +2817,7 @@ private struct WelcomeFinderBoardRowView<MenuContent: View>: View {
                     FinderExportIconButton(systemName: "doc.text", tooltip: "Export Markdown (.md)", isDark: isDark) {
                         onExport(.markdown)
                     }
-                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Board File (.wb)", isDark: isDark) {
                         onExport(.wb)
                     }
                 } else {
@@ -2835,7 +2835,7 @@ private struct WelcomeFinderBoardRowView<MenuContent: View>: View {
                             onExport(.scenesPDF)
                         }
                     }
-                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Tissue File (.wb)", isDark: isDark) {
+                    FinderExportIconButton(systemName: "square.and.arrow.down", tooltip: "Save Board File (.wb)", isDark: isDark) {
                         onExport(.wb)
                     }
                 }
@@ -3206,7 +3206,7 @@ private struct WelcomeEmptyStateView: View {
 
                         if selection != .all {
                             Button(action: { selection = .all }) {
-                                Text("Search All Tissues")
+                                Text("Search All Boards")
                                     .font(.system(size: 13, weight: .medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
@@ -3217,7 +3217,7 @@ private struct WelcomeEmptyStateView: View {
                     } else {
                         Menu {
                             Button(action: onCreateTissue) {
-                                Label("Tissue", systemImage: "scribble.variable")
+                                Label("Board", systemImage: "scribble.variable")
                             }
                             Button(action: onCreateMarkdown) {
                                 Label("Markdown", systemImage: "doc.text")
@@ -3243,7 +3243,7 @@ private struct WelcomeEmptyStateView: View {
                             .pointingHand()
                         } else {
                             Button(action: { selection = .all }) {
-                                Label("Browse All Tissues", systemImage: "square.grid.2x2")
+                                Label("Browse All Boards", systemImage: "square.grid.2x2")
                                     .font(.system(size: 13, weight: .medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
@@ -3344,7 +3344,7 @@ private struct WelcomeAlertsAndExportModifier: ViewModifier {
                 Button("Empty Trash", role: .destructive) { model.emptyTrash() }
                 Button("Cancel", role: .cancel) { }
             } message: {
-                Text("All \(model.trashedBoards.count) deleted tissues will be permanently removed. This cannot be undone.")
+                Text("All \(model.trashedBoards.count) deleted boards will be permanently removed. This cannot be undone.")
             }
             .alert("Delete Permanently?", isPresented: Binding(
                 get: { permanentDeleteEntry != nil },

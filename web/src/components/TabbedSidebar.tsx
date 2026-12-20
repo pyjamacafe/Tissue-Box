@@ -106,7 +106,7 @@ function formatSubtitleKind(board: BoardMeta): string {
       ? `MD · ${board.markdownWordCount}w`
       : 'Markdown';
   }
-  return 'Tissue';
+  return 'Board';
 }
 
 const isMacPlatform =
@@ -617,7 +617,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                     }}
                   >
                     <Icon name="scribble" size={13} />
-                    <span>New Tissue</span>
+                    <span>New Board</span>
                   </button>
                   <button
                     type="button"
@@ -789,7 +789,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
               type="button"
               data-tabbed-menu-trigger
               className="tabbed-icon-btn primary"
-              title="New Tissue, Markdown, or Folder"
+              title="New Board, Markdown, or Folder"
               aria-label="New item"
               aria-expanded={newMenuOpen}
               onClick={() => {
@@ -811,7 +811,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                   }}
                 >
                   <Icon name="scribble" size={13} />
-                  <span>New Tissue</span>
+                  <span>New Board</span>
                 </button>
                 <button
                   type="button"
@@ -845,14 +845,14 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
       {/* Search */}
       <div className="tabbed-search-wrap">
         <label htmlFor={searchInputId} className="sr-only">
-          Search notes and tissues
+          Search notes and boards
         </label>
         <Icon name="search" size={13} className="tabbed-search-icon" />
         <input
           id={searchInputId}
           type="search"
           className="tabbed-search-input"
-          placeholder="Search notes & tissues…"
+          placeholder="Search notes & boards…"
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
         />
@@ -1368,7 +1368,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                         props.onExportBoardWB(id);
                       }}
                     >
-                      <span>Tissue (.wb)…</span>
+                      <span>Board (.wb)…</span>
                     </button>
                   </>
                 ) : (
@@ -1428,7 +1428,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
                         props.onExportBoardWB(id);
                       }}
                     >
-                      <span>Tissue (.wb)…</span>
+                      <span>Board (.wb)…</span>
                     </button>
                   </>
                 )}
@@ -1471,7 +1471,7 @@ const TabbedSidebarInner: React.FC<TabbedSidebarProps> = (props) => {
             }}
           >
             <Icon name="scribble" size={13} />
-            <span>New Tissue in Folder</span>
+            <span>New Board in Folder</span>
           </button>
           <button
             type="button"
@@ -1810,12 +1810,12 @@ export const TabbedEmptyDetail: React.FC<{
       <p className="tabbed-detail-subtitle">
         {hasBoards
           ? 'Click any entry in the sidebar to edit it here, or double-click to open a dedicated window.'
-          : 'Create a new sketch tissue, write a Markdown note, or open a .wb, .pdf, or .md file.'}
+          : 'Create a new sketch board, write a Markdown note, or open a .wb, .pdf, or .md file.'}
       </p>
       <div className="tabbed-detail-actions">
         <button type="button" className="primary-pill-btn" onClick={onCreateBoard}>
           <Icon name="scribble" size={14} />
-          <span>New Tissue</span>
+          <span>New Board</span>
         </button>
         <button type="button" className="secondary-pill-btn" onClick={onCreateMarkdown}>
           <Icon name="markdown" size={14} />

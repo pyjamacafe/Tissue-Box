@@ -27,7 +27,7 @@ export function boardKindLabel(board: BoardMeta): string {
   if (board.isMarkdown) {
     return 'Markdown';
   }
-  return 'Tissue';
+  return 'Board';
 }
 
 function boardRecency(b: BoardMeta): number {

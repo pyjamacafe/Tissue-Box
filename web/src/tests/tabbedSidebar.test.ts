@@ -90,11 +90,11 @@ describe('tabbedSidebar helpers', () => {
 
   it('builds and parses dedicated window board URLs', () => {
     const url = buildBoardUrl('https://example.com/app/', 'abc123', { dedicated: true });
-    expect(url).toBe('/app/?tissue=abc123&window=dedicated');
-    expect(isDedicatedWindowFromLocation('?tissue=abc123&window=dedicated')).toBe(true);
-    expect(isDedicatedWindowFromLocation('?tissue=abc123')).toBe(false);
+    expect(url).toBe('/app/?board=abc123&window=dedicated');
+    expect(isDedicatedWindowFromLocation('?board=abc123&window=dedicated')).toBe(true);
+    expect(isDedicatedWindowFromLocation('?board=abc123')).toBe(false);
 
-    const cleared = buildBoardUrl('https://example.com/app/?tissue=abc123&window=dedicated', null);
+    const cleared = buildBoardUrl('https://example.com/app/?board=abc123&window=dedicated', null);
     expect(cleared).toBe('/app/');
   });
 

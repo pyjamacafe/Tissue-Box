@@ -1,19 +1,19 @@
 /**
- * URL deep-linking helpers for per-tissue URLs on Web / PWA.
- * Canonical format: `/?tissue=<boardId>` (also accepts legacy `#/tissue/<boardId>`).
+ * URL deep-linking helpers for per-board URLs on Web / PWA.
+ * Canonical format: `/?board=<boardId>` (also accepts legacy `?tissue=<boardId>` and `#/tissue/<boardId>`).
  */
 
 export function parseBoardIdFromLocation(search: string, hash: string): string | null {
   try {
     const params = new URLSearchParams(search);
-    const fromQuery = params.get('tissue')?.trim();
+    const fromQuery = (params.get('board') ?? params.get('tissue'))?.trim();
     if (fromQuery) return fromQuery;
   } catch {
     // ignore malformed search string
   }
 
   const trimmedHash = hash.trim();
-  const hashPathMatch = /^#\/?tissue\/([^/?#]+)/i.exec(trimmedHash);
+  const hashPathMatch = /^#\/?(?:board|tissue)\/([^/?#]+)/i.exec(trimmedHash);
   if (hashPathMatch?.[1]) {
     try {
       return decodeURIComponent(hashPathMatch[1]).trim() || null;
@@ -22,7 +22,7 @@ export function parseBoardIdFromLocation(search: string, hash: string): string |
     }
   }
 
-  const hashParamMatch = /^#tissue=([^&#]+)/i.exec(trimmedHash);
+  const hashParamMatch = /^#(?:board|tissue)=([^&#]+)/i.exec(trimmedHash);
   if (hashParamMatch?.[1]) {
     try {
       return decodeURIComponent(hashParamMatch[1]).trim() || null;
@@ -60,17 +60,19 @@ export function buildBoardUrl(
 ): string {
   const url = new URL(currentHref);
   if (boardId) {
-    url.searchParams.set('tissue', boardId);
+    url.searchParams.set('board', boardId);
+    url.searchParams.delete('tissue');
     if (options?.dedicated === true) {
       url.searchParams.set('window', 'dedicated');
     } else if (options?.dedicated === false) {
       url.searchParams.delete('window');
     }
   } else {
+    url.searchParams.delete('board');
     url.searchParams.delete('tissue');
     url.searchParams.delete('window');
   }
-  if (/^#\/?tissue(?:\/|=)/i.test(url.hash)) {
+  if (/^#\/?(?:board|tissue)(?:\/|=)/i.test(url.hash)) {
     url.hash = '';
   }
   return `${url.pathname}${url.search}${url.hash}`;

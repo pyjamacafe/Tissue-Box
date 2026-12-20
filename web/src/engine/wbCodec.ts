@@ -1259,7 +1259,7 @@ interface DecodedWbMeta {
 
 export async function decodeWBBinary(bytes: Uint8Array): Promise<SaveData> {
   if (!isBinaryWB(bytes)) {
-    throw new Error('Not a binary Tissue Box (.wb) file.');
+    throw new Error('Not a binary Whiteboard (.wb) file.');
   }
 
   await initTissueCoreWasm();

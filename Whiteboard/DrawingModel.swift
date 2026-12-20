@@ -2706,7 +2706,7 @@ final class DrawingModel {
         if let pending = pendingExternalFile, !pending.displayName.isEmpty {
             return pending.displayName
         }
-        return "Tissue"
+        return "Board"
     }
 
     /// True when either a library board or a transient double-clicked external file is open.
@@ -4156,7 +4156,7 @@ final class DrawingModel {
     /// Creates a new board immediately with a unique default name (no modal prompt).
     @discardableResult
     func createQuickBoard(folderId: String? = nil) -> String {
-        let base = "Untitled Tissue"
+        let base = "Untitled Board"
         let existingNames = Set(boards.map(\.name))
         var candidate = base
         var n = 2
@@ -4492,7 +4492,7 @@ final class DrawingModel {
         switch pending.kind {
         case .pdf: fallbackName = "Imported PDF"
         case .markdown: fallbackName = "Markdown Document"
-        case .wb: fallbackName = "Imported Tissue"
+        case .wb: fallbackName = "Imported Board"
         }
         let base = rawBase.isEmpty ? fallbackName : rawBase
         let existingNames = Set(boards.map(\.name))
@@ -11484,9 +11484,9 @@ final class DrawingModel {
             let save = try Self.decodeWBData(data)
             flushAutoSave()
 
-            let rawBase = (suggestedName ?? "Imported Tissue")
+            let rawBase = (suggestedName ?? "Imported Board")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let base = rawBase.isEmpty ? "Imported Tissue" : rawBase
+            let base = rawBase.isEmpty ? "Imported Board" : rawBase
             let existingNames = Set(boards.map(\.name))
             var candidate = base
             var n = 2
@@ -11874,7 +11874,7 @@ final class DrawingModel {
             }
 
             let rawBase = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = rawBase.isEmpty ? "Tissue" : rawBase
+            let displayName = rawBase.isEmpty ? "Board" : rawBase
             let locationKey = "ext:wb:\(wbHash)"
 
             currentBoardId = nil
@@ -12021,7 +12021,7 @@ final class DrawingModel {
                     }
                 }
             } else {
-                reportError("Open a Tissue or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.")
+                reportError("Open a Board or PDF canvas to drop images, or drop .wb, .pdf, or .md files to open.")
                 return
             }
         }

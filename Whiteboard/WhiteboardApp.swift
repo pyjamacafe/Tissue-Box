@@ -311,9 +311,9 @@ private struct WindowSessionView: View {
         guard !model.showWelcome else { return }
         let t: String
         if model.hasOpenDocument {
-            t = "Tissue | \(model.activeDisplayTitle)"
+            t = "Board | \(model.activeDisplayTitle)"
         } else {
-            t = "Tissue"
+            t = "Board"
         }
         let targetWindow = window ?? hostWindow
         DispatchQueue.main.async {
@@ -442,7 +442,7 @@ private struct AppMenuCommands: Commands {
             .keyboardShortcut("s", modifiers: .command)
             Button("Open…") { activeModel?.openCmd() }
                 .keyboardShortcut("o", modifiers: .command)
-            Button(activeModel?.isExternalFileSession == true ? "Close Window" : "Close Tissue") {
+            Button(activeModel?.isExternalFileSession == true ? "Close Window" : "Close Board") {
                 guard let model = activeModel else { return }
                 if model.isExternalFileSession {
                     model.closeBoard()
@@ -469,7 +469,7 @@ private struct AppMenuCommands: Commands {
                 Button("Export PDF…") { activeModel?.markdownPendingExportPDFTrigger &+= 1 }
                 Button("Export HTML…") { activeModel?.markdownPendingExportHTMLTrigger &+= 1 }
                 Button("Export Markdown (.md)…") { activeModel?.markdownPendingExportMDTrigger &+= 1 }
-                Button("Export Tissue File (.wb)…") { activeModel?.markdownPendingExportWBTrigger &+= 1 }
+                Button("Export Board File (.wb)…") { activeModel?.markdownPendingExportWBTrigger &+= 1 }
                 Divider()
                 Button("Print…") { activeModel?.markdownPendingPrintTrigger &+= 1 }
                     .keyboardShortcut("p", modifiers: .command)

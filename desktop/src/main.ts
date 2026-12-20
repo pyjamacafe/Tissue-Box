@@ -949,7 +949,7 @@ function registerIpcHandlers(): void {
         BrowserWindow.getFocusedWindow() ??
         getAnchorWindow();
       const dialogOptions: Electron.OpenDialogOptions = {
-        title: 'Open Tissue, PDF, or Markdown',
+        title: 'Open Board, PDF, or Markdown',
         properties: ['openFile'],
         filters: [
           { name: 'Whiteboard, PDF & Markdown Files', extensions: ['pdf', 'wb', 'md', 'markdown'] },
@@ -1002,7 +1002,7 @@ function registerIpcHandlers(): void {
         BrowserWindow.getFocusedWindow() ??
         getAnchorWindow();
       const dialogOptions: Electron.SaveDialogOptions = {
-        defaultPath: req.defaultName || 'Tissue',
+        defaultPath: req.defaultName || 'Board',
         filters: buildSaveFilters(req.defaultName || '', req.mimeType),
       };
       const result = win
@@ -1757,7 +1757,7 @@ function createMainWindow(
     : `${APP_ORIGIN}/index.html`;
   if (options?.boardId) {
     const targetUrl = new URL(baseUrl);
-    targetUrl.searchParams.set('tissue', options.boardId);
+    targetUrl.searchParams.set('board', options.boardId);
     if (options.dedicated) {
       targetUrl.searchParams.set('window', 'dedicated');
     }

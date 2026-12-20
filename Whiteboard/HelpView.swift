@@ -79,7 +79,7 @@ struct HelpView: View {
                                      detail: "Tap any pen, sharpie, fill, or image to select it, or draw a lasso around multiple items. Tap free space or press Esc to unselect; drag to move, drag the top handle to rotate (hold ⇧ for 15° steps), or double-tap for Copy/Paste/Delete.")
                         Divider().opacity(0.4)
                         ToolGuideRow(icon: "rectangle.stack", color: .indigo, title: "Scenes", key: "⇧X",
-                                     detail: "Bookmark regions of your tissue to jump between views like slides. Use ‹ / › (or , / .) to navigate; swipe left to delete, swipe right to rename, or hold and drag to reorder.")
+                                     detail: "Bookmark regions of your board to jump between views like slides. Use ‹ / › (or , / .) to navigate; swipe left to delete, swipe right to rename, or hold and drag to reorder.")
                     }
 
                     // Keyboard Shortcuts
@@ -110,8 +110,8 @@ struct HelpView: View {
                             Divider().opacity(0.4)
                             shortcutSubgroup("Files & Library", rows: [
                                 ("Back to Home", "H / ⌘W"),
-                                ("New tissue", "⌘N"),
-                                ("Search tissues", "⌘F"),
+                                ("New board", "⌘N"),
+                                ("Search boards", "⌘F"),
                                 ("Save / Open .wb", "⌘S / ⌘O"),
                             ])
                         }
@@ -125,7 +125,7 @@ struct HelpView: View {
                         Divider().opacity(0.4)
                         TipRow(icon: "arrow.up.left.and.arrow.down.right", text: "Pan the infinite canvas by scrolling (Mac), two-finger dragging (iPad), or single-finger dragging when using Apple Pencil; pinch to zoom.")
                         Divider().opacity(0.4)
-                        TipRow(icon: "square.and.arrow.up", text: "Export any tissue as portable .wb, transparent high-DPI PNG, or vector PDF from the More menu.")
+                        TipRow(icon: "square.and.arrow.up", text: "Export any board as portable .wb, transparent high-DPI PNG, or vector PDF from the More menu.")
                     }
 
                     // Feedback & Issue Reporting

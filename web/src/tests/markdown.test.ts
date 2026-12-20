@@ -313,7 +313,7 @@ describe('.wb Codec Cross-Platform Markdown Round-Trip', () => {
 });
 
 describe('Library Kind Labels, Sorting, and Markdown Export', () => {
-  it('returns "Markdown" kind label and cleanly sorts Tissue < Markdown < PDF', () => {
+  it('returns "Markdown" kind label and cleanly sorts Board < Markdown < PDF', () => {
     const boards: BoardMeta[] = [
       { id: 'pdf', name: 'Paper', created: 1, modified: 1, isPinned: false, isPDF: true, pdfPageCount: 4 },
       { id: 'md', name: 'Notes', created: 2, modified: 2, isPinned: false, isMarkdown: true, markdownWordCount: 250 },
@@ -322,7 +322,7 @@ describe('Library Kind Labels, Sorting, and Markdown Export', () => {
 
     expect(boardKindLabel(boards[0])).toBe('PDF · 4p');
     expect(boardKindLabel(boards[1])).toBe('Markdown');
-    expect(boardKindLabel(boards[2])).toBe('Tissue');
+    expect(boardKindLabel(boards[2])).toBe('Board');
 
     const sortedAsc = sortBoardsForLibrary(boards, new Map(), 'kind', 'asc');
     expect(sortedAsc.map((b) => b.id)).toEqual(['tis', 'md', 'pdf']);

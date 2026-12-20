@@ -113,7 +113,7 @@ export const ScenesPopover: React.FC<ScenesPopoverProps> = ({
           <Icon name="scenes" size={26} className="muted-icon" />
           <div className="scenes-empty-title">No Scenes Yet</div>
           <div className="scenes-empty-sub">
-            Bookmark regions of your tissue to jump between ideas like slides.
+            Bookmark regions of your board to jump between ideas like slides.
           </div>
           <button
             type="button"

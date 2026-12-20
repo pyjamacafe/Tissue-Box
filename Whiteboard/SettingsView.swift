@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(DrawingModel.self) private var model
     #if os(macOS)
     @Environment(UpdateManager.self) private var updater
+    @State private var colorPanelOwnerID = UUID()
     #endif
 
     enum SettingsTab: String, CaseIterable, Identifiable {
@@ -192,6 +193,11 @@ struct SettingsView: View {
         .onAppear {
             paletteEditDark = model.appSettings.isDarkMode
         }
+        #if os(macOS)
+        .onDisappear {
+            MacColorPanelCoordinator.shared.detach(owner: colorPanelOwnerID)
+        }
+        #endif
         .confirmationDialog("Reset All Settings?", isPresented: $showResetConfirm, titleVisibility: .visible) {
             Button("Reset to Factory Defaults", role: .destructive) {
                 model.resetToFactory()
@@ -199,7 +205,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("This will restore appearance, tool defaults, color presets, and toolbar layout to their original values. Your tissues will not be affected.")
+            Text("This will restore appearance, tool defaults, color presets, and toolbar layout to their original values. Your boards will not be affected.")
         }
     }
 
@@ -1081,6 +1087,31 @@ struct SettingsView: View {
             LazyVGrid(columns: columns, alignment: .center, spacing: 6) {
                 ForEach(colors.indices, id: \.self) { idx in
                     let swatchColor = colors[idx]
+                    #if os(macOS)
+                    Button {
+                        MacColorPanelCoordinator.shared.present(
+                            initialColor: swatchColor,
+                            supportsOpacity: false,
+                            owner: colorPanelOwnerID
+                        ) { newColor in
+                            model.updatePresetColor(for: tool, index: idx, dark: paletteEditDark, to: newColor)
+                        }
+                    } label: {
+                        Circle()
+                            .fill(swatchColor)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.14), radius: 1.5, y: 0.75)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 26, height: 26)
+                    .help("\(name) preset \(idx + 1)")
+                    .pointingHand()
+                    #else
                     ZStack {
                         Circle()
                             .fill(swatchColor)
@@ -1114,6 +1145,7 @@ struct SettingsView: View {
                     .frame(width: 26, height: 26)
                     .help("\(name) preset \(idx + 1)")
                     .pointingHand()
+                    #endif
                 }
             }
         }

@@ -57,15 +57,15 @@ enum WalkthroughContent {
         WalkthroughStepSpec(
             id: 0,
             title: "Welcome to Whiteboard",
-            subtitle: "Each canvas is an infinite digital napkin. We created a \"Getting Started\" sample tissue you can explore or delete anytime — double-click any card to rename it.",
-            shortcuts: [("New Tissue", "⌘N"), ("Search", "⌘F")],
+            subtitle: "Each canvas is an infinite digital napkin. We created a \"Getting Started\" sample board you can explore or delete anytime — double-click any card to rename it.",
+            shortcuts: [("New Board", "⌘N"), ("Search", "⌘F")],
             anchor: .welcomeContent,
             demo: .welcomeLibrary
         ),
         WalkthroughStepSpec(
             id: 1,
             title: "Folders & Recently Deleted",
-            subtitle: "Organize tissues into folders by dragging cards onto the sidebar. Right-click Recently Deleted anytime to empty trash, or click Next to explore the canvas.",
+            subtitle: "Organize boards into folders by dragging cards onto the sidebar. Right-click Recently Deleted anytime to empty trash, or click Next to explore the canvas.",
             shortcuts: [("Settings", "⌘,"), ("Open .wb", "⌘O")],
             anchor: .welcomeSidebar,
             demo: .welcomeSidebar
@@ -108,7 +108,7 @@ enum WalkthroughContent {
         WalkthroughStepSpec(
             id: 4,
             title: "Scenes & Theme-Aware Export",
-            subtitle: "Bookmark regions of your tissue like slides. Jump smoothly with ‹ / › and export the active scene or all scenes as vector PDF in Match Theme or Always Light mode.",
+            subtitle: "Bookmark regions of your board like slides. Jump smoothly with ‹ / › and export the active scene or all scenes as vector PDF in Match Theme or Always Light mode.",
             shortcuts: [("Add Scene", "⇧X"), ("Prev / Next", ", / .")],
             anchor: .canvasScenesGroup,
             demo: .canvasScenesExport

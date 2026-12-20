@@ -2665,7 +2665,7 @@ struct MarkdownWorkspaceView: View {
                     Label(doc.isLinkedToDisk ? "Save Copy as .md…" : "Save as .md File…", systemImage: "doc.text")
                 }
                 Button { exportAsWB() } label: {
-                    Label("Export Tissue File (.wb)…", systemImage: "square.and.arrow.down")
+                    Label("Export Board File (.wb)…", systemImage: "square.and.arrow.down")
                 }
                 Divider()
                 Button { printDocument() } label: {
@@ -3347,7 +3347,7 @@ struct MarkdownWorkspaceView: View {
                             Text(
                                 doc.isLinkedToDisk
                                     ? (model.markdownHasUnsavedDiskEdits ? "Unsaved changes (live-linked)" : "Live-reloading from disk")
-                                    : "Stored in Tissue Box library"
+                                    : "Stored in Whiteboard library"
                             )
                             .font(.system(size: 11.5, weight: .medium))
                         }

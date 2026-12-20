@@ -160,7 +160,7 @@ nonisolated final class DiagnosticLogger: @unchecked Sendable {
         let header = """
 
         ========================================================================
-        Tissue Box Diagnostic Log — \(Self.isoTimestamp())
+        Whiteboard Diagnostic Log — \(Self.isoTimestamp())
         Reason:   \(reason)
         Version:  \(short) (build \(build))
         Platform: \(platformName) \(archName) (\(osVer))

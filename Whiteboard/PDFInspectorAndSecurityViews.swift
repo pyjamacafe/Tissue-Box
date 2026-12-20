@@ -300,7 +300,7 @@ struct PDFInspectorSheetView: View {
                 .pointingHand()
             }
 
-            Text("Saved metadata is stored with this Tissue Box document and embedded into exported PDF files.")
+            Text("Saved metadata is stored with this Whiteboard document and embedded into exported PDF files.")
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
         }

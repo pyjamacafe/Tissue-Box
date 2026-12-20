@@ -400,12 +400,12 @@ final class WhiteboardTests: XCTestCase {
         let id1 = model.createQuickBoard(folderId: folderId)
         let id2 = model.createQuickBoard(folderId: folderId)
 
-        XCTAssertEqual(model.boards.first(where: { $0.id == id1 })?.name, "Untitled Tissue")
-        XCTAssertEqual(model.boards.first(where: { $0.id == id2 })?.name, "Untitled Tissue 2")
+        XCTAssertEqual(model.boards.first(where: { $0.id == id1 })?.name, "Untitled Board")
+        XCTAssertEqual(model.boards.first(where: { $0.id == id2 })?.name, "Untitled Board 2")
         XCTAssertEqual(model.folderName(forBoardId: id1), "Work")
 
-        model.trashBoard(id: id1, name: "Untitled Tissue")
-        model.trashBoard(id: id2, name: "Untitled Tissue 2")
+        model.trashBoard(id: id1, name: "Untitled Board")
+        model.trashBoard(id: id2, name: "Untitled Board 2")
         XCTAssertEqual(model.trashedBoards.count, 2)
 
         model.permanentlyDeleteTrashedBoard(id: id1)
@@ -4204,7 +4204,7 @@ final class WhiteboardTests: XCTestCase {
         logger.log(.error, scope: "pdf:open", "Simulated failure", details: "Line 1\nLine 2")
 
         let content = try XCTUnwrap(String(data: try XCTUnwrap(logger.readLogData()), encoding: .utf8))
-        XCTAssertTrue(content.contains("Tissue Box Diagnostic Log"))
+        XCTAssertTrue(content.contains("Whiteboard Diagnostic Log"))
         XCTAssertTrue(content.contains("[ERROR] [pdf:open] Simulated failure"))
         XCTAssertTrue(content.contains("Line 2"))
 
@@ -4234,7 +4234,7 @@ final class WhiteboardTests: XCTestCase {
         let all = [b1, b2, b3, b4]
         let folders: [String: String] = ["t10": "Work", "pdf1": "Design"]
 
-        XCTAssertEqual(WelcomeView.boardKindLabel(b1), "Tissue")
+        XCTAssertEqual(WelcomeView.boardKindLabel(b1), "Board")
         XCTAssertEqual(WelcomeView.boardKindLabel(b3), "PDF · 8p")
 
         // Sorting by name sorts by folder name first (Design -> Work -> unfiled), then filename within folder
@@ -6271,4 +6271,50 @@ final class WhiteboardTests: XCTestCase {
         let snappedAfter = try XCTUnwrap(model.strokes.last?.points)
         XCTAssertEqual(snappedAfter, snappedBefore)
     }
+
+    #if os(macOS)
+    @MainActor
+    func testMacColorPanelCoordinatorSwitchingAndDetach() {
+        let coordinator = MacColorPanelCoordinator.shared
+        let ownerA = UUID()
+        let ownerB = UUID()
+        var receivedA: [Color] = []
+        var receivedB: [Color] = []
+
+        defer {
+            coordinator.detach(owner: ownerA)
+            coordinator.detach(owner: ownerB)
+            NSColorPanel.shared.orderOut(nil)
+        }
+
+        coordinator.present(initialColor: .red, supportsOpacity: false, owner: ownerA) { color in
+            receivedA.append(color)
+        }
+        coordinator.deliverColor(NSColor(srgbRed: 0.2, green: 0.4, blue: 0.8, alpha: 0.35))
+        XCTAssertEqual(receivedA.count, 1)
+        let alphaA = NSColor(receivedA[0]).usingColorSpace(.sRGB)?.alphaComponent ?? 0
+        XCTAssertEqual(alphaA, 1.0, accuracy: 1e-4)
+
+        // Switching to Owner B must NOT invoke Owner A while initializing panel.color
+        coordinator.present(initialColor: .green, supportsOpacity: false, owner: ownerB) { color in
+            receivedB.append(color)
+        }
+        XCTAssertEqual(receivedA.count, 1)
+        XCTAssertEqual(receivedB.count, 0)
+
+        coordinator.deliverColor(NSColor(srgbRed: 0.9, green: 0.5, blue: 0.1, alpha: 1.0))
+        XCTAssertEqual(receivedA.count, 1)
+        XCTAssertEqual(receivedB.count, 1)
+
+        // Detaching stale Owner A must not affect Owner B
+        coordinator.detach(owner: ownerA)
+        coordinator.deliverColor(NSColor(srgbRed: 0.1, green: 0.8, blue: 0.3, alpha: 1.0))
+        XCTAssertEqual(receivedB.count, 2)
+
+        // Detaching Owner B stops further callbacks
+        coordinator.detach(owner: ownerB)
+        coordinator.deliverColor(NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0))
+        XCTAssertEqual(receivedB.count, 2)
+    }
+    #endif
 }
