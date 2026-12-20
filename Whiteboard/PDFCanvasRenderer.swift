@@ -81,6 +81,488 @@ nonisolated final class PDFDocumentLaneCache: @unchecked Sendable {
     }
 }
 
+/// Serializes an individual PDF annotation's `/AP /N` Form XObject subgraph into a minimal
+/// standalone 1-page `CGPDFDocument` positioned at `[transformedBox.minX, transformedBox.minY, ...]`
+/// with **no `cm` translation inside the PDF content stream**.
+///
+/// Workaround for Apple `PDFKit`'s soft-mask annotation bug: when `PDFPage.draw(with:to:)` (or
+/// `ctx.drawPDFPage` with an internal `cm` offset) renders an annotation whose `/AP /N` activates an
+/// `/ExtGState` `/SMask` transparency group (or soft-masked XObject), CoreGraphics evaluates the
+/// soft-mask buffer in raw untranslated `[0, 0, BBox.width, BBox.height]` device pixels, clipping
+/// away the upper/right portions of the annotation at 1× and even more severely at Retina scales.
+/// Drawing the standalone page with the annotation's placement transform applied on `CGContext`
+/// *outside* `ctx.drawPDFPage` keeps `/Fm0` and `/SMask /G` aligned at every scale and rotation.
+nonisolated private final class PDFStandaloneAppearanceBuilder {
+    private var objects: [Data] = []
+    private var streamIds: [CGPDFStreamRef: Int] = [:]
+    private var dictIds: [CGPDFDictionaryRef: Int] = [:]
+
+    private func allocObject() -> Int {
+        objects.append(Data())
+        return objects.count
+    }
+
+    private func setObject(_ id: Int, _ data: Data) {
+        objects[id - 1] = data
+    }
+
+    static func formatReal(_ value: Double) -> String {
+        if !value.isFinite || abs(value) < 1e-9 { return "0" }
+        var s = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), value)
+        if s.contains(".") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
+        return (s == "-0" || s.isEmpty) ? "0" : s
+    }
+
+    static func encodePDFName(_ raw: UnsafePointer<CChar>) -> String {
+        let len = strlen(raw)
+        var out = "/"
+        out.reserveCapacity(len + 2)
+        let bytes = UnsafeBufferPointer(
+            start: UnsafeRawPointer(raw).assumingMemoryBound(to: UInt8.self),
+            count: len
+        )
+        // ISO 32000-1 §7.3.5: escape whitespace, non-ASCII, '#', and delimiters ()<>[]{}/%
+        for b in bytes {
+            if b < 0x21 || b > 0x7E
+                || b == 0x23 || b == 0x25 || b == 0x28 || b == 0x29
+                || b == 0x2F || b == 0x3C || b == 0x3E
+                || b == 0x5B || b == 0x5D || b == 0x7B || b == 0x7D {
+                out += String(format: "#%02X", b)
+            } else {
+                out.append(Character(UnicodeScalar(b)))
+            }
+        }
+        return out
+    }
+
+    static func encodeHexString(_ str: CGPDFStringRef) -> String {
+        let len = CGPDFStringGetLength(str)
+        guard len > 0, let ptr = CGPDFStringGetBytePtr(str) else { return "<>" }
+        var out = "<"
+        out.reserveCapacity(len * 2 + 2)
+        for i in 0..<len {
+            out += String(format: "%02X", ptr[i])
+        }
+        return out + ">"
+    }
+
+    private func isDocumentStructureDict(_ dict: CGPDFDictionaryRef) -> Bool {
+        var typeName: UnsafePointer<CChar>?
+        if CGPDFDictionaryGetName(dict, "Type", &typeName), let typeName {
+            let t = String(cString: typeName)
+            if t == "Page" || t == "Pages" || t == "Catalog" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func serializeObject(_ obj: CGPDFObjectRef) -> String {
+        switch CGPDFObjectGetType(obj) {
+        case .null:
+            return "null"
+        case .boolean:
+            var b: CGPDFBoolean = 0
+            CGPDFObjectGetValue(obj, .boolean, &b)
+            return b != 0 ? "true" : "false"
+        case .integer:
+            var i: CGPDFInteger = 0
+            CGPDFObjectGetValue(obj, .integer, &i)
+            return "\(i)"
+        case .real:
+            var r: CGPDFReal = 0
+            CGPDFObjectGetValue(obj, .real, &r)
+            return Self.formatReal(Double(r))
+        case .name:
+            var n: UnsafePointer<CChar>?
+            guard CGPDFObjectGetValue(obj, .name, &n), let n else { return "/Null" }
+            return Self.encodePDFName(n)
+        case .string:
+            var s: CGPDFStringRef?
+            guard CGPDFObjectGetValue(obj, .string, &s), let s else { return "<>" }
+            return Self.encodeHexString(s)
+        case .array:
+            var arr: CGPDFArrayRef?
+            guard CGPDFObjectGetValue(obj, .array, &arr), let arr else { return "[]" }
+            let count = CGPDFArrayGetCount(arr)
+            var parts: [String] = []
+            parts.reserveCapacity(count)
+            for idx in 0..<count {
+                var el: CGPDFObjectRef?
+                if CGPDFArrayGetObject(arr, idx, &el), let el {
+                    parts.append(serializeObject(el))
+                } else {
+                    parts.append("null")
+                }
+            }
+            return "[" + parts.joined(separator: " ") + "]"
+        case .dictionary:
+            var dict: CGPDFDictionaryRef?
+            guard CGPDFObjectGetValue(obj, .dictionary, &dict), let dict else { return "null" }
+            if isDocumentStructureDict(dict) { return "null" }
+            if let existing = dictIds[dict] { return "\(existing) 0 R" }
+            let id = allocObject()
+            dictIds[dict] = id
+            let body = serializeDictionaryInline(dict)
+            setObject(id, Data(body.utf8))
+            return "\(id) 0 R"
+        case .stream:
+            var stream: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(obj, .stream, &stream), let stream else { return "null" }
+            return "\(internStream(stream)) 0 R"
+        @unknown default:
+            return "null"
+        }
+    }
+
+    private func serializeDictionaryInline(_ dict: CGPDFDictionaryRef, skipping skipKeys: Set<String> = []) -> String {
+        final class Box {
+            let builder: PDFStandaloneAppearanceBuilder
+            let skipKeys: Set<String>
+            var entries: [String] = []
+            init(builder: PDFStandaloneAppearanceBuilder, skipKeys: Set<String>) {
+                self.builder = builder
+                self.skipKeys = skipKeys
+            }
+        }
+        let box = Box(builder: self, skipKeys: skipKeys)
+        CGPDFDictionaryApplyBlock(dict, { key, value, _ in
+            let keyStr = String(cString: key)
+            if box.skipKeys.contains(keyStr) { return true }
+            if keyStr == "Parent" || keyStr == "P" {
+                var subDict: CGPDFDictionaryRef?
+                if CGPDFObjectGetValue(value, .dictionary, &subDict),
+                   let subDict,
+                   box.builder.isDocumentStructureDict(subDict) {
+                    return true
+                }
+            }
+            box.entries.append("\(PDFStandaloneAppearanceBuilder.encodePDFName(key)) \(box.builder.serializeObject(value))")
+            return true
+        }, Unmanaged.passUnretained(box).toOpaque())
+        return "<< " + box.entries.joined(separator: " ") + " >>"
+    }
+
+    private func dctDecodeParmsString(from dict: CGPDFDictionaryRef) -> String? {
+        var filterName: UnsafePointer<CChar>?
+        if CGPDFDictionaryGetName(dict, "Filter", &filterName),
+           let filterName,
+           String(cString: filterName) == "DCTDecode" {
+            var parmsObj: CGPDFObjectRef?
+            if CGPDFDictionaryGetObject(dict, "DecodeParms", &parmsObj),
+               let parmsObj,
+               CGPDFObjectGetType(parmsObj) == .dictionary {
+                return serializeObject(parmsObj)
+            }
+        }
+        var filterArr: CGPDFArrayRef?
+        var parmsArr: CGPDFArrayRef?
+        if CGPDFDictionaryGetArray(dict, "Filter", &filterArr),
+           CGPDFDictionaryGetArray(dict, "DecodeParms", &parmsArr),
+           let filterArr,
+           let parmsArr,
+           CGPDFArrayGetCount(filterArr) == CGPDFArrayGetCount(parmsArr) {
+            for i in 0..<CGPDFArrayGetCount(filterArr) {
+                var fn: UnsafePointer<CChar>?
+                if CGPDFArrayGetName(filterArr, i, &fn),
+                   let fn,
+                   String(cString: fn) == "DCTDecode" {
+                    var po: CGPDFObjectRef?
+                    if CGPDFArrayGetObject(parmsArr, i, &po),
+                       let po,
+                       CGPDFObjectGetType(po) == .dictionary {
+                        return serializeObject(po)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func internStream(_ stream: CGPDFStreamRef) -> Int {
+        if let existing = streamIds[stream] { return existing }
+        let id = allocObject()
+        streamIds[stream] = id
+
+        var format: CGPDFDataFormat = .raw
+        let streamBytes = (CGPDFStreamCopyData(stream, &format) as Data?) ?? Data()
+
+        var headerEntries = ""
+        if let dict = CGPDFStreamGetDictionary(stream) {
+            let stripped = serializeDictionaryInline(dict, skipping: ["Length", "Filter", "DecodeParms"])
+            headerEntries = String(stripped.dropFirst(3).dropLast(3))
+            if format == .jpegEncoded {
+                headerEntries += " /Filter /DCTDecode"
+                if let parms = dctDecodeParmsString(from: dict) {
+                    headerEntries += " /DecodeParms \(parms)"
+                }
+            } else if format == .JPEG2000 {
+                headerEntries += " /Filter /JPXDecode"
+            }
+        }
+        headerEntries += " /Length \(streamBytes.count)"
+
+        var out = Data("<< \(headerEntries) >>\nstream\n".utf8)
+        out.append(streamBytes)
+        out.append(Data("\nendstream".utf8))
+        setObject(id, out)
+        return id
+    }
+
+    static func getRect(_ dict: CGPDFDictionaryRef, key: String) -> CGRect? {
+        var arr: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(dict, key, &arr),
+              let arr,
+              CGPDFArrayGetCount(arr) >= 4 else {
+            return nil
+        }
+        var vals = [CGFloat](repeating: 0, count: 4)
+        for i in 0..<4 {
+            var r: CGPDFReal = 0
+            var n: CGPDFInteger = 0
+            if CGPDFArrayGetNumber(arr, i, &r) {
+                vals[i] = CGFloat(r)
+            } else if CGPDFArrayGetInteger(arr, i, &n) {
+                vals[i] = CGFloat(n)
+            } else {
+                return nil
+            }
+        }
+        return CGRect(
+            x: min(vals[0], vals[2]),
+            y: min(vals[1], vals[3]),
+            width: abs(vals[2] - vals[0]),
+            height: abs(vals[3] - vals[1])
+        )
+    }
+
+    static func getMatrix(_ dict: CGPDFDictionaryRef, key: String) -> CGAffineTransform {
+        var arr: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(dict, key, &arr),
+              let arr,
+              CGPDFArrayGetCount(arr) >= 6 else {
+            return .identity
+        }
+        var m = [CGFloat](repeating: 0, count: 6)
+        for i in 0..<6 {
+            var r: CGPDFReal = 0
+            var n: CGPDFInteger = 0
+            if CGPDFArrayGetNumber(arr, i, &r) {
+                m[i] = CGFloat(r)
+            } else if CGPDFArrayGetInteger(arr, i, &n) {
+                m[i] = CGFloat(n)
+            } else {
+                return .identity
+            }
+        }
+        return CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5])
+    }
+
+    static func resolveNormalAppearanceStream(for annotDict: CGPDFDictionaryRef) -> CGPDFStreamRef? {
+        var apDict: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(annotDict, "AP", &apDict), let apDict else {
+            return nil
+        }
+        var nStream: CGPDFStreamRef?
+        if CGPDFDictionaryGetStream(apDict, "N", &nStream), let nStream {
+            return nStream
+        }
+        var stateDict: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(apDict, "N", &stateDict), let stateDict {
+            var asName: UnsafePointer<CChar>?
+            if CGPDFDictionaryGetName(annotDict, "AS", &asName), let asName {
+                var stateStream: CGPDFStreamRef?
+                if CGPDFDictionaryGetStream(stateDict, asName, &stateStream), let stateStream {
+                    return stateStream
+                }
+            }
+            // If /AS is omitted and the appearance-state dictionary has exactly one stream, use it.
+            final class SingleStreamBox {
+                var stream: CGPDFStreamRef?
+                var count: Int = 0
+            }
+            let singleBox = SingleStreamBox()
+            CGPDFDictionaryApplyBlock(stateDict, { _, val, _ in
+                var st: CGPDFStreamRef?
+                if CGPDFObjectGetValue(val, .stream, &st), let st {
+                    singleBox.count += 1
+                    singleBox.stream = st
+                    if singleBox.count > 1 { return false }
+                }
+                return true
+            }, Unmanaged.passUnretained(singleBox).toOpaque())
+            if singleBox.count == 1 {
+                return singleBox.stream
+            }
+        }
+        return nil
+    }
+
+    static func formStreamContainsSoftMask(_ stream: CGPDFStreamRef, visited: inout Set<CGPDFStreamRef>) -> Bool {
+        guard visited.insert(stream).inserted,
+              let dict = CGPDFStreamGetDictionary(stream) else {
+            return false
+        }
+        var resources: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources else {
+            return false
+        }
+
+        // 1. /ExtGState entries with a dictionary /SMask (ignore /SMask /None)
+        var extGState: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(resources, "ExtGState", &extGState), let extGState {
+            final class ExtGStateBox {
+                var found = false
+            }
+            let box = ExtGStateBox()
+            CGPDFDictionaryApplyBlock(extGState, { _, gsVal, _ in
+                var gsDict: CGPDFDictionaryRef?
+                if CGPDFObjectGetValue(gsVal, .dictionary, &gsDict), let gsDict {
+                    var smObj: CGPDFObjectRef?
+                    if CGPDFDictionaryGetObject(gsDict, "SMask", &smObj),
+                       let smObj,
+                       CGPDFObjectGetType(smObj) == .dictionary {
+                        box.found = true
+                        return false
+                    }
+                }
+                return true
+            }, Unmanaged.passUnretained(box).toOpaque())
+            if box.found { return true }
+        }
+
+        // 2. /XObject entries with Image /SMask stream or nested /Subtype /Form XObjects
+        var xobjects: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(resources, "XObject", &xobjects), let xobjects {
+            final class XObjectScanBox {
+                var nestedForms: [CGPDFStreamRef] = []
+                var foundImageSMask = false
+            }
+            let scanBox = XObjectScanBox()
+            CGPDFDictionaryApplyBlock(xobjects, { _, xVal, _ in
+                var subStream: CGPDFStreamRef?
+                guard CGPDFObjectGetValue(xVal, .stream, &subStream),
+                      let subStream,
+                      let subDict = CGPDFStreamGetDictionary(subStream) else {
+                    return true
+                }
+                var smObj: CGPDFObjectRef?
+                if CGPDFDictionaryGetObject(subDict, "SMask", &smObj),
+                   let smObj,
+                   CGPDFObjectGetType(smObj) == .stream {
+                    scanBox.foundImageSMask = true
+                    return false
+                }
+                var subtype: UnsafePointer<CChar>?
+                if CGPDFDictionaryGetName(subDict, "Subtype", &subtype),
+                   let subtype,
+                   String(cString: subtype) == "Form" {
+                    scanBox.nestedForms.append(subStream)
+                }
+                return true
+            }, Unmanaged.passUnretained(scanBox).toOpaque())
+            if scanBox.foundImageSMask { return true }
+            for nested in scanBox.nestedForms {
+                if formStreamContainsSoftMask(nested, visited: &visited) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func pageHasSoftMaskAnnotation(_ cgPage: CGPDFPage) -> Bool {
+        guard let pageDict = cgPage.dictionary else { return false }
+        var annotsArr: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(pageDict, "Annots", &annotsArr), let annotsArr else {
+            return false
+        }
+        let count = CGPDFArrayGetCount(annotsArr)
+        for i in 0..<count {
+            var annotDict: CGPDFDictionaryRef?
+            guard CGPDFArrayGetDictionary(annotsArr, i, &annotDict), let annotDict else { continue }
+            var flags: CGPDFInteger = 0
+            _ = CGPDFDictionaryGetInteger(annotDict, "F", &flags)
+            if (flags & 2) != 0 || (flags & 32) != 0 { continue } // Hidden or NoView
+            var subtypePtr: UnsafePointer<CChar>?
+            if CGPDFDictionaryGetName(annotDict, "Subtype", &subtypePtr),
+               let subtypePtr,
+               String(cString: subtypePtr) == "Popup" {
+                continue
+            }
+            if let apStream = resolveNormalAppearanceStream(for: annotDict) {
+                var visited = Set<CGPDFStreamRef>()
+                if formStreamContainsSoftMask(apStream, visited: &visited) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func buildStandaloneAppearance(for apStream: CGPDFStreamRef) -> (document: CGPDFDocument, transformedBox: CGRect)? {
+        guard let formDict = CGPDFStreamGetDictionary(apStream),
+              let bbox = getRect(formDict, key: "BBox"),
+              bbox.width > 1e-6,
+              bbox.height > 1e-6 else {
+            return nil
+        }
+        let formMatrix = getMatrix(formDict, key: "Matrix")
+        let transformedBox = bbox.applying(formMatrix)
+        guard transformedBox.width > 1e-6, transformedBox.height > 1e-6 else { return nil }
+
+        let builder = PDFStandaloneAppearanceBuilder()
+        let fmId = builder.internStream(apStream)
+
+        // IMPORTANT: Do NOT put a `cm` translation inside the standalone PDF content stream;
+        // CoreGraphics double-offsets `/SMask /G` when `/Fm0` is translated inside the PDF.
+        let contentData = Data("q /Fm0 Do Q".utf8)
+        let contentId = builder.allocObject()
+        var contentObj = Data("<< /Length \(contentData.count) >>\nstream\n".utf8)
+        contentObj.append(contentData)
+        contentObj.append(Data("\nendstream".utf8))
+        builder.setObject(contentId, contentObj)
+
+        let pagesId = builder.allocObject()
+        let pageId = builder.allocObject()
+        let catalogId = builder.allocObject()
+
+        let boxStr = "[\(formatReal(Double(transformedBox.minX))) \(formatReal(Double(transformedBox.minY))) \(formatReal(Double(transformedBox.maxX))) \(formatReal(Double(transformedBox.maxY)))]"
+        let pageDictStr = "<< /Type /Page /Parent \(pagesId) 0 R /MediaBox \(boxStr) /Resources << /XObject << /Fm0 \(fmId) 0 R >> >> /Contents \(contentId) 0 R >>"
+
+        builder.setObject(pageId, Data(pageDictStr.utf8))
+        builder.setObject(pagesId, Data("<< /Type /Pages /Kids [\(pageId) 0 R] /Count 1 >>".utf8))
+        builder.setObject(catalogId, Data("<< /Type /Catalog /Pages \(pagesId) 0 R >>".utf8))
+
+        var pdf = Data("%PDF-1.7\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8)
+        var offsets: [Int] = [0]
+        offsets.reserveCapacity(builder.objects.count + 1)
+        for (i, objBody) in builder.objects.enumerated() {
+            offsets.append(pdf.count)
+            pdf.append(Data("\(i + 1) 0 obj\n".utf8))
+            pdf.append(objBody)
+            pdf.append(Data("\nendobj\n".utf8))
+        }
+        let xrefOffset = pdf.count
+        let totalObjs = builder.objects.count + 1
+        var trailer = "xref\n0 \(totalObjs)\n0000000000 65535 f \n"
+        for i in 1..<totalObjs {
+            trailer += String(format: "%010d 00000 n \n", offsets[i])
+        }
+        trailer += "trailer\n<< /Size \(totalObjs) /Root \(catalogId) 0 R >>\nstartxref\n\(xrefOffset)\n%%EOF\n"
+        pdf.append(Data(trailer.utf8))
+
+        guard let provider = CGDataProvider(data: pdf as CFData),
+              let doc = CGPDFDocument(provider) else {
+            return nil
+        }
+        return (doc, transformedBox)
+    }
+}
+
 /// Thread-safe, lazy byte-budgeted LRU zoom-aware `PDFKit` (with `CGPDFDocument` fallback) tile & thumbnail renderer.
 /// - Parses `PDFKit.PDFDocument` lazily on its dedicated serial `renderQueue` (never across threads)
 ///   so annotations (`/Annots` — PencilKit/Freeform ink, Preview markup, stamps, form widgets,
@@ -1012,9 +1494,101 @@ nonisolated final class PDFCanvasCache: @unchecked Sendable {
         ctx.translateBy(x: dx, y: dy)
         ctx.scaleBy(x: scale, y: scale)
         ctx.interpolationQuality = .high
-        // Do NOT also concatenate `page.transform(for: box)` — `PDFPage.draw(with: box, to: ctx)`
-        // already applies box origin translation and page rotation internally.
-        page.draw(with: box, to: ctx)
+
+        // Fast path: 99.9% of pages have no soft-masked annotation appearance streams.
+        guard let cgPage = page.pageRef,
+              PDFStandaloneAppearanceBuilder.pageHasSoftMaskAnnotation(cgPage) else {
+            // Do NOT also concatenate `page.transform(for: box)` — `PDFPage.draw(with: box, to: ctx)`
+            // already applies box origin translation and page rotation internally.
+            page.draw(with: box, to: ctx)
+            ctx.restoreGState()
+            return
+        }
+
+        // Soft-mask path: draw base page `/Contents` first (some PDFs paint an opaque white background
+        // inside `/Contents`), then draw annotations in exact back-to-front `/Annots` Z-order.
+        let cgBox: CGPDFBox = (box == .cropBox) ? .cropBox : .mediaBox
+        let natRect = CGRect(origin: .zero, size: natSize)
+        let extraRot = Int32(((page.rotation - Int(cgPage.rotationAngle)) % 360 + 360) % 360)
+        let unitTransform = cgPage.getDrawingTransform(cgBox, rect: natRect, rotate: extraRot, preserveAspectRatio: true)
+
+        ctx.saveGState()
+        ctx.concatenate(unitTransform)
+        ctx.drawPDFPage(cgPage)
+        ctx.restoreGState()
+
+        let kitAnnots = page.annotations
+        var annotsArr: CGPDFArrayRef?
+        if let pageDict = cgPage.dictionary,
+           CGPDFDictionaryGetArray(pageDict, "Annots", &annotsArr),
+           let annotsArr {
+            let count = CGPDFArrayGetCount(annotsArr)
+            let exactMatch = (kitAnnots.count == count)
+            for i in 0..<count {
+                var annotDict: CGPDFDictionaryRef?
+                guard CGPDFArrayGetDictionary(annotsArr, i, &annotDict), let annotDict else { continue }
+                var flags: CGPDFInteger = 0
+                _ = CGPDFDictionaryGetInteger(annotDict, "F", &flags)
+                if (flags & 2) != 0 || (flags & 32) != 0 { continue } // Hidden or NoView
+                var subtypePtr: UnsafePointer<CChar>?
+                if CGPDFDictionaryGetName(annotDict, "Subtype", &subtypePtr),
+                   let subtypePtr,
+                   String(cString: subtypePtr) == "Popup" {
+                    continue
+                }
+                if exactMatch && !kitAnnots[i].shouldDisplay {
+                    continue
+                }
+
+                let apStream = PDFStandaloneAppearanceBuilder.resolveNormalAppearanceStream(for: annotDict)
+                let needsStandalone: Bool = apStream.map {
+                    var visited = Set<CGPDFStreamRef>()
+                    return PDFStandaloneAppearanceBuilder.formStreamContainsSoftMask($0, visited: &visited)
+                } ?? false
+
+                if (needsStandalone || !exactMatch),
+                   let apStream,
+                   let annotRect = PDFStandaloneAppearanceBuilder.getRect(annotDict, key: "Rect"),
+                   annotRect.width > 1e-6,
+                   annotRect.height > 1e-6,
+                   let built = PDFStandaloneAppearanceBuilder.buildStandaloneAppearance(for: apStream),
+                   let standalonePage = built.document.page(at: 1) {
+                    let tBox = built.transformedBox
+                    let sx = annotRect.width / tBox.width
+                    let sy = annotRect.height / tBox.height
+                    let tx = annotRect.minX - tBox.minX * sx
+                    let ty = annotRect.minY - tBox.minY * sy
+
+                    ctx.saveGState()
+                    ctx.concatenate(unitTransform)
+                    ctx.clip(to: annotRect)
+                    ctx.concatenate(CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty))
+                    ctx.drawPDFPage(standalonePage)
+                    ctx.restoreGState()
+                } else if exactMatch {
+                    // IMPORTANT: `PDFAnnotation.draw(with: box, in: ctx)` ALREADY applies
+                    // `page.transform(for: box)` internally. Do NOT concatenate `unitTransform` here.
+                    ctx.saveGState()
+                    kitAnnots[i].draw(with: box, in: ctx)
+                    ctx.restoreGState()
+                }
+            }
+
+            if !exactMatch {
+                for kitAnnot in kitAnnots where kitAnnot.shouldDisplay && !kitAnnot.hasAppearanceStream {
+                    ctx.saveGState()
+                    kitAnnot.draw(with: box, in: ctx)
+                    ctx.restoreGState()
+                }
+            }
+        } else {
+            for kitAnnot in kitAnnots where kitAnnot.shouldDisplay {
+                ctx.saveGState()
+                kitAnnot.draw(with: box, in: ctx)
+                ctx.restoreGState()
+            }
+        }
+
         ctx.restoreGState()
     }
 

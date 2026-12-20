@@ -6023,4 +6023,151 @@ final class WhiteboardTests: XCTestCase {
         let parsed = MarkdownDocumentEngine.parse("![leak](../../secret.png)", baseDirectoryURL: subDir)
         XCTAssertFalse(parsed.bodyHTML.contains("data:image/png;base64,"))
     }
+
+    func testPDFStampAnnotationWithSoftMaskRendersFullUnclippedBoundsAtRetinaScale() throws {
+        // Build a valid 1-page PDF (400 x 300) with an opaque white background in /Contents
+        // and two annotations in back-to-front order:
+        // - Annot[0]: /Stamp at /Rect [50 60 350 260] (300 x 200) whose /AP /N uses /ExtGState /Gs1
+        //   with a luminosity /SMask transparency group /G (all-opaque white) filling solid blue.
+        // - Annot[1]: /Stamp (no /SMask) at /Rect [180 130 220 170] filling solid red on top.
+        func makeStreamObject(_ dictEntries: String, body: String) -> Data {
+            let bodyData = Data(body.utf8)
+            var d = Data("<< \(dictEntries) /Length \(bodyData.count) >>\nstream\n".utf8)
+            d.append(bodyData)
+            d.append(Data("\nendstream".utf8))
+            return d
+        }
+
+        let maskGroupBody = "1 g 0 0 300 200 re f"
+        let stampBlueBody = "q /Gs1 gs 0 0.35 0.85 rg 0 0 300 200 re f Q"
+        let stampRedBody = "0.9 0.1 0.1 rg 0 0 40 40 re f"
+        let pageContentBody = "1 1 1 rg 0 0 400 300 re f"
+
+        let objects: [Data] = [
+            // 1: Catalog
+            Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+            // 2: Pages
+            Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
+            // 3: Page
+            Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Annots [8 0 R 10 0 R] >>".utf8),
+            // 4: Page /Contents (opaque white fill)
+            makeStreamObject("", body: pageContentBody),
+            // 5: /SMask /G transparency group Form XObject
+            makeStreamObject(
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 300 200] /Group << /S /Transparency /CS /DeviceGray /I true /K false >>",
+                body: maskGroupBody
+            ),
+            // 6: /ExtGState /Gs1 referencing /SMask /G
+            Data("<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >>".utf8),
+            // 7: Annot[0] /AP /N Form XObject
+            makeStreamObject(
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 300 200] /Resources << /ExtGState << /Gs1 6 0 R >> >>",
+                body: stampBlueBody
+            ),
+            // 8: Annot[0] (/Subtype /Stamp with /SMask)
+            Data("<< /Type /Annot /Subtype /Stamp /Rect [50 60 350 260] /F 4 /AP << /N 7 0 R >> >>".utf8),
+            // 9: Annot[1] /AP /N Form XObject (plain red overlay, no /SMask)
+            makeStreamObject(
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 40 40] /Resources << >>",
+                body: stampRedBody
+            ),
+            // 10: Annot[1] (/Subtype /Stamp on top of Annot[0])
+            Data("<< /Type /Annot /Subtype /Stamp /Rect [180 130 220 170] /F 4 /AP << /N 9 0 R >> >>".utf8),
+        ]
+
+        var syntheticPDF = Data("%PDF-1.7\n".utf8)
+        var offsets: [Int] = [0]
+        for (i, obj) in objects.enumerated() {
+            offsets.append(syntheticPDF.count)
+            syntheticPDF.append(Data("\(i + 1) 0 obj\n".utf8))
+            syntheticPDF.append(obj)
+            syntheticPDF.append(Data("\nendobj\n".utf8))
+        }
+        let xrefOffset = syntheticPDF.count
+        let total = objects.count + 1
+        var trailer = "xref\n0 \(total)\n0000000000 65535 f \n"
+        for i in 1..<total {
+            trailer += String(format: "%010d 00000 n \n", offsets[i])
+        }
+        trailer += "trailer\n<< /Size \(total) /Root 1 0 R >>\nstartxref\n\(xrefOffset)\n%%EOF\n"
+        syntheticPDF.append(Data(trailer.utf8))
+
+        func extractRGBAPixels(from image: CGImage) throws -> (bytes: [UInt8], width: Int, height: Int) {
+            let w = image.width
+            let h = image.height
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &bytes,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return (bytes, w, h)
+        }
+
+        func pixel(_ buf: [UInt8], width: Int, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let idx = (y * width + x) * 4
+            return (buf[idx], buf[idx + 1], buf[idx + 2])
+        }
+
+        // 1. Standard 2x Retina render (800 x 600)
+        let img = try XCTUnwrap(PDFCanvasCache.renderPageCGImage(
+            pdfData: syntheticPDF,
+            pageIndex: 0,
+            pixelWidth: 800,
+            pixelHeight: 600,
+            smartInvert: false
+        ))
+        XCTAssertEqual(img.width, 800)
+        XCTAssertEqual(img.height, 600)
+
+        let rgba = try extractRGBAPixels(from: img)
+        // Annot[0] /Rect [50, 60, 350, 260] -> bitmap top-down x ∈ [100..700], y ∈ [80..480]
+        let blueSamples: [(String, Int, Int)] = [
+            ("upper-left", 140, 120),
+            ("upper-right", 660, 120),
+            ("lower-left", 140, 440),
+            ("lower-right", 660, 440),
+        ]
+        for (label, x, y) in blueSamples {
+            let p = pixel(rgba.bytes, width: rgba.width, x: x, y: y)
+            XCTAssertGreaterThan(p.b, 180, "Expected blue stamp in \(label) quadrant (\(x), \(y)), got RGB(\(p.r), \(p.g), \(p.b))")
+            XCTAssertLessThan(p.r, 40, "Expected blue stamp in \(label) quadrant (\(x), \(y)), got RGB(\(p.r), \(p.g), \(p.b))")
+        }
+
+        // Exterior white margins
+        for (label, x, y) in [("top-left margin", 40, 40), ("bottom-right margin", 760, 560)] {
+            let p = pixel(rgba.bytes, width: rgba.width, x: x, y: y)
+            XCTAssertGreaterThan(p.r, 245, "Expected white \(label), got RGB(\(p.r), \(p.g), \(p.b))")
+            XCTAssertGreaterThan(p.g, 245, "Expected white \(label), got RGB(\(p.r), \(p.g), \(p.b))")
+            XCTAssertGreaterThan(p.b, 245, "Expected white \(label), got RGB(\(p.r), \(p.g), \(p.b))")
+        }
+
+        // Z-order overlay Annot[1] center at PDF (200, 150) -> bitmap (400, 300)
+        let centerRed = pixel(rgba.bytes, width: rgba.width, x: 400, y: 300)
+        XCTAssertGreaterThan(centerRed.r, 190, "Expected red Annot[1] above blue Annot[0], got RGB(\(centerRed.r), \(centerRed.g), \(centerRed.b))")
+        XCTAssertLessThan(centerRed.b, 50, "Expected red Annot[1] above blue Annot[0], got RGB(\(centerRed.r), \(centerRed.g), \(centerRed.b))")
+
+        // 2. Smart Invert 2x Retina render (800 x 600)
+        let invertedImg = try XCTUnwrap(PDFCanvasCache.renderPageCGImage(
+            pdfData: syntheticPDF,
+            pageIndex: 0,
+            pixelWidth: 800,
+            pixelHeight: 600,
+            smartInvert: true
+        ))
+        XCTAssertEqual(invertedImg.width, 800)
+        XCTAssertEqual(invertedImg.height, 600)
+        let invRGBA = try extractRGBAPixels(from: invertedImg)
+        let invBg = pixel(invRGBA.bytes, width: invRGBA.width, x: 40, y: 40)
+        let invStamp = pixel(invRGBA.bytes, width: invRGBA.width, x: 660, y: 120)
+        let diff = abs(Int(invStamp.r) - Int(invBg.r))
+            + abs(Int(invStamp.g) - Int(invBg.g))
+            + abs(Int(invStamp.b) - Int(invBg.b))
+        XCTAssertGreaterThan(diff, 60, "Expected smart-inverted upper-right stamp pixel to differ from background")
+    }
 }
