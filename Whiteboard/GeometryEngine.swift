@@ -315,7 +315,7 @@ nonisolated enum GeometryEngine {
 
     /// Shrink-free corner-preserving Taubin polyline smoother with strictly pinned endpoints.
     static func smoothStrokePoints(_ points: [CGPoint], amount: CGFloat) -> [CGPoint] {
-        guard points.count >= 4, amount > 1e-4 else { return points }
+        guard points.count >= 4, amount.isFinite else { return points }
         return TissueCoreBridge.smoothStrokePoints(points, amount: amount)
     }
 

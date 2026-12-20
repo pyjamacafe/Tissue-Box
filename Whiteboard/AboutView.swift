@@ -55,8 +55,6 @@ struct AboutView: View {
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: 72, height: 72)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
 
         VStack(spacing: 4) {
             Text("Whiteboard")

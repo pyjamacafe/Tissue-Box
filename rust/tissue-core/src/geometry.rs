@@ -340,15 +340,21 @@ pub fn smooth_catmull_rom(points: &[Point]) -> Vec<Point> {
     result
 }
 
-/// Shrink-free corner-preserving Taubin polyline smoother (2 passes of `lambda` / `mu`)
-/// with strictly pinned endpoints and spacing/ratio guards so handwriting curves stay fluid
-/// while sharp corners and sparse geometric shapes stay crisp.
+/// Shrink-free corner-preserving Taubin polyline smoother with strictly pinned endpoints
+/// and spacing/ratio guards so handwriting curves stay fluid while sharp corners and sparse
+/// geometric shapes stay crisp.
+///
+/// Recalibrated slider scale (`amount` clamped to `[0.0, 1.0]`):
+/// - `0.0` maps to previous `0.5` baseline (2 passes: `lambda = 0.24, mu = -0.16`).
+/// - `0.5` maps to previous `1.0` level (2 passes: `lambda = 0.48, mu = -0.32`).
+/// - `0.5..=1.0` adds up to 14 zero-overshoot shrink-free Taubin passes (`lambda = 0.45, mu = -0.45`).
 pub fn smooth_stroke_points(points: &[Point], amount: f64) -> Vec<Point> {
     let n = points.len();
-    if n < 4 || !amount.is_finite() || amount <= 1e-4 {
+    if n < 4 || !amount.is_finite() {
         return points.to_vec();
     }
     let s = amount.clamp(0.0, 1.0);
+    let base = (0.5 + s).min(1.0);
 
     let cos_sharp = (70.0 * PI / 180.0).cos();
     let cos_gentle = (20.0 * PI / 180.0).cos();
@@ -376,12 +382,10 @@ pub fn smooth_stroke_points(points: &[Point], amount: f64) -> Vec<Point> {
         lock_weight[i] = corner_f * ratio_f * sparse_f;
     }
 
-    let lambda = 0.48 * s;
-    let mu = -0.32 * s;
-    let mut cur = points.to_vec();
-    let mut next_buf = cur.clone();
-
-    for _ in 0..2 {
+    let apply_taubin_pass = |cur: &mut Vec<Point>,
+                             next_buf: &mut Vec<Point>,
+                             lambda: f64,
+                             mu: f64| {
         for &k in &[lambda, mu] {
             next_buf[0] = points[0];
             next_buf[n - 1] = points[n - 1];
@@ -398,7 +402,29 @@ pub fn smooth_stroke_points(points: &[Point], amount: f64) -> Vec<Point> {
                     );
                 }
             }
-            std::mem::swap(&mut cur, &mut next_buf);
+            std::mem::swap(cur, next_buf);
+        }
+    };
+
+    let mut cur = points.to_vec();
+    let mut next_buf = cur.clone();
+
+    let base_lambda = 0.48 * base;
+    let base_mu = -0.32 * base;
+    for _ in 0..2 {
+        apply_taubin_pass(&mut cur, &mut next_buf, base_lambda, base_mu);
+    }
+
+    if s > 0.5 {
+        let extra = (s - 0.5) * 2.0;
+        let total = extra * 14.0;
+        let full = total.floor() as usize;
+        let rem = total - full as f64;
+        for _ in 0..full {
+            apply_taubin_pass(&mut cur, &mut next_buf, 0.45, -0.45);
+        }
+        if rem > 1e-4 {
+            apply_taubin_pass(&mut cur, &mut next_buf, 0.45 * rem, -0.45 * rem);
         }
     }
 

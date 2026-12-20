@@ -224,29 +224,45 @@ describe('GeometryEngine', () => {
   });
 
   it('smooths jitter with shrink-free Taubin pass while preserving corners, endpoints, and settings', () => {
-    expect(DEFAULT_STROKE_SMOOTHING).toBeCloseTo(0.35, 6);
+    expect(DEFAULT_STROKE_SMOOTHING).toBeCloseTo(0.5, 6);
     expect(clampStrokeSmoothing(-1)).toBe(0);
     expect(clampStrokeSmoothing(2)).toBe(1);
-    expect(clampStrokeSmoothing(Number.NaN)).toBeCloseTo(0.35, 6);
-    expect(describeStrokeSmoothing(0)).toBe('Off');
-    expect(describeStrokeSmoothing(0.2)).toBe('Subtle');
-    expect(describeStrokeSmoothing(0.35)).toBe('Natural');
-    expect(describeStrokeSmoothing(0.7)).toBe('Smooth');
-    expect(describeStrokeSmoothing(0.95)).toBe('Silky');
+    expect(clampStrokeSmoothing(Number.NaN)).toBeCloseTo(0.5, 6);
+    expect(describeStrokeSmoothing(0)).toBe('Light');
+    expect(describeStrokeSmoothing(0.25)).toBe('Natural');
+    expect(describeStrokeSmoothing(0.5)).toBe('Smooth');
+    expect(describeStrokeSmoothing(0.75)).toBe('Silky');
+    expect(describeStrokeSmoothing(0.95)).toBe('Ultra');
 
     const jitter: Point[] = Array.from({ length: 16 }, (_, i) => ({
       x: i * 4,
       y: i % 2 === 0 ? 0 : 1.5,
     }));
-    expect(smoothStrokePoints(jitter, 0)).toEqual(jitter);
-    const s35 = smoothStrokePoints(jitter, 0.35);
-    const s85 = smoothStrokePoints(jitter, 0.85);
-    expect(s35[0]).toEqual(jitter[0]);
-    expect(s35[s35.length - 1]).toEqual(jitter[jitter.length - 1]);
     const yEnergy = (pts: Point[]) =>
       pts.slice(1).reduce((acc, p, idx) => acc + Math.abs(p.y - pts[idx].y), 0);
-    expect(yEnergy(s35)).toBeLessThan(yEnergy(jitter));
-    expect(yEnergy(s85)).toBeLessThan(yEnergy(s35));
+
+    const s0 = smoothStrokePoints(jitter, 0);
+    const s50 = smoothStrokePoints(jitter, 0.5);
+    const s100 = smoothStrokePoints(jitter, 1.0);
+    for (const res of [s0, s50, s100]) {
+      expect(res[0]).toEqual(jitter[0]);
+      expect(res[res.length - 1]).toEqual(jitter[jitter.length - 1]);
+    }
+    expect(yEnergy(s0)).toBeLessThan(yEnergy(jitter));
+    expect(yEnergy(s50)).toBeLessThan(yEnergy(s0));
+    expect(yEnergy(s100)).toBeLessThan(yEnergy(s50));
+
+    // Medium-frequency hand wobble reduces substantially above 50%
+    const wobble: Point[] = Array.from({ length: 36 }, (_, i) => ({
+      x: i * 4,
+      y: 3.0 * Math.sin((i * Math.PI) / 3.0),
+    }));
+    const w0 = smoothStrokePoints(wobble, 0);
+    const w50 = smoothStrokePoints(wobble, 0.5);
+    const w100 = smoothStrokePoints(wobble, 1.0);
+    expect(yEnergy(w0)).toBeLessThan(yEnergy(wobble));
+    expect(yEnergy(w50)).toBeLessThan(yEnergy(w0));
+    expect(yEnergy(w100)).toBeLessThan(yEnergy(w50) * 0.8);
 
     // 90° sharp corner remains crisp
     const corner: Point[] = [
@@ -262,30 +278,44 @@ describe('GeometryEngine', () => {
     expect(cornerS[3].x).toBeCloseTo(30, 8);
     expect(cornerS[3].y).toBeCloseTo(0, 8);
 
+    // Circle stays shrink-free even at 100%
+    const r = 40;
+    const circle: Point[] = Array.from({ length: 36 }, (_, i) => {
+      const a = (i / 35) * 2 * Math.PI;
+      return { x: 100 + r * Math.cos(a), y: 100 + r * Math.sin(a) };
+    });
+    const circleS = smoothStrokePoints(circle, 1.0);
+    const avgR = circleS.reduce((acc, p) => acc + Math.hypot(p.x - 100, p.y - 100), 0) / circleS.length;
+    expect(avgR).toBeGreaterThan(r * 0.92);
+
     // DrawingStore end-to-end smoothing + portable settings round-trip
     const store = new DrawingStore();
-    expect(store.getSnapshot().appSettings.strokeSmoothing).toBeCloseTo(0.35, 6);
+    expect(store.getSnapshot().appSettings.strokeSmoothing).toBeCloseTo(0.5, 6);
     store.setAppSettings({ strokeSmoothing: 0.75 });
     const exported = store.exportSettingsJson();
     store.setAppSettings({ strokeSmoothing: 0.1 });
     store.importSettingsJson(exported);
     expect(store.getSnapshot().appSettings.strokeSmoothing).toBeCloseTo(0.75, 6);
 
-    store.setAppSettings({ strokeSmoothing: 0 });
-    store.beginStroke(jitter[0], false);
-    for (const p of jitter.slice(1)) store.addStrokePoint(p);
-    store.endStroke();
-    const raw = store.getSnapshot().strokes[store.getSnapshot().strokes.length - 1];
-    expect(raw.points).toEqual(jitter);
-
-    store.setAppSettings({ strokeSmoothing: 0.35 });
-    store.beginStroke(jitter[0], false);
-    for (const p of jitter.slice(1)) store.addStrokePoint(p);
-    store.endStroke();
-    const smoothed = store.getSnapshot().strokes[store.getSnapshot().strokes.length - 1];
-    expect(yEnergy(smoothed.points)).toBeLessThan(yEnergy(raw.points));
-    expect(smoothed.points[0]).toEqual(jitter[0]);
-    expect(smoothed.points[smoothed.points.length - 1]).toEqual(jitter[jitter.length - 1]);
+    const drawWobble = (amount: number) => {
+      store.setAppSettings({ strokeSmoothing: amount });
+      store.beginStroke(wobble[0], false);
+      for (const p of wobble.slice(1)) store.addStrokePoint(p);
+      store.endStroke();
+      return store.getSnapshot().strokes[store.getSnapshot().strokes.length - 1];
+    };
+    const st0 = drawWobble(0);
+    const st50 = drawWobble(0.5);
+    const st100 = drawWobble(1.0);
+    expect(yEnergy(st0.points)).toBeLessThan(yEnergy(wobble));
+    expect(yEnergy(st50.points)).toBeLessThan(yEnergy(st0.points));
+    expect(yEnergy(st100.points)).toBeLessThan(yEnergy(st50.points));
+    for (const st of [st0, st50, st100]) {
+      expect(st.points[0].x).toBeCloseTo(wobble[0].x, 6);
+      expect(st.points[0].y).toBeCloseTo(wobble[0].y, 6);
+      expect(st.points[st.points.length - 1].x).toBeCloseTo(wobble[wobble.length - 1].x, 6);
+      expect(st.points[st.points.length - 1].y).toBeCloseTo(wobble[wobble.length - 1].y, 6);
+    }
   });
 
   it('supports SpatialHashGrid incremental sync and query', () => {

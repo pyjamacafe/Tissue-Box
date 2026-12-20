@@ -464,17 +464,23 @@ export function smoothCatmullRom(points: Point[]): Point[] {
 }
 
 /**
- * Shrink-free corner-preserving Taubin polyline smoother (2 passes of `lambda` / `mu`)
- * with strictly pinned endpoints and spacing/ratio guards. Delegates to Rust/WASM when initialized.
+ * Shrink-free corner-preserving Taubin polyline smoother with strictly pinned endpoints
+ * and spacing/ratio guards. Delegates to Rust/WASM when initialized.
+ *
+ * Recalibrated slider scale (`amount` clamped to `[0, 1]`):
+ * - `0.0` maps to previous `0.5` baseline (2 passes: `lambda = 0.24, mu = -0.16`).
+ * - `0.5` maps to previous `1.0` level (2 passes: `lambda = 0.48, mu = -0.32`).
+ * - `0.5..1.0` adds up to 14 zero-overshoot shrink-free Taubin passes (`lambda = 0.45, mu = -0.45`).
  */
 export function smoothStrokePoints(points: Point[], amount: number): Point[] {
   const n = points.length;
-  if (n < 4 || !Number.isFinite(amount) || amount <= 1e-4) return points;
+  if (n < 4 || !Number.isFinite(amount)) return points;
   if (isTissueCoreInitialized()) {
     return unflattenPoints(wasm_smooth_stroke_points(flattenPoints(points), amount));
   }
 
   const s = Math.max(0, Math.min(1, amount));
+  const base = Math.min(0.5 + s, 1.0);
   const cosSharp = Math.cos((70 * Math.PI) / 180);
   const cosGentle = Math.cos((20 * Math.PI) / 180);
   const lockWeight = new Float64Array(n);
@@ -499,12 +505,10 @@ export function smoothStrokePoints(points: Point[], amount: number): Point[] {
     lockWeight[i] = cornerF * ratioF * sparseF;
   }
 
-  const lambda = 0.48 * s;
-  const mu = -0.32 * s;
   let cur: Point[] = points.map((p) => ({ x: p.x, y: p.y }));
   let nextBuf: Point[] = cur.map((p) => ({ x: p.x, y: p.y }));
 
-  for (let pass = 0; pass < 2; pass++) {
+  const applyTaubinPass = (lambda: number, mu: number) => {
     for (const k of [lambda, mu]) {
       nextBuf[0] = points[0];
       nextBuf[n - 1] = points[n - 1];
@@ -524,6 +528,25 @@ export function smoothStrokePoints(points: Point[], amount: number): Point[] {
       const tmp = cur;
       cur = nextBuf;
       nextBuf = tmp;
+    }
+  };
+
+  const baseLambda = 0.48 * base;
+  const baseMu = -0.32 * base;
+  for (let pass = 0; pass < 2; pass++) {
+    applyTaubinPass(baseLambda, baseMu);
+  }
+
+  if (s > 0.5) {
+    const extra = (s - 0.5) * 2.0;
+    const total = extra * 14.0;
+    const full = Math.floor(total);
+    const rem = total - full;
+    for (let pass = 0; pass < full; pass++) {
+      applyTaubinPass(0.45, -0.45);
+    }
+    if (rem > 1e-4) {
+      applyTaubinPass(0.45 * rem, -0.45 * rem);
     }
   }
   return cur;

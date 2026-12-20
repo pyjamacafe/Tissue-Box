@@ -105,7 +105,10 @@ describe('P1 Web Canvas Performance — Selectors, Live Channel, Fast-Paths & Ca
     expect(store.getSnapshot().committedRevision).toBe(revBeforeCommit + 1);
     expect(store.getSnapshot().currentStroke).toBeNull();
     expect(store.getSnapshot().strokes).toHaveLength(1);
-    expect(store.getSnapshot().strokes[0].points).toHaveLength(5);
+    const committedPts = store.getSnapshot().strokes[0].points;
+    expect(committedPts.length).toBeGreaterThanOrEqual(5);
+    expect(committedPts[0]).toEqual({ x: 0, y: 0 });
+    expect(committedPts[committedPts.length - 1]).toEqual({ x: 40, y: 20 });
 
     // 2. Shape drag
     store.selectTool('shape');

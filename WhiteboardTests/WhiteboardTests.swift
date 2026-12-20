@@ -6174,15 +6174,15 @@ final class WhiteboardTests: XCTestCase {
     func testStrokeSmoothingSettingPersistenceCornerPreservationAndJitterReduction() throws {
         // 1. Default, clamping, descriptors, and JSON round-trip
         var settings = AppSettings()
-        XCTAssertEqual(settings.strokeSmoothing, 0.35, accuracy: 1e-6)
+        XCTAssertEqual(settings.strokeSmoothing, 0.50, accuracy: 1e-6)
         XCTAssertEqual(AppSettings.clampedStrokeSmoothing(-1.0), 0.0)
         XCTAssertEqual(AppSettings.clampedStrokeSmoothing(2.5), 1.0)
-        XCTAssertEqual(AppSettings.clampedStrokeSmoothing(.nan), 0.35)
-        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.0), "Off")
-        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.2), "Subtle")
-        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.35), "Natural")
-        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.7), "Smooth")
-        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.95), "Silky")
+        XCTAssertEqual(AppSettings.clampedStrokeSmoothing(.nan), 0.50)
+        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.0), "Light")
+        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.25), "Natural")
+        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.50), "Smooth")
+        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.75), "Silky")
+        XCTAssertEqual(AppSettings.strokeSmoothingDescriptor(for: 0.95), "Ultra")
 
         settings.strokeSmoothing = 0.65
         let encoded = try JSONEncoder().encode(settings)
@@ -6197,18 +6197,34 @@ final class WhiteboardTests: XCTestCase {
         try model.importSettingsData(portableData)
         XCTAssertEqual(model.appSettings.strokeSmoothing, 0.75, accuracy: 1e-6)
 
-        // 2. GeometryEngine.smoothStrokePoints reduces jitter, pins endpoints, preserves 90° corners, and no-ops at 0
+        // 2. GeometryEngine.smoothStrokePoints monotonically smooths from 0% (old 50%) -> 50% (old 100%) -> 100% (ultra),
+        //    pins endpoints, and preserves 90° corners.
         let jitter: [CGPoint] = (0..<16).map { i in
             CGPoint(x: CGFloat(i) * 4.0, y: i % 2 == 0 ? 0.0 : 1.5)
         }
-        XCTAssertEqual(GeometryEngine.smoothStrokePoints(jitter, amount: 0.0), jitter)
-        let smoothed = GeometryEngine.smoothStrokePoints(jitter, amount: 0.6)
-        XCTAssertEqual(smoothed.first, jitter.first)
-        XCTAssertEqual(smoothed.last, jitter.last)
         let yEnergy: ([CGPoint]) -> CGFloat = { pts in
             zip(pts, pts.dropFirst()).reduce(0) { $0 + abs($1.1.y - $1.0.y) }
         }
-        XCTAssertLessThan(yEnergy(smoothed), yEnergy(jitter))
+        let s0 = GeometryEngine.smoothStrokePoints(jitter, amount: 0.0)
+        let s50 = GeometryEngine.smoothStrokePoints(jitter, amount: 0.5)
+        let s100 = GeometryEngine.smoothStrokePoints(jitter, amount: 1.0)
+        for res in [s0, s50, s100] {
+            XCTAssertEqual(res.first, jitter.first)
+            XCTAssertEqual(res.last, jitter.last)
+        }
+        XCTAssertLessThan(yEnergy(s0), yEnergy(jitter))
+        XCTAssertLessThan(yEnergy(s50), yEnergy(s0))
+        XCTAssertLessThan(yEnergy(s100), yEnergy(s50))
+
+        let wobble: [CGPoint] = (0..<36).map { i in
+            CGPoint(x: CGFloat(i) * 4.0, y: 3.0 * sin(CGFloat(i) * .pi / 3.0))
+        }
+        let w0 = GeometryEngine.smoothStrokePoints(wobble, amount: 0.0)
+        let w50 = GeometryEngine.smoothStrokePoints(wobble, amount: 0.5)
+        let w100 = GeometryEngine.smoothStrokePoints(wobble, amount: 1.0)
+        XCTAssertLessThan(yEnergy(w0), yEnergy(wobble))
+        XCTAssertLessThan(yEnergy(w50), yEnergy(w0))
+        XCTAssertLessThan(yEnergy(w100), yEnergy(w50) * 0.8)
 
         let corner: [CGPoint] = [
             CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 20, y: 0),
@@ -6219,29 +6235,28 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(smoothedCorner[3].x, 30, accuracy: 1e-10)
         XCTAssertEqual(smoothedCorner[3].y, 0, accuracy: 1e-10)
 
-        // 3. DrawingModel end-to-end: smooths at 0.35, preserves raw at 0.0, leaves snapped shapes untouched
+        // 3. DrawingModel end-to-end: smooths monotonically at 0.0, 0.5, 1.0 with pinned endpoints
         model.createBoard(name: "smoothing-test")
         model.selectTool(.pen)
-        model.appSettings.strokeSmoothing = 0.0
-        model.beginStroke(at: jitter[0], isEraser: false)
-        for p in jitter.dropFirst() { model.addPoint(p) }
-        model.endStroke()
-        let rawStroke = try XCTUnwrap(model.strokes.last)
-        XCTAssertEqual(rawStroke.points.count, jitter.count)
-        for (a, b) in zip(rawStroke.points, jitter) {
-            XCTAssertEqual(a.x, b.x, accuracy: 1e-6)
-            XCTAssertEqual(a.y, b.y, accuracy: 1e-6)
+        let drawWobble: (Double) throws -> Stroke = { amount in
+            model.appSettings.strokeSmoothing = amount
+            model.beginStroke(at: wobble[0], isEraser: false)
+            for p in wobble.dropFirst() { model.addPoint(p) }
+            model.endStroke()
+            return try XCTUnwrap(model.strokes.last)
         }
-
-        model.appSettings.strokeSmoothing = 0.35
-        model.beginStroke(at: jitter[0], isEraser: false)
-        for p in jitter.dropFirst() { model.addPoint(p) }
-        model.endStroke()
-        let smoothStroke = try XCTUnwrap(model.strokes.last)
-        XCTAssertLessThan(yEnergy(smoothStroke.points), yEnergy(rawStroke.points))
-        XCTAssertEqual(smoothStroke.points.first!.x, jitter.first!.x, accuracy: 1e-6)
-        XCTAssertEqual(smoothStroke.points.last!.x, jitter.last!.x, accuracy: 1e-6)
-        XCTAssertEqual(smoothStroke.points.last!.y, jitter.last!.y, accuracy: 1e-6)
+        let stroke0 = try drawWobble(0.0)
+        let stroke50 = try drawWobble(0.5)
+        let stroke100 = try drawWobble(1.0)
+        XCTAssertLessThan(yEnergy(stroke0.points), yEnergy(wobble))
+        XCTAssertLessThan(yEnergy(stroke50.points), yEnergy(stroke0.points))
+        XCTAssertLessThan(yEnergy(stroke100.points), yEnergy(stroke50.points))
+        for st in [stroke0, stroke50, stroke100] {
+            XCTAssertEqual(st.points.first!.x, wobble.first!.x, accuracy: 1e-6)
+            XCTAssertEqual(st.points.first!.y, wobble.first!.y, accuracy: 1e-6)
+            XCTAssertEqual(st.points.last!.x, wobble.last!.x, accuracy: 1e-6)
+            XCTAssertEqual(st.points.last!.y, wobble.last!.y, accuracy: 1e-6)
+        }
 
         // Draw-&-Hold snapped shape must not be smoothed
         model.appSettings.strokeSmoothing = 1.0

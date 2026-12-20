@@ -1822,7 +1822,7 @@ struct AppSettings: Codable, Equatable {
         return min(max(value, canvasBackgroundSizeRange.lowerBound), canvasBackgroundSizeRange.upperBound)
     }
 
-    static let defaultStrokeSmoothing: Double = 0.35
+    static let defaultStrokeSmoothing: Double = 0.50
     static let strokeSmoothingRange: ClosedRange<Double> = 0.0...1.0
 
     static func clampedStrokeSmoothing(_ value: Double) -> Double {
@@ -1832,11 +1832,11 @@ struct AppSettings: Codable, Equatable {
 
     static func strokeSmoothingDescriptor(for value: Double) -> String {
         let pct = Int((clampedStrokeSmoothing(value) * 100).rounded())
-        if pct == 0 { return "Off" }
-        if pct <= 25 { return "Subtle" }
-        if pct <= 55 { return "Natural" }
-        if pct <= 80 { return "Smooth" }
-        return "Silky"
+        if pct == 0 { return "Light" }
+        if pct <= 35 { return "Natural" }
+        if pct <= 65 { return "Smooth" }
+        if pct <= 85 { return "Silky" }
+        return "Ultra"
     }
 
     var canvasBackground: CanvasBackground = .grid
@@ -6205,11 +6205,22 @@ final class DrawingModel {
         }
         lastRawStrokePoint = point
         let s = AppSettings.clampedStrokeSmoothing(appSettings.strokeSmoothing)
-        if !stroke.isEraser && s > 0.001 {
+        if !stroke.isEraser {
             let d = hypot(point.x - last.x, point.y - last.y)
-            if d < 24.0 {
-                let t = min(max((d - 3.0) / 21.0, 0.0), 1.0)
-                let alpha = (1.0 - 0.50 * s) * (1.0 - t) + t
+            let alphaMin: Double
+            let dMax: Double
+            if s <= 0.5 {
+                let eff = 0.5 + s
+                alphaMin = 1.0 - 0.50 * eff
+                dMax = 24.0
+            } else {
+                let extra = (s - 0.5) * 2.0
+                alphaMin = 0.50 - 0.28 * extra
+                dMax = 24.0 + 16.0 * extra
+            }
+            if d < dMax {
+                let t = min(max((d - 3.0) / (dMax - 3.0), 0.0), 1.0)
+                let alpha = alphaMin * (1.0 - t) + t
                 let stabilized = CGPoint(
                     x: last.x + (point.x - last.x) * alpha,
                     y: last.y + (point.y - last.y) * alpha
@@ -6367,7 +6378,7 @@ final class DrawingModel {
                 }
             }
             let s = AppSettings.clampedStrokeSmoothing(appSettings.strokeSmoothing)
-            if committed.points.count >= 4 && s > 0.001 {
+            if committed.points.count >= 4 {
                 committed.points = GeometryEngine.smoothStrokePoints(committed.points, amount: CGFloat(s))
             }
         }

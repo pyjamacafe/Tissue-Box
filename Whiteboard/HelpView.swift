@@ -14,7 +14,6 @@ struct HelpView: View {
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Whiteboard Guide")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))

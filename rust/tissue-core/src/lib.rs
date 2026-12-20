@@ -526,22 +526,39 @@ mod tests {
         let short = vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(20.0, 5.0)];
         assert_eq!(smooth_stroke_points(&short, 0.8), short);
 
-        // Realistic hand-tremor jitter (~41° wobble) reduces monotonically while pinning endpoints
+        // Realistic hand-tremor jitter (~41° wobble) reduces monotonically from 0% (old 50%) -> 50% (old 100%) -> 100% (ultra)
         let zigzag: Vec<Point> = (0..16)
             .map(|i| Point::new(i as f64 * 4.0, if i % 2 == 0 { 0.0 } else { 1.5 }))
             .collect();
-        assert_eq!(smooth_stroke_points(&zigzag, 0.0), zigzag);
-        let s35 = smooth_stroke_points(&zigzag, 0.35);
-        let s85 = smooth_stroke_points(&zigzag, 0.85);
-        assert_eq!(s35[0], zigzag[0]);
-        assert_eq!(*s35.last().unwrap(), *zigzag.last().unwrap());
-        assert_eq!(s85[0], zigzag[0]);
-        assert_eq!(*s85.last().unwrap(), *zigzag.last().unwrap());
+        let s0 = smooth_stroke_points(&zigzag, 0.0);
+        let s50 = smooth_stroke_points(&zigzag, 0.5);
+        let s100 = smooth_stroke_points(&zigzag, 1.0);
+        for res in [&s0, &s50, &s100] {
+            assert_eq!(res[0], zigzag[0]);
+            assert_eq!(*res.last().unwrap(), *zigzag.last().unwrap());
+        }
         let energy = |pts: &[Point]| -> f64 {
             pts.windows(2).map(|w| (w[1].y - w[0].y).abs()).sum()
         };
-        assert!(energy(&s35) < energy(&zigzag));
-        assert!(energy(&s85) < energy(&s35));
+        assert!(energy(&s0) < energy(&zigzag));
+        assert!(energy(&s50) < energy(&s0));
+        assert!(energy(&s100) < energy(&s50));
+
+        // Medium-frequency hand wobble wave reduces substantially above 50%
+        let wobble: Vec<Point> = (0..36)
+            .map(|i| Point::new(i as f64 * 4.0, 3.0 * ((i as f64) * PI / 3.0).sin()))
+            .collect();
+        let w0 = smooth_stroke_points(&wobble, 0.0);
+        let w50 = smooth_stroke_points(&wobble, 0.5);
+        let w100 = smooth_stroke_points(&wobble, 1.0);
+        assert!(energy(&w0) < energy(&wobble));
+        assert!(energy(&w50) < energy(&w0));
+        assert!(
+            energy(&w100) < energy(&w50) * 0.8,
+            "Expected substantial extra wobble smoothing at 100%: w50={}, w100={}",
+            energy(&w50),
+            energy(&w100)
+        );
 
         // 90° sharp corner remains crisp
         let corner = vec![

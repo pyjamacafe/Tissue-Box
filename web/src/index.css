@@ -33,6 +33,15 @@
   --shadow: 0 10px 34px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
+.theme-dark .modal-logo-sm,
+.theme-dark .about-logo,
+.theme-dark .sidebar-logo,
+.theme-dark .empty-logo,
+.theme-dark .tabbed-brand-logo,
+.theme-dark .tabbed-detail-logo {
+  filter: invert(1);
+}
+
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
@@ -1562,7 +1571,7 @@ body,
 .modal-logo-sm {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
+  object-fit: contain;
 }
 
 .modal-body {
@@ -1656,8 +1665,7 @@ kbd {
 .about-logo {
   width: 72px;
   height: 72px;
-  border-radius: 16px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  object-fit: contain;
 }
 
 .about-body h1 {
@@ -2307,7 +2315,7 @@ kbd {
 .empty-logo {
   width: 58px;
   height: 58px;
-  border-radius: 14px;
+  object-fit: contain;
   opacity: 0.9;
 }
 

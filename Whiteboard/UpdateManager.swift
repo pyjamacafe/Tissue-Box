@@ -670,8 +670,6 @@ struct UpdateSheetView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(headerTitle)

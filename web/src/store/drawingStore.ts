@@ -4663,12 +4663,23 @@ export class DrawingStore {
   private lastRawStrokePoint: Point | null = null;
 
   private stabilizeStrokePoint(last: Point, point: Point, isEraser: boolean): Point {
+    if (isEraser) return point;
     const s = clampStrokeSmoothing(this.state.appSettings.strokeSmoothing);
-    if (isEraser || s <= 0.001) return point;
     const d = Math.hypot(point.x - last.x, point.y - last.y);
-    if (d >= 24.0) return point;
-    const t = Math.min(Math.max((d - 3.0) / 21.0, 0.0), 1.0);
-    const alpha = (1.0 - 0.5 * s) * (1.0 - t) + t;
+    let alphaMin: number;
+    let dMax: number;
+    if (s <= 0.5) {
+      const eff = 0.5 + s;
+      alphaMin = 1.0 - 0.5 * eff;
+      dMax = 24.0;
+    } else {
+      const extra = (s - 0.5) * 2.0;
+      alphaMin = 0.5 - 0.28 * extra;
+      dMax = 24.0 + 16.0 * extra;
+    }
+    if (d >= dMax) return point;
+    const t = Math.min(Math.max((d - 3.0) / (dMax - 3.0), 0.0), 1.0);
+    const alpha = alphaMin * (1.0 - t) + t;
     const stabilized: Point = {
       x: last.x + (point.x - last.x) * alpha,
       y: last.y + (point.y - last.y) * alpha,
@@ -4828,7 +4839,7 @@ export class DrawingStore {
         }
       }
       const s = clampStrokeSmoothing(this.state.appSettings.strokeSmoothing);
-      if (committedPoints.length >= 4 && s > 0.001) {
+      if (committedPoints.length >= 4) {
         committedPoints = smoothStrokePoints(committedPoints, s);
       }
     }

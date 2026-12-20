@@ -592,7 +592,7 @@ export interface AppSettings {
   enableDiagnosticLogs?: boolean;
 }
 
-export const DEFAULT_STROKE_SMOOTHING = 0.35;
+export const DEFAULT_STROKE_SMOOTHING = 0.5;
 export const STROKE_SMOOTHING_MIN = 0;
 export const STROKE_SMOOTHING_MAX = 1;
 
@@ -606,11 +606,11 @@ export function clampStrokeSmoothing(
 
 export function describeStrokeSmoothing(value: number): string {
   const pct = Math.round(clampStrokeSmoothing(value) * 100);
-  if (pct === 0) return 'Off';
-  if (pct <= 25) return 'Subtle';
-  if (pct <= 55) return 'Natural';
-  if (pct <= 80) return 'Smooth';
-  return 'Silky';
+  if (pct === 0) return 'Light';
+  if (pct <= 35) return 'Natural';
+  if (pct <= 65) return 'Smooth';
+  if (pct <= 85) return 'Silky';
+  return 'Ultra';
 }
 
 export interface PenSettings {
