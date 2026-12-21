@@ -199,7 +199,7 @@ struct ToolSettingsView: View {
                     case .shape: shapeSettings
                     case .text: EmptyView()
                     case .eraser: eraserSettings
-                    case .pointer, .select: EmptyView()
+                    case .pointer, .select: selectionSettings
                     }
                 }
                 .padding(.horizontal, isVertical ? 8 : 14)
@@ -1292,6 +1292,49 @@ struct ToolSettingsView: View {
         .buttonStyle(.plain)
         .fastTooltip(tooltip, shortcut: shortcut)
         .pointingHand()
+    }
+
+    // MARK: - Selection Mode (Pointer / Lasso)
+
+    private var selectionSettings: some View {
+        let modeLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 6))
+        let options: [(tool: Tool, icon: String, label: String, tooltip: String, shortcut: String)] = [
+            (.pointer, "cursorarrow", "Pointer", "Pointer / Marquee Select", "V"),
+            (.select, "lasso", "Lasso", "Freehand Lasso Select", "⇧S"),
+        ]
+        return modeLayout {
+            ForEach(options, id: \.tool) { opt in
+                let isActive = model.currentTool == opt.tool
+                Button(action: { model.selectTool(opt.tool) }) {
+                    Group {
+                        if isVertical {
+                            Image(systemName: opt.icon)
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                        } else {
+                            HStack(spacing: 5) {
+                                Image(systemName: opt.icon)
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(opt.label)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                        }
+                    }
+                    .background(isActive ? Color.accentColor : Color.clear)
+                    .foregroundColor(isActive ? .white : .primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .pencilHoverEffect(cornerRadius: 8)
+                }
+                .buttonStyle(.plain)
+                .fastTooltip(opt.tooltip, shortcut: opt.shortcut)
+                .pointingHand()
+            }
+        }
     }
 
     // MARK: - Eraser

@@ -79,7 +79,7 @@ const TOOLBAR_ITEM_INFO: Record<ToolbarItemID, { label: string; icon: IconName }
   shape: { label: 'Shapes', icon: 'shape' },
   text: { label: 'Text', icon: 'text' },
   eraser: { label: 'Eraser', icon: 'eraser' },
-  pointer: { label: 'Pointer', icon: 'pointer' },
+  pointer: { label: 'Select', icon: 'pointer' },
   select: { label: 'Lasso', icon: 'select' },
   scenes: { label: 'Scenes', icon: 'scenes' },
   home: { label: 'Home', icon: 'home' },
@@ -839,8 +839,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         <option value="fill">Fill</option>
                         <option value="shape">Shapes</option>
                         <option value="text">Text</option>
-                        <option value="pointer">Pointer</option>
-                        <option value="select">Lasso</option>
+                        <option value="pointer">Select (Pointer)</option>
+                        <option value="select">Select (Lasso)</option>
                         <option value="eraser">Eraser</option>
                       </select>
                     </label>

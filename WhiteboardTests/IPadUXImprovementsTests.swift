@@ -36,11 +36,27 @@ final class IPadUXImprovementsTests: XCTestCase {
         )
         XCTAssertEqual(ToolbarItemID.defaultPinned.count, 7)
         XCTAssertFalse(ToolbarItemID.defaultPinned.contains(.select))
-        XCTAssertTrue(ToolbarItemID.allCases.contains(.select))
+        XCTAssertFalse(ToolbarItemID.platformCases.contains(.select))
 
         let model = DrawingModel(store: store, userDefaults: testDefaults)
         XCTAssertEqual(model.pinnedToolbarItems, ToolbarItemID.defaultPinned)
-        XCTAssertTrue(model.unpinnedToolbarItems.contains(.select))
+        XCTAssertFalse(model.unpinnedToolbarItems.contains(.select))
+
+        // Unified Select remembers the last-used mode (Pointer vs Lasso) across tool switches
+        XCTAssertEqual(model.lastSelectionTool, .pointer)
+        model.selectTool(.select)
+        XCTAssertEqual(model.lastSelectionTool, .select)
+        model.selectTool(.pen)
+        XCTAssertEqual(model.lastSelectionTool, .select)
+        model.selectTool(.pointer)
+        XCTAssertEqual(model.lastSelectionTool, .pointer)
+
+        // Legacy persisted .select toolbar items migrate to .pointer without duplicates
+        if let legacyData = try? JSONEncoder().encode([ToolbarItemID.pen, .select, .pointer, .eraser]) {
+            testDefaults.set(legacyData, forKey: "pinnedToolbarItems")
+            let migrated = DrawingModel(store: store, userDefaults: testDefaults)
+            XCTAssertEqual(migrated.pinnedToolbarItems, [.pen, .pointer, .eraser])
+        }
     }
 
     func testEraserTargetDefaultsToAllPersistsAndPreservesAcrossToolSwitches() {

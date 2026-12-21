@@ -3695,11 +3695,17 @@ export const App: React.FC = () => {
           return;
         }
         const selectToolWithMoreOptions = (tool: Tool) => {
+          const prevTool = drawingStore.getSnapshot().currentTool;
           drawingStore.selectTool(tool);
-          const isUnpinned = !snap.pinnedToolbarItems.includes(tool);
+          const canonical: Tool = isSelectionTool(tool) ? 'pointer' : tool;
+          if (isSelectionTool(prevTool) && isSelectionTool(tool)) {
+            setSettingsTool((cur) => (cur && isSelectionTool(cur) ? 'pointer' : cur));
+            return;
+          }
+          const isUnpinned = !snap.pinnedToolbarItems.includes(canonical);
           setSettingsTool(
-            !isSelectionTool(tool) && tool !== 'text' && (isUnpinned || snap.appSettings.revealSettingsOnSingleTap)
-              ? tool
+            canonical !== 'text' && (isUnpinned || snap.appSettings.revealSettingsOnSingleTap)
+              ? canonical
               : null
           );
         };

@@ -265,6 +265,7 @@ export interface DrawingState {
   isQuickConnecting: boolean;
   currentTool: Tool;
   previousTool: Tool;
+  lastSelectionTool: 'pointer' | 'select';
 
   isEditingText: boolean;
   editingTextId: string | null;
@@ -431,6 +432,7 @@ export class DrawingStore {
       isQuickConnecting: false,
       currentTool: 'pen',
       previousTool: 'pen',
+      lastSelectionTool: 'pointer',
       isEditingText: false,
       editingTextId: null,
       editingTextPosition: { x: 0, y: 0 },
@@ -1808,6 +1810,21 @@ export class DrawingStore {
     }
   }
 
+  private normalizePinnedToolbarItems(items: unknown[]): ToolbarItemID[] {
+    const valid = new Set<string>(ALL_TOOLBAR_ITEMS);
+    const seen = new Set<string>();
+    const filtered: ToolbarItemID[] = [];
+    for (const raw of items) {
+      if (typeof raw !== 'string') continue;
+      const mapped = raw === 'select' ? 'pointer' : raw;
+      if (valid.has(mapped) && !seen.has(mapped)) {
+        seen.add(mapped);
+        filtered.push(mapped as ToolbarItemID);
+      }
+    }
+    return filtered;
+  }
+
   private persistToolbarLayout(): void {
     if (typeof localStorage === 'undefined') return;
     try {
@@ -1997,14 +2014,20 @@ export class DrawingStore {
         if (typeof parsed.fillPresetIndex === 'number') this.state.fillPresetIndex = parsed.fillPresetIndex;
         if (typeof parsed.shapePresetIndex === 'number') this.state.shapePresetIndex = parsed.shapePresetIndex;
         if (typeof parsed.textPresetIndex === 'number') this.state.textPresetIndex = parsed.textPresetIndex;
-        if (parsed.currentTool) this.state.currentTool = parsed.currentTool;
+        if (parsed.currentTool) {
+          this.state.currentTool = parsed.currentTool;
+          if (isSelectionTool(parsed.currentTool)) {
+            this.state.lastSelectionTool = parsed.currentTool as 'pointer' | 'select';
+          }
+        }
       }
       const rawTb = localStorage.getItem(TOOLBAR_KEY);
       if (rawTb) {
-        const arr = JSON.parse(rawTb) as ToolbarItemID[];
-        const valid = new Set(ALL_TOOLBAR_ITEMS);
-        const filtered = arr.filter((id) => valid.has(id));
-        if (filtered.length > 0) this.state.pinnedToolbarItems = filtered;
+        const arr = JSON.parse(rawTb);
+        if (Array.isArray(arr)) {
+          const filtered = this.normalizePinnedToolbarItems(arr);
+          if (filtered.length > 0) this.state.pinnedToolbarItems = filtered;
+        }
       }
     } catch {
       // ignore
@@ -2278,6 +2301,7 @@ export class DrawingStore {
       this.emit({
         currentTool: tool,
         previousTool: prev,
+        lastSelectionTool: tool as 'pointer' | 'select',
         isPDFAnnotationMode: autoAnnotate,
         activePDFOverlayTool: 'none',
         activePDFRedactionDrag: null,
@@ -4419,15 +4443,7 @@ export class DrawingStore {
 
     let nextPinned = this.state.pinnedToolbarItems;
     if (Array.isArray(parsed.pinnedToolbarItems)) {
-      const valid = new Set<string>(ALL_TOOLBAR_ITEMS);
-      const seen = new Set<string>();
-      const filtered: ToolbarItemID[] = [];
-      for (const item of parsed.pinnedToolbarItems) {
-        if (typeof item === 'string' && valid.has(item) && !seen.has(item)) {
-          seen.add(item);
-          filtered.push(item as ToolbarItemID);
-        }
-      }
+      const filtered = this.normalizePinnedToolbarItems(parsed.pinnedToolbarItems);
       if (filtered.length > 0) nextPinned = filtered;
     }
 
@@ -4448,6 +4464,9 @@ export class DrawingStore {
         shapePresetIndex: nextShapeIdx,
         textPresetIndex: nextTextIdx,
         currentTool: nextTool,
+        lastSelectionTool: isSelectionTool(nextTool)
+          ? (nextTool as 'pointer' | 'select')
+          : this.state.lastSelectionTool,
         pinnedToolbarItems: nextPinned,
       },
       true

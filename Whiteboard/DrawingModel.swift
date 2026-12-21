@@ -1558,9 +1558,9 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
 
     static var platformCases: [ToolbarItemID] {
         #if os(iOS)
-        return allCases
+        return allCases.filter { $0 != .select }
         #else
-        return allCases.filter { $0 != .importPhoto }
+        return allCases.filter { $0 != .importPhoto && $0 != .select }
         #endif
     }
 
@@ -1573,7 +1573,7 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         case .shape: return "Shapes"
         case .text: return "Text"
         case .eraser: return "Eraser"
-        case .pointer: return "Pointer"
+        case .pointer: return "Select"
         case .select: return "Lasso"
         case .scenes: return "Scenes"
         case .home: return "Close"
@@ -1725,7 +1725,7 @@ nonisolated enum ToolbarPreset: String, CaseIterable, Identifiable, Sendable {
         case .sketching:
             return ToolbarItemID.defaultPinned
         case .diagramming:
-            return [.pointer, .select, .pen, .shape, .text, .fill, .eraser, .scenes]
+            return [.pointer, .pen, .shape, .text, .fill, .eraser, .scenes]
         case .presentation:
             return [.pointer, .highlighter, .pen, .eraser, .scenes]
         }
@@ -2832,6 +2832,7 @@ final class DrawingModel {
     @ObservationIgnored var currentStroke: Stroke?
     @ObservationIgnored private var isCurrentStrokeSnapped: Bool = false
     @ObservationIgnored var previousTool: Tool = .pen
+    var lastSelectionTool: Tool = .pointer
     @ObservationIgnored var lastCanvasTapLocation: CGPoint = .zero
     @ObservationIgnored var currentViewportCenter: CGPoint = .zero
     @ObservationIgnored var currentViewportOffset: CGSize = .zero
@@ -3220,7 +3221,9 @@ final class DrawingModel {
         }
         let valid = Set(ToolbarItemID.platformCases)
         var seen = Set<ToolbarItemID>()
-        let filtered = decoded.filter { valid.contains($0) && seen.insert($0).inserted }
+        let filtered = decoded
+            .map { $0 == .select ? .pointer : $0 }
+            .filter { valid.contains($0) && seen.insert($0).inserted }
         pinnedToolbarItems = filtered
     }
 
@@ -3970,12 +3973,16 @@ final class DrawingModel {
 
         if let toolRaw = file.currentTool?.lowercased(), let tool = Tool(rawValue: toolRaw) {
             currentTool = tool
+            if tool.isSelectionTool {
+                lastSelectionTool = tool
+            }
         }
 
         if let rawItems = file.pinnedToolbarItems {
             let valid = Set(ToolbarItemID.platformCases)
             var seen = Set<ToolbarItemID>()
             let filtered = rawItems.compactMap { ToolbarItemID(rawValue: $0) }
+                .map { $0 == .select ? .pointer : $0 }
                 .filter { valid.contains($0) && seen.insert($0).inserted }
             if !filtered.isEmpty {
                 pinnedToolbarItems = filtered
@@ -4105,6 +4112,9 @@ final class DrawingModel {
             sharpiePresetIndex = closestPresetIndex(to: sc, in: sharpiePresets)
         }
         currentTool = Tool(rawValue: s.currentTool) ?? .pen
+        if currentTool.isSelectionTool {
+            lastSelectionTool = currentTool
+        }
     }
 
     private func closestPresetIndex(to target: CodableColor, in candidates: [Color]) -> Int {
@@ -9512,6 +9522,9 @@ final class DrawingModel {
             previousTool = currentTool
         }
         currentTool = tool
+        if tool.isSelectionTool {
+            lastSelectionTool = tool
+        }
         if tool != .eraser {
             eraserHoverCanvasPoint = nil
         }

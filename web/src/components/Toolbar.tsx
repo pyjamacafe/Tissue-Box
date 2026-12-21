@@ -171,7 +171,7 @@ const ITEM_META: Record<ToolbarItemID, { title: string; icon: IconName; tool?: T
   shape: { title: 'Shapes (R)', icon: 'shape', tool: 'shape' },
   text: { title: 'Text (T)', icon: 'text', tool: 'text' },
   eraser: { title: 'Eraser (E)', icon: 'eraser', tool: 'eraser' },
-  pointer: { title: 'Pointer (V)', icon: 'pointer', tool: 'pointer' },
+  pointer: { title: 'Select (V)', icon: 'pointer', tool: 'pointer' },
   select: { title: 'Lasso (⇧S)', icon: 'select', tool: 'select' },
   scenes: { title: 'Scenes', icon: 'scenes' },
   home: { title: 'Home', icon: 'home' },
@@ -288,7 +288,7 @@ const TOOL_TO_ITEM_ID: Record<Tool, ToolbarItemID> = {
   text: 'text',
   eraser: 'eraser',
   pointer: 'pointer',
-  select: 'select',
+  select: 'pointer',
 };
 
 function contrastOnColor(c: { r: number; g: number; b: number }): string {
@@ -325,6 +325,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       canUndo: s.canUndo,
       currentPDFPageIndex: s.currentPDFPageIndex,
       currentTool: s.currentTool,
+      lastSelectionTool: s.lastSelectionTool,
       isEditingText: s.isEditingText,
       isPDFAnnotationMode: s.isPDFAnnotationMode,
       isPDFZoomLocked: s.isPDFZoomLocked,
@@ -622,6 +623,9 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
   const isEmptyCanvas = state.isEmptyCanvas;
 
   const getIcon = (id: ToolbarItemID): IconName => {
+    if (id === 'pointer') {
+      return state.lastSelectionTool === 'select' ? 'select' : 'pointer';
+    }
     if (id === 'darkMode') {
       const m = state.appSettings.themeMode;
       return m === 'light' ? 'sun' : m === 'dark' ? 'moon' : 'themeSystem';
@@ -642,7 +646,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       case 'shape': return 'R';
       case 'text': return 'T';
       case 'eraser': return 'E';
-      case 'pointer': return 'V';
+      case 'pointer': return state.lastSelectionTool === 'select' ? '⇧S' : 'V';
       case 'select': return '⇧S';
       case 'scenes': return '⇧X';
       case 'home': return 'H';
@@ -680,6 +684,9 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       return state.appSettings.isWarmPaper
         ? 'Switch to Crisp White Paper'
         : 'Switch to Warm Café Napkin Paper';
+    if (id === 'pointer') {
+      return state.lastSelectionTool === 'select' ? 'Select · Lasso' : 'Select · Pointer';
+    }
     if (id === 'eraser' && state.eraserSettings.eraseTarget !== 'all') {
       const target =
         state.eraserSettings.eraseTarget.charAt(0).toUpperCase() +
@@ -706,7 +713,10 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
 
   const isActive = (id: ToolbarItemID): boolean => {
     const tool = ITEM_META[id].tool;
-    if (tool) return state.currentTool === tool;
+    if (tool) {
+      if (isSelectionTool(tool)) return isSelectionTool(state.currentTool);
+      return state.currentTool === tool;
+    }
     if (id === 'warmPaper') return state.appSettings.isWarmPaper && !state.appSettings.isDarkMode;
     if (id === 'singleTapOptions') return state.appSettings.revealSettingsOnSingleTap;
     if (id === 'pencilOnly') return state.appSettings.pencilOnly || state.sessionStylusMode;
@@ -751,19 +761,26 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
     const tool = ITEM_META[id].tool;
     if (tool) {
       props.setShowScenes(false);
-      const hasOptions = !isSelectionTool(tool) && tool !== 'text';
-      const isInMoreMenu = closeMore || (!isPDFMode && !state.pinnedToolbarItems.includes(id));
+      const isSel = isSelectionTool(tool);
+      const canonicalTool: Tool = isSel ? 'pointer' : tool;
+      const targetTool: Tool = isSel ? state.lastSelectionTool : tool;
+      const canonicalItem: ToolbarItemID = isSel ? 'pointer' : id;
+      const hasOptions = canonicalTool !== 'text';
+      const isCurrentlySelected =
+        (isSel ? isSelectionTool(state.currentTool) : state.currentTool === tool) &&
+        state.activePDFOverlayTool === 'none';
+      const isInMoreMenu = closeMore || (!isPDFMode && !state.pinnedToolbarItems.includes(canonicalItem));
       if (isInMoreMenu) {
-        if (state.currentTool !== tool || state.activePDFOverlayTool !== 'none') {
-          drawingStore.selectTool(tool);
+        if (!isCurrentlySelected) {
+          drawingStore.selectTool(targetTool);
         }
-        props.setSettingsTool(hasOptions ? tool : null);
-      } else if (state.currentTool === tool && state.activePDFOverlayTool === 'none') {
-        props.setSettingsTool(props.settingsTool === tool || !hasOptions ? null : tool);
+        props.setSettingsTool(hasOptions ? canonicalTool : null);
+      } else if (isCurrentlySelected) {
+        props.setSettingsTool(props.settingsTool === canonicalTool || !hasOptions ? null : canonicalTool);
       } else {
-        drawingStore.selectTool(tool);
+        drawingStore.selectTool(targetTool);
         props.setSettingsTool(
-          state.appSettings.revealSettingsOnSingleTap && hasOptions ? tool : null
+          state.appSettings.revealSettingsOnSingleTap && hasOptions ? canonicalTool : null
         );
       }
       if (closeMore) props.setShowMore(false);
@@ -1438,16 +1455,22 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
           const tourId =
             item === 'pen' || item === 'sharpie' || item === 'fill'
               ? 'canvas-drawing-tools'
-              : item === 'select'
+              : item === 'pointer' || item === 'select'
               ? 'canvas-select-tool'
               : undefined;
           const toolRef = ITEM_META[item].tool;
+          const canonicalToolRef: Tool | undefined = toolRef
+            ? isSelectionTool(toolRef)
+              ? 'pointer'
+              : toolRef
+            : undefined;
           const isOptionsOpen =
-            Boolean(toolRef) &&
-            state.currentTool === toolRef &&
-            props.settingsTool === toolRef &&
-            !isSelectionTool(toolRef!) &&
-            toolRef !== 'text';
+            Boolean(canonicalToolRef) &&
+            (isSelectionTool(canonicalToolRef!)
+              ? isSelectionTool(state.currentTool)
+              : state.currentTool === canonicalToolRef) &&
+            props.settingsTool === canonicalToolRef &&
+            canonicalToolRef !== 'text';
           const isEraserFiltered =
             item === 'eraser' && state.eraserSettings.eraseTarget !== 'all';
           return (
@@ -1480,7 +1503,12 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
           const tDisplayColor = tColor
             ? strokeIconDisplayColor(tColor, state.appSettings.isDarkMode)
             : null;
-          const hasOptions = Boolean(tTool && !isSelectionTool(tTool) && tTool !== 'text');
+          const tCanonicalTool: Tool | null = tTool
+            ? isSelectionTool(tTool)
+              ? 'pointer'
+              : tTool
+            : null;
+          const hasOptions = Boolean(tCanonicalTool && tCanonicalTool !== 'text');
           return (
             <div className="toolbar-transient-slot" key={`transient-${transientActiveItem}`}>
               <button
@@ -1491,8 +1519,10 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                 aria-label={`${getTooltip(transientActiveItem)} (unpinned)`}
                 onClick={() => {
                   props.setShowMore(false);
-                  if (tTool && hasOptions) {
-                    props.setSettingsTool(props.settingsTool === tTool ? null : tTool);
+                  if (tCanonicalTool && hasOptions) {
+                    props.setSettingsTool(
+                      props.settingsTool === tCanonicalTool ? null : tCanonicalTool
+                    );
                   }
                 }}
               >
@@ -1798,7 +1828,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
           className={`glass-surface pdf-annotation-subbar ${isVertical ? 'vertical' : ''}`}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {(['pointer', 'select'] as ToolbarItemID[]).map((item) => {
+          {(['pointer'] as ToolbarItemID[]).map((item) => {
             const tipLabel = getTooltip(item);
             const tipKey = getShortcut(item);
             return (
@@ -1957,7 +1987,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       {!isPDFMode && props.showMore && !props.isCustomizing && (() => {
         const unpinnedSet = new Set<ToolbarItemID>(unpinned);
         const topTools: ToolbarItemID[] = (
-          ['pen', 'sharpie', 'highlighter', 'fill', 'shape', 'text', 'eraser', 'pointer', 'select', 'scenes', 'importImage'] as ToolbarItemID[]
+          ['pen', 'sharpie', 'highlighter', 'fill', 'shape', 'text', 'eraser', 'pointer', 'scenes', 'importImage'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
         const editItems: ToolbarItemID[] = (
           ['undo', 'redo', 'cut', 'copy', 'paste', 'bringToFront', 'sendToBack'] as ToolbarItemID[]

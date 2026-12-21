@@ -530,8 +530,8 @@ struct SettingsView: View {
                     Text("Fill").tag(Tool.fill)
                     Text("Shapes").tag(Tool.shape)
                     Text("Text").tag(Tool.text)
-                    Text("Pointer").tag(Tool.pointer)
-                    Text("Lasso").tag(Tool.select)
+                    Text("Select (Pointer)").tag(Tool.pointer)
+                    Text("Select (Lasso)").tag(Tool.select)
                     Text("Eraser").tag(Tool.eraser)
                 }
 

@@ -48,6 +48,7 @@ const DASH_META: Record<StrokeDashStyle, { label: string; icon: IconName }> = {
 export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
   const state = useDrawingSelector((s) => ({
     activeRichTextState: s.activeRichTextState,
+    currentTool: s.currentTool,
     editingTextSelection: s.editingTextSelection,
     eraserSettings: s.eraserSettings,
     fillPresetIndex: s.fillPresetIndex,
@@ -146,7 +147,42 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
     return typeof document !== 'undefined' ? createPortal(el, document.body) : el;
   };
 
-  if (tool === 'select' || tool === 'pointer') return null;
+  if (tool === 'select' || tool === 'pointer') {
+    return (
+      <div
+        ref={pillRef}
+        className={`glass-capsule tool-settings-pill ${isVertical ? 'vertical' : ''}`}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="eraser-mode-row selection-mode-row">
+          <button
+            type="button"
+            className={`selection-mode-btn ${state.currentTool === 'pointer' ? 'active' : ''}`}
+            data-tooltip="Pointer / Marquee Select"
+            data-shortcut="V"
+            aria-label="Pointer / Marquee Select (V)"
+            aria-pressed={state.currentTool === 'pointer'}
+            onClick={() => drawingStore.selectTool('pointer')}
+          >
+            <Icon name="pointer" size={15} />
+            {!isVertical && <span>Pointer</span>}
+          </button>
+          <button
+            type="button"
+            className={`selection-mode-btn ${state.currentTool === 'select' ? 'active' : ''}`}
+            data-tooltip="Freehand Lasso Select"
+            data-shortcut="⇧S"
+            aria-label="Freehand Lasso Select (⇧S)"
+            aria-pressed={state.currentTool === 'select'}
+            onClick={() => drawingStore.selectTool('select')}
+          >
+            <Icon name="select" size={15} />
+            {!isVertical && <span>Lasso</span>}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const openColorPicker = (kind: PresetKind, index: number, current: CodableColor) => {
     editingSlotRef.current = { kind, index };

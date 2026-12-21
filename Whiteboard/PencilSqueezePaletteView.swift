@@ -602,7 +602,7 @@ struct PencilSqueezePaletteView: View {
     static let customColorPresetIndex: Int = 8
 
     private static let supportedRingToolbarItems: Set<ToolbarItemID> = [
-        .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select, .scenes
+        .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .scenes
     ]
 
     /// Resolves the visible radial ring items directly from the user's pinned toolbar order.
@@ -611,10 +611,16 @@ struct PencilSqueezePaletteView: View {
         from pinned: [ToolbarItemID],
         isPDFMode: Bool = false
     ) -> [ToolbarItemID] {
-        pinned.filter { item in
-            if item == .scenes && isPDFMode { return false }
-            return supportedRingToolbarItems.contains(item)
+        var seen = Set<ToolbarItemID>()
+        var result: [ToolbarItemID] = []
+        for rawItem in pinned {
+            let item: ToolbarItemID = (rawItem == .select) ? .pointer : rawItem
+            if item == .scenes && isPDFMode { continue }
+            if supportedRingToolbarItems.contains(item) && seen.insert(item).inserted {
+                result.append(item)
+            }
         }
+        return result
     }
 
     private var isRecoloringSelection: Bool {
@@ -855,8 +861,7 @@ struct PencilSqueezePaletteView: View {
             case .shape: return "Shapes"
             case .text: return "Text"
             case .eraser: return "Eraser"
-            case .pointer: return "Pointer"
-            case .select: return "Lasso"
+            case .pointer, .select: return "Select"
             }
         }
     }
@@ -904,7 +909,7 @@ struct PencilSqueezePaletteView: View {
     }
 
     private var rootSubmenuMode: RingMode {
-        model.hasSelectedItems ? .toolOptions(.select) : .toolOptions(model.currentTool)
+        model.hasSelectedItems ? .toolOptions(.pointer) : .toolOptions(model.currentTool.isSelectionTool ? .pointer : model.currentTool)
     }
 
     private var innerToolsSpec: (slots: [SlotSpec], pinLastToColorSlot: Bool) {
@@ -917,8 +922,7 @@ struct PencilSqueezePaletteView: View {
             case .shape: return model.shapeSettings.kind.title
             case .text: return "\(Int(model.activeTextFontSize)) pt"
             case .eraser: return "\(Int(model.eraserSettings.size)) px"
-            case .pointer: return model.hasSelectedItems ? "Selected" : "Marquee"
-            case .select: return model.hasSelectedItems ? "Selected" : "Lasso"
+            case .pointer, .select: return model.hasSelectedItems ? "Selected" : (model.lastSelectionTool == .select ? "Lasso" : "Pointer")
             case .scenes: return "\(model.scenes.count) \(model.scenes.count == 1 ? "scene" : "scenes")"
             default: return item.title
             }
@@ -975,8 +979,12 @@ struct PencilSqueezePaletteView: View {
                 )
             }
 
-            let tool = item.associatedTool ?? .pen
-            let isSelected = model.currentTool == tool
+            let baseTool = item.associatedTool ?? .pen
+            let isSel = baseTool.isSelectionTool
+            let tool = isSel ? model.lastSelectionTool : baseTool
+            let canonicalTool: Tool = isSel ? .pointer : baseTool
+            let iconName = isSel ? (model.lastSelectionTool == .select ? "lasso" : "cursorarrow") : item.systemImage
+            let isSelected = isSel ? model.currentTool.isSelectionTool : (model.currentTool == baseTool)
             return SlotSpec(
                 id: item.rawValue,
                 label: item.title,
@@ -988,23 +996,23 @@ struct PencilSqueezePaletteView: View {
                 isEnabled: true,
                 isDestructive: false,
                 onActivate: {
-                    if model.currentTool != tool {
+                    if !isSelected {
                         model.selectTool(tool)
-                        navigate(to: .toolOptions(tool), direction: .forward)
-                    } else if submenuMode != .toolOptions(tool) {
-                        navigate(to: .toolOptions(tool), direction: .back)
+                        navigate(to: .toolOptions(canonicalTool), direction: .forward)
+                    } else if submenuMode != .toolOptions(canonicalTool) {
+                        navigate(to: .toolOptions(canonicalTool), direction: .back)
                     } else {
                         RadialHaptics.confirm()
                         onDismiss()
                     }
                 },
                 onLongPress: {
-                    if model.currentTool != tool {
+                    if !isSelected {
                         model.selectTool(tool)
                     }
-                    navigate(to: .toolOptions(tool), direction: .forward)
+                    navigate(to: .toolOptions(canonicalTool), direction: .forward)
                 },
-                icon: .toolIcon(name: item.systemImage, isSelected: isSelected)
+                icon: .toolIcon(name: iconName, isSelected: isSelected)
             )
         })
         let backTarget: RingMode = {
@@ -1667,6 +1675,65 @@ struct PencilSqueezePaletteView: View {
                 let canRecolor = !model.selectedStrokeIds.isEmpty || !model.selectedFillIds.isEmpty || !model.selectedShapeIds.isEmpty || !model.selectedTextIds.isEmpty
                 let canPaste = RadialPasteboardCache.canPaste(model: model)
 
+                if !hasSelection {
+                    let modeItems: [SlotSpec] = [
+                        SlotSpec(
+                            id: "selectModePointer",
+                            label: "Pointer",
+                            detail: "Marquee · V",
+                            tooltip: "Pointer / Marquee Select (V)",
+                            previewColor: nil,
+                            previewDotSize: nil,
+                            isActive: model.currentTool == .pointer,
+                            isEnabled: true,
+                            isDestructive: false,
+                            onActivate: {
+                                model.selectTool(.pointer)
+                                RadialHaptics.tick()
+                            },
+                            onLongPress: nil,
+                            icon: .systemImage(name: "cursorarrow", size: 15.5, weight: .medium, color: nil)
+                        ),
+                        SlotSpec(
+                            id: "selectModeLasso",
+                            label: "Lasso",
+                            detail: "Freehand · ⇧S",
+                            tooltip: "Freehand Lasso Select (⇧S)",
+                            previewColor: nil,
+                            previewDotSize: nil,
+                            isActive: model.currentTool == .select,
+                            isEnabled: true,
+                            isDestructive: false,
+                            onActivate: {
+                                model.selectTool(.select)
+                                RadialHaptics.tick()
+                            },
+                            onLongPress: nil,
+                            icon: .systemImage(name: "lasso", size: 15.5, weight: .medium, color: nil)
+                        ),
+                        SlotSpec(
+                            id: "paste",
+                            label: "Paste",
+                            detail: "Clipboard",
+                            tooltip: "Paste (⌘V)",
+                            previewColor: nil,
+                            previewDotSize: nil,
+                            isActive: false,
+                            isAccent: canPaste,
+                            isEnabled: true,
+                            isDestructive: false,
+                            onActivate: {
+                                model.paste()
+                                RadialHaptics.confirm()
+                                onDismiss()
+                            },
+                            onLongPress: nil,
+                            icon: .systemImage(name: "doc.on.clipboard", size: 15.5, weight: canPaste ? .semibold : .medium, color: nil)
+                        ),
+                    ]
+                    return (modeItems, false)
+                }
+
                 let items: [SlotSpec] = [
                     SlotSpec(
                         id: "cut",
@@ -1849,7 +1916,7 @@ struct PencilSqueezePaletteView: View {
                         isEnabled: canRecolor,
                         isDestructive: false,
                         onActivate: {
-                            navigate(to: .colors(returnTo: .toolOptions(.select)), direction: .forward)
+                            navigate(to: .colors(returnTo: .toolOptions(.pointer)), direction: .forward)
                         },
                         onLongPress: nil,
                         icon: .systemImage(name: "paintpalette", size: 15.5, weight: .medium, color: nil)
@@ -1950,7 +2017,7 @@ struct PencilSqueezePaletteView: View {
             .frame(width: Self.shellSize, height: Self.shellSize)
         }
         .onAppear {
-            submenuMode = model.hasSelectedItems ? .toolOptions(.select) : .toolOptions(model.currentTool)
+            submenuMode = model.hasSelectedItems ? .toolOptions(.pointer) : .toolOptions(model.currentTool.isSelectionTool ? .pointer : model.currentTool)
             cachedRecolorKind = computeRecolorPaletteKind()
             navDir = .none
             hoveredHit = nil

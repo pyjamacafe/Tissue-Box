@@ -459,7 +459,6 @@ export const ALL_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'shape',
   'text',
   'pointer',
-  'select',
   'eraser',
   'scenes',
   'home',
@@ -518,7 +517,7 @@ export const TOOLBAR_PRESETS: Record<ToolbarPresetID, { label: string; items: To
   },
   diagramming: {
     label: 'Diagramming',
-    items: ['pointer', 'select', 'pen', 'shape', 'text', 'fill', 'eraser', 'scenes'],
+    items: ['pointer', 'pen', 'shape', 'text', 'fill', 'eraser', 'scenes'],
   },
   presentation: {
     label: 'Presentation',

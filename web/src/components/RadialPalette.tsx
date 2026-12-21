@@ -283,7 +283,6 @@ export type RadialToolbarItem =
   | 'text'
   | 'eraser'
   | 'pointer'
-  | 'select'
   | 'scenes';
 
 const RING_TOOLBAR_META: Record<RadialToolbarItem, { icon: IconName; title: string; tool?: Tool }> = {
@@ -294,8 +293,7 @@ const RING_TOOLBAR_META: Record<RadialToolbarItem, { icon: IconName; title: stri
   shape: { icon: 'shape', title: 'Shapes', tool: 'shape' },
   text: { icon: 'text', title: 'Text', tool: 'text' },
   eraser: { icon: 'eraser', title: 'Eraser', tool: 'eraser' },
-  pointer: { icon: 'pointer', title: 'Pointer', tool: 'pointer' },
-  select: { icon: 'select', title: 'Lasso', tool: 'select' },
+  pointer: { icon: 'pointer', title: 'Select', tool: 'pointer' },
   scenes: { icon: 'scenes', title: 'Scenes' },
 };
 
@@ -307,10 +305,13 @@ export function resolveRadialToolbarItems(
   pinnedToolbarItems: ToolbarItemID[],
   isPDFMode = false
 ): RadialToolbarItem[] {
+  const seen = new Set<RadialToolbarItem>();
   const result: RadialToolbarItem[] = [];
-  for (const id of pinnedToolbarItems) {
+  for (const rawId of pinnedToolbarItems) {
+    const id = rawId === 'select' ? 'pointer' : rawId;
     if (id === 'scenes' && isPDFMode) continue;
-    if (id in RING_TOOLBAR_META) {
+    if (id in RING_TOOLBAR_META && !seen.has(id as RadialToolbarItem)) {
+      seen.add(id as RadialToolbarItem);
       result.push(id as RadialToolbarItem);
     }
   }
@@ -365,9 +366,8 @@ function backLabel(
     case 'eraser':
       return 'Eraser';
     case 'pointer':
-      return 'Pointer';
     case 'select':
-      return 'Lasso';
+      return 'Select';
   }
 }
 
@@ -424,6 +424,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         canRedo: s.canRedo,
         canUndo: s.canUndo,
         currentTool: s.currentTool,
+        lastSelectionTool: s.lastSelectionTool,
         editingTextSelection: s.editingTextSelection,
         eraserSettings: s.eraserSettings,
         fillPresetIndex: s.fillPresetIndex,
@@ -795,9 +796,11 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         case 'eraser':
           return `${Math.round(state.eraserSettings.size)} px`;
         case 'pointer':
-          return drawingStore.hasSelection ? 'Selected' : 'Marquee';
-        case 'select':
-          return drawingStore.hasSelection ? 'Selected' : 'Lasso';
+          return drawingStore.hasSelection
+            ? 'Selected'
+            : state.lastSelectionTool === 'select'
+            ? 'Lasso'
+            : 'Pointer';
         case 'scenes':
           return `${state.scenes.length} ${state.scenes.length === 1 ? 'scene' : 'scenes'}`;
       }
@@ -843,8 +846,17 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         continue;
       }
 
-      const tool = meta.tool!;
-      const isSelected = state.currentTool === tool;
+      const baseTool = meta.tool!;
+      const isSel = baseTool === 'pointer' || baseTool === 'select';
+      const tool: Tool = isSel ? state.lastSelectionTool : baseTool;
+      const iconName: IconName = isSel
+        ? state.lastSelectionTool === 'select'
+          ? 'select'
+          : 'pointer'
+        : meta.icon;
+      const isSelected = isSel
+        ? state.currentTool === 'pointer' || state.currentTool === 'select'
+        : state.currentTool === baseTool;
       items.push({
         key: itemId,
         label: meta.title,
@@ -853,7 +865,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
         active: isSelected,
         opensSubRing: !isSelected,
         onActivate: () => {
-          if (state.currentTool !== tool) {
+          if (!isSelected) {
             drawingStore.selectTool(tool);
             navigateOuter({ kind: 'toolOptions' }, 'forward');
           } else if (outerMode.kind !== 'toolOptions' || outerMode.showSelectionActions) {
@@ -863,12 +875,12 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
           }
         },
         onLongPress: () => {
-          if (state.currentTool !== tool) {
+          if (!isSelected) {
             drawingStore.selectTool(tool);
           }
           navigateOuter({ kind: 'toolOptions' }, 'forward');
         },
-        renderContent: () => <Icon name={meta.icon} size={16} />,
+        renderContent: () => <Icon name={iconName} size={16} />,
       });
     }
 
@@ -907,6 +919,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
     requestDismiss,
     stableOpenScenes,
     state.currentTool,
+    state.lastSelectionTool,
     state.eraserSettings.size,
     state.fillSettings.opacity,
     state.hasClipboardContent,
@@ -1400,8 +1413,44 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       return { slots: items, pinLastToColorSlot: false };
     }
 
-    // Select actions ring
+    // Select actions / mode ring
     const hasSelection = drawingStore.hasSelection;
+    if (!hasSelection) {
+      const modeItems: SlotDescriptor[] = [
+        {
+          key: 'selectModePointer',
+          label: 'Pointer',
+          detail: 'Marquee · V',
+          tooltip: 'Pointer / Marquee Select (V)',
+          active: state.currentTool === 'pointer',
+          onActivate: () => drawingStore.selectTool('pointer'),
+          renderContent: () => <Icon name="pointer" size={17} />,
+        },
+        {
+          key: 'selectModeLasso',
+          label: 'Lasso',
+          detail: 'Freehand · ⇧S',
+          tooltip: 'Freehand Lasso Select (⇧S)',
+          active: state.currentTool === 'select',
+          onActivate: () => drawingStore.selectTool('select'),
+          renderContent: () => <Icon name="select" size={17} />,
+        },
+        {
+          key: 'paste',
+          label: 'Paste',
+          detail: 'Clipboard',
+          tooltip: 'Paste',
+          accent: state.hasClipboardContent,
+          enabled: true,
+          onActivate: () => {
+            drawingStore.pasteInternal();
+            requestDismiss();
+          },
+          renderContent: () => <Icon name="paste" size={17} />,
+        },
+      ];
+      return { slots: modeItems, pinLastToColorSlot: false };
+    }
     const canRecolor =
       state.selectedStrokeIds.length > 0 ||
       state.selectedFillIds.length > 0 ||
@@ -1841,7 +1890,7 @@ export const RadialPalette: React.FC<RadialPaletteProps> = React.memo(({
       : outerMode.kind === 'shapeStyle'
       ? 'Shapes'
       : outerMode.showSelectionActions
-      ? RING_TOOLBAR_META[state.currentTool]?.title ?? 'Tools'
+      ? RING_TOOLBAR_META[state.currentTool === 'select' ? 'pointer' : state.currentTool]?.title ?? 'Tools'
       : null;
 
   const handleCenterClick = () => {

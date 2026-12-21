@@ -22,6 +22,7 @@ import {
 import { DrawingStore } from '../store/drawingStore';
 import { decodeWBBinary, encodeWBBinary } from '../engine/wbCodec';
 import {
+  ALL_TOOLBAR_ITEMS,
   clampCanvasBackgroundSize,
   DEFAULT_CANVAS_BACKGROUND_SIZE,
   DEFAULT_PINNED_TOOLBAR_ITEMS,
@@ -39,9 +40,24 @@ describe('iPad/Desktop UX Parity Features', () => {
       'scenes',
     ]);
     expect(DEFAULT_PINNED_TOOLBAR_ITEMS).not.toContain('select');
+    expect(ALL_TOOLBAR_ITEMS).not.toContain('select');
 
     const store = new DrawingStore(false);
     expect(store.getSnapshot().pinnedToolbarItems).toEqual(DEFAULT_PINNED_TOOLBAR_ITEMS);
+    expect(store.unpinnedToolbarItems).not.toContain('select');
+
+    // Unified Select remembers the last-used mode (pointer vs select/lasso)
+    expect(store.getSnapshot().lastSelectionTool).toBe('pointer');
+    store.selectTool('select');
+    expect(store.getSnapshot().lastSelectionTool).toBe('select');
+    store.selectTool('pen');
+    expect(store.getSnapshot().lastSelectionTool).toBe('select');
+    store.selectTool('pointer');
+    expect(store.getSnapshot().lastSelectionTool).toBe('pointer');
+
+    // Legacy portable settings containing 'select' normalize to 'pointer' without duplicates
+    store.importSettingsJson(JSON.stringify({ pinnedToolbarItems: ['pen', 'select', 'pointer'] }));
+    expect(store.getSnapshot().pinnedToolbarItems).toEqual(['pen', 'pointer']);
   });
 
   it('defaults eraser target to "all" and remembers the last setting across tool switches', () => {

@@ -611,10 +611,10 @@ private struct AppMenuCommands: Commands {
             Button("Eraser") { activeModel?.selectTool(.eraser) }
                 .keyboardShortcut("e", modifiers: [])
                 .disabled(disableCanvasTools)
-            Button("Pointer") { activeModel?.selectTool(.pointer) }
+            Button("Select — Pointer") { activeModel?.selectTool(.pointer) }
                 .keyboardShortcut("v", modifiers: [])
                 .disabled(disableCanvasTools)
-            Button("Lasso") { activeModel?.selectTool(.select) }
+            Button("Select — Lasso") { activeModel?.selectTool(.select) }
                 .keyboardShortcut("s", modifiers: [.shift])
                 .disabled(disableCanvasTools)
             Divider()

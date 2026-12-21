@@ -75,8 +75,8 @@ struct HelpView: View {
                         ToolGuideRow(icon: "eraser", color: .pink, title: "Eraser", key: "E",
                                      detail: "Switch between Full Stroke and Partial erase, tap the layer icon (or press 0–4) to target All, Pen, Sharpie, Fill, or Highlighter.")
                         Divider().opacity(0.4)
-                        ToolGuideRow(icon: "lasso", color: .purple, title: "Select", key: "⇧S",
-                                     detail: "Tap any pen, sharpie, fill, or image to select it, or draw a lasso around multiple items. Tap free space or press Esc to unselect; drag to move, drag the top handle to rotate (hold ⇧ for 15° steps), or double-tap for Copy/Paste/Delete.")
+                        ToolGuideRow(icon: "lasso", color: .purple, title: "Select", key: "V / ⇧S",
+                                     detail: "Switch between Pointer / Marquee (V) and freehand Lasso (⇧S) in Select options. Tap any pen, sharpie, fill, shape, or image to select it, or drag around multiple items. Tap free space or press Esc to unselect; drag to move, drag the top handle to rotate (hold ⇧ for 15° steps), or double-tap for Copy/Paste/Delete.")
                         Divider().opacity(0.4)
                         ToolGuideRow(icon: "rectangle.stack", color: .indigo, title: "Scenes", key: "⇧X",
                                      detail: "Bookmark regions of your board to jump between views like slides. Use ‹ / › (or , / .) to navigate; swipe left to delete, swipe right to rename, or hold and drag to reorder.")

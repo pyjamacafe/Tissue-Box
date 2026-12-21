@@ -733,8 +733,7 @@ struct ContentView: View {
         case .shape: return .shape
         case .text: return .text
         case .eraser: return .eraser
-        case .pointer: return .pointer
-        case .select: return .select
+        case .pointer, .select: return .pointer
         }
     }
 
@@ -751,8 +750,8 @@ struct ContentView: View {
         case .shape: return ("Shapes", "R")
         case .text: return ("Text", "T")
         case .eraser: return ("Eraser", "E")
-        case .pointer: return ("Pointer", "V")
-        case .select: return ("Lasso", "⇧S")
+        case .pointer: return ("Select · Pointer", "V")
+        case .select: return ("Select · Lasso", "⇧S")
         }
     }
 
@@ -872,7 +871,7 @@ struct ContentView: View {
                 pdfSubStack {
                     pdfAnnotationSubBar
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    if let tool = settingsTool, !tool.isSelectionTool, tool != .text {
+                    if let tool = settingsTool, tool != .text {
                         ToolSettingsView(
                             model: model,
                             tool: tool,
@@ -883,7 +882,7 @@ struct ContentView: View {
                         .onTapGesture { }
                     }
                 }
-            } else if model.isToolbarVisible, !model.isPDFMode, let tool = settingsTool, !tool.isSelectionTool, tool != .text {
+            } else if model.isToolbarVisible, !model.isPDFMode, let tool = settingsTool, tool != .text {
                 ToolSettingsView(
                     model: model,
                     tool: tool,
@@ -943,7 +942,7 @@ struct ContentView: View {
                     dockEdge: edge,
                     isDark: model.appSettings.isDarkMode,
                     avoidLeftSidebarPill: isTabbedMode && !model.isTabbedSidebarVisible,
-                    activeToolIcon: activeItem?.systemImage ?? "pencil.tip",
+                    activeToolIcon: activeItem.map { Self.dynamicIcon(for: $0, model: model) } ?? "pencil.tip",
                     activeToolColor: activeColor,
                     eraserFiltered: model.currentTool == .eraser && model.eraserSettings.eraseTarget != .all,
                     onUntuck: untuckToolbar
@@ -1247,7 +1246,7 @@ struct ContentView: View {
             if tool == .pen || tool == .sharpie || tool == .highlighter || tool == .fill {
                 toolButton(systemName: item.systemImage, tool: tool)
                     .walkthroughAnchor(.canvasDrawingTools)
-            } else if tool == .select {
+            } else if tool.isSelectionTool {
                 toolButton(systemName: item.systemImage, tool: tool)
                     .walkthroughAnchor(.canvasSelectTool)
             } else {
@@ -1937,6 +1936,8 @@ struct ContentView: View {
             return "xmark"
         case .scenes:
             return model.isPDFMode ? "doc.text" : item.systemImage
+        case .pointer:
+            return model.lastSelectionTool == .select ? "lasso" : "cursorarrow"
         case .darkMode:
             return model.appSettings.themeMode.systemImage
         case .warmPaper:
@@ -1966,6 +1967,7 @@ struct ContentView: View {
     fileprivate static func moreMenuLabel(for item: ToolbarItemID, model: DrawingModel) -> String {
         switch item {
         case .scenes: return model.isPDFMode ? "Pages" : "Scenes"
+        case .pointer: return "Select"
         case .clear: return model.hasSelectedItems ? "Delete Selected" : "Clear Board"
         case .darkMode: return "Theme: \(model.appSettings.themeMode.rawValue)"
         case .warmPaper: return model.appSettings.isWarmPaper ? "Crisp Paper" : "Warm Paper"
@@ -2048,19 +2050,23 @@ struct ContentView: View {
         switch item {
         case .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select:
             if let tool = item.associatedTool {
-                let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
-                let hasOptions = (!tool.isSelectionTool)
-                let isInMoreMenu = isFromMoreMenu || !model.pinnedToolbarItems.contains(item)
+                let isSel = tool.isSelectionTool
+                let canonicalTool: Tool = isSel ? .pointer : tool
+                let targetTool: Tool = isSel ? model.lastSelectionTool : tool
+                let wasSelected = (isSel ? model.currentTool.isSelectionTool : model.currentTool == tool) && model.activePDFOverlayTool == .none
+                let hasOptions = (canonicalTool != .text)
+                let canonicalItem: ToolbarItemID = isSel ? .pointer : item
+                let isInMoreMenu = isFromMoreMenu || !model.pinnedToolbarItems.contains(canonicalItem)
                 if isInMoreMenu {
                     if !wasSelected {
-                        model.selectTool(tool)
+                        model.selectTool(targetTool)
                     }
-                    settingsTool = hasOptions ? tool : nil
+                    settingsTool = hasOptions ? canonicalTool : nil
                 } else if wasSelected {
-                    settingsTool = (settingsTool == tool || !hasOptions) ? nil : tool
+                    settingsTool = (settingsTool == canonicalTool || !hasOptions) ? nil : canonicalTool
                 } else {
-                    model.selectTool(tool)
-                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasOptions) ? tool : nil
+                    model.selectTool(targetTool)
+                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasOptions) ? canonicalTool : nil
                 }
             }
         case .scenes:
@@ -3436,13 +3442,18 @@ private struct ContentViewObserversModifier: ViewModifier {
             }
 
         return boardObservers
-            .onChange(of: model.currentTool) { _, newTool in
-                if newTool == .select {
-                    settingsTool = nil
-                } else if !model.pinnedToolbarItems.contains(where: { $0.associatedTool == newTool }) {
-                    settingsTool = newTool
-                } else if settingsTool != newTool {
-                    settingsTool = model.appSettings.revealSettingsOnSingleTap ? newTool : nil
+            .onChange(of: model.currentTool) { oldTool, newTool in
+                let canonicalTool: Tool = newTool.isSelectionTool ? .pointer : newTool
+                if oldTool.isSelectionTool && newTool.isSelectionTool {
+                    if settingsTool?.isSelectionTool == true {
+                        settingsTool = .pointer
+                    }
+                    return
+                }
+                if !model.pinnedToolbarItems.contains(where: { $0.associatedTool == canonicalTool }) {
+                    settingsTool = canonicalTool != .text ? canonicalTool : nil
+                } else if settingsTool != canonicalTool {
+                    settingsTool = (model.appSettings.revealSettingsOnSingleTap && canonicalTool != .text) ? canonicalTool : nil
                 }
             }
             .onChange(of: model.zoomDisplayScale) { _, _ in
@@ -5000,7 +5011,7 @@ private struct ContentMoreSidebarView: View {
 
     var body: some View {
         let unpinnedSet = Set(model.unpinnedToolbarItems.filter { $0 != .home })
-        let topTools: [ToolbarItemID] = [.pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select, .scenes, .importPhoto, .importImage]
+        let topTools: [ToolbarItemID] = [.pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .scenes, .importPhoto, .importImage]
             .filter { unpinnedSet.contains($0) }
         let editItems: [ToolbarItemID] = [.undo, .redo, .cut, .copy, .paste, .bringToFront, .sendToBack]
             .filter { unpinnedSet.contains($0) }
@@ -5623,13 +5634,17 @@ private struct ContentToolButton: View {
     var canHandleTap: () -> Bool = { true }
 
     var body: some View {
-        let isSelected = model.currentTool == tool && model.activePDFOverlayTool == .none
+        let isSelection = tool.isSelectionTool
+        let canonicalSettingsTool: Tool = isSelection ? .pointer : tool
+        let effectiveTool: Tool = isSelection ? model.lastSelectionTool : tool
+        let iconName = isSelection ? (model.lastSelectionTool == .select ? "lasso" : "cursorarrow") : systemName
+        let isSelected = (isSelection ? model.currentTool.isSelectionTool : model.currentTool == tool) && model.activePDFOverlayTool == .none
         let hasStrokeColor = ContentView.toolHasStrokeColor(tool)
         let selectedBg = ContentView.toolColor(tool, model: model)
         let isDark = model.appSettings.isDarkMode
-        let isOptionsOpen = isSelected && settingsTool == tool && !tool.isSelectionTool && tool != .text
+        let isOptionsOpen = isSelected && settingsTool == canonicalSettingsTool && canonicalSettingsTool != .text
         let isEraserFiltered = tool == .eraser && model.eraserSettings.eraseTarget != .all
-        let baseTip = ContentView.toolTooltipInfo(for: tool)
+        let baseTip = ContentView.toolTooltipInfo(for: effectiveTool)
         let tipName = isEraserFiltered ? "\(baseTip.name) (\(model.eraserSettings.eraseTarget.rawValue) only)" : baseTip.name
 
         ToolbarHoverTracker { isHovered in
@@ -5639,7 +5654,7 @@ private struct ContentToolButton: View {
                 : (hasStrokeColor ? ContentView.strokeIconDisplayColor(for: selectedBg, isDark: isDark) : .primary)
             Button(action: {}) {
                 ZStack(alignment: .topTrailing) {
-                    Image(systemName: systemName)
+                    Image(systemName: iconName)
                         .font(toolbarIconFont)
                         .frame(width: toolbarBtnMinW, height: toolbarBtnMinH)
                         .background(bg)
@@ -5675,13 +5690,13 @@ private struct ContentToolButton: View {
             .highPriorityGesture(
                 TapGesture().onEnded {
                     guard canHandleTap() else { return }
-                    let wasSelected = (model.currentTool == tool && model.activePDFOverlayTool == .none)
-                    let hasSubOptions = (!tool.isSelectionTool && tool != .text)
+                    let wasSelected = (isSelection ? model.currentTool.isSelectionTool : model.currentTool == tool) && model.activePDFOverlayTool == .none
+                    let hasSubOptions = (canonicalSettingsTool != .text)
                     if wasSelected {
-                        settingsTool = (settingsTool == tool || !hasSubOptions) ? nil : tool
+                        settingsTool = (settingsTool == canonicalSettingsTool || !hasSubOptions) ? nil : canonicalSettingsTool
                     } else {
-                        model.selectTool(tool)
-                        settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasSubOptions) ? tool : nil
+                        model.selectTool(effectiveTool)
+                        settingsTool = (model.appSettings.revealSettingsOnSingleTap && hasSubOptions) ? canonicalSettingsTool : nil
                     }
                 }
             )
@@ -5705,7 +5720,8 @@ private struct ContentTransientToolButton: View {
                 for: ContentView.toolColor(tool, model: model),
                 isDark: model.appSettings.isDarkMode
             )
-            let hasOptions = !tool.isSelectionTool && tool != .text
+            let canonicalTool: Tool = tool.isSelectionTool ? .pointer : tool
+            let hasOptions = canonicalTool != .text
             let layout = isVertical
                 ? AnyLayout(VStackLayout(spacing: 2))
                 : AnyLayout(HStackLayout(spacing: 2))
@@ -5713,10 +5729,10 @@ private struct ContentTransientToolButton: View {
             layout {
                 Button {
                     if hasOptions {
-                        settingsTool = settingsTool == tool ? nil : tool
+                        settingsTool = settingsTool == canonicalTool ? nil : canonicalTool
                     }
                 } label: {
-                    Image(systemName: item.systemImage)
+                    Image(systemName: ContentView.dynamicIcon(for: item, model: model))
                         .font(toolbarIconFont)
                         .foregroundColor(hasColor ? toolColor : .accentColor)
                         .frame(width: 32, height: toolbarBtnMinH)
@@ -5771,16 +5787,6 @@ private struct ContentPDFAnnotationSubBarView: View {
                 model: model,
                 systemName: "cursorarrow",
                 tool: .pointer,
-                settingsTool: $settingsTool,
-                toolbarIconFont: toolbarIconFont,
-                toolbarBtnMinW: toolbarBtnMinW,
-                toolbarBtnMinH: toolbarBtnMinH,
-                toolbarTooltipEdge: toolbarTooltipEdge
-            )
-            ContentToolButton(
-                model: model,
-                systemName: "lasso",
-                tool: .select,
                 settingsTool: $settingsTool,
                 toolbarIconFont: toolbarIconFont,
                 toolbarBtnMinW: toolbarBtnMinW,
