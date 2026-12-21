@@ -77,40 +77,6 @@ private struct AnnularRingShape: Shape {
     }
 }
 
-/// Curved satellite arc shape for the integrated Undo / Redo wings hugging the lower outer rim.
-struct SatelliteArcShape: Shape {
-    let radius: CGFloat
-    let startDegrees: Double
-    let endDegrees: Double
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        var p = Path()
-        p.addArc(
-            center: center,
-            radius: radius,
-            startAngle: Angle(degrees: startDegrees),
-            endAngle: Angle(degrees: endDegrees),
-            clockwise: false
-        )
-        return p
-    }
-}
-
-/// Filled curved wing shape for native Liquid Glass Undo / Redo satellite arcs.
-struct SatelliteWingShape: Shape {
-    let radius: CGFloat
-    let startDegrees: Double
-    let endDegrees: Double
-    let lineWidth: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        SatelliteArcShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees)
-            .path(in: rect)
-            .strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-    }
-}
-
 /// Subtle cross-platform haptics for sector boundary crossings and radial selections.
 enum RadialHaptics {
     static func tick() {
@@ -376,57 +342,6 @@ struct PencilSqueezePaletteView: View {
                 }
         }
     }
-
-    #if !os(iOS)
-    private struct ConcentricRingsBackdropView: View, Equatable {
-        let isDark: Bool
-        let showOuterRing: Bool
-
-        var body: some View {
-            let innerRing = AnnularRingShape(
-                innerRadius: PencilSqueezePaletteView.innerRadius,
-                outerRadius: PencilSqueezePaletteView.outerRadius
-            )
-            let outerRing = AnnularRingShape(
-                innerRadius: PencilSqueezePaletteView.submenuInnerRadius,
-                outerRadius: PencilSqueezePaletteView.submenuOuterRadius
-            )
-            let size = PencilSqueezePaletteView.submenuRingDiameter
-            let strokeColorOuter = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)
-            let strokeColorInner = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
-
-            ZStack {
-                if showOuterRing {
-                    Color.clear
-                        .frame(width: size, height: size)
-                        .liquidGlassShape(outerRing)
-                        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.14), radius: 18, x: 0, y: 7)
-
-                    Circle()
-                        .stroke(strokeColorOuter, lineWidth: 0.75)
-                        .frame(width: size, height: size)
-                    Circle()
-                        .stroke(strokeColorInner, lineWidth: 0.75)
-                        .frame(width: PencilSqueezePaletteView.submenuInnerRadius * 2, height: PencilSqueezePaletteView.submenuInnerRadius * 2)
-                }
-
-                Color.clear
-                    .frame(width: size, height: size)
-                    .liquidGlassShape(innerRing)
-                    .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.12), radius: 12, x: 0, y: 4)
-
-                Circle()
-                    .stroke(strokeColorOuter, lineWidth: 0.75)
-                    .frame(width: PencilSqueezePaletteView.ringDiameter, height: PencilSqueezePaletteView.ringDiameter)
-                Circle()
-                    .stroke(strokeColorInner, lineWidth: 0.75)
-                    .frame(width: PencilSqueezePaletteView.innerRadius * 2, height: PencilSqueezePaletteView.innerRadius * 2)
-            }
-            .frame(width: size, height: size)
-            .allowsHitTesting(false)
-        }
-    }
-    #endif
 
     private struct RadialWedgeRingLayer: View {
         let slots: [SlotSpec]
@@ -2103,7 +2018,6 @@ struct PencilSqueezePaletteView: View {
         let activeRadius = activeDiameter / 2
 
         let ringsContent = ZStack {
-            #if os(iOS)
             let rimOuter = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)
             let rimInner = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
 
@@ -2134,10 +2048,6 @@ struct PencilSqueezePaletteView: View {
                 .stroke(rimInner, lineWidth: 0.75)
                 .frame(width: Self.innerRadius * 2, height: Self.innerRadius * 2)
                 .allowsHitTesting(false)
-            #else
-            ConcentricRingsBackdropView(isDark: isDark, showOuterRing: hasOuter)
-                .equatable()
-            #endif
 
             if hasOuter {
                 RadialWedgeRingLayer(
@@ -2167,7 +2077,6 @@ struct PencilSqueezePaletteView: View {
         }
         .frame(width: activeDiameter, height: activeDiameter)
 
-        #if os(iOS)
         ringsContent
             .liquidGlassCircle()
             .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: 20, x: 0, y: 8)
@@ -2209,47 +2118,6 @@ struct PencilSqueezePaletteView: View {
                 }
             }
             .pointingHand()
-        #else
-        ringsContent
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let pt):
-                    let dx = pt.x - activeRadius
-                    let dy = pt.y - activeRadius
-                    let dist = hypot(dx, dy)
-                    if dist >= Self.innerRadius && dist <= activeRadius {
-                        let nextHit = Self.hitTestConcentric(
-                            dx: dx,
-                            dy: dy,
-                            innerSectors: innerSectors,
-                            outerSectors: outerSectors
-                        )
-                        if nextHit != hoveredHit {
-                            hoveredHit = nextHit
-                            switch nextHit {
-                            case .inner(let i):
-                                if innerSlots.indices.contains(i), innerSlots[i].isEnabled {
-                                    RadialHaptics.tick()
-                                }
-                            case .outer(let i):
-                                if outerSlots.indices.contains(i), outerSlots[i].isEnabled {
-                                    RadialHaptics.tick()
-                                }
-                            case nil:
-                                break
-                            }
-                        }
-                    } else if hoveredHit != nil {
-                        hoveredHit = nil
-                    }
-                case .ended:
-                    if hoveredHit != nil {
-                        hoveredHit = nil
-                    }
-                }
-            }
-            .pointingHand()
-        #endif
     }
 
     // MARK: - Live Center Hub
@@ -2362,11 +2230,8 @@ struct PencilSqueezePaletteView: View {
     // MARK: - Integrated Curved Satellite Undo / Redo Wings
 
     private var satelliteWings: some View {
-        let isDark = model.appSettings.isDarkMode
         let undoAngle = 135.0 * .pi / 180.0
         let redoAngle = 45.0 * .pi / 180.0
-
-        #if os(iOS)
         let satRadius: CGFloat = Self.submenuOuterRadius + 16
         let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
         let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
@@ -2395,73 +2260,8 @@ struct PencilSqueezePaletteView: View {
             }
         }
         .frame(width: Self.shellSize, height: Self.shellSize)
-        #else
-        let satRadius: CGFloat = Self.submenuOuterRadius + 16
-        let undoOffset = CGSize(width: cos(undoAngle) * satRadius, height: sin(undoAngle) * satRadius)
-        let redoOffset = CGSize(width: cos(redoAngle) * satRadius, height: sin(redoAngle) * satRadius)
-
-        return ZStack {
-            // Undo satellite wing (bottom-left)
-            satelliteWingButton(
-                id: "undo",
-                startDegrees: 118,
-                endDegrees: 152,
-                radius: satRadius,
-                icon: "arrow.uturn.backward",
-                iconOffset: undoOffset,
-                tooltip: "Undo",
-                enabled: model.canUndo,
-                isDark: isDark
-            ) {
-                model.undo()
-                RadialHaptics.tick()
-            }
-
-            // Redo satellite wing (bottom-right)
-            satelliteWingButton(
-                id: "redo",
-                startDegrees: 28,
-                endDegrees: 62,
-                radius: satRadius,
-                icon: "arrow.uturn.forward",
-                iconOffset: redoOffset,
-                tooltip: "Redo",
-                enabled: model.canRedo,
-                isDark: isDark
-            ) {
-                model.redo()
-                RadialHaptics.tick()
-            }
-        }
-        .frame(width: Self.shellSize, height: Self.shellSize)
-        .onContinuousHover(coordinateSpace: .local) { phase in
-            switch phase {
-            case .active(let pt):
-                let half = Self.shellSize / 2
-                let dx = pt.x - half
-                let dy = pt.y - half
-                let dist = hypot(dx, dy)
-                if dist >= Self.submenuOuterRadius + 2 && dist <= Self.submenuOuterRadius + 34 {
-                    let deg = atan2(dy, dx) * 180.0 / .pi
-                    let nextSat: String? = (deg >= 112 && deg <= 158)
-                        ? "undo"
-                        : ((deg >= 22 && deg <= 68) ? "redo" : nil)
-                    if nextSat != hoveredSatellite {
-                        hoveredSatellite = nextSat
-                    }
-                } else if hoveredSatellite != nil {
-                    hoveredSatellite = nil
-                }
-            case .ended:
-                if hoveredSatellite != nil {
-                    hoveredSatellite = nil
-                }
-            }
-        }
-        #endif
     }
 
-    #if os(iOS)
     private func satelliteCircleButton(
         id: String,
         icon: String,
@@ -2497,45 +2297,6 @@ struct PencilSqueezePaletteView: View {
         }
         .help(tooltip)
         .offset(iconOffset)
-    }
-    #endif
-
-    private func satelliteWingButton(
-        id: String,
-        startDegrees: Double,
-        endDegrees: Double,
-        radius: CGFloat,
-        icon: String,
-        iconOffset: CGSize,
-        tooltip: String,
-        enabled: Bool,
-        isDark: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let wingShape = SatelliteWingShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees, lineWidth: 26)
-        let hitShape = SatelliteWingShape(radius: radius, startDegrees: startDegrees, endDegrees: endDegrees, lineWidth: 28)
-        let isHov = hoveredSatellite == id
-
-        return ZStack {
-            wingShape
-                .fill(isHov && enabled ? Color.primary.opacity(isDark ? 0.14 : 0.08) : Color.clear)
-                .liquidGlassShape(wingShape, interactive: enabled)
-                .opacity(enabled ? 1.0 : 0.45)
-                .contentShape(hitShape)
-                .onTapGesture {
-                    guard enabled else { return }
-                    action()
-                }
-                .help(tooltip)
-
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(enabled ? .primary : .secondary.opacity(0.36))
-                .scaleEffect(isHov && enabled ? 1.08 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: isHov)
-                .offset(iconOffset)
-                .allowsHitTesting(false)
-        }
     }
 
     // MARK: - macOS Scroll Scrubbing & Keyboard Shortcuts Monitor
@@ -2633,6 +2394,4 @@ struct PencilSqueezePaletteView: View {
             break
         }
     }
-
-    // (Glass concentric rings backdrop extracted to Equatable `ConcentricRingsBackdropView` above)
 }

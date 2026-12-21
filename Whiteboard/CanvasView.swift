@@ -4953,6 +4953,7 @@ private final class MacShapeHoldController {
 /// across pan/zoom/tick updates without recreating closures in `CanvasView.body`.
 final class StablePointerBridge {
     var handler: CanvasPointerHandler?
+    weak var inputView: DrawingInputOverlay.InputView?
     var isConfigured: Bool = false
 }
 
@@ -6808,7 +6809,15 @@ struct CanvasView: View {
                   win.attachedSheet == nil,
                   win.sheetParent == nil,
                   win.parent == nil,
-                  !model.showAbout else {
+                  !model.showAbout,
+                  !model.showPencilSqueezePalette else {
+                return event
+            }
+            let hitView = win.contentView?.hitTest(event.locationInWindow)
+            guard DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(
+                hitView: hitView,
+                canvasInputView: pointerBridge.inputView
+            ) else {
                 return event
             }
             if let canvasView = hostingCanvasView {
@@ -6891,7 +6900,15 @@ struct CanvasView: View {
                   win.attachedSheet == nil,
                   win.sheetParent == nil,
                   win.parent == nil,
-                  !model.showAbout else {
+                  !model.showAbout,
+                  !model.showPencilSqueezePalette else {
+                return event
+            }
+            let hitView = win.contentView?.hitTest(event.locationInWindow)
+            guard DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(
+                hitView: hitView,
+                canvasInputView: pointerBridge.inputView
+            ) else {
                 return event
             }
             if let canvasView = hostingCanvasView {
@@ -7241,12 +7258,14 @@ struct DrawingInputOverlay: NSViewRepresentable {
     func makeNSView(context: Context) -> InputView {
         let view = InputView()
         view.bridge = bridge
+        bridge.inputView = view
         view.lastCursorSignature = cursorSignature
         return view
     }
 
     func updateNSView(_ nsView: InputView, context: Context) {
         nsView.bridge = bridge
+        bridge.inputView = nsView
         if nsView.lastCursorSignature != cursorSignature {
             nsView.lastCursorSignature = cursorSignature
             nsView.lastHoverCheckPoint = nil
@@ -7350,7 +7369,25 @@ struct DrawingInputOverlay: NSViewRepresentable {
             ))
         }
 
-        private func isWindowPointOverCanvas(_ windowPoint: CGPoint) -> Bool {
+        static func shouldForwardCanvasWheelOrMagnify(
+            hitView: NSView?,
+            canvasInputView: NSView?
+        ) -> Bool {
+            guard let hit = hitView else { return false }
+            var cur: NSView? = hit
+            while let v = cur {
+                if v is NSScrollView || v is NSTextView {
+                    return false
+                }
+                cur = v.superview
+            }
+            if let canvasInputView {
+                return hit === canvasInputView || hit.isDescendant(of: canvasInputView)
+            }
+            return true
+        }
+
+        func isWindowPointOverCanvas(_ windowPoint: CGPoint) -> Bool {
             guard let window, let contentView = window.contentView else { return false }
             let hit = contentView.hitTest(windowPoint)
             return hit === self || (hit != nil && hit!.isDescendant(of: self))

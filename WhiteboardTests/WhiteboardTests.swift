@@ -6316,5 +6316,32 @@ final class WhiteboardTests: XCTestCase {
         coordinator.deliverColor(NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0))
         XCTAssertEqual(receivedB.count, 2)
     }
+
+    @MainActor
+    func testCanvasScrollAndMagnifyIgnoreOverlayAndScrollViewHitTargets() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let canvasInput = NSView(frame: root.bounds)
+        let canvasChild = NSView(frame: NSRect(x: 10, y: 10, width: 100, height: 100))
+        canvasInput.addSubview(canvasChild)
+        root.addSubview(canvasInput)
+
+        let overlay = NSView(frame: NSRect(x: 200, y: 200, width: 360, height: 240))
+        let scrollView = NSScrollView(frame: NSRect(x: 12, y: 12, width: 336, height: 180))
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 336, height: 420))
+        scrollView.documentView = docView
+        overlay.addSubview(scrollView)
+        root.addSubview(overlay)
+
+        let textView = NSTextView(frame: NSRect(x: 20, y: 20, width: 200, height: 60))
+        canvasInput.addSubview(textView)
+
+        XCTAssertTrue(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: canvasInput, canvasInputView: canvasInput))
+        XCTAssertTrue(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: canvasChild, canvasInputView: canvasInput))
+        XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: nil, canvasInputView: canvasInput))
+        XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: overlay, canvasInputView: canvasInput))
+        XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: scrollView, canvasInputView: canvasInput))
+        XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: docView, canvasInputView: canvasInput))
+        XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: textView, canvasInputView: canvasInput))
+    }
     #endif
 }
