@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { drawingStore, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
@@ -67,6 +68,83 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
   const colorInputRef = useRef<HTMLInputElement>(null);
   const editingSlotRef = useRef<{ kind: PresetKind; index: number } | null>(null);
   const lastTapRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 16, top: 64 });
+  const pillRef = useRef<HTMLDivElement>(null);
+  const directMenuRef = useRef<HTMLDivElement>(null);
+  const activeTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const dockEdge = state.appSettings.toolbarDockEdge;
+  const isVertical = tool !== 'text' && (dockEdge === 'left' || dockEdge === 'right');
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const positionMenu = () => {
+      const btn = activeTriggerRef.current;
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      const menuW = directMenuRef.current?.offsetWidth ?? 156;
+      const menuH = directMenuRef.current?.offsetHeight ?? 140;
+      let left = r.left + r.width / 2 - menuW / 2;
+      let top = r.bottom + 8;
+      if (dockEdge === 'bottom') {
+        top = r.top - menuH - 8;
+      } else if (dockEdge === 'left') {
+        left = r.right + 10;
+        top = r.top + r.height / 2 - menuH / 2;
+      } else if (dockEdge === 'right') {
+        left = r.left - menuW - 10;
+        top = r.top + r.height / 2 - menuH / 2;
+      }
+      left = Math.max(12, Math.min(window.innerWidth - menuW - 12, left));
+      top = Math.max(12, Math.min(window.innerHeight - menuH - 12, top));
+      setMenuPos({ left, top });
+    };
+    positionMenu();
+    const rafId = window.requestAnimationFrame(positionMenu);
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (pillRef.current?.contains(target) || directMenuRef.current?.contains(target)) return;
+      setOpenMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', positionMenu);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', positionMenu);
+    };
+  }, [openMenu, dockEdge]);
+
+  const toggleDirectMenu = (menuId: string, e: React.MouseEvent<HTMLButtonElement>) => {
+    if (openMenu === menuId) {
+      setOpenMenu(null);
+      activeTriggerRef.current = null;
+    } else {
+      activeTriggerRef.current = e.currentTarget;
+      setOpenMenu(menuId);
+    }
+  };
+
+  const renderDirectMenu = (children: React.ReactNode) => {
+    const el = (
+      <div
+        ref={directMenuRef}
+        className="glass-surface pill-direct-menu"
+        role="menu"
+        style={{ left: menuPos.left, top: menuPos.top }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {children}
+      </div>
+    );
+    return typeof document !== 'undefined' ? createPortal(el, document.body) : el;
+  };
 
   if (tool === 'select' || tool === 'pointer') return null;
 
@@ -105,6 +183,18 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
           }}
         />
       ))}
+      <button
+        type="button"
+        className="rainbow-wheel-btn"
+        title="Customize Active Color Swatch"
+        aria-label="Customize Active Color Swatch"
+        onClick={() => {
+          const safeIdx = selectedIndex >= 0 && selectedIndex < presets.length ? selectedIndex : 0;
+          if (presets[safeIdx]) openColorPicker(kind, safeIdx, presets[safeIdx]);
+        }}
+      >
+        <span className="rainbow-wheel-inner">+</span>
+      </button>
     </div>
   );
 
@@ -138,7 +228,12 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
 
   return (
     <div
-      className={tool === 'text' ? 'glass-surface tool-settings-pill text-floating-bar' : 'glass-capsule tool-settings-pill'}
+      ref={pillRef}
+      className={
+        tool === 'text'
+          ? 'glass-surface tool-settings-pill text-floating-bar'
+          : `glass-capsule tool-settings-pill ${isVertical ? 'vertical' : ''} dock-${dockEdge}`
+      }
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => {
         if (tool === 'text') e.preventDefault();
@@ -179,6 +274,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                 <span className="width-dot" style={{ width: 4 + w * 2, height: 4 + w * 2 }} />
               </button>
             ))}
+            <span className="width-readout">{Math.round(state.penSettings.thickness)}pt</span>
           </div>
         </>
       )}
@@ -201,6 +297,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                 <span className="width-dot" style={{ width: 4 + w * 2, height: 4 + w * 2 }} />
               </button>
             ))}
+            <span className="width-readout">{Math.round(state.sharpieSettings.thickness)}pt</span>
           </div>
         </>
       )}
@@ -226,24 +323,53 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                 <span className="width-dot" style={{ width: 6 + w * 0.32, height: 6 + w * 0.32 }} />
               </button>
             ))}
+            <span className="width-readout">{Math.round(state.highlighterSettings.thickness)}pt</span>
           </div>
           <div className="pill-divider" />
-          <button
-            type="button"
-            className="opacity-swatch-btn"
-            title={`Highlighter Opacity: ${Math.round(state.highlighterSettings.opacity * 100)}% (click to cycle 25% / 38% / 52%)`}
-            onClick={() => drawingStore.cycleHighlighterOpacity()}
-          >
-            <span
-              className="opacity-swatch-fill"
-              style={{
-                backgroundColor: colorToCss(
-                  drawingStore.activeHighlighterColor,
-                  state.highlighterSettings.opacity
-                ),
-              }}
-            />
-          </button>
+          <div className="pill-menu-wrap">
+            <button
+              type="button"
+              className="pill-menu-trigger"
+              title="Highlighter Opacity"
+              aria-expanded={openMenu === 'hlOpacity'}
+              onClick={(e) => toggleDirectMenu('hlOpacity', e)}
+            >
+              <span className="opacity-swatch-mini">
+                <span
+                  className="opacity-swatch-fill"
+                  style={{
+                    backgroundColor: colorToCss(
+                      drawingStore.activeHighlighterColor,
+                      state.highlighterSettings.opacity
+                    ),
+                  }}
+                />
+              </span>
+              <span>{Math.round(state.highlighterSettings.opacity * 100)}%</span>
+              {!isVertical && <Icon name="chevronDown" size={10} />}
+            </button>
+            {openMenu === 'hlOpacity' &&
+              renderDirectMenu(
+                state.highlighterSettings.opacityOptions.map((opt) => {
+                  const active = Math.abs(state.highlighterSettings.opacity - opt) < 0.02;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      role="menuitem"
+                      className={`pill-direct-menu-item ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        drawingStore.setHighlighterOpacity(opt);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{Math.round(opt * 100)}% Opacity</span>
+                      {active && <Icon name="check" size={12} />}
+                    </button>
+                  );
+                })
+              )}
+          </div>
         </>
       )}
 
@@ -253,27 +379,90 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
             drawingStore.selectFillPreset(i)
           )}
           <div className="pill-divider" />
-          <button
-            type="button"
-            className="opacity-swatch-btn"
-            title={`Opacity: ${Math.round(state.fillSettings.opacity * 100)}% (tap to cycle 25% / 50% / 75% / 100%)`}
-            onClick={() => drawingStore.cycleFillOpacity()}
-          >
-            <span
-              className="opacity-swatch-fill"
-              style={{
-                backgroundColor: colorToCss(drawingStore.activeFillColor, state.fillSettings.opacity),
-              }}
-            />
-          </button>
-          <button
-            type="button"
-            className="mini-icon-btn"
-            title={`Gap Closing: ${fillGapLabel} (tap to cycle Strict / Auto / Wide)`}
-            onClick={() => drawingStore.cycleFillGapTolerance()}
-          >
-            <Icon name={fillGapIcon} size={14} />
-          </button>
+          <div className="pill-menu-wrap">
+            <button
+              type="button"
+              className="pill-menu-trigger"
+              title="Fill Opacity"
+              aria-expanded={openMenu === 'fillOpacity'}
+              onClick={(e) => toggleDirectMenu('fillOpacity', e)}
+            >
+              <span className="opacity-swatch-mini">
+                <span
+                  className="opacity-swatch-fill"
+                  style={{
+                    backgroundColor: colorToCss(drawingStore.activeFillColor, state.fillSettings.opacity),
+                  }}
+                />
+              </span>
+              <span>{Math.round(state.fillSettings.opacity * 100)}%</span>
+              {!isVertical && <Icon name="chevronDown" size={10} />}
+            </button>
+            {openMenu === 'fillOpacity' &&
+              renderDirectMenu(
+                state.fillSettings.opacityOptions.map((opt) => {
+                  const active = Math.abs(state.fillSettings.opacity - opt) < 0.01;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      role="menuitem"
+                      className={`pill-direct-menu-item ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        drawingStore.setFillOpacity(opt);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{Math.round(opt * 100)}% Opacity</span>
+                      {active && <Icon name="check" size={12} />}
+                    </button>
+                  );
+                })
+              )}
+          </div>
+          <div className="pill-menu-wrap">
+            <button
+              type="button"
+              className="pill-menu-trigger"
+              title={`Gap Closing: ${fillGapLabel}`}
+              aria-expanded={openMenu === 'fillGap'}
+              onClick={(e) => toggleDirectMenu('fillGap', e)}
+            >
+              <Icon name={fillGapIcon} size={13} />
+              <span>{fillGapLabel}</span>
+              {!isVertical && <Icon name="chevronDown" size={10} />}
+            </button>
+            {openMenu === 'fillGap' &&
+              renderDirectMenu(
+                [
+                  { tol: 0, label: 'Strict' },
+                  { tol: 2.5, label: 'Auto' },
+                  { tol: 5, label: 'Wide' },
+                ].map((opt) => {
+                  const active =
+                    (opt.tol === 0 && state.fillSettings.gapTolerance < 1.0) ||
+                    (opt.tol === 2.5 &&
+                      state.fillSettings.gapTolerance >= 1.0 &&
+                      state.fillSettings.gapTolerance < 4.0) ||
+                    (opt.tol === 5 && state.fillSettings.gapTolerance >= 4.0);
+                  return (
+                    <button
+                      key={opt.tol}
+                      type="button"
+                      role="menuitem"
+                      className={`pill-direct-menu-item ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        drawingStore.setFillGapTolerance(opt.tol);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>Gap: {opt.label}</span>
+                      {active && <Icon name="check" size={12} />}
+                    </button>
+                  );
+                })
+              )}
+          </div>
           <button
             type="button"
             className={`mini-icon-btn ${state.fillSettings.overlapMode === 'blend' ? 'active' : ''}`}
@@ -354,6 +543,7 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                 <span className="width-dot" style={{ width: 4 + w * 2, height: 4 + w * 2 }} />
               </button>
             ))}
+            <span className="width-readout">{Math.round(state.shapeSettings.lineWidth)}pt</span>
           </div>
           {isLineLikeShape(state.shapeSettings.kind) ? (
             <>
@@ -387,32 +577,39 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                   const startCap = state.shapeSettings.startArrowhead ?? 'none';
                   const endCap = state.shapeSettings.endArrowhead ?? 'arrow';
                   const dash = state.shapeSettings.strokeDash ?? 'solid';
-                  const nextStart =
-                    CONNECTOR_ARROWHEADS[
-                      (CONNECTOR_ARROWHEADS.indexOf(startCap) + 1) % CONNECTOR_ARROWHEADS.length
-                    ];
-                  const nextEnd =
-                    CONNECTOR_ARROWHEADS[
-                      (CONNECTOR_ARROWHEADS.indexOf(endCap) + 1) % CONNECTOR_ARROWHEADS.length
-                    ];
-                  const nextDash =
-                    STROKE_DASH_STYLES[
-                      (STROKE_DASH_STYLES.indexOf(dash) + 1) % STROKE_DASH_STYLES.length
-                    ];
                   return (
                     <>
-                      <button
-                        type="button"
-                        className={`mini-icon-btn ${startCap !== 'none' ? 'active' : ''}`}
-                        title={`Start Cap: ${ARROWHEAD_META[startCap].label} (click to cycle)`}
-                        onClick={() =>
-                          drawingStore.setShapeSettings({ startArrowhead: nextStart })
-                        }
-                      >
-                        <span style={{ display: 'inline-flex', transform: 'scaleX(-1)' }}>
-                          <Icon name={ARROWHEAD_META[startCap].icon} size={15} />
-                        </span>
-                      </button>
+                      <div className="pill-menu-wrap">
+                        <button
+                          type="button"
+                          className={`mini-icon-btn ${startCap !== 'none' ? 'active' : ''}`}
+                          title={`Start Cap: ${ARROWHEAD_META[startCap].label}`}
+                          aria-expanded={openMenu === 'startCap'}
+                          onClick={(e) => toggleDirectMenu('startCap', e)}
+                        >
+                          <span style={{ display: 'inline-flex', transform: 'scaleX(-1)' }}>
+                            <Icon name={ARROWHEAD_META[startCap].icon} size={15} />
+                          </span>
+                        </button>
+                        {openMenu === 'startCap' &&
+                          renderDirectMenu(
+                            CONNECTOR_ARROWHEADS.map((cap) => (
+                              <button
+                                key={cap}
+                                type="button"
+                                role="menuitem"
+                                className={`pill-direct-menu-item ${startCap === cap ? 'active' : ''}`}
+                                onClick={() => {
+                                  drawingStore.setShapeSettings({ startArrowhead: cap });
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                <span>{ARROWHEAD_META[cap].label}</span>
+                                {startCap === cap && <Icon name="check" size={12} />}
+                              </button>
+                            ))
+                          )}
+                      </div>
                       <button
                         type="button"
                         className="mini-icon-btn"
@@ -426,22 +623,64 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
                       >
                         <Icon name="swapDirection" size={15} />
                       </button>
-                      <button
-                        type="button"
-                        className={`mini-icon-btn ${endCap !== 'none' ? 'active' : ''}`}
-                        title={`End Cap: ${ARROWHEAD_META[endCap].label} (click to cycle)`}
-                        onClick={() => drawingStore.setShapeSettings({ endArrowhead: nextEnd })}
-                      >
-                        <Icon name={ARROWHEAD_META[endCap].icon} size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`mini-icon-btn ${dash !== 'solid' ? 'active' : ''}`}
-                        title={`Line Style: ${DASH_META[dash].label} (click to cycle)`}
-                        onClick={() => drawingStore.setShapeSettings({ strokeDash: nextDash })}
-                      >
-                        <Icon name={DASH_META[dash].icon} size={15} />
-                      </button>
+                      <div className="pill-menu-wrap">
+                        <button
+                          type="button"
+                          className={`mini-icon-btn ${endCap !== 'none' ? 'active' : ''}`}
+                          title={`End Cap: ${ARROWHEAD_META[endCap].label}`}
+                          aria-expanded={openMenu === 'endCap'}
+                          onClick={(e) => toggleDirectMenu('endCap', e)}
+                        >
+                          <Icon name={ARROWHEAD_META[endCap].icon} size={15} />
+                        </button>
+                        {openMenu === 'endCap' &&
+                          renderDirectMenu(
+                            CONNECTOR_ARROWHEADS.map((cap) => (
+                              <button
+                                key={cap}
+                                type="button"
+                                role="menuitem"
+                                className={`pill-direct-menu-item ${endCap === cap ? 'active' : ''}`}
+                                onClick={() => {
+                                  drawingStore.setShapeSettings({ endArrowhead: cap });
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                <span>{ARROWHEAD_META[cap].label}</span>
+                                {endCap === cap && <Icon name="check" size={12} />}
+                              </button>
+                            ))
+                          )}
+                      </div>
+                      <div className="pill-menu-wrap">
+                        <button
+                          type="button"
+                          className={`mini-icon-btn ${dash !== 'solid' ? 'active' : ''}`}
+                          title={`Line Style: ${DASH_META[dash].label}`}
+                          aria-expanded={openMenu === 'lineDash'}
+                          onClick={(e) => toggleDirectMenu('lineDash', e)}
+                        >
+                          <Icon name={DASH_META[dash].icon} size={15} />
+                        </button>
+                        {openMenu === 'lineDash' &&
+                          renderDirectMenu(
+                            STROKE_DASH_STYLES.map((style) => (
+                              <button
+                                key={style}
+                                type="button"
+                                role="menuitem"
+                                className={`pill-direct-menu-item ${dash === style ? 'active' : ''}`}
+                                onClick={() => {
+                                  drawingStore.setShapeSettings({ strokeDash: style });
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                <span>{DASH_META[style].label}</span>
+                                {dash === style && <Icon name="check" size={12} />}
+                              </button>
+                            ))
+                          )}
+                      </div>
                     </>
                   );
                 })()}
@@ -648,14 +887,50 @@ export const ToolSettingsPill: React.FC<ToolSettingsPillProps> = ({ tool }) => {
             </button>
           </div>
           <div className="pill-divider" />
-          <button
-            type="button"
-            className={`mini-icon-btn lg ${state.eraserSettings.eraseTarget !== 'all' ? 'active' : ''}`}
-            title={`Erase Target: ${state.eraserSettings.eraseTarget} (tap to cycle All / Pen / Sharpie / Highlighter / Fill)`}
-            onClick={() => drawingStore.cycleEraseTarget()}
-          >
-            <Icon name={eraseTargetIcon} size={16} />
-          </button>
+          <div className="pill-menu-wrap">
+            <button
+              type="button"
+              className={`pill-menu-trigger ${state.eraserSettings.eraseTarget !== 'all' ? 'filter-active' : ''}`}
+              title={`Erase Target: ${state.eraserSettings.eraseTarget}`}
+              aria-expanded={openMenu === 'eraseTarget'}
+              onClick={(e) => toggleDirectMenu('eraseTarget', e)}
+            >
+              <Icon name={eraseTargetIcon} size={14} />
+              <span style={{ textTransform: 'capitalize' }}>
+                {state.eraserSettings.eraseTarget}
+              </span>
+              {!isVertical && <Icon name="chevronDown" size={10} />}
+            </button>
+            {openMenu === 'eraseTarget' &&
+              renderDirectMenu(
+                (
+                  [
+                    { value: 'all', label: 'All Layers' },
+                    { value: 'pen', label: 'Pen Only' },
+                    { value: 'sharpie', label: 'Sharpie Only' },
+                    { value: 'highlighter', label: 'Highlighter Only' },
+                    { value: 'fill', label: 'Fill Only' },
+                  ] as const
+                ).map((opt) => {
+                  const active = state.eraserSettings.eraseTarget === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitem"
+                      className={`pill-direct-menu-item ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        drawingStore.setEraserSettings({ eraseTarget: opt.value });
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Icon name="check" size={12} />}
+                    </button>
+                  );
+                })
+              )}
+          </div>
           <div className="pill-divider" />
           <div className="width-row">
             {[10, 20, 30, 40, 50, 60].map((s) => (

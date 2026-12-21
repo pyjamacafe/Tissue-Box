@@ -19,6 +19,8 @@ import {
   colorToHex,
   DEFAULT_CANVAS_BACKGROUND_SIZE,
   DEFAULT_STROKE_SMOOTHING,
+  TOOLBAR_PRESETS,
+  type ToolbarPresetID,
   describeStrokeSmoothing,
   hexToColor,
   TABBED_SWIPE_ACTION_OPTIONS,
@@ -1167,6 +1169,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                           <option value="right">Right</option>
                         </select>
                       </label>
+                      <label className="settings-row">
+                        <span>Auto-Hide Tool Options on Draw</span>
+                        <input
+                          type="checkbox"
+                          checked={state.appSettings.autoHideToolOptionsOnDraw !== false}
+                          onChange={(e) =>
+                            drawingStore.setAppSettings({
+                              autoHideToolOptionsOnDraw: e.target.checked,
+                            })
+                          }
+                        />
+                      </label>
+                      <div className="settings-row">
+                        <span>Presets</span>
+                        <div className="settings-presets-row">
+                          {(Object.keys(TOOLBAR_PRESETS) as ToolbarPresetID[]).map((pid) => {
+                            const preset = TOOLBAR_PRESETS[pid];
+                            const active =
+                              pinned.length === preset.items.length &&
+                              preset.items.every((it, i) => pinned[i] === it);
+                            return (
+                              <button
+                                key={pid}
+                                type="button"
+                                className={`secondary-pill-btn settings-inline-btn ${active ? 'active-preset' : ''}`}
+                                onClick={() => {
+                                  drawingStore.applyToolbarPreset(pid);
+                                  setBanner({
+                                    message: `Applied ${preset.label} toolbar preset.`,
+                                    isError: false,
+                                  });
+                                }}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <div className="settings-row">
                         <span>Default Layout</span>
                         <button

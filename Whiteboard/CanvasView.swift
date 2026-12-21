@@ -3863,6 +3863,17 @@ class DrawingCanvasView: UIView {
         }
 
         if model.currentTool == .fill {
+            if touch.type == .pencil {
+                updateToolShadow(
+                    at: lastTouchPoint,
+                    azimuth: touch.azimuthAngle(in: self),
+                    altitude: touch.altitudeAngle,
+                    zOffset: 0,
+                    isTouching: true
+                )
+            } else {
+                toolShadowController.hide()
+            }
             model.beginFillDraw(at: toCanvas(touch.location(in: self)))
             markLiveOverlayNeedsDisplay()
             return
@@ -4041,6 +4052,17 @@ class DrawingCanvasView: UIView {
         #endif
 
         if model.currentTool == .fill {
+            if touch.type == .pencil {
+                updateToolShadow(
+                    at: lastTouchPoint,
+                    azimuth: touch.azimuthAngle(in: self),
+                    altitude: touch.altitudeAngle,
+                    zOffset: 0,
+                    isTouching: true
+                )
+            } else {
+                toolShadowController.hide()
+            }
             model.addFillDrawPoint(toCanvas(touch.location(in: self)))
             markLiveOverlayNeedsDisplay()
             return
@@ -7928,7 +7950,7 @@ struct DrawingInputOverlay: NSViewRepresentable {
                         h.model.setPDFAnnotationMode(true)
                     }
                     h.onChange(canvasPoint(for: event), drawing: true, shiftPressed: event.modifierFlags.contains(.shift))
-                    updateHoverDot(at: loc, force: true)
+                    updateHoverDot(at: loc, force: true, event: event, isDragging: true)
                     return
                 }
                 let delta = CGSize(width: loc.x - lastPanPoint.x, height: loc.y - lastPanPoint.y)

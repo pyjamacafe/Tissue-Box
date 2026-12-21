@@ -9,7 +9,7 @@ import {
   RADIAL_SUBMENU_INNER_RADIUS,
   RADIAL_SUBMENU_RING_RADIUS,
 } from '../components/RadialPalette';
-import { evaluateToolbarEdgeTuck } from '../components/Toolbar';
+import { evaluateToolbarDragAction, evaluateToolbarEdgeTuck } from '../components/Toolbar';
 import { isIntentionalPinchZoom, singleDotCenter } from '../engine/geometry';
 import { drawBackgroundGrid, drawCanvasItemsInZOrder, drawStroke } from '../engine/renderer';
 import {
@@ -485,5 +485,57 @@ describe('iPad/Desktop UX Parity Features', () => {
     expect(countOps('grid', 20).moveToCalls).toBeGreaterThan(countOps('grid', 60).moveToCalls * 2);
     expect(countOps('ruled', 20).moveToCalls).toBeGreaterThan(countOps('ruled', 60).moveToCalls * 2);
     expect(countOps('dots', 20).arcCalls).toBeGreaterThan(countOps('dots', 60).arcCalls * 4);
+  });
+
+  it('supports drag-to-dock vs tuck actions, presets, direct fill/eraser setters, and auto-hide persistence', () => {
+    expect(evaluateToolbarDragAction('top', -440, 220, 60, 240, 1000, 700)).toEqual({
+      kind: 'dock',
+      edge: 'left',
+    });
+    expect(evaluateToolbarDragAction('top', 0, 610, 500, 640, 1000, 700)).toEqual({
+      kind: 'dock',
+      edge: 'bottom',
+    });
+    expect(evaluateToolbarDragAction('top', 0, -32, 500, 8, 1000, 700)).toEqual({
+      kind: 'tuck',
+      edge: 'top',
+    });
+    expect(evaluateToolbarDragAction('top', 20, 240, 520, 280, 1000, 700)).toEqual({
+      kind: 'none',
+    });
+
+    const store = new DrawingStore(false);
+    expect(store.getSnapshot().appSettings.autoHideToolOptionsOnDraw).toBe(true);
+
+    store.applyToolbarPreset('diagramming');
+    expect(store.getSnapshot().pinnedToolbarItems).toContain('shape');
+    expect(store.getSnapshot().pinnedToolbarItems).toContain('text');
+
+    store.applyToolbarPreset('minimal');
+    expect(store.getSnapshot().pinnedToolbarItems).toEqual([
+      'pen',
+      'highlighter',
+      'eraser',
+      'pointer',
+    ]);
+
+    store.setFillOpacity(0.75);
+    expect(store.getSnapshot().fillSettings.opacity).toBeCloseTo(0.75, 4);
+    store.setFillGapTolerance(5.0);
+    expect(store.getSnapshot().fillSettings.gapTolerance).toBeCloseTo(5.0, 4);
+
+    // cycleEraseTarget must include 'highlighter'
+    store.setEraserSettings({ eraseTarget: 'sharpie' });
+    store.cycleEraseTarget();
+    expect(store.getSnapshot().eraserSettings.eraseTarget).toBe('highlighter');
+    store.cycleEraseTarget();
+    expect(store.getSnapshot().eraserSettings.eraseTarget).toBe('fill');
+
+    store.setAppSettings({ autoHideToolOptionsOnDraw: false });
+    const json = store.exportSettingsJson();
+    const dest = new DrawingStore(false);
+    expect(dest.getSnapshot().appSettings.autoHideToolOptionsOnDraw).toBe(true);
+    dest.importSettingsJson(json);
+    expect(dest.getSnapshot().appSettings.autoHideToolOptionsOnDraw).toBe(false);
   });
 });

@@ -56,6 +56,7 @@ import type {
   Tool,
   ToolbarDockEdge,
   ToolbarItemID,
+  ToolbarPresetID,
 } from '../types/model';
 import {
   ALL_TOOLBAR_ITEMS,
@@ -66,6 +67,7 @@ import {
   DEFAULT_STROKE_SMOOTHING,
   DEFAULT_PINNED_TOOLBAR_ITEMS,
   STROKE_DASH_STYLES,
+  TOOLBAR_PRESETS,
   defaultAppSettings,
   defaultEraserSettings,
   isValidTabbedSwipeAction,
@@ -1827,6 +1829,10 @@ export class DrawingStore {
           : 'light';
     merged.themeMode = mode;
     merged.isDarkMode = this.resolveDarkMode(mode);
+    merged.autoHideToolOptionsOnDraw =
+      typeof raw.autoHideToolOptionsOnDraw === 'boolean'
+        ? raw.autoHideToolOptionsOnDraw
+        : base.autoHideToolOptionsOnDraw;
     merged.showPDFPageShadow =
       typeof raw.showPDFPageShadow === 'boolean' ? raw.showPDFPageShadow : base.showPDFPageShadow;
     merged.defaultPDFScrollMode =
@@ -2218,6 +2224,13 @@ export class DrawingStore {
     this.persistToolbarLayout();
   }
 
+  applyToolbarPreset(presetId: ToolbarPresetID): void {
+    const preset = TOOLBAR_PRESETS[presetId];
+    if (!preset) return;
+    this.emit({ pinnedToolbarItems: [...preset.items] });
+    this.persistToolbarLayout();
+  }
+
   resetToolbarLayout(): void {
     this.emit({
       pinnedToolbarItems: [...DEFAULT_PINNED_TOOLBAR_ITEMS],
@@ -2458,12 +2471,22 @@ export class DrawingStore {
     this.persistSettings();
   }
 
+  setFillOpacity(opacity: number): void {
+    this.emit({ fillSettings: { ...this.state.fillSettings, opacity } });
+    this.persistSettings();
+  }
+
   cycleFillOpacity(): void {
     const opts = this.state.fillSettings.opacityOptions;
     const cur = this.state.fillSettings.opacity;
     const idx = opts.findIndex((v) => Math.abs(v - cur) < 0.01);
     const next = opts[(idx + 1) % opts.length];
     this.emit({ fillSettings: { ...this.state.fillSettings, opacity: next } });
+    this.persistSettings();
+  }
+
+  setFillGapTolerance(gapTolerance: number): void {
+    this.emit({ fillSettings: { ...this.state.fillSettings, gapTolerance } });
     this.persistSettings();
   }
 
@@ -2504,7 +2527,7 @@ export class DrawingStore {
   }
 
   cycleEraseTarget(): void {
-    const order: EraseTarget[] = ['all', 'pen', 'sharpie', 'fill'];
+    const order: EraseTarget[] = ['all', 'pen', 'sharpie', 'highlighter', 'fill'];
     const idx = order.indexOf(this.state.eraserSettings.eraseTarget);
     this.setEraserSettings({ eraseTarget: order[(idx + 1) % order.length] });
   }
@@ -3935,6 +3958,7 @@ export class DrawingStore {
         isWarmPaper: s.appSettings.isWarmPaper,
         toolbarDockEdge: s.appSettings.toolbarDockEdge,
         revealSettingsOnSingleTap: s.appSettings.revealSettingsOnSingleTap,
+        autoHideToolOptionsOnDraw: s.appSettings.autoHideToolOptionsOnDraw ?? true,
         pencilOnly: s.appSettings.pencilOnly,
         exportThemeMode: s.appSettings.exportThemeMode,
         showPDFPageShadow: s.appSettings.showPDFPageShadow ?? true,
@@ -4120,6 +4144,9 @@ export class DrawingStore {
       }
       if (typeof a.revealSettingsOnSingleTap === 'boolean') {
         nextApp.revealSettingsOnSingleTap = a.revealSettingsOnSingleTap;
+      }
+      if (typeof a.autoHideToolOptionsOnDraw === 'boolean') {
+        nextApp.autoHideToolOptionsOnDraw = a.autoHideToolOptionsOnDraw;
       }
       if (typeof a.pencilOnly === 'boolean') nextApp.pencilOnly = a.pencilOnly;
       if (a.exportThemeMode === 'matchTheme' || a.exportThemeMode === 'alwaysLight') {

@@ -4300,6 +4300,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
     }
 
     if (state.currentTool === 'fill') {
+      syncToolShadowPointer(e.clientX, e.clientY, e.nativeEvent, true);
       drawingStore.beginFillDraw(cp);
       return;
     }

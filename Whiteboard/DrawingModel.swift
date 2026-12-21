@@ -1684,6 +1684,52 @@ nonisolated enum ToolbarItemID: String, CaseIterable, Identifiable, Codable, Has
         default: return nil
         }
     }
+
+    var category: ToolbarItemCategory {
+        switch self {
+        case .pen, .sharpie, .highlighter, .fill, .shape, .text, .eraser, .pointer, .select:
+            return .drawing
+        case .undo, .redo, .clear, .cut, .copy, .paste, .bringToFront, .sendToBack:
+            return .edit
+        case .exportWB, .exportPNG, .exportJPEG, .exportPDF:
+            return .export
+        case .scenes, .home, .importPhoto, .importImage, .center, .fitContent,
+             .darkMode, .warmPaper, .renameTissue, .singleTapOptions, .pencilOnly,
+             .openFile, .help, .about:
+            return .canvas
+        }
+    }
+}
+
+nonisolated enum ToolbarItemCategory: String, CaseIterable, Identifiable, Sendable {
+    case drawing = "Drawing"
+    case edit = "Edit & History"
+    case canvas = "Canvas & View"
+    case export = "Export"
+
+    var id: String { rawValue }
+}
+
+nonisolated enum ToolbarPreset: String, CaseIterable, Identifiable, Sendable {
+    case minimal = "Minimal"
+    case sketching = "Sketching"
+    case diagramming = "Diagramming"
+    case presentation = "Presentation"
+
+    var id: String { rawValue }
+
+    var items: [ToolbarItemID] {
+        switch self {
+        case .minimal:
+            return [.pen, .highlighter, .eraser, .pointer]
+        case .sketching:
+            return ToolbarItemID.defaultPinned
+        case .diagramming:
+            return [.pointer, .select, .pen, .shape, .text, .fill, .eraser, .scenes]
+        case .presentation:
+            return [.pointer, .highlighter, .pen, .eraser, .scenes]
+        }
+    }
 }
 
 enum CanvasBackground: String, CaseIterable, Codable {
@@ -1843,6 +1889,7 @@ struct AppSettings: Codable, Equatable {
     var canvasBackgroundSize: Double = AppSettings.defaultCanvasBackgroundSize
     var strokeSmoothing: Double = AppSettings.defaultStrokeSmoothing
     var revealSettingsOnSingleTap: Bool = false
+    var autoHideToolOptionsOnDraw: Bool = true
     #if os(macOS)
     var pencilOnly: Bool = false
     #else
@@ -1875,7 +1922,7 @@ struct AppSettings: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case canvasBackground, canvasBackgroundSize, strokeSmoothing, revealSettingsOnSingleTap, pencilOnly, isWarmPaper,
+        case canvasBackground, canvasBackgroundSize, strokeSmoothing, revealSettingsOnSingleTap, autoHideToolOptionsOnDraw, pencilOnly, isWarmPaper,
              toolbarDockEdge, touchPanMode, showToolPointerShadow, enableShapeDetection, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
@@ -1901,6 +1948,7 @@ struct AppSettings: Codable, Equatable {
             strokeSmoothing = AppSettings.defaultStrokeSmoothing
         }
         revealSettingsOnSingleTap = try c.decodeIfPresent(Bool.self, forKey: .revealSettingsOnSingleTap) ?? false
+        autoHideToolOptionsOnDraw = try c.decodeIfPresent(Bool.self, forKey: .autoHideToolOptionsOnDraw) ?? true
         #if os(macOS)
         let defaultPencilOnly = false
         #else
@@ -1936,6 +1984,7 @@ struct AppSettings: Codable, Equatable {
         try c.encode(canvasBackgroundSize, forKey: .canvasBackgroundSize)
         try c.encode(strokeSmoothing, forKey: .strokeSmoothing)
         try c.encode(revealSettingsOnSingleTap, forKey: .revealSettingsOnSingleTap)
+        try c.encode(autoHideToolOptionsOnDraw, forKey: .autoHideToolOptionsOnDraw)
         try c.encode(pencilOnly, forKey: .pencilOnly)
         try c.encode(isWarmPaper, forKey: .isWarmPaper)
         try c.encode(toolbarDockEdge, forKey: .toolbarDockEdge)
@@ -1964,6 +2013,7 @@ struct AppSettings: Codable, Equatable {
             && lhs.canvasBackgroundSize == rhs.canvasBackgroundSize
             && lhs.strokeSmoothing == rhs.strokeSmoothing
             && lhs.revealSettingsOnSingleTap == rhs.revealSettingsOnSingleTap
+            && lhs.autoHideToolOptionsOnDraw == rhs.autoHideToolOptionsOnDraw
             && lhs.pencilOnly == rhs.pencilOnly
             && lhs.isWarmPaper == rhs.isWarmPaper
             && lhs.toolbarDockEdge == rhs.toolbarDockEdge
@@ -2596,6 +2646,7 @@ final class DrawingModel {
     var showHelp: Bool = false
     var showAbout: Bool = false
     var showSettingsSheet: Bool = false
+    var requestedSettingsTab: String? = nil
     var showWelcomeWalkthrough: Bool = false
     var welcomeWalkthroughStep: Int = 0
     var showCanvasWalkthrough: Bool = false
@@ -2655,6 +2706,47 @@ final class DrawingModel {
         }
         return nil
     }
+    nonisolated enum ToolbarDragAction: Equatable, Sendable {
+        case none
+        case dock(ToolbarDockEdge)
+        case tuck(ToolbarDockEdge)
+    }
+
+    /// Distinguishes between pushing past an edge to tuck vs. dragging into a snap zone to re-dock open.
+    nonisolated static func evaluateToolbarDragAction(
+        dockEdge: ToolbarDockEdge,
+        translation: CGSize,
+        pointerLocation: CGPoint,
+        containerSize: CGSize
+    ) -> ToolbarDragAction {
+        if let tuckEdge = evaluateToolbarEdgeTuck(
+            dockEdge: dockEdge,
+            translation: translation,
+            pointerLocation: pointerLocation,
+            containerSize: containerSize
+        ) {
+            return .tuck(tuckEdge)
+        }
+
+        let minDockDrag: CGFloat = 36
+        let snapBand: CGFloat = 96
+        let w = containerSize.width
+        let h = containerSize.height
+        guard hypot(translation.width, translation.height) >= minDockDrag, w > 0, h > 0 else {
+            return .none
+        }
+        let distances: [(ToolbarDockEdge, CGFloat)] = [
+            (.top, pointerLocation.y),
+            (.bottom, h - pointerLocation.y),
+            (.left, pointerLocation.x),
+            (.right, w - pointerLocation.x),
+        ]
+        if let nearest = distances.min(by: { $0.1 < $1.1 }), nearest.1 <= snapBand {
+            return .dock(nearest.0)
+        }
+        return .none
+    }
+
     var showWelcome: Bool = true
     enum PendingExternalFileKind: Equatable {
         case wb
@@ -3155,6 +3247,20 @@ final class DrawingModel {
         saveToolbarLayout()
     }
 
+    var activeToolbarPreset: ToolbarPreset? {
+        ToolbarPreset.allCases.first { preset in
+            let valid = Set(ToolbarItemID.platformCases)
+            let expected = preset.items.filter { valid.contains($0) }
+            return pinnedToolbarItems == expected
+        }
+    }
+
+    func applyToolbarPreset(_ preset: ToolbarPreset) {
+        let valid = Set(ToolbarItemID.platformCases)
+        pinnedToolbarItems = preset.items.filter { valid.contains($0) }
+        saveToolbarLayout()
+    }
+
     func resetToolbarLayout() {
         pinnedToolbarItems = ToolbarItemID.defaultPinned
         saveToolbarLayout()
@@ -3328,6 +3434,7 @@ final class DrawingModel {
         var showToolPointerShadow: Bool?
         var enableShapeDetection: Bool?
         var revealSettingsOnSingleTap: Bool?
+        var autoHideToolOptionsOnDraw: Bool?
         var pencilOnly: Bool?
         var exportThemeMode: String?
         var showPDFPageShadow: Bool?
@@ -3515,6 +3622,7 @@ final class DrawingModel {
                 showToolPointerShadow: appSettings.showToolPointerShadow,
                 enableShapeDetection: appSettings.enableShapeDetection,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
+                autoHideToolOptionsOnDraw: appSettings.autoHideToolOptionsOnDraw,
                 pencilOnly: appSettings.pencilOnly,
                 exportThemeMode: appSettings.exportThemeMode.rawValue,
                 showPDFPageShadow: appSettings.showPDFPageShadow,
@@ -3675,6 +3783,9 @@ final class DrawingModel {
             }
             if let tap = app.revealSettingsOnSingleTap {
                 appSettings.revealSettingsOnSingleTap = tap
+            }
+            if let autoHide = app.autoHideToolOptionsOnDraw {
+                appSettings.autoHideToolOptionsOnDraw = autoHide
             }
             if let expRaw = app.exportThemeMode, let expMode = ExportThemeMode(rawValue: expRaw) {
                 appSettings.exportThemeMode = expMode

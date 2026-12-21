@@ -6344,4 +6344,64 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertFalse(DrawingInputOverlay.InputView.shouldForwardCanvasWheelOrMagnify(hitView: textView, canvasInputView: canvasInput))
     }
     #endif
+
+    @MainActor
+    func testToolbarDragActionPresetsCategoriesAndAutoHidePersistence() throws {
+        let container = CGSize(width: 1000, height: 700)
+
+        // Snap-to-dock inside edge band without triggering tuck
+        XCTAssertEqual(
+            DrawingModel.evaluateToolbarDragAction(dockEdge: .top, translation: CGSize(width: -440, height: 220), pointerLocation: CGPoint(x: 60, y: 240), containerSize: container),
+            .dock(.left)
+        )
+        XCTAssertEqual(
+            DrawingModel.evaluateToolbarDragAction(dockEdge: .top, translation: CGSize(width: 0, height: 610), pointerLocation: CGPoint(x: 500, y: 640), containerSize: container),
+            .dock(.bottom)
+        )
+        // Push outward past threshold still triggers tuck
+        XCTAssertEqual(
+            DrawingModel.evaluateToolbarDragAction(dockEdge: .top, translation: CGSize(width: 0, height: -32), pointerLocation: CGPoint(x: 500, y: 8), containerSize: container),
+            .tuck(.top)
+        )
+        // Mid-canvas drag returns .none
+        XCTAssertEqual(
+            DrawingModel.evaluateToolbarDragAction(dockEdge: .top, translation: CGSize(width: 20, height: 240), pointerLocation: CGPoint(x: 520, y: 280), containerSize: container),
+            .none
+        )
+
+        // Every ToolbarItemID maps cleanly to a category
+        for item in ToolbarItemID.allCases {
+            XCTAssertTrue(ToolbarItemCategory.allCases.contains(item.category))
+        }
+
+        // Presets + activeToolbarPreset detection (isolated UserDefaults so host prefs stay untouched)
+        let suiteA = "WhiteboardTests.toolbar.\(UUID().uuidString)"
+        let suiteB = "WhiteboardTests.toolbar.\(UUID().uuidString)"
+        let defaultsA = UserDefaults(suiteName: suiteA)!
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let model = DrawingModel(userDefaults: defaultsA)
+        model.applyToolbarPreset(.diagramming)
+        XCTAssertEqual(model.activeToolbarPreset, .diagramming)
+        XCTAssertTrue(model.pinnedToolbarItems.contains(.shape))
+        XCTAssertTrue(model.pinnedToolbarItems.contains(.text))
+
+        model.applyToolbarPreset(.minimal)
+        XCTAssertEqual(model.activeToolbarPreset, .minimal)
+        XCTAssertEqual(model.pinnedToolbarItems, [.pen, .highlighter, .eraser, .pointer])
+
+        // autoHideToolOptionsOnDraw defaults true and round-trips through settings export/import
+        XCTAssertTrue(model.appSettings.autoHideToolOptionsOnDraw)
+        model.appSettings.autoHideToolOptionsOnDraw = false
+        let exported = try model.exportSettingsData()
+
+        let decoded = DrawingModel(userDefaults: defaultsB)
+        XCTAssertTrue(decoded.appSettings.autoHideToolOptionsOnDraw)
+        try decoded.importSettingsData(exported)
+        XCTAssertFalse(decoded.appSettings.autoHideToolOptionsOnDraw)
+    }
 }

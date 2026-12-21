@@ -192,6 +192,16 @@ struct SettingsView: View {
         }
         .onAppear {
             paletteEditDark = model.appSettings.isDarkMode
+            if let req = model.requestedSettingsTab, let tab = SettingsTab(rawValue: req) {
+                selectedTab = tab
+                model.requestedSettingsTab = nil
+            }
+        }
+        .onChange(of: model.requestedSettingsTab) { _, newValue in
+            if let req = newValue, let tab = SettingsTab(rawValue: req) {
+                selectedTab = tab
+                model.requestedSettingsTab = nil
+            }
         }
         #if os(macOS)
         .onDisappear {
@@ -544,6 +554,8 @@ struct SettingsView: View {
 
                 Toggle("Reveal Tool Options on Single Tap", isOn: $model.appSettings.revealSettingsOnSingleTap)
 
+                Toggle("Auto-Hide Tool Options When Drawing", isOn: $model.appSettings.autoHideToolOptionsOnDraw)
+
                 Toggle("Apple Pencil / Stylus Only", isOn: $model.appSettings.pencilOnly)
         } header: {
             Text("General & Input")
@@ -665,12 +677,41 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+
+                Toggle("Auto-Hide Tool Options When Drawing", isOn: $model.appSettings.autoHideToolOptionsOnDraw)
         } header: {
-            Text("Toolbar Dock")
+            Text("Toolbar Dock & Behavior")
         } footer: {
-            Text("Drag the toolbar to any screen edge to tuck it away, or right-click to customize.")
+            Text("Drag the toolbar handle to any edge snap zone to re-dock open, or push past an edge to tuck it away.")
                 .font(.caption)
                 .foregroundColor(.secondary)
+        }
+
+        Section {
+                HStack(spacing: 8) {
+                    ForEach(ToolbarPreset.allCases) { preset in
+                        let isActive = model.activeToolbarPreset == preset
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                model.applyToolbarPreset(preset)
+                            }
+                            showStatus("Applied \(preset.rawValue) toolbar preset.")
+                        } label: {
+                            Text(preset.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.08))
+                                .foregroundColor(isActive ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHand()
+                    }
+                }
+                .padding(.vertical, 2)
+        } header: {
+            Text("Toolbar Presets")
         }
 
         let pinnedItems = model.pinnedToolbarItems.filter { $0 != .home }
@@ -732,6 +773,12 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.borderless)
                             .help("Remove from Toolbar")
+                        }
+                        .draggable(item.rawValue)
+                        .dropDestination(for: String.self) { payloads, _ in
+                            guard let raw = payloads.first, let dropped = ToolbarItemID(rawValue: raw) else { return false }
+                            model.pinToolbarItem(dropped, before: item)
+                            return true
                         }
                     }
                 }

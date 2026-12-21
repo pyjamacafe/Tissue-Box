@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasStage } from './components/CanvasStage';
-import { Icon } from './components/Icons';
+import { Icon, type IconName } from './components/Icons';
 import { AboutModal, ConfirmModal, HelpModal, PromptModal } from './components/Modals';
 import { FastTooltipLayer } from './components/FastTooltipLayer';
 import {
@@ -136,6 +136,7 @@ import {
 import { getDesktopBridge, type DesktopOpenFilePayload, type DesktopUpdateStatus } from './utils/desktopBridge';
 import { diagnosticsLogger } from './utils/diagnosticsLogger';
 import {
+  colorToCss,
   generateId,
   isSelectionTool,
   type BoardFolder,
@@ -337,6 +338,7 @@ export const App: React.FC = () => {
       markdownDocument: s.markdownDocument,
       appSettings: s.appSettings,
       currentTool: s.currentTool,
+      eraserSettings: s.eraserSettings,
       isEditingText: s.isEditingText,
       editingShapeLabelId: s.editingShapeLabelId,
       isToolbarVisible: s.isToolbarVisible,
@@ -4021,7 +4023,10 @@ export const App: React.FC = () => {
                 showPDFSidebar={showPDFSidebar}
                 onAutoCollapsePDFSidebar={() => setShowPDFSidebar(false)}
                 onBeginDraw={() => {
-                  if (state.pdfDocument || state.pinnedToolbarItems.includes(state.currentTool)) {
+                  if (
+                    state.pdfDocument ||
+                    state.appSettings.autoHideToolOptionsOnDraw !== false
+                  ) {
                     setSettingsTool(null);
                   }
                   setShowScenes(false);
@@ -4149,29 +4154,94 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {state.isToolbarVisible && state.isToolbarTucked && (
-                <button
-                  type="button"
-                  className={`glass-capsule toolbar-untuck-pill dock-${state.appSettings.toolbarDockEdge}`}
-                  aria-label="Show Toolbar"
-                  title="Show Toolbar"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => drawingStore.setToolbarTucked(false)}
-                >
-                  <Icon
-                    name={
-                      state.appSettings.toolbarDockEdge === 'top'
-                        ? 'chevronDown'
-                        : state.appSettings.toolbarDockEdge === 'bottom'
-                        ? 'chevronUp'
-                        : state.appSettings.toolbarDockEdge === 'left'
-                        ? 'chevronRight'
-                        : 'chevronLeft'
-                    }
-                    size={16}
-                  />
-                </button>
-              )}
+              {state.isToolbarVisible && state.isToolbarTucked && (() => {
+                const activeTool = state.currentTool;
+                const toolIconMap: Record<Tool, IconName> = {
+                  pen: 'pen',
+                  sharpie: 'sharpie',
+                  highlighter: 'highlighter',
+                  fill: 'fill',
+                  shape: 'shape',
+                  text: 'text',
+                  eraser: 'eraser',
+                  pointer: 'pointer',
+                  select: 'select',
+                };
+                const colorTool =
+                  activeTool === 'pen'
+                    ? drawingStore.activePenColor
+                    : activeTool === 'sharpie'
+                    ? drawingStore.activeSharpieColor
+                    : activeTool === 'highlighter'
+                    ? drawingStore.activeHighlighterColor
+                    : activeTool === 'fill'
+                    ? drawingStore.activeFillColor
+                    : activeTool === 'shape'
+                    ? drawingStore.activeShapeColor
+                    : activeTool === 'text'
+                    ? drawingStore.activeTextColor
+                    : null;
+                const displayColorTool = (() => {
+                  if (!colorTool) return null;
+                  const lum = 0.299 * colorTool.r + 0.587 * colorTool.g + 0.114 * colorTool.b;
+                  const sat =
+                    Math.max(colorTool.r, colorTool.g, colorTool.b) -
+                    Math.min(colorTool.r, colorTool.g, colorTool.b);
+                  if (!state.appSettings.isDarkMode && lum > 0.72) {
+                    const targetLum = sat < 0.18 ? 0.45 : 0.62;
+                    const scale = Math.min(1, targetLum / Math.max(lum, 0.01));
+                    return {
+                      ...colorTool,
+                      r: colorTool.r * scale,
+                      g: colorTool.g * scale,
+                      b: colorTool.b * scale,
+                    };
+                  }
+                  if (state.appSettings.isDarkMode && lum < 0.22) {
+                    const t = (0.38 - lum) / Math.max(1 - lum, 0.01);
+                    return {
+                      ...colorTool,
+                      r: colorTool.r + (1 - colorTool.r) * t,
+                      g: colorTool.g + (1 - colorTool.g) * t,
+                      b: colorTool.b + (1 - colorTool.b) * t,
+                    };
+                  }
+                  return colorTool;
+                })();
+                const isEraserFiltered =
+                  activeTool === 'eraser' && state.eraserSettings.eraseTarget !== 'all';
+
+                return (
+                  <button
+                    type="button"
+                    className={`glass-capsule toolbar-untuck-pill dock-${state.appSettings.toolbarDockEdge}`}
+                    aria-label="Show Toolbar"
+                    title="Show Toolbar"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => drawingStore.setToolbarTucked(false)}
+                  >
+                    <span
+                      className="toolbar-untuck-tool-icon"
+                      style={displayColorTool ? { color: colorToCss(displayColorTool) } : undefined}
+                    >
+                      <Icon name={toolIconMap[activeTool]} size={13} />
+                      {isEraserFiltered && <span className="toolbar-eraser-filter-dot tiny" />}
+                    </span>
+                    <Icon
+                      name={
+                        state.appSettings.toolbarDockEdge === 'top'
+                          ? 'chevronDown'
+                          : state.appSettings.toolbarDockEdge === 'bottom'
+                          ? 'chevronUp'
+                          : state.appSettings.toolbarDockEdge === 'left'
+                          ? 'chevronRight'
+                          : 'chevronLeft'
+                      }
+                      size={14}
+                    />
+                  </button>
+                );
+              })()}
 
               {state.pdfDocument &&
                 state.showPDFJumpHistoryPill &&

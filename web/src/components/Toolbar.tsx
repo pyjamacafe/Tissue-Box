@@ -1,13 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { drawingStore, shallowEqual, useDrawingSelector } from '../store/drawingStore';
 import {
   colorToCss,
   isSelectionTool,
+  TOOLBAR_PRESETS,
   type CanvasBackground,
+  type CodableColor,
   type PDFZoomMode,
   type Tool,
   type ToolbarDockEdge,
+  type ToolbarDragAction,
+  type ToolbarItemCategory,
   type ToolbarItemID,
+  type ToolbarPresetID,
 } from '../types/model';
 import { Icon, SealShieldIcon, type IconName } from './Icons';
 import type { PDFDigitalSignatureStatus } from '../engine/pdfDigitalSignature';
@@ -67,6 +73,47 @@ export function evaluateToolbarEdgeTuck(
   ];
   candidates.sort((a, b) => a.dist - b.dist);
   return candidates[0].dist <= otherEdgeMargin ? candidates[0].edge : null;
+}
+
+/**
+ * Distinguishes pushing past an edge to tuck vs. dropping into a snap zone to re-dock open.
+ */
+export function evaluateToolbarDragAction(
+  dockEdge: ToolbarDockEdge,
+  dx: number,
+  dy: number,
+  pointerX: number,
+  pointerY: number,
+  containerWidth: number,
+  containerHeight: number
+): ToolbarDragAction {
+  const tuckEdge = evaluateToolbarEdgeTuck(
+    dockEdge,
+    dx,
+    dy,
+    pointerX,
+    pointerY,
+    containerWidth,
+    containerHeight
+  );
+  if (tuckEdge) {
+    return { kind: 'tuck', edge: tuckEdge };
+  }
+  const minDockDrag = 36;
+  const snapBand = 96;
+  if (Math.hypot(dx, dy) < minDockDrag || containerWidth <= 0 || containerHeight <= 0) {
+    return { kind: 'none' };
+  }
+  const candidates: Array<{ edge: ToolbarDockEdge; dist: number }> = [
+    { edge: 'top', dist: pointerY },
+    { edge: 'bottom', dist: containerHeight - pointerY },
+    { edge: 'left', dist: pointerX },
+    { edge: 'right', dist: containerWidth - pointerX },
+  ];
+  candidates.sort((a, b) => a.dist - b.dist);
+  return candidates[0].dist <= snapBand
+    ? { kind: 'dock', edge: candidates[0].edge }
+    : { kind: 'none' };
 }
 
 export type ActivePDFSubBar = 'none' | 'pages' | 'viewOptions';
@@ -188,9 +235,85 @@ const ToolbarPDFZoomModeButton: React.FC<{
   );
 });
 
+const ITEM_CATEGORY: Record<ToolbarItemID, ToolbarItemCategory> = {
+  pen: 'drawing',
+  sharpie: 'drawing',
+  highlighter: 'drawing',
+  fill: 'drawing',
+  shape: 'drawing',
+  text: 'drawing',
+  eraser: 'drawing',
+  pointer: 'drawing',
+  select: 'drawing',
+  undo: 'edit',
+  redo: 'edit',
+  clear: 'edit',
+  cut: 'edit',
+  copy: 'edit',
+  paste: 'edit',
+  bringToFront: 'edit',
+  sendToBack: 'edit',
+  exportWB: 'export',
+  exportPNG: 'export',
+  exportJPEG: 'export',
+  exportPDF: 'export',
+  scenes: 'canvas',
+  home: 'canvas',
+  importImage: 'canvas',
+  center: 'canvas',
+  fitContent: 'canvas',
+  darkMode: 'canvas',
+  warmPaper: 'canvas',
+  renameTissue: 'canvas',
+  singleTapOptions: 'canvas',
+  pencilOnly: 'canvas',
+  openFile: 'canvas',
+  help: 'canvas',
+  about: 'canvas',
+};
+
+const CATEGORY_LABELS: Array<{ id: ToolbarItemCategory; label: string }> = [
+  { id: 'drawing', label: 'Drawing' },
+  { id: 'edit', label: 'Edit & History' },
+  { id: 'canvas', label: 'Canvas & View' },
+  { id: 'export', label: 'Export' },
+];
+
+const TOOL_TO_ITEM_ID: Record<Tool, ToolbarItemID> = {
+  pen: 'pen',
+  sharpie: 'sharpie',
+  highlighter: 'highlighter',
+  fill: 'fill',
+  shape: 'shape',
+  text: 'text',
+  eraser: 'eraser',
+  pointer: 'pointer',
+  select: 'select',
+};
+
 function contrastOnColor(c: { r: number; g: number; b: number }): string {
   const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
   return lum > 0.6 ? '#000000' : '#ffffff';
+}
+
+function strokeIconDisplayColor(c: CodableColor, isDark: boolean): CodableColor {
+  const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+  const sat = Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b);
+  if (!isDark && lum > 0.72) {
+    const targetLum = sat < 0.18 ? 0.45 : 0.62;
+    const scale = Math.min(1, targetLum / Math.max(lum, 0.01));
+    return { ...c, r: c.r * scale, g: c.g * scale, b: c.b * scale };
+  }
+  if (isDark && lum < 0.22) {
+    const t = (0.38 - lum) / Math.max(1 - lum, 0.01);
+    return {
+      ...c,
+      r: c.r + (1 - c.r) * t,
+      g: c.g + (1 - c.g) * t,
+      b: c.b + (1 - c.b) * t,
+    };
+  }
+  return c;
 }
 
 export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
@@ -242,16 +365,20 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       sharpieSettings: s.sharpieSettings,
       highlighterSettings: s.highlighterSettings,
       fillSettings: s.fillSettings,
+      eraserSettings: s.eraserSettings,
       shapeSettings: s.shapeSettings,
       textSettings: s.textSettings,
     }),
     shallowEqual
   );
   const [draggedItem, setDraggedItem] = useState<ToolbarItemID | null>(null);
+  const [dropTargetItem, setDropTargetItem] = useState<ToolbarItemID | null>(null);
   const [trayDropActive, setTrayDropActive] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDraggingBar, setIsDraggingBar] = useState(false);
-  const [armedTuckEdge, setArmedTuckEdge] = useState<ToolbarDockEdge | null>(null);
+  const [dragAction, setDragAction] = useState<ToolbarDragAction>({ kind: 'none' });
+  const [longPressArmedItem, setLongPressArmedItem] = useState<ToolbarItemID | null>(null);
+  const longPressActiveRef = useRef(false);
   const suppressClickRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -272,20 +399,81 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
     const startX = e.clientX;
     const startY = e.clientY;
     const initialEdge = state.appSettings.toolbarDockEdge;
-    let dragging = false;
-    let latestArmed: ToolbarDockEdge | null = null;
+    const pinnedEl =
+      !isPDFMode && target
+        ? (target.closest('[data-toolbar-item]') as HTMLElement | null)
+        : null;
+    const pinnedItem = (pinnedEl?.dataset.toolbarItem as ToolbarItemID | undefined) ?? null;
+
+    let mode: 'idle' | 'bar-drag' | 'customize-armed' | 'customize-drag' = 'idle';
+    let longPressTimer: number | null = null;
+    let latestAction: ToolbarDragAction = { kind: 'none' };
+    let latestDropTarget: ToolbarItemID | null = null;
+    let latestOverTray = false;
+
+    const clearLongPressTimer = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const updateCustomizeDropTarget = (clientX: number, clientY: number) => {
+      const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const trayEl = hit?.closest('.customize-tray') ?? null;
+      const overTray = Boolean(trayEl);
+      if (overTray !== latestOverTray) {
+        latestOverTray = overTray;
+        setTrayDropActive(overTray);
+      }
+      const chipEl = hit?.closest('[data-customize-chip]') as HTMLElement | null;
+      const chipItem = (chipEl?.dataset.customizeChip as ToolbarItemID | undefined) ?? null;
+      const nextTarget =
+        !overTray && chipItem && chipItem !== pinnedItem ? chipItem : null;
+      if (nextTarget !== latestDropTarget) {
+        latestDropTarget = nextTarget;
+        setDropTargetItem(nextTarget);
+      }
+    };
+
+    if (pinnedItem) {
+      longPressTimer = window.setTimeout(() => {
+        longPressTimer = null;
+        if (mode !== 'idle') return;
+        mode = 'customize-armed';
+        longPressActiveRef.current = true;
+        suppressClickRef.current = true;
+        setLongPressArmedItem(pinnedItem);
+      }, 350);
+    }
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (!dragging) {
+      if (mode === 'idle') {
         if (Math.hypot(dx, dy) < 10) return;
-        dragging = true;
+        clearLongPressTimer();
+        mode = 'bar-drag';
         suppressClickRef.current = true;
         setIsDraggingBar(true);
+      } else if (mode === 'customize-armed') {
+        if (Math.hypot(dx, dy) < 4) return;
+        mode = 'customize-drag';
+        setLongPressArmedItem(null);
+        props.setSettingsTool(null);
+        props.setShowScenes(false);
+        props.setShowMore(false);
+        props.setIsCustomizing(true);
+        setDraggedItem(pinnedItem);
+        updateCustomizeDropTarget(ev.clientX, ev.clientY);
+        return;
+      } else if (mode === 'customize-drag') {
+        updateCustomizeDropTarget(ev.clientX, ev.clientY);
+        return;
       }
+
       setDragOffset({ x: dx, y: dy });
-      const nextArmed = evaluateToolbarEdgeTuck(
+      const nextAction = evaluateToolbarDragAction(
         initialEdge,
         dx,
         dy,
@@ -294,30 +482,63 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
         window.innerWidth,
         window.innerHeight
       );
-      if (nextArmed !== latestArmed) {
-        latestArmed = nextArmed;
-        setArmedTuckEdge(nextArmed);
+      if (
+        nextAction.kind !== latestAction.kind ||
+        (nextAction.kind !== 'none' &&
+          latestAction.kind !== 'none' &&
+          nextAction.edge !== latestAction.edge)
+      ) {
+        latestAction = nextAction;
+        setDragAction(nextAction);
       }
     };
 
     const finish = (commit: boolean) => {
+      clearLongPressTimer();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       dragCleanupRef.current = null;
 
-      if (dragging) {
-        if (commit && latestArmed) {
-          props.setSettingsTool(null);
-          props.setShowScenes(false);
-          props.setShowMore(false);
-          if (latestArmed !== initialEdge) {
-            drawingStore.setAppSettings({ toolbarDockEdge: latestArmed });
+      if (mode === 'customize-armed') {
+        setLongPressArmedItem(null);
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+          longPressActiveRef.current = false;
+        }, 0);
+      } else if (mode === 'customize-drag') {
+        if (commit && pinnedItem) {
+          if (latestOverTray) {
+            drawingStore.unpinToolbarItem(pinnedItem);
+          } else if (latestDropTarget && latestDropTarget !== pinnedItem) {
+            drawingStore.pinToolbarItem(pinnedItem, latestDropTarget);
           }
-          drawingStore.setToolbarTucked(true);
+        }
+        setDraggedItem(null);
+        setDropTargetItem(null);
+        setTrayDropActive(false);
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+          longPressActiveRef.current = false;
+        }, 0);
+      } else if (mode === 'bar-drag') {
+        if (commit) {
+          if (latestAction.kind === 'tuck') {
+            props.setSettingsTool(null);
+            props.setShowScenes(false);
+            props.setShowMore(false);
+            if (latestAction.edge !== initialEdge) {
+              drawingStore.setAppSettings({ toolbarDockEdge: latestAction.edge });
+            }
+            drawingStore.setToolbarTucked(true);
+          } else if (latestAction.kind === 'dock') {
+            if (latestAction.edge !== initialEdge) {
+              drawingStore.setAppSettings({ toolbarDockEdge: latestAction.edge });
+            }
+          }
         }
         setIsDraggingBar(false);
-        setArmedTuckEdge(null);
+        setDragAction({ kind: 'none' });
         setDragOffset({ x: 0, y: 0 });
         window.setTimeout(() => {
           suppressClickRef.current = false;
@@ -331,12 +552,23 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     dragCleanupRef.current = () => {
+      clearLongPressTimer();
+      longPressActiveRef.current = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
   };
-  const [activeMoreTab, setActiveMoreTab] = useState<'tools' | 'actions' | 'export' | 'config'>('tools');
+  useEffect(() => {
+    if (!props.showMore) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') props.setShowMore(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [props.showMore, props.setShowMore]);
   const [isEditingPageNum, setIsEditingPageNum] = useState(false);
   const [pageNumDraft, setPageNumDraft] = useState('');
   const [toolbarCtxMenu, setToolbarCtxMenu] = useState<{ x: number; y: number } | null>(null);
@@ -448,6 +680,12 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       return state.appSettings.isWarmPaper
         ? 'Switch to Crisp White Paper'
         : 'Switch to Warm Café Napkin Paper';
+    if (id === 'eraser' && state.eraserSettings.eraseTarget !== 'all') {
+      const target =
+        state.eraserSettings.eraseTarget.charAt(0).toUpperCase() +
+        state.eraserSettings.eraseTarget.slice(1);
+      return `Eraser (${target} only)`;
+    }
     return ITEM_META[id].title.replace(/\s*\(.*\)$/, '');
   };
 
@@ -486,34 +724,26 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
     return false;
   };
 
+  const getToolColorObj = (tool: Tool): CodableColor | null => {
+    if (tool === 'pen') return drawingStore.activePenColor;
+    if (tool === 'sharpie') return drawingStore.activeSharpieColor;
+    if (tool === 'highlighter') return drawingStore.activeHighlighterColor;
+    if (tool === 'fill') return drawingStore.activeFillColor;
+    if (tool === 'shape') return drawingStore.activeShapeColor;
+    if (tool === 'text') return drawingStore.activeTextColor;
+    return null;
+  };
+
   const activeStyle = (id: ToolbarItemID): React.CSSProperties | undefined => {
     const tool = ITEM_META[id].tool;
-    if (!tool || state.currentTool !== tool) return undefined;
-    if (tool === 'pen') {
-      const c = drawingStore.activePenColor;
+    if (!tool) return undefined;
+    const c = getToolColorObj(tool);
+    if (state.currentTool === tool) {
+      if (!c) return undefined;
       return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
     }
-    if (tool === 'sharpie') {
-      const c = drawingStore.activeSharpieColor;
-      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
-    }
-    if (tool === 'highlighter') {
-      const c = drawingStore.activeHighlighterColor;
-      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
-    }
-    if (tool === 'fill') {
-      const c = drawingStore.activeFillColor;
-      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
-    }
-    if (tool === 'shape') {
-      const c = drawingStore.activeShapeColor;
-      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
-    }
-    if (tool === 'text') {
-      const c = drawingStore.activeTextColor;
-      return { backgroundColor: colorToCss(c), color: contrastOnColor(c) };
-    }
-    return undefined;
+    if (!c) return undefined;
+    return { color: colorToCss(strokeIconDisplayColor(c, state.appSettings.isDarkMode)) };
   };
 
   const performAction = (id: ToolbarItemID, closeMore = false) => {
@@ -651,18 +881,26 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
   const displayedPinned = state.pinnedToolbarItems.filter(
     (item) => item !== 'home' && !isHiddenInPDFMode(item)
   );
+  const transientActiveItem: ToolbarItemID | null =
+    !isPDFMode && !props.isCustomizing
+      ? (() => {
+          const id = TOOL_TO_ITEM_ID[state.currentTool];
+          return id && !displayedPinned.includes(id) ? id : null;
+        })()
+      : null;
+  const isArmedTuck = dragAction.kind === 'tuck';
 
   return (
     <>
       <div
         className={`glass-capsule toolbar-bar ${isVertical ? 'vertical' : ''} ${
           props.isCustomizing ? 'customizing' : ''
-        } ${isDraggingBar ? 'dragging' : ''} ${armedTuckEdge ? 'armed-tuck' : ''}`}
+        } ${isDraggingBar ? 'dragging' : ''} ${isArmedTuck ? 'armed-tuck' : ''}`}
         style={
-          dragOffset.x !== 0 || dragOffset.y !== 0 || armedTuckEdge
+          dragOffset.x !== 0 || dragOffset.y !== 0 || isArmedTuck
             ? {
                 transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)${
-                  armedTuckEdge ? ' scale(0.96)' : ''
+                  isArmedTuck ? ' scale(0.96)' : ''
                 }`,
               }
             : undefined
@@ -676,6 +914,11 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
           }
         }}
         onContextMenu={(e) => {
+          if (longPressActiveRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           if (isPDFMode) return;
           e.preventDefault();
           e.stopPropagation();
@@ -997,13 +1240,25 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               <React.Fragment key={item}>
                 {scenesDivider}
                 <div
-                  className="customizing-chip"
+                  className={`customizing-chip ${dropTargetItem === item ? 'drop-before' : ''} ${
+                    draggedItem === item ? 'dragging-source' : ''
+                  }`}
+                  data-customize-chip={item}
                   draggable
                   data-tooltip="Drag to reorder or drop in tray to move to More"
                   onDragStart={() => setDraggedItem(item)}
-                  onDragOver={(e) => e.preventDefault()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dropTargetItem !== item && draggedItem !== item) {
+                      setDropTargetItem(item);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetItem === item) setDropTargetItem(null);
+                  }}
                   onDrop={(e) => {
                     e.stopPropagation();
+                    setDropTargetItem(null);
                     if (draggedItem && draggedItem !== item) {
                       drawingStore.pinToolbarItem(draggedItem, item);
                     }
@@ -1121,7 +1376,13 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             return (
               <React.Fragment key={item}>
                 {scenesDivider}
-                <div className={`scenes-group ${isVertical ? 'vertical' : ''}`} data-tour-id="canvas-scenes-group">
+                <div
+                  className={`scenes-group ${isVertical ? 'vertical' : ''} ${
+                    longPressArmedItem === 'scenes' ? 'long-press-armed' : ''
+                  }`}
+                  data-toolbar-item="scenes"
+                  data-tour-id="canvas-scenes-group"
+                >
                   <button
                     type="button"
                     className="toolbar-btn compact"
@@ -1180,13 +1441,25 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               : item === 'select'
               ? 'canvas-select-tool'
               : undefined;
+          const toolRef = ITEM_META[item].tool;
+          const isOptionsOpen =
+            Boolean(toolRef) &&
+            state.currentTool === toolRef &&
+            props.settingsTool === toolRef &&
+            !isSelectionTool(toolRef!) &&
+            toolRef !== 'text';
+          const isEraserFiltered =
+            item === 'eraser' && state.eraserSettings.eraseTarget !== 'all';
           return (
             <button
               key={item}
               type="button"
+              data-toolbar-item={item}
               data-tour-id={tourId}
               className={`toolbar-btn ${isActive(item) ? 'active' : ''} ${
-                item === 'clear' ? 'destructive' : ''
+                isOptionsOpen ? 'options-open' : ''
+              } ${item === 'clear' ? 'destructive' : ''} ${
+                longPressArmedItem === item ? 'long-press-armed' : ''
               }`}
               style={activeStyle(item)}
               disabled={isDisabled(item)}
@@ -1196,11 +1469,49 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               onClick={() => performAction(item)}
             >
               <Icon name={getIcon(item)} size={18} />
+              {isEraserFiltered && <span className="toolbar-eraser-filter-dot" />}
             </button>
           );
         })}
 
-        {displayedPinned.length > 0 && <div className="toolbar-divider" />}
+        {transientActiveItem && (() => {
+          const tTool = ITEM_META[transientActiveItem].tool;
+          const tColor = tTool ? getToolColorObj(tTool) : null;
+          const tDisplayColor = tColor
+            ? strokeIconDisplayColor(tColor, state.appSettings.isDarkMode)
+            : null;
+          const hasOptions = Boolean(tTool && !isSelectionTool(tTool) && tTool !== 'text');
+          return (
+            <div className="toolbar-transient-slot" key={`transient-${transientActiveItem}`}>
+              <button
+                type="button"
+                className="toolbar-transient-tool-btn"
+                style={tDisplayColor ? { color: colorToCss(tDisplayColor) } : undefined}
+                data-tooltip={`${getTooltip(transientActiveItem)} (unpinned)`}
+                aria-label={`${getTooltip(transientActiveItem)} (unpinned)`}
+                onClick={() => {
+                  props.setShowMore(false);
+                  if (tTool && hasOptions) {
+                    props.setSettingsTool(props.settingsTool === tTool ? null : tTool);
+                  }
+                }}
+              >
+                <Icon name={getIcon(transientActiveItem)} size={17} />
+              </button>
+              <button
+                type="button"
+                className="toolbar-transient-pin-btn"
+                data-tooltip={`Pin ${getTooltip(transientActiveItem)} to Toolbar`}
+                aria-label={`Pin ${getTooltip(transientActiveItem)} to Toolbar`}
+                onClick={() => drawingStore.pinToolbarItem(transientActiveItem)}
+              >
+                <Icon name="plus" size={11} />
+              </button>
+            </div>
+          );
+        })()}
+
+        {(displayedPinned.length > 0 || transientActiveItem) && <div className="toolbar-divider" />}
           </>
         )}
 
@@ -1218,8 +1529,9 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               type="button"
               data-tour-id="canvas-home-more"
               className={`toolbar-btn ${props.showMore ? 'subtle-active' : ''}`}
-              data-tooltip="More Tools & Settings"
-              aria-label="More Tools & Settings"
+              data-tooltip="More Tools & Options"
+              aria-label="More Tools & Options"
+              aria-expanded={props.showMore}
               onClick={() => {
                 props.setSettingsTool(null);
                 props.setShowScenes(false);
@@ -1228,6 +1540,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             >
               <Icon name="more" size={18} />
             </button>
+            <div className="toolbar-divider" />
             <button
               type="button"
               data-tour-id="canvas-home-more"
@@ -1470,19 +1783,13 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
       })()}
 
       {(() => {
-        const hasToolSettingsPill = Boolean(
-          props.settingsTool &&
-            props.settingsTool !== 'text' &&
-            !isSelectionTool(props.settingsTool)
-        );
         const activeSubBar = props.activePDFSubBar ?? 'none';
         if (
           !isPDFMode ||
           !state.isPDFAnnotationMode ||
           props.isCustomizing ||
           activeSubBar !== 'none' ||
-          props.showPDFSearch ||
-          hasToolSettingsPill
+          props.showPDFSearch
         ) {
           return null;
         }
@@ -1646,232 +1953,360 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
         );
       })()}
 
-      {/* Tabbed More Sub-Toolbar (Tissue/Canvas mode only; skipped in PDF view) */}
+      {/* Right-Hand More Sidebar (Board/Canvas mode only; skipped in PDF view) */}
       {!isPDFMode && props.showMore && !props.isCustomizing && (() => {
         const unpinnedSet = new Set<ToolbarItemID>(unpinned);
-        const toolItems: ToolbarItemID[] = (
-          [
-            'pen',
-            'sharpie',
-            'highlighter',
-            'fill',
-            'eraser',
-            'pointer',
-            'select',
-            'scenes',
-            'shape',
-            'text',
-            'undo',
-            'redo',
-            'clear',
-            'importImage',
-          ] as ToolbarItemID[]
+        const topTools: ToolbarItemID[] = (
+          ['pen', 'sharpie', 'highlighter', 'fill', 'shape', 'text', 'eraser', 'pointer', 'select', 'scenes', 'importImage'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
-        const actionItems: ToolbarItemID[] = (
-          [
-            'cut',
-            'copy',
-            'paste',
-            'bringToFront',
-            'sendToBack',
-            'center',
-            'fitContent',
-            'openFile',
-            'renameTissue',
-          ] as ToolbarItemID[]
+        const editItems: ToolbarItemID[] = (
+          ['undo', 'redo', 'cut', 'copy', 'paste', 'bringToFront', 'sendToBack'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
+        const hasClear = unpinnedSet.has('clear');
+        const canvasActions: ToolbarItemID[] = (
+          ['center', 'fitContent', 'renameTissue'] as ToolbarItemID[]
+        ).filter((id) => unpinnedSet.has(id));
+        const hasOpen = unpinnedSet.has('openFile');
         const exportItems: ToolbarItemID[] = (
           ['exportWB', 'exportPNG', 'exportJPEG', 'exportPDF'] as ToolbarItemID[]
         ).filter((id) => unpinnedSet.has(id));
-        const configTopItems: ToolbarItemID[] = (
-          ['darkMode', 'warmPaper', 'singleTapOptions', 'pencilOnly'] as ToolbarItemID[]
-        ).filter((id) => unpinnedSet.has(id));
-        const configInfoItems: ToolbarItemID[] = (['help', 'about'] as ToolbarItemID[]).filter((id) =>
-          unpinnedSet.has(id)
-        );
 
-        const tabs: Array<{ id: 'tools' | 'actions' | 'export' | 'config'; label: string; icon: IconName }> = [
-          ...(toolItems.length > 0 ? [{ id: 'tools' as const, label: 'Tools', icon: 'scribble' as IconName }] : []),
-          ...(actionItems.length > 0 ? [{ id: 'actions' as const, label: 'Actions', icon: 'wand' as IconName }] : []),
-          ...(exportItems.length > 0 ? [{ id: 'export' as const, label: 'Export', icon: 'upload' as IconName }] : []),
-          { id: 'config', label: 'Config', icon: 'settings' },
-        ];
-
-        const effectiveTab = tabs.some((t) => t.id === activeMoreTab)
-          ? activeMoreTab
-          : tabs[0].id;
-
-        const renderIconBtn = (item: ToolbarItemID) => {
-          const label = getMoreLabel(item);
-          const sc = getShortcut(item);
-          const active = isActive(item);
-          return (
-            <button
-              key={item}
-              type="button"
-              className={`toolbar-btn ${active ? 'subtle-active' : ''} ${
-                item === 'clear' ? 'destructive' : ''
-              }`}
-              disabled={isDisabled(item)}
-              data-tooltip={label}
-              data-shortcut={sc}
-              aria-label={sc ? `${label} (${sc})` : label}
-              aria-pressed={active || undefined}
-              onClick={() => performAction(item, true)}
-            >
-              <Icon name={getIcon(item)} size={16} />
-            </button>
-          );
+        const shortLabel = (id: ToolbarItemID): string => {
+          switch (id) {
+            case 'importImage': return 'Image';
+            case 'bringToFront': return 'Front';
+            case 'sendToBack': return 'Back';
+            case 'fitContent': return 'Fit';
+            case 'renameTissue': return 'Rename';
+            case 'exportWB': return '.wb';
+            case 'exportPNG': return 'PNG';
+            case 'exportJPEG': return 'JPEG';
+            case 'exportPDF': return 'PDF';
+            case 'select': return 'Lasso';
+            case 'highlighter': return 'Marker';
+            default: return getMoreLabel(id);
+          }
         };
 
-        const dockEdgeLabel =
-          state.appSettings.toolbarDockEdge.charAt(0).toUpperCase() +
-          state.appSettings.toolbarDockEdge.slice(1);
-
-        const renderConfigOptionBtn = (item: ToolbarItemID) => {
-          const label = getMoreLabel(item);
-          const sc = getShortcut(item);
-          const active = isActive(item);
-          return (
-            <button
-              key={item}
-              type="button"
-              className={`more-config-btn ${active ? 'active' : ''}`}
-              disabled={isDisabled(item)}
-              aria-pressed={active || undefined}
-              onClick={() => performAction(item, true)}
-            >
-              <Icon name={getIcon(item)} size={15} className="more-config-btn-icon" />
-              <span className="more-config-btn-label">{label}</span>
-              {sc && <span className="more-config-btn-key">{sc}</span>}
-            </button>
-          );
-        };
-
-        return (
-          <>
-            <div
-              className={`glass-surface pdf-annotation-subbar more-subbar ${isVertical ? 'vertical' : ''}`}
-              role="toolbar"
-              aria-label="More Tools & Settings"
+        const avoidRightToolbar = state.appSettings.toolbarDockEdge === 'right';
+        const sidebarEl = (
+          <div
+            className="more-sidebar-backdrop"
+            onPointerDown={() => props.setShowMore(false)}
+          >
+            <aside
+              className={`glass-surface more-sidebar ${avoidRightToolbar ? 'avoid-right-toolbar' : ''}`}
+              aria-label="More Tools & Options"
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <div className="more-subbar-tabs" role="tablist" aria-label="More categories">
-                {tabs.map((tab) => {
-                  const selected = effectiveTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      aria-label={tab.label}
-                      data-tooltip={tab.label}
-                      className={`more-subbar-tab ${selected ? 'active' : ''}`}
-                      onClick={() => setActiveMoreTab(tab.id)}
-                    >
-                      <Icon name={tab.icon} size={14} />
-                      {!isVertical && <span className="more-subbar-tab-label">{tab.label}</span>}
-                    </button>
-                  );
-                })}
+              <div className="more-sidebar-header">
+                <span className="more-sidebar-title">More</span>
+                <button
+                  type="button"
+                  className="more-sidebar-close-btn"
+                  aria-label="Close More sidebar"
+                  onClick={() => props.setShowMore(false)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
               </div>
 
-              {effectiveTab !== 'config' && (
-                <>
-                  <div className="toolbar-divider" />
-                  <div className="more-subbar-items" role="tabpanel">
-                    {effectiveTab === 'tools' && toolItems.map(renderIconBtn)}
-                    {effectiveTab === 'actions' && actionItems.map(renderIconBtn)}
-                    {effectiveTab === 'export' && exportItems.map(renderIconBtn)}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {effectiveTab === 'config' && (
-              <div
-                className="glass-surface more-config-modal"
-                role="tabpanel"
-                aria-label="Configuration Options"
-                onPointerDown={(e) => e.stopPropagation()}
-              >
-                {configTopItems.length > 0 && (
-                  <div className="more-config-section">
-                    <span className="more-config-section-label">Options</span>
-                    <div className="more-config-grid">
-                      {configTopItems.map(renderConfigOptionBtn)}
+              <div className="more-sidebar-body">
+                {topTools.length > 0 && (
+                  <section className="more-sidebar-section">
+                    <div className="more-sidebar-section-title">Tools &amp; Insert</div>
+                    <div className="more-sidebar-tool-grid">
+                      {topTools.map((id) => {
+                        const active = isActive(id);
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`more-sidebar-tile ${active ? 'active' : ''}`}
+                            onClick={() => performAction(id, true)}
+                          >
+                            <Icon name={getIcon(id)} size={16} />
+                            <span>{shortLabel(id)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </div>
+                  </section>
                 )}
 
-                <div className="more-config-section">
-                  <span className="more-config-section-label">Background</span>
-                  <div className="more-config-bg-grid">
+                {(editItems.length > 0 || hasClear) && (
+                  <section className="more-sidebar-section">
+                    <div className="more-sidebar-section-title">Edit</div>
+                    {editItems.length > 0 && (
+                      <div className="more-sidebar-edit-grid">
+                        {editItems.map((id) => {
+                          const closeOnTap = id === 'cut' || id === 'copy' || id === 'paste';
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              className="more-sidebar-chip-btn"
+                              disabled={isDisabled(id)}
+                              onClick={() => performAction(id, closeOnTap)}
+                            >
+                              <Icon name={getIcon(id)} size={13} />
+                              <span>{shortLabel(id)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {hasClear && (
+                      <button
+                        type="button"
+                        className="more-sidebar-row-btn destructive"
+                        disabled={isDisabled('clear')}
+                        onClick={() => performAction('clear', true)}
+                      >
+                        <Icon name="trash" size={14} />
+                        <span>{getMoreLabel('clear')}</span>
+                      </button>
+                    )}
+                  </section>
+                )}
+
+                <section className="more-sidebar-section">
+                  <div className="more-sidebar-section-title">Canvas</div>
+                  <div className="more-sidebar-sublabel">Background</div>
+                  <div className="more-sidebar-seg-row">
                     {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => {
-                      const bgLabel = bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1);
                       const active = state.appSettings.canvasBackground === bg;
+                      const label = bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1);
                       return (
                         <button
                           key={bg}
                           type="button"
-                          className={`more-config-bg-chip ${active ? 'active' : ''}`}
-                          aria-pressed={active}
+                          className={`more-sidebar-tile compact ${active ? 'active' : ''}`}
                           onClick={() => drawingStore.setCanvasBackground(bg)}
                         >
-                          <Icon name={bg === 'none' ? 'plain' : bg} size={15} />
-                          <span>{bgLabel}</span>
+                          <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
+                          <span>{label}</span>
                         </button>
                       );
                     })}
                   </div>
-                </div>
 
-                <div className="more-config-section more-config-divider">
-                  <span className="more-config-section-label">Workspace</span>
-                  <div className="more-config-grid">
-                    <button
-                      type="button"
-                      className="more-config-btn"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        props.onShowSettings();
-                      }}
-                    >
-                      <Icon name="settings" size={15} className="more-config-btn-icon" />
-                      <span className="more-config-btn-label">Settings</span>
-                      <span className="more-config-btn-key">{modKey},</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="more-config-btn"
-                      onClick={() => {
-                        props.setShowMore(false);
-                        props.setIsCustomizing(true);
-                      }}
-                    >
-                      <Icon name="sliders" size={15} className="more-config-btn-icon" />
-                      <span className="more-config-btn-label">Customize Toolbar</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="more-config-btn"
-                      onClick={() => drawingStore.cycleToolbarDockEdge()}
-                    >
-                      <Icon name="dock" size={15} className="more-config-btn-icon" />
-                      <span className="more-config-btn-label">Dock: {dockEdgeLabel}</span>
-                    </button>
-                    {configInfoItems.map(renderConfigOptionBtn)}
+                  <div className="more-sidebar-sublabel">Theme</div>
+                  <div className="more-sidebar-seg-row">
+                    {(['light', 'dark', 'system'] as const).map((mode) => {
+                      const active = state.appSettings.themeMode === mode;
+                      const label = mode.charAt(0).toUpperCase() + mode.slice(1);
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={`more-sidebar-chip-btn ${active ? 'active' : ''}`}
+                          onClick={() => drawingStore.setThemeMode(mode)}
+                        >
+                          <Icon name={mode === 'light' ? 'sun' : mode === 'dark' ? 'moon' : 'themeSystem'} size={13} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                </div>
+
+                  <label className="more-sidebar-toggle-row">
+                    <span className="more-sidebar-toggle-label">
+                      <Icon name="warmPaper" size={14} />
+                      <span>Warm Paper</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.appSettings.isWarmPaper && !state.appSettings.isDarkMode)}
+                      onChange={() => drawingStore.toggleWarmPaper()}
+                    />
+                  </label>
+
+                  {canvasActions.length > 0 && (
+                    <div className="more-sidebar-seg-row">
+                      {canvasActions.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className="more-sidebar-chip-btn"
+                          disabled={isDisabled(id)}
+                          onClick={() => performAction(id, id === 'renameTissue')}
+                        >
+                          <Icon name={getIcon(id)} size={13} />
+                          <span>{shortLabel(id)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {(hasOpen || exportItems.length > 0) && (
+                  <section className="more-sidebar-section">
+                    <div className="more-sidebar-section-title">File &amp; Export</div>
+                    {hasOpen && (
+                      <button
+                        type="button"
+                        className="more-sidebar-row-btn"
+                        onClick={() => performAction('openFile', true)}
+                      >
+                        <Icon name={getIcon('openFile')} size={14} />
+                        <span>Open .wb…</span>
+                      </button>
+                    )}
+                    {exportItems.length > 0 && (
+                      <div className="more-sidebar-seg-row">
+                        {exportItems.map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className="more-sidebar-chip-btn"
+                            onClick={() => performAction(id, true)}
+                          >
+                            <span>{shortLabel(id)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                <section className="more-sidebar-section">
+                  <div className="more-sidebar-section-title">Quick Options</div>
+                  <label className="more-sidebar-toggle-row">
+                    <span className="more-sidebar-toggle-label">
+                      <Icon name="sparkles" size={14} />
+                      <span>Shape Detection</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={state.appSettings.enableShapeDetection !== false}
+                      onChange={() =>
+                        drawingStore.setAppSettings({
+                          enableShapeDetection: state.appSettings.enableShapeDetection === false,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="more-sidebar-toggle-row">
+                    <span className="more-sidebar-toggle-label">
+                      <Icon name="handTap" size={14} />
+                      <span>Single-Tap Options</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.appSettings.revealSettingsOnSingleTap)}
+                      onChange={() =>
+                        drawingStore.setAppSettings({
+                          revealSettingsOnSingleTap: !state.appSettings.revealSettingsOnSingleTap,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="more-sidebar-toggle-row">
+                    <span className="more-sidebar-toggle-label">
+                      <Icon name="eye" size={14} />
+                      <span>Auto-Hide Options</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={state.appSettings.autoHideToolOptionsOnDraw !== false}
+                      onChange={() =>
+                        drawingStore.setAppSettings({
+                          autoHideToolOptionsOnDraw: state.appSettings.autoHideToolOptionsOnDraw === false,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="more-sidebar-toggle-row">
+                    <span className="more-sidebar-toggle-label">
+                      <Icon name="pencilOnly" size={14} />
+                      <span>Stylus Only</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.appSettings.pencilOnly || state.sessionStylusMode)}
+                      onChange={() => drawingStore.toggleStylusMode()}
+                    />
+                  </label>
+                </section>
+
+                <section className="more-sidebar-section">
+                  <div className="more-sidebar-section-title">Toolbar &amp; App</div>
+                  <div className="more-sidebar-sublabel">Dock Position</div>
+                  <div className="more-sidebar-seg-row">
+                    {(['top', 'bottom', 'left', 'right'] as const).map((edge) => {
+                      const active = state.appSettings.toolbarDockEdge === edge;
+                      return (
+                        <button
+                          key={edge}
+                          type="button"
+                          className={`more-sidebar-chip-btn ${active ? 'active' : ''}`}
+                          onClick={() => drawingStore.setAppSettings({ toolbarDockEdge: edge })}
+                        >
+                          <span>{edge.charAt(0).toUpperCase() + edge.slice(1)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className="more-sidebar-row-btn"
+                    onClick={() => {
+                      props.setShowMore(false);
+                      props.setSettingsTool(null);
+                      props.setIsCustomizing(true);
+                    }}
+                  >
+                    <Icon name="sliders" size={14} />
+                    <span>Customize Toolbar…</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="more-sidebar-row-btn"
+                    onClick={() => {
+                      props.setShowMore(false);
+                      props.onShowSettings();
+                    }}
+                  >
+                    <Icon name="settings" size={14} />
+                    <span>Settings…</span>
+                    <span className="more-sidebar-key">{modKey},</span>
+                  </button>
+                  <div className="more-sidebar-seg-row">
+                    <button
+                      type="button"
+                      className="more-sidebar-chip-btn"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        props.onShowHelp();
+                      }}
+                    >
+                      <Icon name="help" size={13} />
+                      <span>Help</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="more-sidebar-chip-btn"
+                      onClick={() => {
+                        props.setShowMore(false);
+                        props.onShowAbout();
+                      }}
+                    >
+                      <Icon name="about" size={13} />
+                      <span>About</span>
+                    </button>
+                  </div>
+                </section>
               </div>
-            )}
-          </>
+            </aside>
+          </div>
         );
+        return typeof document !== 'undefined' ? createPortal(sidebarEl, document.body) : sidebarEl;
       })()}
 
       {/* Toolbar Right-Click Context Menu */}
-      {toolbarCtxMenu && !isPDFMode && (
+      {toolbarCtxMenu && !isPDFMode && (() => {
+        const ctxMenuEl = (
         <div
           className="glass-surface toolbar-context-menu"
           role="menu"
@@ -1952,7 +2387,9 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             <span>Reset Default Toolbar</span>
           </button>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(ctxMenuEl, document.body) : ctxMenuEl;
+      })()}
 
       {/* Customize Toolbar Tray */}
       {props.isCustomizing && (
@@ -1998,8 +2435,35 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
             </div>
           </div>
 
+          <div className="customize-presets-row">
+            {(Object.keys(TOOLBAR_PRESETS) as ToolbarPresetID[]).map((pid) => {
+              const preset = TOOLBAR_PRESETS[pid];
+              const isPresetActive =
+                state.pinnedToolbarItems.length === preset.items.length &&
+                preset.items.every((it, i) => state.pinnedToolbarItems[i] === it);
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  className={`customize-preset-pill ${isPresetActive ? 'active' : ''}`}
+                  onClick={() => drawingStore.applyToolbarPreset(pid)}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="customize-hint">
-            Drag icons onto the toolbar to add or reorder · Drag or click icons below to pin/unpin
+            Drag icons onto the toolbar{' '}
+            {state.appSettings.toolbarDockEdge === 'top'
+              ? 'above'
+              : state.appSettings.toolbarDockEdge === 'bottom'
+              ? 'below'
+              : state.appSettings.toolbarDockEdge === 'left'
+              ? 'to the left'
+              : 'to the right'}{' '}
+            to add or reorder · Drag or click icons below to pin/unpin
           </div>
 
           {unpinned.length === 0 ? (
@@ -2007,26 +2471,35 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
               All tools are pinned to the toolbar. Drag any icon here to unpin it.
             </div>
           ) : (
-            <div className="customize-grid">
-              {unpinned.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="customize-tile"
-                  draggable
-                  onDragStart={() => setDraggedItem(item)}
-                  onClick={() => drawingStore.pinToolbarItem(item)}
-                  title={`Click or drag to pin ${ITEM_META[item].title}`}
-                >
-                  <span className="customize-tile-icon">
-                    <Icon name={getIcon(item)} size={16} />
-                  </span>
-                  <span className="customize-tile-label">
-                    {ITEM_META[item].title.replace(/\s*\(.*\)$/, '')}
-                  </span>
-                </button>
-              ))}
-            </div>
+            CATEGORY_LABELS.map((cat) => {
+              const items = unpinned.filter((item) => ITEM_CATEGORY[item] === cat.id);
+              if (items.length === 0) return null;
+              return (
+                <div key={cat.id} className="customize-category-section">
+                  <span className="customize-category-title">{cat.label}</span>
+                  <div className="customize-grid">
+                    {items.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        className="customize-tile"
+                        draggable
+                        onDragStart={() => setDraggedItem(item)}
+                        onClick={() => drawingStore.pinToolbarItem(item)}
+                        title={`Click or drag to pin ${ITEM_META[item].title}`}
+                      >
+                        <span className="customize-tile-icon">
+                          <Icon name={getIcon(item)} size={16} />
+                        </span>
+                        <span className="customize-tile-label">
+                          {ITEM_META[item].title.replace(/\s*\(.*\)$/, '')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
       )}

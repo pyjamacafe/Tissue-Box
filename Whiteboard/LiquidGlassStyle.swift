@@ -216,31 +216,9 @@ private struct FreeformToolbarToolDepthModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let liftScale: CGFloat = isDisabled ? 1.0 : (isHovered ? 1.07 : (isActive ? 1.04 : 1.0))
-        let contactOpacity: Double = isDisabled ? 0.0 : (isActive
-            ? (isDark ? 0.44 : 0.20)
-            : (isDark ? 0.28 : 0.08))
-        let ambientColor: Color = {
-            if isDisabled { return .clear }
-            if isActive {
-                return (activeColor ?? .accentColor).opacity(isDark ? 0.28 : 0.28)
-            }
-            return Color.black.opacity(isDark ? 0.22 : 0.08)
-        }()
 
         content
             .overlay(FreeformActiveRimOverlay(isActive: isActive && !isDisabled, isDark: isDark))
-            .shadow(
-                color: Color.black.opacity(contactOpacity),
-                radius: isActive ? 2.5 : 1.4,
-                x: 0,
-                y: isActive ? 1.5 : 0.8
-            )
-            .shadow(
-                color: ambientColor,
-                radius: isActive ? 7 : 3,
-                x: 0,
-                y: isActive ? 3.5 : 1.5
-            )
             .offset(y: (isActive && !isDisabled) ? -0.5 : 0)
             .scaleEffect(liftScale)
             .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isActive)
@@ -329,7 +307,7 @@ extension View {
         modifier(LiquidGlassSidebarSurfaceModifier(isDark: isDark))
     }
 
-    /// Freeform-inspired layered drop shadows, subtle active lift, and top specular rim for toolbar tool icons.
+    /// Subtle active lift and top specular rim for toolbar tool icons.
     func freeformToolbarToolDepth(
         isActive: Bool,
         isHovered: Bool,

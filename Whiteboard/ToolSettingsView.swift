@@ -67,11 +67,116 @@ final class MacColorPanelCoordinator: NSObject, NSWindowDelegate {
         onColorChange = nil
     }
 }
+#else
+import UIKit
+
+/// Shared UIKit `UIColorPickerViewController` presenter so iOS/iPadOS presents the native
+/// system color picker popover directly without an intermediate blank white sheet.
+@MainActor
+final class IOSColorPickerPresenter: NSObject, UIColorPickerViewControllerDelegate, UIPopoverPresentationControllerDelegate {
+    static let shared = IOSColorPickerPresenter()
+
+    private weak var activePicker: UIColorPickerViewController?
+    private var onColorChange: ((Color) -> Void)?
+
+    private func topPresenterViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        guard let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first,
+              var top = window.rootViewController else {
+            return nil
+        }
+        while let presented = top.presentedViewController {
+            if presented is UIColorPickerViewController {
+                break
+            }
+            top = presented
+        }
+        return top
+    }
+
+    func present(
+        initialColor: Color,
+        supportsOpacity: Bool = false,
+        sourceRect: CGRect? = nil,
+        onColorChange: @escaping (Color) -> Void
+    ) {
+        guard let presenter = topPresenterViewController() else { return }
+
+        let showPicker = { [weak self, weak presenter] in
+            guard let self, let presenter else { return }
+            self.onColorChange = onColorChange
+            let picker = UIColorPickerViewController()
+            picker.selectedColor = UIColor(initialColor)
+            picker.supportsAlpha = supportsOpacity
+            picker.delegate = self
+
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                picker.modalPresentationStyle = .popover
+                if let popover = picker.popoverPresentationController {
+                    popover.sourceView = presenter.view
+                    let bounds = presenter.view.bounds
+                    if let sourceRect, !sourceRect.isEmpty {
+                        let clampedX = min(max(sourceRect.minX, bounds.minX + 4), max(bounds.minX + 4, bounds.maxX - 4))
+                        let clampedY = min(max(sourceRect.minY, bounds.minY + 4), max(bounds.minY + 4, bounds.maxY - 4))
+                        let clampedW = min(max(sourceRect.width, 1), max(1, bounds.maxX - clampedX))
+                        let clampedH = min(max(sourceRect.height, 1), max(1, bounds.maxY - clampedY))
+                        popover.sourceRect = CGRect(x: clampedX, y: clampedY, width: clampedW, height: clampedH)
+                    } else {
+                        popover.sourceRect = CGRect(x: bounds.midX - 1, y: min(bounds.maxY - 1, 96), width: 2, height: 2)
+                    }
+                    popover.permittedArrowDirections = [.up, .down, .left, .right]
+                    popover.delegate = self
+                }
+            }
+
+            self.activePicker = picker
+            presenter.present(picker, animated: true)
+        }
+
+        if let existing = activePicker, existing.presentingViewController != nil {
+            activePicker = nil
+            self.onColorChange = nil
+            existing.dismiss(animated: false) {
+                showPicker()
+            }
+        } else {
+            showPicker()
+        }
+    }
+
+    func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
+        onColorChange?(Color(uiColor: color))
+    }
+
+    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+        if activePicker === viewController {
+            activePicker = nil
+            onColorChange = nil
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if let picker = presentationController.presentedViewController as? UIColorPickerViewController,
+           activePicker === picker {
+            activePicker = nil
+            onColorChange = nil
+        }
+    }
+}
 #endif
 
 struct ToolSettingsView: View {
     @Bindable var model: DrawingModel
     let tool: Tool
+    var maxWidth: CGFloat? = nil
+    var isVertical: Bool = false
+    var maxHeight: CGFloat? = nil
+
+    private var sectionDivider: some View {
+        Divider()
+            .frame(width: isVertical ? 24 : nil, height: isVertical ? nil : 24)
+    }
 
     var body: some View {
         Group {
@@ -80,8 +185,12 @@ struct ToolSettingsView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .liquidGlassSurface(cornerRadius: 16)
+                    .fixedSize()
             } else {
-                HStack(spacing: 8) {
+                let outerLayout = isVertical
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                let rowContent = outerLayout {
                     switch tool {
                     case .pen: penSettings
                     case .sharpie: sharpieSettings
@@ -93,20 +202,80 @@ struct ToolSettingsView: View {
                     case .pointer, .select: EmptyView()
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .liquidGlassCapsule()
+                .padding(.horizontal, isVertical ? 8 : 14)
+                .padding(.vertical, isVertical ? 12 : 8)
+
+                if isVertical, let maxHeight {
+                    ViewThatFits(in: .vertical) {
+                        rowContent
+                            .fixedSize()
+                            .liquidGlassCapsule()
+                        ScrollView(.vertical, showsIndicators: false) {
+                            rowContent
+                        }
+                        .frame(maxHeight: max(200, maxHeight))
+                        .liquidGlassCapsule()
+                    }
+                } else if !isVertical, let maxWidth {
+                    ViewThatFits(in: .horizontal) {
+                        rowContent
+                            .fixedSize()
+                            .liquidGlassCapsule()
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            rowContent
+                        }
+                        .frame(maxWidth: max(220, maxWidth))
+                        .liquidGlassCapsule()
+                    }
+                } else {
+                    rowContent
+                        .fixedSize()
+                        .liquidGlassCapsule()
+                }
             }
         }
         .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
-        .fixedSize()
         #if os(macOS)
         .onDisappear {
             MacColorPanelCoordinator.shared.detach(owner: colorPanelOwnerID)
         }
+        #endif
+    }
+
+    private func presentSwatchColorEditor(
+        index i: Int,
+        presets: Binding<[Color]>,
+        selected: Binding<Color>,
+        selectedIndex: Binding<Int>,
+        sourceRect: CGRect? = nil
+    ) {
+        guard presets.wrappedValue.indices.contains(i) else { return }
+        let initialColor = presets.wrappedValue[i]
+        #if os(macOS)
+        MacColorPanelCoordinator.shared.present(
+            initialColor: initialColor,
+            supportsOpacity: false,
+            owner: colorPanelOwnerID
+        ) { newColor in
+            if presets.wrappedValue.indices.contains(i) {
+                presets.wrappedValue[i] = newColor
+                if selectedIndex.wrappedValue == i {
+                    selected.wrappedValue = newColor
+                }
+            }
+        }
         #else
-        .sheet(item: $activeColorEdit) { edit in
-            ColorPickerView(currentColor: edit.initialColor, onSelect: edit.onSelect)
+        IOSColorPickerPresenter.shared.present(
+            initialColor: initialColor,
+            supportsOpacity: false,
+            sourceRect: sourceRect
+        ) { newColor in
+            if presets.wrappedValue.indices.contains(i) {
+                presets.wrappedValue[i] = newColor
+                if selectedIndex.wrappedValue == i {
+                    selected.wrappedValue = newColor
+                }
+            }
         }
         #endif
     }
@@ -118,7 +287,33 @@ struct ToolSettingsView: View {
         lastTapIndex: Binding<Int?>,
         onSingleSelect: ((Int) -> Void)? = nil
     ) -> some View {
-        HStack(spacing: 4) {
+        let targetIdx = presets.wrappedValue.indices.contains(selectedIndex.wrappedValue)
+            ? selectedIndex.wrappedValue
+            : 0
+        let rainbowVisual = ZStack {
+            Circle()
+                .fill(
+                    AngularGradient(
+                        gradient: Gradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .pink, .red]),
+                        center: .center
+                    )
+                )
+                .frame(width: 20, height: 20)
+            Circle()
+                .fill(model.appSettings.isDarkMode ? Color(white: 0.16) : Color.white)
+                .frame(width: 10, height: 10)
+            Image(systemName: "plus")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundColor(.primary)
+        }
+        .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+        .frame(width: 22, height: 22)
+
+        let swatchLayout = (isVertical && tool != .text)
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+
+        return swatchLayout {
             ForEach(presets.wrappedValue.indices, id: \.self) { i in
                 let color = presets.wrappedValue[i]
                 ZStack {
@@ -130,33 +325,34 @@ struct ToolSettingsView: View {
                             RoundedRectangle(cornerRadius: 4).stroke(Color.primary, lineWidth: 1.5) : nil
                         )
                         .shadow(color: .black.opacity(0.1), radius: 0.5)
+                        #if !os(macOS)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear {
+                                        swatchGlobalFrames[i] = geo.frame(in: .global)
+                                    }
+                                    .onChange(of: geo.frame(in: .global)) { _, newFrame in
+                                        swatchGlobalFrames[i] = newFrame
+                                    }
+                            }
+                        )
+                        #endif
                         .onTapGesture {
                             if lastTapIndex.wrappedValue == i {
                                 lastTapIndex.wrappedValue = nil
-                                let initialColor = presets.wrappedValue[i]
                                 #if os(macOS)
-                                MacColorPanelCoordinator.shared.present(
-                                    initialColor: initialColor,
-                                    supportsOpacity: false,
-                                    owner: colorPanelOwnerID
-                                ) { newColor in
-                                    if presets.wrappedValue.indices.contains(i) {
-                                        presets.wrappedValue[i] = newColor
-                                        if selectedIndex.wrappedValue == i {
-                                            selected.wrappedValue = newColor
-                                        }
-                                    }
-                                }
+                                let anchor: CGRect? = nil
                                 #else
-                                activeColorEdit = ActiveColorEdit(index: i, initialColor: initialColor) { newColor in
-                                    if presets.wrappedValue.indices.contains(i) {
-                                        presets.wrappedValue[i] = newColor
-                                        if selectedIndex.wrappedValue == i {
-                                            selected.wrappedValue = newColor
-                                        }
-                                    }
-                                }
+                                let anchor = swatchGlobalFrames[i]
                                 #endif
+                                presentSwatchColorEditor(
+                                    index: i,
+                                    presets: presets,
+                                    selected: selected,
+                                    selectedIndex: selectedIndex,
+                                    sourceRect: anchor
+                                )
                             } else {
                                 lastTapIndex.wrappedValue = i
                                 if let onSingleSelect {
@@ -172,47 +368,66 @@ struct ToolSettingsView: View {
                                 }
                             }
                         }
+                        .help("Click to select · Double-click to customize")
                         .pointingHand()
                 }
             }
+
+            // Explicit rainbow color wheel button for discoverable custom swatch editing
+            #if os(macOS)
+            Button(action: {
+                presentSwatchColorEditor(
+                    index: targetIdx,
+                    presets: presets,
+                    selected: selected,
+                    selectedIndex: selectedIndex
+                )
+            }) {
+                rainbowVisual
+                    .contentShape(Circle())
+                    .pencilHoverEffectCircle()
+            }
+            .buttonStyle(.plain)
+            .help("Customize Active Color Swatch")
+            .pointingHand()
+            #else
+            ZStack {
+                rainbowVisual
+                    .allowsHitTesting(false)
+                ColorPicker(
+                    "",
+                    selection: Binding(
+                        get: {
+                            presets.wrappedValue.indices.contains(targetIdx) ? presets.wrappedValue[targetIdx] : selected.wrappedValue
+                        },
+                        set: { newColor in
+                            if presets.wrappedValue.indices.contains(targetIdx) {
+                                presets.wrappedValue[targetIdx] = newColor
+                                if selectedIndex.wrappedValue == targetIdx {
+                                    selected.wrappedValue = newColor
+                                }
+                            }
+                        }
+                    ),
+                    supportsOpacity: false
+                )
+                .labelsHidden()
+                .frame(width: 22, height: 22)
+                .clipped()
+                .opacity(0.02)
+                .contentShape(Circle())
+            }
+            .frame(width: 22, height: 22)
+            .pencilHoverEffectCircle()
+            #endif
         }
     }
 
     #if os(macOS)
     @State private var colorPanelOwnerID = UUID()
     #else
-    private struct ActiveColorEdit: Identifiable {
-        let id = UUID()
-        let index: Int
-        let initialColor: Color
-        let onSelect: (Color) -> Void
-    }
-
-    @State private var activeColorEdit: ActiveColorEdit?
+    @State private var swatchGlobalFrames: [Int: CGRect] = [:]
     #endif
-
-    private struct ColorPickerView: View {
-        let currentColor: Color
-        let onSelect: (Color) -> Void
-        @Environment(\.dismiss) private var dismiss
-        @State private var color: Color = .black
-
-        var body: some View {
-            VStack(spacing: 20) {
-                ColorPicker("Choose color", selection: $color)
-                    .labelsHidden()
-                    .padding()
-                Button("Done") {
-                    onSelect(color)
-                    dismiss()
-                }
-                .liquidGlassProminentButton()
-            }
-            .padding()
-            .frame(width: 300, height: 400)
-            .onAppear { color = currentColor }
-        }
-    }
 
     @State private var lastPenTapIndex: Int?
     @State private var lastSharpieTapIndex: Int?
@@ -224,14 +439,22 @@ struct ToolSettingsView: View {
     // MARK: - Pen
 
     private var penSettings: some View {
-        HStack(spacing: 12) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let innerLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return groupLayout {
             squarePresetRow(presets: model.appSettings.isDarkMode ? $model.penSettings.darkPresets : $model.penSettings.lightPresets,
                            selected: model.appSettings.isDarkMode ? $model.penSettings.darkColor : $model.penSettings.lightColor,
                            selectedIndex: $model.penPresetIndex,
                            lastTapIndex: $lastPenTapIndex)
 
-            // Width picker: dots of varying size (2–5pt)
-            HStack(spacing: 4) {
+            if isVertical { sectionDivider }
+
+            // Width picker: dots of varying size (2–5pt) + readout
+            innerLayout {
                 ForEach(model.penSettings.widthOptions, id: \.self) { w in
                     Button(action: { model.penSettings.thickness = w }) {
                         Circle()
@@ -246,8 +469,13 @@ struct ToolSettingsView: View {
                             .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
+                    .help("Width \(Int(w.rounded())) pt")
                     .pointingHand()
                 }
+                Text("\(Int(model.penSettings.thickness.rounded()))pt")
+                    .font(.system(size: isVertical ? 10 : 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.leading, isVertical ? 0 : 2)
             }
         }
     }
@@ -255,14 +483,22 @@ struct ToolSettingsView: View {
     // MARK: - Sharpie
 
     private var sharpieSettings: some View {
-        HStack(spacing: 12) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let innerLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return groupLayout {
             squarePresetRow(presets: model.appSettings.isDarkMode ? $model.sharpieSettings.darkPresets : $model.sharpieSettings.lightPresets,
                            selected: model.appSettings.isDarkMode ? $model.sharpieSettings.darkColor : $model.sharpieSettings.lightColor,
                            selectedIndex: $model.sharpiePresetIndex,
                            lastTapIndex: $lastSharpieTapIndex)
 
-            // Width picker: dots of varying size (4–10pt)
-            HStack(spacing: 4) {
+            if isVertical { sectionDivider }
+
+            // Width picker: dots of varying size (4–10pt) + readout
+            innerLayout {
                 ForEach(model.sharpieSettings.widthOptions, id: \.self) { w in
                     Button(action: { model.sharpieSettings.thickness = w }) {
                         Circle()
@@ -277,8 +513,13 @@ struct ToolSettingsView: View {
                             .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
+                    .help("Width \(Int(w.rounded())) pt")
                     .pointingHand()
                 }
+                Text("\(Int(model.sharpieSettings.thickness.rounded()))pt")
+                    .font(.system(size: isVertical ? 10 : 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.leading, isVertical ? 0 : 2)
             }
         }
     }
@@ -286,7 +527,13 @@ struct ToolSettingsView: View {
     // MARK: - Highlighter
 
     private var highlighterSettings: some View {
-        HStack(spacing: 12) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let innerLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return groupLayout {
             squarePresetRow(
                 presets: model.appSettings.isDarkMode ? $model.highlighterSettings.darkPresets : $model.highlighterSettings.lightPresets,
                 selected: model.appSettings.isDarkMode ? $model.highlighterSettings.darkColor : $model.highlighterSettings.lightColor,
@@ -294,10 +541,10 @@ struct ToolSettingsView: View {
                 lastTapIndex: $lastHighlighterTapIndex
             )
 
-            Divider().frame(height: 24)
+            sectionDivider
 
             // Width picker (10–36pt)
-            HStack(spacing: 4) {
+            innerLayout {
                 ForEach(model.highlighterSettings.widthOptions, id: \.self) { w in
                     let dotSize = min(22, 6 + w * 0.42)
                     Button(action: { model.highlighterSettings.thickness = w }) {
@@ -316,28 +563,73 @@ struct ToolSettingsView: View {
                     .help("Width \(Int(w)) pt")
                     .pointingHand()
                 }
+                Text("\(Int(model.highlighterSettings.thickness.rounded()))pt")
+                    .font(.system(size: isVertical ? 10 : 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.leading, isVertical ? 0 : 2)
             }
 
-            Divider().frame(height: 24)
+            sectionDivider
 
-            // Opacity cycle button (25% -> 38% -> 52%)
-            Button(action: cycleHighlighterOpacity) {
-                ZStack {
-                    CheckerboardSwatch()
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
+            // Direct opacity menu (25% / 38% / 52%)
+            Menu {
+                ForEach(model.highlighterSettings.opacityOptions, id: \.self) { opt in
+                    Button {
+                        model.highlighterSettings.opacity = opt
+                    } label: {
+                        if abs(model.highlighterSettings.opacity - opt) < 0.02 {
+                            Label("\(Int((opt * 100).rounded()))% Opacity", systemImage: "checkmark")
+                        } else {
+                            Text("\(Int((opt * 100).rounded()))% Opacity")
+                        }
+                    }
                 }
-                .frame(width: 26, height: 26)
+            } label: {
+                Group {
+                    if isVertical {
+                        VStack(spacing: 2) {
+                            ZStack {
+                                CheckerboardSwatch()
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
+                            }
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                            Text("\(Int((model.highlighterSettings.opacity * 100).rounded()))%")
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        }
+                        .frame(width: 36)
+                        .padding(.vertical, 5)
+                    } else {
+                        HStack(spacing: 5) {
+                            ZStack {
+                                CheckerboardSwatch()
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(model.highlighterColor.opacity(model.highlighterSettings.opacity))
+                            }
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                            Text("\(Int((model.highlighterSettings.opacity * 100).rounded()))%")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .opacity(0.65)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                    }
+                }
+                .background(Color.primary.opacity(0.08))
+                .foregroundColor(.primary)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.primary.opacity(0.25), lineWidth: 1)
-                )
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .pencilHoverEffect(cornerRadius: 6)
             }
-            .buttonStyle(.plain)
-            .help("Opacity: \(Int((model.highlighterSettings.opacity * 100).rounded()))% (tap to cycle 25% / 38% / 52%)")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Highlighter Opacity")
             .pointingHand()
         }
     }
@@ -355,7 +647,10 @@ struct ToolSettingsView: View {
     // MARK: - Fill
 
     private var fillSettings: some View {
-        HStack(spacing: 12) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return groupLayout {
             squarePresetRow(
                 presets: model.appSettings.isDarkMode ? $model.fillSettings.darkPresets : $model.fillSettings.lightPresets,
                 selected: model.appSettings.isDarkMode ? $model.fillSettings.darkColor : $model.fillSettings.lightColor,
@@ -363,41 +658,119 @@ struct ToolSettingsView: View {
                 lastTapIndex: $lastFillTapIndex
             )
 
-            Divider().frame(height: 24)
+            sectionDivider
 
-            // Single opacity swatch cycling 25% -> 50% -> 75% -> 100% -> 25%
-            Button(action: cycleFillOpacity) {
-                ZStack {
-                    CheckerboardSwatch()
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(model.fillColor.opacity(model.fillSettings.opacity))
+            // Direct opacity menu (25% / 50% / 75% / 100%)
+            Menu {
+                ForEach(model.fillSettings.opacityOptions, id: \.self) { opt in
+                    Button {
+                        model.fillSettings.opacity = opt
+                    } label: {
+                        if abs(model.fillSettings.opacity - opt) < 0.01 {
+                            Label("\(Int((opt * 100).rounded()))% Opacity", systemImage: "checkmark")
+                        } else {
+                            Text("\(Int((opt * 100).rounded()))% Opacity")
+                        }
+                    }
                 }
-                .frame(width: 26, height: 26)
+            } label: {
+                Group {
+                    if isVertical {
+                        VStack(spacing: 2) {
+                            ZStack {
+                                CheckerboardSwatch()
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(model.fillColor.opacity(model.fillSettings.opacity))
+                            }
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                            Text("\(Int((model.fillSettings.opacity * 100).rounded()))%")
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        }
+                        .frame(width: 36)
+                        .padding(.vertical, 5)
+                    } else {
+                        HStack(spacing: 5) {
+                            ZStack {
+                                CheckerboardSwatch()
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(model.fillColor.opacity(model.fillSettings.opacity))
+                            }
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                            Text("\(Int((model.fillSettings.opacity * 100).rounded()))%")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .opacity(0.65)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                    }
+                }
+                .background(Color.primary.opacity(0.08))
+                .foregroundColor(.primary)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.primary.opacity(0.25), lineWidth: 1)
-                )
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .pencilHoverEffect(cornerRadius: 6)
             }
-            .buttonStyle(.plain)
-            .help("Opacity: \(Int((model.fillSettings.opacity * 100).rounded()))% (tap to cycle 25% / 50% / 75% / 100%)")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Fill Opacity")
             .pointingHand()
 
-            // Single icon-only cycle button for Gap Closing: Strict (0) -> Auto (2.5) -> Wide (5)
-            Button(action: cycleFillGapTolerance) {
-                Image(systemName: fillGapIcon)
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(0.08))
-                    .foregroundColor(.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .pencilHoverEffect(cornerRadius: 6)
+            // Direct Gap Closing menu: Strict (0) / Auto (2.5) / Wide (5)
+            Menu {
+                ForEach([(0.0, "Strict"), (2.5, "Auto"), (5.0, "Wide")], id: \.0) { pair in
+                    let isSel = (pair.0 == 0.0 && model.fillSettings.gapTolerance < 1.0)
+                        || (pair.0 == 2.5 && model.fillSettings.gapTolerance >= 1.0 && model.fillSettings.gapTolerance < 4.0)
+                        || (pair.0 == 5.0 && model.fillSettings.gapTolerance >= 4.0)
+                    Button {
+                        model.fillSettings.gapTolerance = pair.0
+                    } label: {
+                        if isSel {
+                            Label("Gap: \(pair.1)", systemImage: "checkmark")
+                        } else {
+                            Text("Gap: \(pair.1)")
+                        }
+                    }
+                }
+            } label: {
+                Group {
+                    if isVertical {
+                        VStack(spacing: 2) {
+                            Image(systemName: fillGapIcon)
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text(fillGapLabel)
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .frame(width: 36)
+                        .padding(.vertical, 5)
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: fillGapIcon)
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text(fillGapLabel)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .opacity(0.65)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                    }
+                }
+                .background(Color.primary.opacity(0.08))
+                .foregroundColor(.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
-            .help("Gap Closing: \(fillGapLabel) (tap to cycle Strict / Auto / Wide)")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Gap Closing: \(fillGapLabel)")
             .pointingHand()
 
             // Icon-only toggle between Replace (default, no blending) and Blend
@@ -419,7 +792,7 @@ struct ToolSettingsView: View {
                   : "Blend Mode: refilling layers colors together (tap to switch to Replace)")
             .pointingHand()
 
-            Divider().frame(height: 24)
+            sectionDivider
 
             // Toggle: Auto-Close drawn fill shape vs. Require Closed Loop
             Button(action: {
@@ -473,14 +846,18 @@ struct ToolSettingsView: View {
         return "arrow.left.and.right"
     }
 
-    private var eraseTargetIcon: String {
-        switch model.eraserSettings.eraseTarget {
+    private func eraseTargetIcon(for target: EraseTarget) -> String {
+        switch target {
         case .all: return "square.stack.3d.up"
         case .pen: return "pencil.tip"
         case .sharpie: return "pencil.line"
         case .highlighter: return "highlighter"
         case .fill: return "paint.bucket.classic"
         }
+    }
+
+    private var eraseTargetIcon: String {
+        eraseTargetIcon(for: model.eraserSettings.eraseTarget)
     }
 
     private func cycleEraseTarget() {
@@ -515,8 +892,17 @@ struct ToolSettingsView: View {
     // MARK: - Shape
 
     private var shapeSettings: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 3) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let tightLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 3))
+            : AnyLayout(HStackLayout(spacing: 3))
+        let widthLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return groupLayout {
+            tightLayout {
                 ForEach(ShapeKind.allCases) { kind in
                     Button(action: {
                         model.shapeSettings.kind = kind
@@ -544,7 +930,7 @@ struct ToolSettingsView: View {
                 }
             }
 
-            Divider().frame(height: 24)
+            sectionDivider
 
             squarePresetRow(
                 presets: model.appSettings.isDarkMode ? $model.shapeSettings.darkPresets : $model.shapeSettings.lightPresets,
@@ -553,9 +939,9 @@ struct ToolSettingsView: View {
                 lastTapIndex: $lastShapeTapIndex
             )
 
-            Divider().frame(height: 24)
+            sectionDivider
 
-            HStack(spacing: 4) {
+            widthLayout {
                 ForEach(model.shapeSettings.widthOptions, id: \.self) { w in
                     Button(action: { model.shapeSettings.lineWidth = w }) {
                         Circle()
@@ -570,14 +956,19 @@ struct ToolSettingsView: View {
                             .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
+                    .help("Width \(Int(w.rounded())) pt")
                     .pointingHand()
                 }
+                Text("\(Int(model.shapeSettings.lineWidth.rounded()))pt")
+                    .font(.system(size: isVertical ? 10 : 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .padding(.leading, isVertical ? 0 : 2)
             }
 
             if model.shapeSettings.kind.isLineLike {
-                Divider().frame(height: 24)
+                sectionDivider
 
-                HStack(spacing: 3) {
+                tightLayout {
                     ForEach(ConnectorStyle.allCases) { style in
                         Button(action: { model.shapeSettings.connectorStyle = style }) {
                             Image(systemName: style.systemImage)
@@ -595,12 +986,22 @@ struct ToolSettingsView: View {
                     }
                 }
 
-                Divider().frame(height: 24)
+                sectionDivider
 
-                HStack(spacing: 3) {
-                    Button(action: {
-                        model.shapeSettings.startArrowhead = model.shapeSettings.startArrowhead.next
-                    }) {
+                tightLayout {
+                    Menu {
+                        ForEach(ConnectorArrowhead.allCases) { cap in
+                            Button {
+                                model.shapeSettings.startArrowhead = cap
+                            } label: {
+                                if model.shapeSettings.startArrowhead == cap {
+                                    Label(cap.title, systemImage: "checkmark")
+                                } else {
+                                    Label(cap.title, systemImage: cap.startSystemImage)
+                                }
+                            }
+                        }
+                    } label: {
                         Image(systemName: model.shapeSettings.startArrowhead.startSystemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .frame(width: 26, height: 26)
@@ -608,10 +1009,11 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.startArrowhead != .none ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect(cornerRadius: 6)
                     }
-                    .buttonStyle(.plain)
-                    .help("Start Cap: \(model.shapeSettings.startArrowhead.title) (tap to cycle)")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Start Cap: \(model.shapeSettings.startArrowhead.title)")
                     .pointingHand()
 
                     Button(action: {
@@ -632,9 +1034,19 @@ struct ToolSettingsView: View {
                     .help("Swap Start & End Arrowheads")
                     .pointingHand()
 
-                    Button(action: {
-                        model.shapeSettings.endArrowhead = model.shapeSettings.endArrowhead.next
-                    }) {
+                    Menu {
+                        ForEach(ConnectorArrowhead.allCases) { cap in
+                            Button {
+                                model.shapeSettings.endArrowhead = cap
+                            } label: {
+                                if model.shapeSettings.endArrowhead == cap {
+                                    Label(cap.title, systemImage: "checkmark")
+                                } else {
+                                    Label(cap.title, systemImage: cap.systemImage)
+                                }
+                            }
+                        }
+                    } label: {
                         Image(systemName: model.shapeSettings.endArrowhead.systemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .frame(width: 26, height: 26)
@@ -642,15 +1054,26 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.endArrowhead != .none ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect(cornerRadius: 6)
                     }
-                    .buttonStyle(.plain)
-                    .help("End Cap: \(model.shapeSettings.endArrowhead.title) (tap to cycle)")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("End Cap: \(model.shapeSettings.endArrowhead.title)")
                     .pointingHand()
 
-                    Button(action: {
-                        model.shapeSettings.strokeDash = model.shapeSettings.strokeDash.next
-                    }) {
+                    Menu {
+                        ForEach(StrokeDashStyle.allCases) { dash in
+                            Button {
+                                model.shapeSettings.strokeDash = dash
+                            } label: {
+                                if model.shapeSettings.strokeDash == dash {
+                                    Label(dash.title, systemImage: "checkmark")
+                                } else {
+                                    Label(dash.title, systemImage: dash.systemImage)
+                                }
+                            }
+                        }
+                    } label: {
                         Image(systemName: model.shapeSettings.strokeDash.systemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .frame(width: 26, height: 26)
@@ -658,14 +1081,15 @@ struct ToolSettingsView: View {
                             .foregroundColor(model.shapeSettings.strokeDash != .solid ? .white : .primary)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .contentShape(RoundedRectangle(cornerRadius: 6))
-                            .pencilHoverEffect(cornerRadius: 6)
                     }
-                    .buttonStyle(.plain)
-                    .help("Line Style: \(model.shapeSettings.strokeDash.title) (tap to cycle)")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Line Style: \(model.shapeSettings.strokeDash.title)")
                     .pointingHand()
                 }
             } else {
-                Divider().frame(height: 24)
+                sectionDivider
 
                 Button(action: { model.shapeSettings.isFilled.toggle() }) {
                     Image(systemName: model.shapeSettings.isFilled ? "square.fill" : "square")
@@ -873,9 +1297,18 @@ struct ToolSettingsView: View {
     // MARK: - Eraser
 
     private var eraserSettings: some View {
-        HStack(spacing: 12) {
+        let groupLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let modeLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        let sizeLayout = isVertical
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+        return groupLayout {
             // Mode icons
-            HStack(spacing: 4) {
+            modeLayout {
                 ForEach(EraserMode.allCases, id: \.self) { mode in
                     Button(action: { model.eraserSettings.mode = mode }) {
                         Image(systemName: mode == .partial ? "circle.dotted" : "circle.fill")
@@ -888,37 +1321,69 @@ struct ToolSettingsView: View {
                             .pencilHoverEffect(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
+                    .help(mode == .partial ? "Partial Erase" : "Full Stroke Erase")
                     .pointingHand()
                 }
             }
 
-            Divider().frame(height: 24)
+            sectionDivider
 
-            // Cycle pill for Erase Target: All -> Pen -> Sharpie -> Highlighter -> Fill
-            Button(action: cycleEraseTarget) {
-                HStack(spacing: 5) {
-                    Image(systemName: eraseTargetIcon)
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Text(model.eraserSettings.eraseTarget.rawValue)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
+            // Direct menu for Erase Target: All / Pen / Sharpie / Highlighter / Fill
+            Menu {
+                ForEach(EraseTarget.allCases, id: \.self) { target in
+                    Button {
+                        model.eraserSettings.eraseTarget = target
+                    } label: {
+                        if model.eraserSettings.eraseTarget == target {
+                            Label(target == .all ? "All Layers" : "\(target.rawValue) Only", systemImage: "checkmark")
+                        } else {
+                            Label(target == .all ? "All Layers" : "\(target.rawValue) Only", systemImage: eraseTargetIcon(for: target))
+                        }
+                    }
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 32)
-                .background(model.eraserSettings.eraseTarget == .all ? Color.primary.opacity(0.08) : Color.accentColor)
+            } label: {
+                Group {
+                    if isVertical {
+                        VStack(spacing: 2) {
+                            Image(systemName: eraseTargetIcon)
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(model.eraserSettings.eraseTarget.rawValue)
+                                .font(.system(size: 9, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(width: 36)
+                        .padding(.vertical, 5)
+                    } else {
+                        HStack(spacing: 5) {
+                            Image(systemName: eraseTargetIcon)
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(model.eraserSettings.eraseTarget.rawValue)
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .opacity(0.7)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                    }
+                }
+                .background(model.eraserSettings.eraseTarget == .all ? Color.primary.opacity(0.08) : Color.orange)
                 .foregroundColor(model.eraserSettings.eraseTarget == .all ? .primary : .white)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .pencilHoverEffect(cornerRadius: 8)
             }
-            .buttonStyle(.plain)
-            .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue) (tap to cycle All / Pen / Sharpie / Highlighter / Fill)")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Erase Target: \(model.eraserSettings.eraseTarget.rawValue)")
             .pointingHand()
 
-            Divider().frame(height: 24)
+            sectionDivider
 
-            // Size dots
-            HStack(spacing: 6) {
+            // Size dots + tooltips
+            sizeLayout {
                 ForEach([10, 20, 30, 40, 50, 60], id: \.self) { s in
                     Button(action: { model.eraserSettings.size = CGFloat(s) }) {
                         Circle()
@@ -932,6 +1397,7 @@ struct ToolSettingsView: View {
                             .pencilHoverEffectCircle()
                     }
                     .buttonStyle(.plain)
+                    .help("Eraser Size \(s) pt")
                     .pointingHand()
                 }
             }

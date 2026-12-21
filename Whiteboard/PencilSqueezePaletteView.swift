@@ -456,9 +456,6 @@ struct PencilSqueezePaletteView: View {
     @State private var hoveredSatellite: String? = nil
     @State private var scrubReadout: ScrubReadout? = nil
     @State private var scrubClearWorkItem: DispatchWorkItem? = nil
-    @State private var editingColorSwatchIndex: Int? = nil
-    @State private var customColorDraft: Color = .accentColor
-    @State private var showCustomColorPopover: Bool = false
     @State private var cachedRecolorKind: RecolorPaletteKind? = nil
     #if os(macOS)
     @State private var macEventMonitor: Any? = nil
@@ -790,15 +787,12 @@ struct PencilSqueezePaletteView: View {
             }
         }
         #else
-        editingColorSwatchIndex = targetIdx
-        customColorDraft = activeToolPresets.indices.contains(targetIdx) ? activeToolPresets[targetIdx] : activeToolColor
-        showCustomColorPopover = true
+        openCustomColorEditor(for: targetIdx)
         #endif
     }
 
     private func openCustomColorEditor(for idx: Int) {
         let initial = activeToolPresets.indices.contains(idx) ? activeToolPresets[idx] : activeToolColor
-        #if os(macOS)
         let targetModel = model
         let isRecolor = isRecoloringSelection
         let targetDark = targetModel.appSettings.isDarkMode
@@ -808,11 +802,7 @@ struct PencilSqueezePaletteView: View {
             default: return .pen
             }
         }()
-        MacColorPanelCoordinator.shared.present(
-            initialColor: initial,
-            supportsOpacity: false,
-            owner: UUID()
-        ) { newColor in
+        let applyColor: (Color) -> Void = { newColor in
             if isRecolor {
                 targetModel.recolorSelected(to: newColor, presetIndex: -1)
                 return
@@ -828,11 +818,26 @@ struct PencilSqueezePaletteView: View {
             default: targetModel.selectPenPreset(idx)
             }
         }
+        #if os(macOS)
+        MacColorPanelCoordinator.shared.present(
+            initialColor: initial,
+            supportsOpacity: false,
+            owner: UUID(),
+            onChange: applyColor
+        )
         onDismiss()
         #else
-        editingColorSwatchIndex = idx
-        customColorDraft = initial
-        showCustomColorPopover = true
+        let anchor = targetModel.pencilSqueezePaletteLocation
+        let sourceRect = CGRect(x: anchor.x, y: anchor.y, width: 1, height: 1)
+        onDismiss()
+        DispatchQueue.main.async {
+            IOSColorPickerPresenter.shared.present(
+                initialColor: initial,
+                supportsOpacity: false,
+                sourceRect: sourceRect,
+                onColorChange: applyColor
+            )
+        }
         #endif
     }
 
@@ -1943,21 +1948,6 @@ struct PencilSqueezePaletteView: View {
                 )
             }
             .frame(width: Self.shellSize, height: Self.shellSize)
-        }
-        .popover(isPresented: $showCustomColorPopover) {
-            VStack(spacing: 10) {
-                ColorPicker("Custom Swatch", selection: $customColorDraft, supportsOpacity: false)
-                    .labelsHidden()
-                Button("Apply") {
-                    if let idx = editingColorSwatchIndex {
-                        updateCurrentToolPresetColor(at: idx, to: customColorDraft)
-                    }
-                    showCustomColorPopover = false
-                }
-                .liquidGlassProminentButton()
-                .controlSize(.small)
-            }
-            .padding(12)
         }
         .onAppear {
             submenuMode = model.hasSelectedItems ? .toolOptions(.select) : .toolOptions(model.currentTool)

@@ -498,6 +498,34 @@ export const DEFAULT_PINNED_TOOLBAR_ITEMS: ToolbarItemID[] = [
   'scenes',
 ];
 
+export type ToolbarItemCategory = 'drawing' | 'edit' | 'canvas' | 'export';
+
+export type ToolbarPresetID = 'minimal' | 'sketching' | 'diagramming' | 'presentation';
+
+export type ToolbarDragAction =
+  | { kind: 'none' }
+  | { kind: 'dock'; edge: ToolbarDockEdge }
+  | { kind: 'tuck'; edge: ToolbarDockEdge };
+
+export const TOOLBAR_PRESETS: Record<ToolbarPresetID, { label: string; items: ToolbarItemID[] }> = {
+  minimal: {
+    label: 'Minimal',
+    items: ['pen', 'highlighter', 'eraser', 'pointer'],
+  },
+  sketching: {
+    label: 'Sketching',
+    items: [...DEFAULT_PINNED_TOOLBAR_ITEMS],
+  },
+  diagramming: {
+    label: 'Diagramming',
+    items: ['pointer', 'select', 'pen', 'shape', 'text', 'fill', 'eraser', 'scenes'],
+  },
+  presentation: {
+    label: 'Presentation',
+    items: ['pointer', 'highlighter', 'pen', 'eraser', 'scenes'],
+  },
+};
+
 export type CanvasTouchPanMode = 'singleFinger' | 'twoFingers';
 
 export const CANVAS_TOUCH_PAN_MODES: readonly CanvasTouchPanMode[] = [
@@ -567,6 +595,7 @@ export interface AppSettings {
   canvasBackground: CanvasBackground;
   canvasBackgroundSize?: number;
   revealSettingsOnSingleTap: boolean;
+  autoHideToolOptionsOnDraw?: boolean;
   pencilOnly: boolean;
   isWarmPaper: boolean;
   toolbarDockEdge: ToolbarDockEdge;
@@ -896,6 +925,7 @@ export function defaultAppSettings(): AppSettings {
     canvasBackground: 'grid',
     canvasBackgroundSize: DEFAULT_CANVAS_BACKGROUND_SIZE,
     revealSettingsOnSingleTap: false,
+    autoHideToolOptionsOnDraw: true,
     pencilOnly: false,
     isWarmPaper: false,
     toolbarDockEdge: 'top',
