@@ -908,6 +908,8 @@ body,
   font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  text-align: center;
   padding: 4px 6px;
   border-radius: 9999px;
   cursor: pointer;
@@ -4174,6 +4176,7 @@ body.is-col-resizing * {
 
 .radial-ring {
   position: relative;
+  isolation: isolate;
   width: 296px;
   height: 296px;
   display: grid;
@@ -4187,6 +4190,7 @@ body.is-col-resizing * {
 
 .radial-donut-backdrop {
   position: absolute;
+  z-index: 0;
   inset: 0;
   border-radius: 50%;
   background: var(--surface);
@@ -4217,6 +4221,7 @@ body.is-col-resizing * {
 
 .radial-donut-rim {
   position: absolute;
+  z-index: 0;
   border-radius: 50%;
   pointer-events: none;
 }
@@ -4247,6 +4252,7 @@ body.is-col-resizing * {
 
 .radial-slots-layer {
   position: absolute;
+  z-index: 2;
   inset: 0;
   display: grid;
   place-items: center;
@@ -4287,6 +4293,7 @@ body.is-col-resizing * {
 
 .radial-wedges-svg {
   position: absolute;
+  z-index: 1;
   inset: 0;
   pointer-events: none;
 }

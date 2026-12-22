@@ -97,7 +97,7 @@ describe('Pan Performance Helpers', () => {
     expect(drawnY).toBe(20 - layout.marginY);
   });
 
-  it('uses O(1) CanvasPattern fast path for grid and ruled backgrounds when supported', () => {
+  it('uses O(1) CanvasPattern fast path for dots and crisp pixel-snapped drawing for ruled/grid', () => {
     class MockDOMMatrix {
       tx = 0;
       ty = 0;
@@ -134,10 +134,8 @@ describe('Pan Performance Helpers', () => {
       }),
     });
 
-    for (const style of ['grid', 'ruled', 'dots'] as const) {
-      let fillRectCalls = 0;
-      let strokeCalls = 0;
-      let setTransformCalls = 0;
+    const makeMockCtx = () => {
+      const stats = { fillRectCalls: 0, strokeCalls: 0, setTransformCalls: 0, moveToCalls: 0 };
       const mockCtx = {
         fillStyle: '',
         strokeStyle: '',
@@ -147,57 +145,79 @@ describe('Pan Performance Helpers', () => {
         getTransform: () => ({ a: 2, b: 0 }),
         createPattern: () => ({
           setTransform() {
-            setTransformCalls += 1;
+            stats.setTransformCalls += 1;
           },
         }),
         fillRect() {
-          fillRectCalls += 1;
+          stats.fillRectCalls += 1;
         },
-        setLineDash() {},
-        beginPath() {},
-        moveTo() {},
-        lineTo() {},
-        arc() {},
-        stroke() {
-          strokeCalls += 1;
-        },
-        fill() {},
-      } as unknown as CanvasRenderingContext2D;
-
-      drawBackgroundGrid(mockCtx, 1920, 1080, style, false, false, 15, 25, 0.5);
-      // 1 fillRect for background color + 1 fillRect for the repeating pattern
-      expect(fillRectCalls).toBe(2);
-      expect(setTransformCalls).toBe(1);
-      expect(strokeCalls).toBe(0);
-    }
-  });
-
-  it('falls back cleanly to line stroking in headless contexts without DOMMatrix', () => {
-    for (const style of ['grid', 'ruled'] as const) {
-      let strokeCalls = 0;
-      let moveToCalls = 0;
-      const mockCtx = {
-        fillStyle: '',
-        strokeStyle: '',
-        lineWidth: 1,
-        save() {},
-        restore() {},
-        fillRect() {},
         setLineDash() {},
         beginPath() {},
         moveTo() {
-          moveToCalls += 1;
+          stats.moveToCalls += 1;
         },
         lineTo() {},
+        arc() {},
         stroke() {
-          strokeCalls += 1;
+          stats.strokeCalls += 1;
         },
+        fill() {},
       } as unknown as CanvasRenderingContext2D;
+      return { mockCtx, stats };
+    };
 
-      drawBackgroundGrid(mockCtx, 800, 600, style, false, false, 10, 20, 1);
-      expect(strokeCalls).toBe(1);
-      expect(moveToCalls).toBeGreaterThan(5);
-    }
+    // Dots stay on the O(1) CanvasPattern fast path
+    const dots = makeMockCtx();
+    drawBackgroundGrid(dots.mockCtx, 1920, 1080, 'dots', false, false, 15, 25, 0.5);
+    expect(dots.stats.fillRectCalls).toBe(2);
+    expect(dots.stats.setTransformCalls).toBe(1);
+    expect(dots.stats.strokeCalls).toBe(0);
+
+    // Ruled uses pixel-snapped fillRect bars (no pattern bilinear resampling)
+    const ruled = makeMockCtx();
+    drawBackgroundGrid(ruled.mockCtx, 1920, 1080, 'ruled', false, false, 15, 25, 0.5);
+    expect(ruled.stats.fillRectCalls).toBeGreaterThan(10);
+    expect(ruled.stats.setTransformCalls).toBe(0);
+    expect(ruled.stats.strokeCalls).toBe(0);
+
+    // Grid uses pixel-snapped stroked lines (no pattern bilinear resampling)
+    const grid = makeMockCtx();
+    drawBackgroundGrid(grid.mockCtx, 1920, 1080, 'grid', false, false, 15, 25, 0.5);
+    expect(grid.stats.strokeCalls).toBe(1);
+    expect(grid.stats.setTransformCalls).toBe(0);
+    expect(grid.stats.moveToCalls).toBeGreaterThan(10);
+  });
+
+  it('draws pixel-snapped grid lines cleanly in headless contexts without DOMMatrix', () => {
+    let strokeCalls = 0;
+    let moveToCalls = 0;
+    let fillRectCalls = 0;
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      save() {},
+      restore() {},
+      fillRect() {
+        fillRectCalls += 1;
+      },
+      setLineDash() {},
+      beginPath() {},
+      moveTo() {
+        moveToCalls += 1;
+      },
+      lineTo() {},
+      stroke() {
+        strokeCalls += 1;
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    drawBackgroundGrid(mockCtx, 800, 600, 'grid', false, false, 10, 20, 1);
+    expect(strokeCalls).toBe(1);
+    expect(moveToCalls).toBeGreaterThan(5);
+
+    drawBackgroundGrid(mockCtx, 800, 600, 'ruled', false, false, 10, 20, 1);
+    expect(fillRectCalls).toBeGreaterThan(5);
   });
 
   it('uses adaptive live-vector panning for light/medium boards and snapshot fallback for heavy/PDF scenes', () => {

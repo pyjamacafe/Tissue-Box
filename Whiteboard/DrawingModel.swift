@@ -1899,6 +1899,7 @@ struct AppSettings: Codable, Equatable {
     var toolbarDockEdge: ToolbarDockEdge = .top
     var touchPanMode: CanvasTouchPanMode = .singleFinger
     var showToolPointerShadow: Bool = false
+    var showZoomIndicator: Bool = true
     var enableShapeDetection: Bool = true
     var exportThemeMode: ExportThemeMode = .matchTheme
     var showPDFPageShadow: Bool = true
@@ -1923,7 +1924,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case canvasBackground, canvasBackgroundSize, strokeSmoothing, revealSettingsOnSingleTap, autoHideToolOptionsOnDraw, pencilOnly, isWarmPaper,
-             toolbarDockEdge, touchPanMode, showToolPointerShadow, enableShapeDetection, exportThemeMode, showPDFPageShadow,
+             toolbarDockEdge, touchPanMode, showToolPointerShadow, showZoomIndicator, enableShapeDetection, exportThemeMode, showPDFPageShadow,
              defaultPDFScrollMode, defaultPDFZoomMode, defaultPDFAppearance,
              defaultPDFZoomLocked, defaultShowPDFSidebar,
              defaultMarkdownViewMode, markdownDoubleClickToEdit,
@@ -1959,6 +1960,7 @@ struct AppSettings: Codable, Equatable {
         toolbarDockEdge = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDockEdge) ?? .top
         touchPanMode = try c.decodeIfPresent(CanvasTouchPanMode.self, forKey: .touchPanMode) ?? .singleFinger
         showToolPointerShadow = try c.decodeIfPresent(Bool.self, forKey: .showToolPointerShadow) ?? false
+        showZoomIndicator = try c.decodeIfPresent(Bool.self, forKey: .showZoomIndicator) ?? true
         enableShapeDetection = try c.decodeIfPresent(Bool.self, forKey: .enableShapeDetection) ?? true
         exportThemeMode = try c.decodeIfPresent(ExportThemeMode.self, forKey: .exportThemeMode) ?? .matchTheme
         showPDFPageShadow = try c.decodeIfPresent(Bool.self, forKey: .showPDFPageShadow) ?? true
@@ -1990,6 +1992,7 @@ struct AppSettings: Codable, Equatable {
         try c.encode(toolbarDockEdge, forKey: .toolbarDockEdge)
         try c.encode(touchPanMode, forKey: .touchPanMode)
         try c.encode(showToolPointerShadow, forKey: .showToolPointerShadow)
+        try c.encode(showZoomIndicator, forKey: .showZoomIndicator)
         try c.encode(enableShapeDetection, forKey: .enableShapeDetection)
         try c.encode(exportThemeMode, forKey: .exportThemeMode)
         try c.encode(showPDFPageShadow, forKey: .showPDFPageShadow)
@@ -2019,6 +2022,7 @@ struct AppSettings: Codable, Equatable {
             && lhs.toolbarDockEdge == rhs.toolbarDockEdge
             && lhs.touchPanMode == rhs.touchPanMode
             && lhs.showToolPointerShadow == rhs.showToolPointerShadow
+            && lhs.showZoomIndicator == rhs.showZoomIndicator
             && lhs.enableShapeDetection == rhs.enableShapeDetection
             && lhs.exportThemeMode == rhs.exportThemeMode
             && lhs.showPDFPageShadow == rhs.showPDFPageShadow
@@ -3435,6 +3439,7 @@ final class DrawingModel {
         var toolbarDockEdge: String?
         var touchPanMode: String?
         var showToolPointerShadow: Bool?
+        var showZoomIndicator: Bool?
         var enableShapeDetection: Bool?
         var revealSettingsOnSingleTap: Bool?
         var autoHideToolOptionsOnDraw: Bool?
@@ -3623,6 +3628,7 @@ final class DrawingModel {
                 toolbarDockEdge: dockStr,
                 touchPanMode: appSettings.touchPanMode.rawValue,
                 showToolPointerShadow: appSettings.showToolPointerShadow,
+                showZoomIndicator: appSettings.showZoomIndicator,
                 enableShapeDetection: appSettings.enableShapeDetection,
                 revealSettingsOnSingleTap: appSettings.revealSettingsOnSingleTap,
                 autoHideToolOptionsOnDraw: appSettings.autoHideToolOptionsOnDraw,
@@ -3777,6 +3783,9 @@ final class DrawingModel {
             }
             if let showShadow = app.showToolPointerShadow {
                 appSettings.showToolPointerShadow = showShadow
+            }
+            if let showZoom = app.showZoomIndicator {
+                appSettings.showZoomIndicator = showZoom
             }
             if let shapeDetect = app.enableShapeDetection {
                 appSettings.enableShapeDetection = shapeDetect

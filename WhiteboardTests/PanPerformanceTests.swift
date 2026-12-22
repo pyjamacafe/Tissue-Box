@@ -534,4 +534,224 @@ final class PanPerformanceTests: XCTestCase {
         XCTAssertEqual(tf.m41, 12.5, accuracy: 0.0001)
         XCTAssertEqual(tf.m42, -7.5, accuracy: 0.0001)
     }
+
+    // MARK: - Issue #2 Regressions: Zoom Snapshot Reuse & Uniform Background Lines
+
+    func testViewportSnapshotReusesCacheAcrossZoomAndPan() {
+        let cache = OverscanPanSnapshotCache()
+        let viewSize = CGSize(width: 800, height: 600)
+        var renderCount = 0
+
+        let sig = OverscanPanSnapshotCache.Signature(
+            committedRevision: 1,
+            pdfRenderRevision: 0,
+            currentPDFPageIndex: 0,
+            isDarkMode: false,
+            isWarmPaper: false,
+            isEditingText: false,
+            editingTextId: nil,
+            isPDFMode: false,
+            pdfScrollMode: nil,
+            pdfAppearance: nil,
+            liveTransformActive: false,
+            scale: 1.0,
+            viewSize: viewSize,
+            displayScale: 2.0
+        )
+
+        let renderBlock: (CGContext, CGSize, CGSize, CGFloat) -> Void = { ctx, _, snapSize, _ in
+            renderCount += 1
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(origin: .zero, size: snapSize))
+        }
+
+        // Initial anchor at 0.31x (large zoomed-out board)
+        let anchor = cache.resolveViewportSnapshot(
+            signature: sig,
+            currentOffset: .zero,
+            currentScale: 0.31,
+            viewSize: viewSize,
+            displayScale: 2.0,
+            render: renderBlock
+        )
+        XCTAssertNotNil(anchor)
+        XCTAssertEqual(anchor?.didRerender, true)
+        XCTAssertEqual(renderCount, 1)
+        XCTAssertTrue(cache.hasCachedSnapshot)
+
+        // Zoom and pan smoothly within [0.65, 1.25] and overscan bounds -> zero re-renders
+        for step in 1...10 {
+            let scale = 0.31 * (1.0 + CGFloat(step) * 0.015)
+            let offset = CGSize(width: CGFloat(step) * 2, height: CGFloat(step) * -1.5)
+            let hit = cache.resolveViewportSnapshot(
+                signature: sig,
+                currentOffset: offset,
+                currentScale: scale,
+                viewSize: viewSize,
+                displayScale: 2.0,
+                render: renderBlock
+            )
+            XCTAssertNotNil(hit)
+            XCTAssertEqual(hit?.didRerender, false, "Zoom/pan step \(step) must reuse cached snapshot")
+            if let hit {
+                let drawRect = ViewportZoomMath.snapshotDrawRect(
+                    anchorOffset: hit.anchorOffset,
+                    anchorScale: hit.anchorScale,
+                    currentOffset: offset,
+                    currentScale: scale,
+                    layout: hit.layout,
+                    displayScale: 2.0
+                )
+                let ratio = scale / hit.anchorScale
+                let expectedW = (CGFloat(hit.layout.pixelWidth) / hit.layout.effectiveScale) * ratio
+                XCTAssertEqual(drawRect.width, expectedW, accuracy: 0.01)
+                XCTAssertTrue(drawRect.width.isFinite && drawRect.height.isFinite)
+            }
+        }
+        XCTAssertEqual(renderCount, 1)
+
+        // Exceeding 1.25x ratio triggers exactly one re-anchor
+        let zoomedOutPastCap = cache.resolveViewportSnapshot(
+            signature: sig,
+            currentOffset: .zero,
+            currentScale: 0.31 * 1.40,
+            viewSize: viewSize,
+            displayScale: 2.0,
+            render: renderBlock
+        )
+        XCTAssertEqual(zoomedOutPastCap?.didRerender, true)
+        XCTAssertEqual(renderCount, 2)
+
+        // Exceeding 0.65x minimum ratio triggers one re-anchor
+        let zoomedBelowMin = cache.resolveViewportSnapshot(
+            signature: sig,
+            currentOffset: .zero,
+            currentScale: (0.31 * 1.40) * 0.50,
+            viewSize: viewSize,
+            displayScale: 2.0,
+            render: renderBlock
+        )
+        XCTAssertEqual(zoomedBelowMin?.didRerender, true)
+        XCTAssertEqual(renderCount, 3)
+
+        // Panning far outside overscan margin re-anchors
+        let pannedFar = cache.resolveViewportSnapshot(
+            signature: sig,
+            currentOffset: CGSize(width: 900, height: 0),
+            currentScale: (0.31 * 1.40) * 0.50,
+            viewSize: viewSize,
+            displayScale: 2.0,
+            render: renderBlock
+        )
+        XCTAssertEqual(pannedFar?.didRerender, true)
+        XCTAssertEqual(renderCount, 4)
+    }
+
+    func testShouldUseSnapshotHonorsHighVisiblePointCount() {
+        XCTAssertFalse(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 40,
+            shapeCount: 0,
+            fillCount: 0,
+            imageCount: 0,
+            textCount: 0,
+            isPDFMode: false,
+            visiblePointCount: 800
+        ))
+        XCTAssertTrue(PanOverscanLayout.shouldUseSnapshot(
+            visibleStrokeCount: 40,
+            shapeCount: 0,
+            fillCount: 0,
+            imageCount: 0,
+            textCount: 0,
+            isPDFMode: false,
+            visiblePointCount: 3200
+        ))
+    }
+
+    func testBackgroundLineGeometryAndRuledPixelUniformity() {
+        let fractionalZooms: [CGFloat] = [0.31, 0.67, 1.13, 1.59]
+        for dpr in [CGFloat(1.0), CGFloat(2.0)] {
+            let thickness = BackgroundLineGeometry.lineThickness(displayScale: dpr)
+            XCTAssertEqual(thickness * dpr, 1.0, accuracy: 0.0001)
+
+            for zoom in fractionalZooms {
+                let spacing = 40.0 * zoom
+                let origins = BackgroundLineGeometry.snappedLineOrigins(
+                    offset: 17.3,
+                    span: 400,
+                    spacing: spacing,
+                    displayScale: dpr
+                )
+                XCTAssertGreaterThan(origins.count, 5)
+                var prevPx = -1
+                for y in origins {
+                    let px = y * dpr
+                    XCTAssertEqual(px.rounded(), px, accuracy: 0.0001, "Line origin must land on exact integer pixel")
+                    XCTAssertGreaterThan(Int(px.rounded()), prevPx, "Line origins must be strictly increasing without duplicates")
+                    prevPx = Int(px.rounded())
+                }
+
+                // Verify actual rendered bitmap has identical 1-pixel band height & identical peak color (zero moiré)
+                let widthPx = 64
+                let heightPx = Int((400 * dpr).rounded())
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: widthPx,
+                    height: heightPx,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    XCTFail("Failed to allocate RGBA CGContext")
+                    continue
+                }
+                ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: widthPx, height: heightPx))
+                ctx.scaleBy(x: dpr, y: dpr)
+                ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+                for y in origins {
+                    ctx.fill(CGRect(x: 0, y: y, width: 64 / dpr, height: thickness))
+                }
+                guard let img = ctx.makeImage(),
+                      let data = img.dataProvider?.data,
+                      let ptr = CFDataGetBytePtr(data) else {
+                    XCTFail("Failed to read bitmap pixels")
+                    continue
+                }
+                let bpr = img.bytesPerRow
+                let bpp = img.bitsPerPixel / 8
+                var bandHeights: [Int] = []
+                var bandMinR: [UInt8] = []
+                var row = 0
+                while row < heightPx {
+                    let r = ptr[row * bpr + 16 * bpp]
+                    if r < 250 {
+                        var h = 0
+                        var minR = r
+                        while row < heightPx {
+                            let curR = ptr[row * bpr + 16 * bpp]
+                            if curR >= 250 { break }
+                            minR = min(minR, curR)
+                            h += 1
+                            row += 1
+                        }
+                        bandHeights.append(h)
+                        bandMinR.append(minR)
+                    } else {
+                        row += 1
+                    }
+                }
+                XCTAssertEqual(bandHeights.count, origins.count)
+                for h in bandHeights {
+                    XCTAssertEqual(h, 1, "Every ruled line must be exactly 1 physical pixel tall at dpr=\(dpr), zoom=\(zoom)")
+                }
+                if let firstR = bandMinR.first {
+                    for rVal in bandMinR {
+                        XCTAssertEqual(rVal, firstR, "Every ruled line must have identical opacity/darkness at dpr=\(dpr), zoom=\(zoom)")
+                    }
+                }
+            }
+        }
+    }
 }

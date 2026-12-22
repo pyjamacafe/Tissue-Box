@@ -6404,4 +6404,73 @@ final class WhiteboardTests: XCTestCase {
         try decoded.importSettingsData(exported)
         XCTAssertFalse(decoded.appSettings.autoHideToolOptionsOnDraw)
     }
+
+    func testShowZoomIndicatorSettingDefaultsPersistsAndRoundTripsPortableJSON() throws {
+        // Default is true
+        var defaultsSettings = AppSettings()
+        XCTAssertTrue(defaultsSettings.showZoomIndicator)
+
+        // Legacy JSON missing showZoomIndicator decodes to true
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertTrue(legacyDecoded.showZoomIndicator)
+
+        // Codable persistence round-trips false
+        defaultsSettings.showZoomIndicator = false
+        let encoded = try JSONEncoder().encode(defaultsSettings)
+        let redecoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        XCTAssertFalse(redecoded.showZoomIndicator)
+
+        // Portable settings export/import round-trips showZoomIndicator
+        let suiteA = "WhiteboardTests.zoomHUD.a.\(UUID().uuidString)"
+        let suiteB = "WhiteboardTests.zoomHUD.b.\(UUID().uuidString)"
+        let defaultsA = UserDefaults(suiteName: suiteA)!
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let modelA = DrawingModel(userDefaults: defaultsA)
+        XCTAssertTrue(modelA.appSettings.showZoomIndicator)
+        modelA.appSettings.showZoomIndicator = false
+        let exported = try modelA.exportSettingsData()
+
+        let modelB = DrawingModel(userDefaults: defaultsB)
+        XCTAssertTrue(modelB.appSettings.showZoomIndicator)
+        try modelB.importSettingsData(exported)
+        XCTAssertFalse(modelB.appSettings.showZoomIndicator)
+    }
+
+    func testRadialPaletteConcentricHitTestingAndNoFrostedBackdropRegression() throws {
+        let inner = PencilSqueezePaletteView.computeSectors(count: 6, radius: 62)
+        let outer = PencilSqueezePaletteView.computeSectors(count: 8, radius: 120)
+
+        // Center dead-zone returns nil
+        XCTAssertNil(PencilSqueezePaletteView.hitTestConcentric(dx: 2, dy: 2, innerSectors: inner, outerSectors: outer))
+
+        // Mid-inner ring hits .inner(...)
+        if case .inner = PencilSqueezePaletteView.hitTestConcentric(dx: 62, dy: 0, innerSectors: inner, outerSectors: outer) {
+            // OK
+        } else {
+            XCTFail("Expected hit inside inner tool ring")
+        }
+
+        // Mid-outer ring hits .outer(...)
+        if case .outer = PencilSqueezePaletteView.hitTestConcentric(dx: 120, dy: 0, innerSectors: inner, outerSectors: outer) {
+            // OK
+        } else {
+            XCTFail("Expected hit inside outer submenu ring")
+        }
+
+        // Guard against v3.3.1 Liquid Glass frosting regression where a sibling Color.clear.liquidGlassShape
+        // backdrop hoisted blur on top of the radial ring icons.
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Whiteboard/PencilSqueezePaletteView.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        XCTAssertFalse(source.contains("ConcentricRingsBackdropView"), "Removed frosted sibling backdrop must not return")
+        XCTAssertFalse(source.contains(".liquidGlassShape("), "Avoid sibling liquidGlassShape that hoists glass over icons")
+        XCTAssertTrue(source.contains(".liquidGlassCircle()"), "Expected direct liquidGlassCircle on ringsContent")
+    }
 }

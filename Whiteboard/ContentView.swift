@@ -51,8 +51,6 @@ struct ContentView: View {
     @State private var showShapeLabelPrompt = false
     @State private var shapeLabelText = ""
     @State private var shapeLabelTargetId: UUID? = nil
-    @State private var showZoomPill = false
-    @State private var zoomHideWorkItem: DispatchWorkItem?
     @State private var exportFormat: ExportFormat = .wb
     @State private var exportSceneTarget: CanvasScene? = nil
     @State private var exportData: Data?
@@ -376,7 +374,6 @@ struct ContentView: View {
                             windowWidth: windowWidth,
                             windowHeight: windowHeight,
                             toolbarTooltipEdge: toolbarTooltipEdge,
-                            showZoomPill: showZoomPill,
                             isCustomizingToolbar: isCustomizingToolbar,
                             showScenes: $showScenes,
                             showSettingsSidebar: $showSettingsSidebar,
@@ -645,8 +642,6 @@ struct ContentView: View {
                     showImageImporter: $showImageImporter,
                     settingsTool: $settingsTool,
                     activePDFSubBar: $activePDFSubBar,
-                    showZoomPill: $showZoomPill,
-                    zoomHideWorkItem: $zoomHideWorkItem,
                     boardLoadRequestToken: $boardLoadRequestToken,
                     shapeLabelTargetId: $shapeLabelTargetId,
                     shapeLabelText: $shapeLabelText,
@@ -3353,8 +3348,6 @@ private struct ContentViewObserversModifier: ViewModifier {
     @Binding var showImageImporter: Bool
     @Binding var settingsTool: Tool?
     @Binding var activePDFSubBar: ContentView.ActivePDFSubBar
-    @Binding var showZoomPill: Bool
-    @Binding var zoomHideWorkItem: DispatchWorkItem?
     @Binding var boardLoadRequestToken: UInt64
     @Binding var shapeLabelTargetId: UUID?
     @Binding var shapeLabelText: String
@@ -3456,12 +3449,6 @@ private struct ContentViewObserversModifier: ViewModifier {
                     settingsTool = (model.appSettings.revealSettingsOnSingleTap && canonicalTool != .text) ? canonicalTool : nil
                 }
             }
-            .onChange(of: model.zoomDisplayScale) { _, _ in
-                triggerZoomHUD()
-            }
-            .onChange(of: model.zoomHUDTriggerCount) { _, _ in
-                triggerZoomHUD()
-            }
             .onChange(of: model.pdfPageInputFocusTrigger) { _, _ in
                 if model.isPDFMode && !model.showWelcome {
                     beginEditingPDFPageNumber()
@@ -3501,16 +3488,6 @@ private struct ContentViewObserversModifier: ViewModifier {
                 shapeLabelText = shape.label ?? ""
                 showShapeLabelPrompt = true
             }
-    }
-
-    private func triggerZoomHUD() {
-        withAnimation(.easeOut(duration: 0.16)) { showZoomPill = true }
-        zoomHideWorkItem?.cancel()
-        let item = DispatchWorkItem {
-            withAnimation(.easeOut(duration: 0.25)) { showZoomPill = false }
-        }
-        zoomHideWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
     }
 }
 
@@ -6105,7 +6082,6 @@ private struct ContentCanvasHUDAndOverlaysView: View {
     let windowWidth: CGFloat
     let windowHeight: CGFloat
     let toolbarTooltipEdge: Edge
-    let showZoomPill: Bool
     let isCustomizingToolbar: Bool
     @State private var selectionPillSize: CGSize = CGSize(width: 370, height: 42)
     @Binding var showScenes: Bool
@@ -6126,7 +6102,7 @@ private struct ContentCanvasHUDAndOverlaysView: View {
             selectedObjectBarOverlay
             pdfJumpHistoryOverlay
             pdfFeatureOverlays
-            zoomIndicatorOverlay
+            ZoomIndicatorOverlayView(model: model)
             moreSidebarOverlay
             deleteMenuOverlay
             pdfSignatureBannerOverlay
@@ -6244,87 +6220,6 @@ private struct ContentCanvasHUDAndOverlaysView: View {
             .zIndex(30)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-    }
-
-    @ViewBuilder
-    private var zoomIndicatorOverlay: some View {
-        if showZoomPill && (model.isToolbarVisible || model.isToolbarTucked) {
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    zoomIndicatorPill
-                        .padding(.trailing, 16)
-                        .padding(.bottom, (model.appSettings.toolbarDockEdge == .bottom && !model.isToolbarTucked) ? 76 : 16)
-                }
-            }
-            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-        }
-    }
-
-    private var zoomIndicatorPill: some View {
-        let isZoomLocked = model.isCanvasZoomLocked
-        return HStack(spacing: 4) {
-            Button(action: {
-                guard !isZoomLocked else { return }
-                model.needsResetZoom = true
-            }) {
-                Text("\(Int((model.zoomDisplayScale * 100).rounded()))%")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isZoomLocked)
-            .opacity(isZoomLocked ? 0.42 : 1.0)
-            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Reset Zoom to 100%")
-            .pointingHand()
-
-            ToolbarHoverTracker { isHovered in
-                Button(action: {
-                    model.toggleZoomLock()
-                }) {
-                    Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 26, height: 26)
-                        .background(
-                            isZoomLocked
-                                ? Color.accentColor.opacity(0.18)
-                                : (isHovered ? Color.primary.opacity(0.12) : .clear)
-                        )
-                        .foregroundColor(isZoomLocked ? .accentColor : .primary)
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                        .pencilHoverEffect()
-                }
-                .buttonStyle(.plain)
-                .help(isZoomLocked ? "Unlock Zoom (⌘L)" : "Lock Zoom (⌘L)")
-                .accessibilityLabel(isZoomLocked ? "Unlock Zoom" : "Lock Zoom")
-                .pointingHand()
-            }
-
-            Divider().frame(height: 16)
-
-            Button(action: {
-                guard !isZoomLocked else { return }
-                model.needsFitToContent = true
-            }) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isZoomLocked)
-            .opacity(isZoomLocked ? 0.42 : 1.0)
-            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : (model.isPDFMode ? "Fit Page" : "Fit All Content"))
-            .pointingHand()
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .liquidGlassCapsule()
-        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 
     @ViewBuilder
@@ -6736,5 +6631,135 @@ private struct ToolbarUntuckPill: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// Isolated zoom HUD leaf view so high-frequency pinch/wheel updates never invalidate `ContentView.body`.
+private struct ZoomIndicatorOverlayView: View {
+    var model: DrawingModel
+    @State private var showZoomPill = false
+    @State private var zoomHideWorkItem: DispatchWorkItem?
+
+    var body: some View {
+        ZStack {
+            if showZoomPill && model.appSettings.showZoomIndicator && !model.showWelcome && (model.isToolbarVisible || model.isToolbarTucked) {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        zoomIndicatorPill
+                            .padding(.trailing, 16)
+                            .padding(.bottom, (model.appSettings.toolbarDockEdge == .bottom && !model.isToolbarTucked) ? 76 : 16)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .onChange(of: model.zoomDisplayScale) { _, _ in
+            triggerZoomHUD()
+        }
+        .onChange(of: model.zoomHUDTriggerCount) { _, _ in
+            triggerZoomHUD()
+        }
+        .onChange(of: model.appSettings.showZoomIndicator) { _, isEnabled in
+            if !isEnabled {
+                zoomHideWorkItem?.cancel()
+                zoomHideWorkItem = nil
+                showZoomPill = false
+            }
+        }
+        .onDisappear {
+            zoomHideWorkItem?.cancel()
+            zoomHideWorkItem = nil
+        }
+    }
+
+    private func triggerZoomHUD() {
+        guard model.appSettings.showZoomIndicator else {
+            zoomHideWorkItem?.cancel()
+            zoomHideWorkItem = nil
+            if showZoomPill {
+                showZoomPill = false
+            }
+            return
+        }
+        if !showZoomPill {
+            withAnimation(.easeOut(duration: 0.12)) { showZoomPill = true }
+        }
+        zoomHideWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.18)) { showZoomPill = false }
+        }
+        zoomHideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+    }
+
+    private var zoomIndicatorPill: some View {
+        let isZoomLocked = model.isCanvasZoomLocked
+        let zoomPct = Int((model.zoomDisplayScale * 100).rounded())
+        return HStack(spacing: 4) {
+            Button(action: {
+                guard !isZoomLocked else { return }
+                model.needsResetZoom = true
+            }) {
+                Text("\(zoomPct)%")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 44, alignment: .center)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : "Reset Zoom to 100%")
+            .pointingHand()
+
+            ToolbarHoverTracker { isHovered in
+                Button(action: {
+                    model.toggleZoomLock()
+                }) {
+                    Image(systemName: isZoomLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            isZoomLocked
+                                ? Color.accentColor.opacity(0.18)
+                                : (isHovered ? Color.primary.opacity(0.12) : .clear)
+                        )
+                        .foregroundColor(isZoomLocked ? .accentColor : .primary)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                        .pencilHoverEffect()
+                }
+                .buttonStyle(.plain)
+                .help(isZoomLocked ? "Unlock Zoom (⌘L)" : "Lock Zoom (⌘L)")
+                .accessibilityLabel(isZoomLocked ? "Unlock Zoom" : "Lock Zoom")
+                .pointingHand()
+            }
+
+            Divider().frame(height: 16)
+
+            Button(action: {
+                guard !isZoomLocked else { return }
+                model.needsFitToContent = true
+            }) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isZoomLocked)
+            .opacity(isZoomLocked ? 0.42 : 1.0)
+            .help(isZoomLocked ? "Zoom is locked (⌘L to unlock)" : (model.isPDFMode ? "Fit Page" : "Fit All Content"))
+            .pointingHand()
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .liquidGlassCapsule()
+        .colorScheme(model.appSettings.isDarkMode ? .dark : .light)
     }
 }

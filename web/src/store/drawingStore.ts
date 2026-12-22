@@ -1913,6 +1913,10 @@ export class DrawingStore {
       typeof raw.showToolPointerShadow === 'boolean'
         ? raw.showToolPointerShadow
         : base.showToolPointerShadow;
+    merged.showZoomIndicator =
+      typeof raw.showZoomIndicator === 'boolean'
+        ? raw.showZoomIndicator
+        : base.showZoomIndicator;
     merged.canvasBackgroundSize = clampCanvasBackgroundSize(
       raw.canvasBackgroundSize,
       base.canvasBackgroundSize ?? DEFAULT_CANVAS_BACKGROUND_SIZE
@@ -3999,6 +4003,7 @@ export class DrawingStore {
         tabbedSwipeRightSecondaryAction: s.appSettings.tabbedSwipeRightSecondaryAction ?? 'none',
         touchPanMode: s.appSettings.touchPanMode ?? 'singleFinger',
         showToolPointerShadow: s.appSettings.showToolPointerShadow ?? false,
+        showZoomIndicator: s.appSettings.showZoomIndicator !== false,
         enableShapeDetection: s.appSettings.enableShapeDetection !== false,
         strokeSmoothing: clampStrokeSmoothing(s.appSettings.strokeSmoothing),
         enableDiagnosticLogs: s.appSettings.enableDiagnosticLogs ?? false,
@@ -4234,6 +4239,9 @@ export class DrawingStore {
       }
       if (typeof a.showToolPointerShadow === 'boolean') {
         nextApp.showToolPointerShadow = a.showToolPointerShadow;
+      }
+      if (typeof a.showZoomIndicator === 'boolean') {
+        nextApp.showZoomIndicator = a.showZoomIndicator;
       }
       if (typeof a.enableShapeDetection === 'boolean') {
         nextApp.enableShapeDetection = a.enableShapeDetection;

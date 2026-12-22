@@ -1136,6 +1136,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, initialTa
                         }
                       />
                     </label>
+                    <label className="settings-row">
+                      <span>
+                        Show Zoom Indicator
+                        <small className="settings-row-sub">
+                          Briefly shows the zoom percentage and lock controls while zooming.
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="settings-switch"
+                        checked={state.appSettings.showZoomIndicator !== false}
+                        onChange={(e) =>
+                          drawingStore.setAppSettings({ showZoomIndicator: e.target.checked })
+                        }
+                      />
+                    </label>
                   </div>
                 </section>
               )}

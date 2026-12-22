@@ -993,130 +993,29 @@ export function drawPDFPageBackdropSheet(
   ctx.fillRect(pr.x, pr.y, pr.width, pr.height);
 }
 
-const MAX_LINE_PATTERN_TILES = 32;
-const gridPatternTileCache = new Map<string, { canvas: HTMLCanvasElement }>();
-const gridPatternByCtx = new WeakMap<
-  CanvasRenderingContext2D,
-  { key: string; pattern: CanvasPattern }
->();
-const ruledPatternTileCache = new Map<string, { canvas: HTMLCanvasElement }>();
-const ruledPatternByCtx = new WeakMap<
-  CanvasRenderingContext2D,
-  { key: string; pattern: CanvasPattern }
->();
-
-function getOrCreateRuledPattern(
-  ctx: CanvasRenderingContext2D,
-  strokeColor: string,
-  tileSize: number,
-  effectiveDpr: number
-): CanvasPattern | null {
-  if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
-    return null;
+export function computeSnappedBackgroundLines(
+  offset: number,
+  span: number,
+  spacing: number,
+  dpr: number
+): { positions: number[]; thickness: number } {
+  const safeDpr = Math.min(Math.max(dpr || 1, 1), 3);
+  const thickness = 1 / safeDpr;
+  if (!Number.isFinite(offset) || !Number.isFinite(span) || !Number.isFinite(spacing) || spacing <= 0.5 || span <= 0) {
+    return { positions: [], thickness };
   }
-  const lineWidthPx = Math.max(1, Math.round(effectiveDpr));
-  const key = `${strokeColor}|${tileSize}|${lineWidthPx}`;
-  const cachedForCtx = ruledPatternByCtx.get(ctx);
-  if (cachedForCtx && cachedForCtx.key === key) {
-    return cachedForCtx.pattern;
-  }
-
-  let entry = ruledPatternTileCache.get(key);
-  if (entry) {
-    ruledPatternTileCache.delete(key);
-    ruledPatternTileCache.set(key, entry);
-  } else {
-    const tile = document.createElement('canvas');
-    tile.width = Math.max(4, Math.min(256, tileSize));
-    tile.height = tileSize;
-    const tctx = tile.getContext('2d');
-    if (!tctx) return null;
-    tctx.strokeStyle = strokeColor;
-    tctx.lineWidth = lineWidthPx;
-    tctx.beginPath();
-    tctx.moveTo(0, lineWidthPx * 0.5);
-    tctx.lineTo(tile.width, lineWidthPx * 0.5);
-    tctx.stroke();
-
-    if (ruledPatternTileCache.size >= MAX_LINE_PATTERN_TILES) {
-      const oldestKey = ruledPatternTileCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        const evicted = ruledPatternTileCache.get(oldestKey);
-        ruledPatternTileCache.delete(oldestKey);
-        if (evicted) {
-          evicted.canvas.width = 0;
-          evicted.canvas.height = 0;
-        }
-      }
+  const positions: number[] = [];
+  let pos = ((offset % spacing) + spacing) % spacing;
+  let lastPx: number | null = null;
+  while (pos < span) {
+    const px = Math.floor(pos * safeDpr);
+    if (px !== lastPx) {
+      positions.push(px / safeDpr);
+      lastPx = px;
     }
-    entry = { canvas: tile };
-    ruledPatternTileCache.set(key, entry);
+    pos += spacing;
   }
-
-  const pattern = ctx.createPattern(entry.canvas, 'repeat');
-  if (!pattern) return null;
-  ruledPatternByCtx.set(ctx, { key, pattern });
-  return pattern;
-}
-
-function getOrCreateGridPattern(
-  ctx: CanvasRenderingContext2D,
-  strokeColor: string,
-  tileSize: number,
-  effectiveDpr: number,
-  dashCountPerCell: number
-): CanvasPattern | null {
-  if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
-    return null;
-  }
-  const lineWidthPx = Math.max(1, Math.round(effectiveDpr));
-  const key = `${strokeColor}|${tileSize}|${lineWidthPx}|${dashCountPerCell}`;
-  const cachedForCtx = gridPatternByCtx.get(ctx);
-  if (cachedForCtx && cachedForCtx.key === key) {
-    return cachedForCtx.pattern;
-  }
-
-  let entry = gridPatternTileCache.get(key);
-  if (entry) {
-    gridPatternTileCache.delete(key);
-    gridPatternTileCache.set(key, entry);
-  } else {
-    const tile = document.createElement('canvas');
-    tile.width = tileSize;
-    tile.height = tileSize;
-    const tctx = tile.getContext('2d');
-    if (!tctx) return null;
-    const period = tileSize / Math.max(1, dashCountPerCell);
-    const dash = period * 0.5;
-    tctx.strokeStyle = strokeColor;
-    tctx.lineWidth = lineWidthPx;
-    tctx.setLineDash([dash, dash]);
-    tctx.beginPath();
-    tctx.moveTo(lineWidthPx * 0.5, 0);
-    tctx.lineTo(lineWidthPx * 0.5, tileSize);
-    tctx.moveTo(0, lineWidthPx * 0.5);
-    tctx.lineTo(tileSize, lineWidthPx * 0.5);
-    tctx.stroke();
-
-    if (gridPatternTileCache.size >= MAX_LINE_PATTERN_TILES) {
-      const oldestKey = gridPatternTileCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        const evicted = gridPatternTileCache.get(oldestKey);
-        gridPatternTileCache.delete(oldestKey);
-        if (evicted) {
-          evicted.canvas.width = 0;
-          evicted.canvas.height = 0;
-        }
-      }
-    }
-    entry = { canvas: tile };
-    gridPatternTileCache.set(key, entry);
-  }
-
-  const pattern = ctx.createPattern(entry.canvas, 'repeat');
-  if (!pattern) return null;
-  gridPatternByCtx.set(ctx, { key, pattern });
-  return pattern;
+  return { positions, thickness };
 }
 
 export function drawBackgroundGrid(
@@ -1198,32 +1097,14 @@ export function drawBackgroundGrid(
       ctx.fill();
     }
   } else if (background === 'ruled') {
-    let drewPattern = false;
-    if (typeof DOMMatrix !== 'undefined') {
-      const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
-      const effectiveDpr = m ? Math.max(1, Math.hypot(m.a, m.b)) : 1;
-      const tileSize = Math.max(16, Math.min(256, Math.round(spacing * effectiveDpr)));
-      const tileScale = spacing / tileSize;
-      const pattern = getOrCreateRuledPattern(ctx, strokeColor, tileSize, effectiveDpr);
-      if (pattern) {
-        pattern.setTransform(
-          new DOMMatrix().translate(0, startY).scale(tileScale, tileScale)
-        );
-        ctx.fillStyle = pattern;
-        ctx.fillRect(0, 0, width, height);
-        drewPattern = true;
-      }
-    }
-    if (!drewPattern) {
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let y = startY; y < height; y += spacing) {
-        const py = Math.round(y) + 0.5;
-        ctx.moveTo(0, py);
-        ctx.lineTo(width, py);
-      }
-      ctx.stroke();
+    // Draw exact 1-physical-pixel horizontal bars snapped to integer device pixels so every
+    // ruled line has identical thickness and opacity at any zoom level (zero moiré).
+    const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+    const effectiveDpr = m ? Math.max(1, Math.hypot(m.a, m.b)) : 1;
+    const { positions, thickness } = computeSnappedBackgroundLines(offsetY, height, spacing, effectiveDpr);
+    ctx.fillStyle = strokeColor;
+    for (const y of positions) {
+      ctx.fillRect(0, y, width, thickness);
     }
   } else if (background === 'grid') {
     const gridStroke = isDarkMode
@@ -1231,46 +1112,26 @@ export function drawBackgroundGrid(
       : isWarmPaper
       ? 'rgba(118, 92, 58, 0.18)'
       : 'rgba(0, 0, 0, 0.14)';
-    let drewPattern = false;
-    if (typeof DOMMatrix !== 'undefined') {
-      const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
-      const effectiveDpr = m ? Math.max(1, Math.hypot(m.a, m.b)) : 1;
-      const tileSize = Math.max(16, Math.min(256, Math.round(spacing * effectiveDpr)));
-      const tileScale = spacing / tileSize;
-      const dashCountPerCell = Math.max(1, Math.round(spacing / 8));
-      const pattern = getOrCreateGridPattern(
-        ctx,
-        gridStroke,
-        tileSize,
-        effectiveDpr,
-        dashCountPerCell
-      );
-      if (pattern) {
-        pattern.setTransform(
-          new DOMMatrix().translate(startX, startY).scale(tileScale, tileScale)
-        );
-        ctx.fillStyle = pattern;
-        ctx.fillRect(0, 0, width, height);
-        drewPattern = true;
-      }
+    const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+    const effectiveDpr = m ? Math.max(1, Math.hypot(m.a, m.b)) : 1;
+    const xLines = computeSnappedBackgroundLines(offsetX, width, spacing, effectiveDpr);
+    const yLines = computeSnappedBackgroundLines(offsetY, height, spacing, effectiveDpr);
+    const halfPx = xLines.thickness * 0.5;
+    ctx.strokeStyle = gridStroke;
+    ctx.lineWidth = xLines.thickness;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    for (const x of xLines.positions) {
+      const px = x + halfPx;
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
     }
-    if (!drewPattern) {
-      ctx.strokeStyle = gridStroke;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      for (let x = startX; x < width; x += spacing) {
-        const px = Math.round(x) + 0.5;
-        ctx.moveTo(px, 0);
-        ctx.lineTo(px, height);
-      }
-      for (let y = startY; y < height; y += spacing) {
-        const py = Math.round(y) + 0.5;
-        ctx.moveTo(0, py);
-        ctx.lineTo(width, py);
-      }
-      ctx.stroke();
+    for (const y of yLines.positions) {
+      const py = y + halfPx;
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
     }
+    ctx.stroke();
   }
   ctx.restore();
 }

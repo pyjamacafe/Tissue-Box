@@ -474,6 +474,7 @@ describe('iPad/Desktop UX Parity Features', () => {
 
     const countOps = (style: 'grid' | 'ruled' | 'dots', baseSpacing: number) => {
       let moveToCalls = 0;
+      let fillRectCalls = 0;
       let arcCalls = 0;
       const mockCtx = {
         fillStyle: '',
@@ -481,7 +482,9 @@ describe('iPad/Desktop UX Parity Features', () => {
         lineWidth: 1,
         save() {},
         restore() {},
-        fillRect() {},
+        fillRect(_x: number, _y: number, _w: number, h: number) {
+          if (h < 10) fillRectCalls += 1;
+        },
         setLineDash() {},
         beginPath() {},
         moveTo() {
@@ -495,11 +498,11 @@ describe('iPad/Desktop UX Parity Features', () => {
         fill() {},
       } as unknown as CanvasRenderingContext2D;
       drawBackgroundGrid(mockCtx, 600, 400, style, false, false, 0, 0, 1, baseSpacing);
-      return { moveToCalls, arcCalls };
+      return { moveToCalls, fillRectCalls, arcCalls };
     };
 
     expect(countOps('grid', 20).moveToCalls).toBeGreaterThan(countOps('grid', 60).moveToCalls * 2);
-    expect(countOps('ruled', 20).moveToCalls).toBeGreaterThan(countOps('ruled', 60).moveToCalls * 2);
+    expect(countOps('ruled', 20).fillRectCalls).toBeGreaterThan(countOps('ruled', 60).fillRectCalls * 2);
     expect(countOps('dots', 20).arcCalls).toBeGreaterThan(countOps('dots', 60).arcCalls * 4);
   });
 

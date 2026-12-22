@@ -18,8 +18,9 @@ export function shouldUsePanSnapshot(opts: {
   textCount: number;
   isPDFMode: boolean;
   threshold?: number;
+  visiblePointCount?: number;
 }): boolean {
-  if (opts.isPDFMode || opts.imageCount >= 6) {
+  if (opts.isPDFMode || opts.imageCount >= 6 || (opts.visiblePointCount ?? 0) >= 3000) {
     return true;
   }
   const threshold = opts.threshold ?? 250;
@@ -96,6 +97,10 @@ export function computePanOverscanLayout(
   };
 }
 
+const MIN_VIEWPORT_ZOOM_RATIO = 0.65;
+const MAX_VIEWPORT_ZOOM_RATIO = 1.25;
+const VIEWPORT_CORNER_SAFETY_PX = 4;
+
 export class PanSnapshotCache {
   private canvas: HTMLCanvasElement | null = null;
   private anchorOffsetX = 0;
@@ -112,6 +117,10 @@ export class PanSnapshotCache {
     return this.layout;
   }
 
+  get currentAnchorScale(): number {
+    return this.anchorScale;
+  }
+
   isValidFor(signature: string, offsetX: number, offsetY: number, scale: number): boolean {
     if (!this.canvas || !this.layout || this.signature !== signature) return false;
     if (Math.abs(scale - this.anchorScale) > 1e-6) return false;
@@ -121,6 +130,40 @@ export class PanSnapshotCache {
       Math.abs(dx) < this.layout.reanchorThresholdX &&
       Math.abs(dy) < this.layout.reanchorThresholdY
     );
+  }
+
+  isValidForViewport(
+    signature: string,
+    offsetX: number,
+    offsetY: number,
+    scale: number,
+    viewWidth: number,
+    viewHeight: number
+  ): boolean {
+    if (!this.canvas || !this.layout || this.signature !== signature) return false;
+    if (this.anchorScale <= 0 || scale <= 0) return false;
+    const ratio = scale / this.anchorScale;
+    if (!Number.isFinite(ratio) || ratio < MIN_VIEWPORT_ZOOM_RATIO || ratio > MAX_VIEWPORT_ZOOM_RATIO) {
+      return false;
+    }
+    const minX = -this.layout.marginX + VIEWPORT_CORNER_SAFETY_PX;
+    const maxX = viewWidth + this.layout.marginX - VIEWPORT_CORNER_SAFETY_PX;
+    const minY = -this.layout.marginY + VIEWPORT_CORNER_SAFETY_PX;
+    const maxY = viewHeight + this.layout.marginY - VIEWPORT_CORNER_SAFETY_PX;
+    const corners: [number, number][] = [
+      [0, 0],
+      [viewWidth, 0],
+      [0, viewHeight],
+      [viewWidth, viewHeight],
+    ];
+    for (const [vx, vy] of corners) {
+      const ax = (vx - offsetX) / ratio + this.anchorOffsetX;
+      const ay = (vy - offsetY) / ratio + this.anchorOffsetY;
+      if (ax < minX || ax > maxX || ay < minY || ay > maxY) {
+        return false;
+      }
+    }
+    return true;
   }
 
   prepareCanvas(
@@ -175,6 +218,34 @@ export class PanSnapshotCache {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, targetWidthPx, targetHeightPx);
     ctx.drawImage(this.canvas, destX, destY, drawW, drawH);
+    ctx.restore();
+    return true;
+  }
+
+  blitViewportTo(
+    ctx: CanvasRenderingContext2D,
+    targetWidthPx: number,
+    targetHeightPx: number,
+    dpr: number,
+    offsetX: number,
+    offsetY: number,
+    scale: number
+  ): boolean {
+    if (!this.canvas || !this.layout || this.anchorScale <= 0 || scale <= 0) return false;
+    const ratio = scale / this.anchorScale;
+    if (Math.abs(ratio - 1) < 1e-6) {
+      return this.blitTo(ctx, targetWidthPx, targetHeightPx, dpr, offsetX, offsetY);
+    }
+    const exactW = this.layout.pixelWidth / this.layout.effectiveDpr;
+    const exactH = this.layout.pixelHeight / this.layout.effectiveDpr;
+    const drawX = (-this.layout.marginX - this.anchorOffsetX) * ratio + offsetX;
+    const drawY = (-this.layout.marginY - this.anchorOffsetY) * ratio + offsetY;
+    const drawW = exactW * ratio;
+    const drawH = exactH * ratio;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, targetWidthPx / dpr, targetHeightPx / dpr);
+    ctx.drawImage(this.canvas, drawX, drawY, drawW, drawH);
     ctx.restore();
     return true;
   }

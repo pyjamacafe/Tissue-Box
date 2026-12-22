@@ -615,6 +615,7 @@ export interface AppSettings {
   tabbedSwipeRightSecondaryAction?: TabbedSwipeAction;
   touchPanMode?: CanvasTouchPanMode;
   showToolPointerShadow?: boolean;
+  showZoomIndicator?: boolean;
   enableShapeDetection?: boolean;
   strokeSmoothing?: number;
   enableDiagnosticLogs?: boolean;
@@ -945,6 +946,7 @@ export function defaultAppSettings(): AppSettings {
     tabbedSwipeRightSecondaryAction: 'none',
     touchPanMode: 'singleFinger',
     showToolPointerShadow: false,
+    showZoomIndicator: true,
     enableShapeDetection: true,
     strokeSmoothing: DEFAULT_STROKE_SMOOTHING,
     enableDiagnosticLogs: false,

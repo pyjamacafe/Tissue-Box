@@ -235,23 +235,43 @@ const ZoomIndicatorPill: React.FC<{ showWelcome: boolean }> = React.memo(({ show
       hasPDF: s.pdfDocument !== null,
       isPDFZoomLocked: s.isPDFZoomLocked,
       toolbarDockEdge: s.appSettings.toolbarDockEdge,
+      showZoomIndicator: s.appSettings.showZoomIndicator !== false,
     }),
     shallowEqual
   );
   const [visible, setVisible] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
+  const prevZoomRef = useRef<{ scale: number; trigger: number }>({
+    scale: zoom.zoomDisplayScale,
+    trigger: zoom.zoomHUDTriggerCount,
+  });
 
   useEffect(() => {
-    if (showWelcome) return;
+    const prev = prevZoomRef.current;
+    const zoomChanged =
+      prev.scale !== zoom.zoomDisplayScale || prev.trigger !== zoom.zoomHUDTriggerCount;
+    prevZoomRef.current = {
+      scale: zoom.zoomDisplayScale,
+      trigger: zoom.zoomHUDTriggerCount,
+    };
+    if (!zoom.showZoomIndicator) {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      setVisible(false);
+      return;
+    }
+    if (!zoomChanged || showWelcome) return;
     setVisible(true);
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
-    hideTimerRef.current = window.setTimeout(() => setVisible(false), 2500);
+    hideTimerRef.current = window.setTimeout(() => setVisible(false), 2200);
     return () => {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     };
-  }, [zoom.zoomDisplayScale, zoom.zoomHUDTriggerCount, showWelcome]);
+  }, [zoom.zoomDisplayScale, zoom.zoomHUDTriggerCount, zoom.showZoomIndicator, showWelcome]);
 
-  if (!visible || (!zoom.isToolbarVisible && !zoom.isToolbarTucked)) return null;
+  if (!zoom.showZoomIndicator || !visible || (!zoom.isToolbarVisible && !zoom.isToolbarTucked)) return null;
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);

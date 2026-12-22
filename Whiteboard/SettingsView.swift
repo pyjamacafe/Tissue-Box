@@ -647,6 +647,16 @@ struct SettingsView: View {
                 .foregroundColor(.secondary)
         }
 
+        Section {
+            Toggle("Show Zoom Indicator", isOn: $model.appSettings.showZoomIndicator)
+        } header: {
+            Text("Zoom Indicator")
+        } footer: {
+            Text("Briefly shows the zoom percentage and lock controls while zooming.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+
         #if os(iOS)
         Section {
             Picker("", selection: $model.appSettings.touchPanMode) {

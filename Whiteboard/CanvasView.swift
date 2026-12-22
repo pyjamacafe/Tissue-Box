@@ -969,7 +969,13 @@ class CanvasGridView: UIView {
         renderBackground(in: ctx, rect: rect, offset: effectiveOffset, scale: scale)
     }
 
-    func renderBackground(in ctx: CGContext, rect: CGRect, offset effectiveOffset: CGSize, scale renderScale: CGFloat) {
+    func renderBackground(
+        in ctx: CGContext,
+        rect: CGRect,
+        offset effectiveOffset: CGSize,
+        scale renderScale: CGFloat,
+        displayScale: CGFloat? = nil
+    ) {
         guard let model = model, renderScale > 0 else { return }
 
         let isDark = model.appSettings.isDarkMode
@@ -990,6 +996,7 @@ class CanvasGridView: UIView {
         ctx.fill(rect)
 
         let spacing: CGFloat = CGFloat(AppSettings.clampedCanvasBackgroundSize(model.appSettings.canvasBackgroundSize))
+        let resolvedDisplayScale = displayScale ?? (contentScaleFactor > 0 ? contentScaleFactor : UIScreen.main.scale)
         if model.appSettings.canvasBackground == .dots {
             let viewSpacing = spacing * renderScale
             let viewRadius = max(1.5, renderScale)
@@ -1003,6 +1010,50 @@ class CanvasGridView: UIView {
             ) {
                 return
             }
+        } else if model.appSettings.canvasBackground == .ruled {
+            let viewSpacing = spacing * renderScale
+            let thickness = BackgroundLineGeometry.lineThickness(displayScale: resolvedDisplayScale)
+            let origins = BackgroundLineGeometry.snappedLineOrigins(
+                offset: effectiveOffset.height - rect.minY,
+                span: rect.height,
+                spacing: viewSpacing,
+                displayScale: resolvedDisplayScale
+            )
+            ctx.setFillColor(fg.cgColor)
+            for y in origins {
+                ctx.fill(CGRect(x: rect.minX, y: rect.minY + y, width: rect.width, height: thickness))
+            }
+            return
+        } else if model.appSettings.canvasBackground == .grid {
+            let viewSpacing = spacing * renderScale
+            let thickness = BackgroundLineGeometry.lineThickness(displayScale: resolvedDisplayScale)
+            let xs = BackgroundLineGeometry.snappedStrokeCenters(
+                offset: effectiveOffset.width - rect.minX,
+                span: rect.width,
+                spacing: viewSpacing,
+                displayScale: resolvedDisplayScale
+            )
+            let ys = BackgroundLineGeometry.snappedStrokeCenters(
+                offset: effectiveOffset.height - rect.minY,
+                span: rect.height,
+                spacing: viewSpacing,
+                displayScale: resolvedDisplayScale
+            )
+            ctx.saveGState()
+            ctx.setStrokeColor(gridFg.cgColor)
+            ctx.setLineWidth(thickness)
+            ctx.setLineDash(phase: 0, lengths: [3, 6])
+            for x in xs {
+                ctx.move(to: CGPoint(x: rect.minX + x, y: rect.minY))
+                ctx.addLine(to: CGPoint(x: rect.minX + x, y: rect.maxY))
+            }
+            for y in ys {
+                ctx.move(to: CGPoint(x: rect.minX, y: rect.minY + y))
+                ctx.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + y))
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+            return
         }
 
         ctx.saveGState()
@@ -2397,7 +2448,13 @@ class DrawingCanvasView: UIView {
                 UIGraphicsPushContext(offCtx)
                 defer { UIGraphicsPopContext() }
                 let snapRect = CGRect(origin: .zero, size: snapSize)
-                self.gridView.renderBackground(in: offCtx, rect: snapRect, offset: snapOffset, scale: snapScale)
+                self.gridView.renderBackground(
+                    in: offCtx,
+                    rect: snapRect,
+                    offset: snapOffset,
+                    scale: snapScale,
+                    displayScale: self.contentScaleFactor
+                )
                 self.committedLayer.renderCommitted(
                     in: offCtx,
                     rect: snapRect,
@@ -4845,7 +4902,8 @@ private struct BackgroundGridCanvas: View {
             guard background != .none else { return }
 
             let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
-            if let tile = tileCache.tile(
+            if background == .dots,
+               let tile = tileCache.tile(
                 background: background,
                 isDarkMode: isDarkMode,
                 isWarmPaper: isWarmPaper,
@@ -4870,8 +4928,30 @@ private struct BackgroundGridCanvas: View {
             switch background {
             case .none: break
             case .grid:
-                let gridPath = gridLines(spacing: spacing, size: size, offset: offset)
-                context.stroke(gridPath, with: .color(gridFg), style: StrokeStyle(lineWidth: 0.65, dash: [3, 6]))
+                let thickness = BackgroundLineGeometry.lineThickness(displayScale: backingScale)
+                let xs = BackgroundLineGeometry.snappedStrokeCenters(
+                    offset: offset.width,
+                    span: size.width,
+                    spacing: spacing,
+                    displayScale: backingScale
+                )
+                let ys = BackgroundLineGeometry.snappedStrokeCenters(
+                    offset: offset.height,
+                    span: size.height,
+                    spacing: spacing,
+                    displayScale: backingScale
+                )
+                let gridPath = Path { path in
+                    for x in xs {
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    for y in ys {
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                }
+                context.stroke(gridPath, with: .color(gridFg), style: StrokeStyle(lineWidth: thickness, dash: [3, 6]))
             case .dots:
                 let dotCGColor: CGColor
                 if isDarkMode {
@@ -4898,8 +4978,19 @@ private struct BackgroundGridCanvas: View {
                     context.fill(dotsPath, with: .color(fg))
                 }
             case .ruled:
-                let ruledPath = ruledLines(spacing: spacing, size: size, offset: offset)
-                context.stroke(ruledPath, with: .color(fg), lineWidth: 0.5)
+                let thickness = BackgroundLineGeometry.lineThickness(displayScale: backingScale)
+                let ys = BackgroundLineGeometry.snappedLineOrigins(
+                    offset: offset.height,
+                    span: size.height,
+                    spacing: spacing,
+                    displayScale: backingScale
+                )
+                let ruledPath = Path { path in
+                    for y in ys {
+                        path.addRect(CGRect(x: 0, y: y, width: size.width, height: thickness))
+                    }
+                }
+                context.fill(ruledPath, with: .color(fg))
             }
         }
     }
@@ -5047,16 +5138,22 @@ private struct CommittedStrokesCanvas: View {
                 guard isPanning, liveHighlighter == nil, !liveTransformActive, !isEditingText else {
                     return false
                 }
-                if model.isPDFMode { return true }
+                if model.isPDFMode || panSnapshotCache.hasCachedSnapshot { return true }
                 model.spatialGrid.sync(with: model.strokes)
-                let visibleStrokeCount = model.spatialGrid.queryIndices(in: visibleCanvasRect).count
+                let visibleIndices = model.spatialGrid.queryIndices(in: visibleCanvasRect)
+                var visiblePointCount = 0
+                for idx in visibleIndices {
+                    visiblePointCount += model.strokes[idx].points.count
+                    if visiblePointCount >= 3000 { break }
+                }
                 return PanOverscanLayout.shouldUseSnapshot(
-                    visibleStrokeCount: visibleStrokeCount,
+                    visibleStrokeCount: visibleIndices.count,
                     shapeCount: model.shapes.count,
                     fillCount: model.fills.count,
                     imageCount: model.placedImages.count,
                     textCount: model.textLabels.count,
-                    isPDFMode: model.isPDFMode
+                    isPDFMode: model.isPDFMode,
+                    visiblePointCount: visiblePointCount
                 )
             }()
 
@@ -5073,29 +5170,38 @@ private struct CommittedStrokesCanvas: View {
                     pdfScrollMode: model.pdfDocument?.scrollMode,
                     pdfAppearance: model.pdfDocument?.appearance,
                     liveTransformActive: liveTransformActive,
-                    scale: safeScale,
+                    scale: 1.0,
                     viewSize: size,
                     displayScale: backingScale
                 )
-                if let snap = panSnapshotCache.resolveSnapshot(
+                if let resolved = panSnapshotCache.resolveViewportSnapshot(
                     signature: sig,
                     currentOffset: offset,
+                    currentScale: safeScale,
                     viewSize: size,
                     displayScale: backingScale,
-                    render: { offCtx, snapOffset, snapSize in
+                    render: { offCtx, snapOffset, snapSize, snapScale in
                         renderCommittedScene(
                             in: offCtx,
                             size: snapSize,
                             offset: snapOffset,
-                            safeScale: safeScale,
+                            safeScale: snapScale,
                             backingScale: backingScale,
                             liveHighlighter: nil
                         )
                     }
                 ) {
+                    let drawRect = ViewportZoomMath.snapshotDrawRect(
+                        anchorOffset: resolved.anchorOffset,
+                        anchorScale: resolved.anchorScale,
+                        currentOffset: offset,
+                        currentScale: safeScale,
+                        layout: resolved.layout,
+                        displayScale: backingScale
+                    )
                     context.draw(
-                        Image(decorative: snap.image, scale: snap.effectiveScale),
-                        in: snap.drawRect
+                        Image(decorative: resolved.image, scale: resolved.layout.effectiveScale),
+                        in: drawRect
                     )
                     return
                 }
@@ -6089,11 +6195,14 @@ struct CanvasView: View {
     private func wireScrollCoalescer() {
         scrollCoalescer.onFlush = { delta, zoom in
             if let z = zoom {
-                releasePanSnapshotNow()
+                if !viewport.isInteractivePanning {
+                    viewport.isInteractivePanning = true
+                }
                 applyMacZoom(factor: z.factor, anchorInView: z.anchor)
+                schedulePanSettle(delay: 0.12)
             }
             if delta.width != 0 || delta.height != 0 {
-                if !viewport.isInteractivePanning && zoom == nil {
+                if !viewport.isInteractivePanning {
                     viewport.isInteractivePanning = true
                 }
                 viewport.offset = CGSize(
@@ -6861,6 +6970,13 @@ struct CanvasView: View {
                 let factor = max(0.5, min(2.0, 1.0 + event.scrollingDeltaY * 0.01))
                 let cursorInView = macCanvasCursorPoint(from: event, in: win)
                 scrollCoalescer.enqueueZoom(factor: factor, anchor: cursorInView, in: hostingCanvasView)
+                let isZoomEnd = event.phase == .ended || event.phase == .cancelled
+                    || event.momentumPhase == .ended || event.momentumPhase == .cancelled
+                if isZoomEnd {
+                    settleInteractivePanNow()
+                } else {
+                    schedulePanSettle(delay: 0.12)
+                }
                 return model.isEditingText ? event : nil
             }
             sceneAnimator.stop()
@@ -6951,6 +7067,12 @@ struct CanvasView: View {
             let factor = max(0.5, min(2.0, 1.0 + event.magnification))
             let cursorInView = macCanvasCursorPoint(from: event, in: win)
             scrollCoalescer.enqueueZoom(factor: factor, anchor: cursorInView, in: hostingCanvasView)
+            let isZoomEnd = event.phase == .ended || event.phase == .cancelled
+            if isZoomEnd {
+                settleInteractivePanNow()
+            } else {
+                schedulePanSettle(delay: 0.12)
+            }
             return nil
         }
 

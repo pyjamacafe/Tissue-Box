@@ -110,6 +110,30 @@ enum ViewportZoomMath {
             height: snapToPixels(offset.height, displayScale: displayScale)
         )
     }
+
+    static func snapshotDrawRect(
+        anchorOffset: CGSize,
+        anchorScale: CGFloat,
+        currentOffset: CGSize,
+        currentScale: CGFloat,
+        layout: PanOverscanLayout,
+        displayScale: CGFloat
+    ) -> CGRect {
+        let safeAnchor = max(anchorScale, 0.01)
+        let safeCurrent = max(currentScale, 0.01)
+        let ratio = safeCurrent / safeAnchor
+        let exactW = CGFloat(layout.pixelWidth) / layout.effectiveScale
+        let exactH = CGFloat(layout.pixelHeight) / layout.effectiveScale
+        let rawX = (-layout.marginX - anchorOffset.width) * ratio + currentOffset.width
+        let rawY = (-layout.marginY - anchorOffset.height) * ratio + currentOffset.height
+        if abs(ratio - 1.0) < 1e-6 {
+            let safeDisplay = min(max(displayScale, 1.0), 3.0)
+            let snappedX = (rawX * safeDisplay).rounded() / safeDisplay
+            let snappedY = (rawY * safeDisplay).rounded() / safeDisplay
+            return CGRect(x: snappedX, y: snappedY, width: exactW, height: exactH)
+        }
+        return CGRect(x: rawX, y: rawY, width: exactW * ratio, height: exactH * ratio)
+    }
 }
 
 // MARK: - Pan Overscan Layout
@@ -189,9 +213,10 @@ struct PanOverscanLayout: Equatable, Sendable {
         imageCount: Int,
         textCount: Int,
         isPDFMode: Bool,
-        threshold: Int = 250
+        threshold: Int = 250,
+        visiblePointCount: Int = 0
     ) -> Bool {
-        if isPDFMode || imageCount >= 6 {
+        if isPDFMode || imageCount >= 6 || visiblePointCount >= 3000 {
             return true
         }
         let weightedCost = visibleStrokeCount + shapeCount * 2 + fillCount * 3 + textCount * 2 + imageCount * 25
@@ -329,6 +354,8 @@ final class OverscanPanSnapshotCache {
     private var anchorScale: CGFloat = 1.0
     private var layout: PanOverscanLayout?
     private var signature: Signature?
+
+    var hasCachedSnapshot: Bool { snapshotImage != nil }
 
     func invalidate() {
         snapshotImage = nil
@@ -610,12 +637,12 @@ final class BackgroundGridTileCache {
                 }
             }
         case .ruled:
-            ctx.setStrokeColor(fgColor)
-            ctx.setLineWidth(0.5)
-            let y = 0.25
-            ctx.move(to: CGPoint(x: 0, y: y))
-            ctx.addLine(to: CGPoint(x: clampedSpacing, y: y))
-            ctx.strokePath()
+            // Draw an exact 1-physical-pixel horizontal band centered inside the tile so it never bleeds across row 0.
+            let rowPx = max(0, targetPx / 2)
+            let yPt = (CGFloat(rowPx) / CGFloat(targetPx)) * clampedSpacing
+            let lineH = clampedSpacing / CGFloat(targetPx)
+            ctx.setFillColor(fgColor)
+            ctx.fill(CGRect(x: 0, y: yPt, width: clampedSpacing, height: lineH))
         case .grid:
             // Choose an integer number of dash periods per cell so dashes repeat seamlessly at intersections.
             let k = max(1, Int((clampedSpacing / 9.0).rounded()))
@@ -647,5 +674,57 @@ final class BackgroundGridTileCache {
         cachedKey = key
         cachedEntry = exactEntry
         return exactEntry
+    }
+}
+
+// MARK: - Pixel-Snapped Background Line Geometry
+
+/// Produces integer device-pixel-aligned line positions so ruled and grid backgrounds
+/// render with uniform 1-physical-pixel thickness and zero moiré at any zoom level.
+enum BackgroundLineGeometry {
+    static func lineThickness(displayScale: CGFloat) -> CGFloat {
+        1.0 / min(max(displayScale, 1.0), 3.0)
+    }
+
+    static func snappedLineOrigins(
+        offset: CGFloat,
+        span: CGFloat,
+        spacing: CGFloat,
+        displayScale: CGFloat
+    ) -> [CGFloat] {
+        guard spacing.isFinite, span.isFinite, offset.isFinite, spacing > 0.5, span > 0 else {
+            return []
+        }
+        let safeDisplay = min(max(displayScale, 1.0), 3.0)
+        let rem = offset.truncatingRemainder(dividingBy: spacing)
+        var pos = rem < 0 ? rem + spacing : rem
+        var origins: [CGFloat] = []
+        origins.reserveCapacity(min(512, Int(ceil(span / spacing)) + 1))
+        var lastPx: Int?
+        while pos < span {
+            let px = Int(floor(pos * safeDisplay))
+            if px != lastPx {
+                origins.append(CGFloat(px) / safeDisplay)
+                lastPx = px
+            }
+            pos += spacing
+        }
+        return origins
+    }
+
+    static func snappedStrokeCenters(
+        offset: CGFloat,
+        span: CGFloat,
+        spacing: CGFloat,
+        displayScale: CGFloat
+    ) -> [CGFloat] {
+        let safeDisplay = min(max(displayScale, 1.0), 3.0)
+        let halfPx = 0.5 / safeDisplay
+        return snappedLineOrigins(
+            offset: offset,
+            span: span,
+            spacing: spacing,
+            displayScale: safeDisplay
+        ).map { $0 + halfPx }
     }
 }

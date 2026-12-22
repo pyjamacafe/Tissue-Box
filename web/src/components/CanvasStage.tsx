@@ -801,16 +801,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       viewportSettleTimerRef.current = null;
     }
     const next = vpOverride ?? viewportRef.current;
-    const isOneToOneNonPDFPan =
-      !pdfDocRef.current &&
-      Math.abs(next.scale - settledViewportRef.current.scale) < 1e-6;
+    const isNonPDF = !pdfDocRef.current;
     if (panCacheIdleTimerRef.current !== null) {
       window.clearTimeout(panCacheIdleTimerRef.current);
       panCacheIdleTimerRef.current = null;
     }
     const hadPanSnapshot = panSnapshotCacheRef.current.hasSnapshot;
     panSnapshotCacheRef.current.invalidate();
-    if (isOneToOneNonPDFPan && hadPanSnapshot) {
+    if (isNonPDF && hadPanSnapshot) {
       paintCommittedRef.current(next, { interactivePan: false });
     }
     viewportRef.current = next;
@@ -845,14 +843,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         return;
       }
 
-      const isPurePan =
-        Math.abs(nextVp.scale - settledViewportRef.current.scale) < 1e-6 &&
+      const isInteractiveViewport =
         !s.currentStroke?.isHighlighter &&
         !drawingStore.liveSelectionTransform;
 
-      // Immediately repaint Layers 1, 2 (overscanned snapshot during pure pan), and 3 (skipped when idle)
+      // Immediately repaint Layers 1, 2 (overscanned snapshot during interactive pan/zoom), and 3 (skipped when idle)
       paintBgRef.current(nextVp);
-      paintCommittedRef.current(nextVp, { interactivePan: isPurePan });
+      paintCommittedRef.current(nextVp, { interactivePan: isInteractiveViewport });
       const hasLiveContent =
         Boolean(s.currentStroke && !s.currentStroke.isHighlighter) ||
         Boolean(s.currentShape) ||
@@ -1963,20 +1960,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       const shouldUseSnapshot = (() => {
         if (!baseCanUseSnapshot) return false;
         if (pdfDoc) return true;
+        if (opts?.interactivePan && panSnapshotCacheRef.current.hasSnapshot) return true;
         drawingStore.spatialGrid.sync(s.strokes);
-        const visibleStrokeCount = drawingStore.spatialGrid.queryIndices(visibleRect).length;
+        const visibleIndices = drawingStore.spatialGrid.queryIndices(visibleRect);
+        let visiblePointCount = 0;
+        for (const idx of visibleIndices) {
+          visiblePointCount += s.strokes[idx].points.length;
+          if (visiblePointCount >= 3000) break;
+        }
         return shouldUsePanSnapshot({
-          visibleStrokeCount,
+          visibleStrokeCount: visibleIndices.length,
           shapeCount: s.shapes.length,
           fillCount: s.fills.length,
           imageCount: s.placedImages.length,
           textCount: s.textLabels.length,
           isPDFMode: Boolean(pdfDoc),
+          visiblePointCount,
         });
       })();
       const canUsePanSnapshot = baseCanUseSnapshot && shouldUseSnapshot;
       const cache = panSnapshotCacheRef.current;
-      const snapshotSig = canUsePanSnapshot
+      const viewportSnapshotSig = canUsePanSnapshot
         ? [
             s.committedRevision,
             pdfTileRevision,
@@ -1987,7 +1991,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
             pdfDoc ? `${pdfDoc.scrollMode}|${pdfDoc.appearance}|${pdfDoc.pageSizes.length}` : 'wb',
             s.pdfSearchMatches.length,
             s.pdfActiveSearchMatchIndex,
-            Math.round(safeScale * 10000),
             Math.round(sz.width),
             Math.round(sz.height),
             Math.round(dpr * 100),
@@ -1999,17 +2002,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
         cache.hasSnapshot &&
         cache.currentLayout !== null &&
         Math.abs(cache.currentLayout.effectiveDpr - dpr) < 1e-3 &&
-        cache.isValidFor(snapshotSig, vp.offsetX, vp.offsetY, safeScale);
+        Math.abs(cache.currentAnchorScale - safeScale) < 1e-6 &&
+        cache.isValidFor(viewportSnapshotSig, vp.offsetX, vp.offsetY, safeScale);
 
       if (canUsePanSnapshot && (opts?.interactivePan || hasWarmOneToOneSnapshot)) {
-        if (cache.isValidFor(snapshotSig, vp.offsetX, vp.offsetY, safeScale)) {
-          if (cache.blitTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY)) {
+        if (
+          cache.isValidForViewport(
+            viewportSnapshotSig,
+            vp.offsetX,
+            vp.offsetY,
+            safeScale,
+            sz.width,
+            sz.height
+          )
+        ) {
+          if (cache.blitViewportTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY, safeScale)) {
             return;
           }
         }
         const prepared = opts?.interactivePan
           ? cache.prepareCanvas(
-              snapshotSig,
+              viewportSnapshotSig,
               vp.offsetX,
               vp.offsetY,
               safeScale,
@@ -2168,7 +2181,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
               });
             }
             snapCtx.restore();
-            if (cache.blitTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY)) {
+            if (cache.blitViewportTo(ctx, w, h, dpr, vp.offsetX, vp.offsetY, safeScale)) {
               return;
             }
           }
@@ -2176,7 +2189,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = React.memo(({
       } else if (
         !canUsePanSnapshot ||
         Boolean(pdfDoc) ||
-        (cache.hasSnapshot && !cache.isValidFor(snapshotSig, vp.offsetX, vp.offsetY, safeScale))
+        (cache.hasSnapshot && !cache.isValidFor(viewportSnapshotSig, vp.offsetX, vp.offsetY, safeScale))
       ) {
         cache.invalidate();
       }
