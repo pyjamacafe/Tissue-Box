@@ -4957,8 +4957,8 @@ private struct ContentMoreSidebarView: View {
     let onPerformAction: (ToolbarItemID) -> Void
     let onCustomizeToolbar: () -> Void
 
-    private static let toolGridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
     private static let editGridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    private static let twoColGridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 2)
 
     private func shortTitle(for item: ToolbarItemID) -> String {
         switch item {
@@ -4978,12 +4978,116 @@ private struct ContentMoreSidebarView: View {
         }
     }
 
+    private func dockIconName(for edge: ToolbarDockEdge) -> String {
+        switch edge {
+        case .top: return "rectangle.topthird.inset.filled"
+        case .bottom: return "rectangle.bottomthird.inset.filled"
+        case .left: return "rectangle.leadingthird.inset.filled"
+        case .right: return "rectangle.trailingthird.inset.filled"
+        }
+    }
+
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 11, weight: .semibold))
             .foregroundColor(.secondary)
             .textCase(.uppercase)
             .tracking(0.5)
+    }
+
+    private func subLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundColor(.secondary)
+    }
+
+    private func sidebarChipButton(
+        title: String,
+        systemImage: String,
+        isActive: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 7)
+            .background(isActive ? Color.accentColor : Color.primary.opacity(0.07))
+            .foregroundColor(isActive ? .white : (isDisabled ? .secondary.opacity(0.45) : .primary))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .pencilHoverEffect(cornerRadius: 9)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .pointingHand()
+    }
+
+    private func sidebarRowButton(
+        title: String,
+        systemImage: String,
+        isDestructive: Bool = false,
+        isDisabled: Bool = false,
+        shortcut: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12.5, weight: isDestructive ? .semibold : .medium))
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12.5, weight: isDestructive ? .semibold : .medium))
+                Spacer()
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(isDestructive ? Color.red.opacity(isDisabled ? 0.05 : 0.12) : Color.primary.opacity(0.07))
+            .foregroundColor(isDestructive ? (isDisabled ? .red.opacity(0.4) : .red) : (isDisabled ? .secondary.opacity(0.45) : .primary))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .pencilHoverEffect(cornerRadius: 10)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .pointingHand()
+    }
+
+    private func sidebarToggleRow(
+        title: String,
+        systemImage: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: .medium))
+                .frame(width: 18)
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel(title)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     var body: some View {
@@ -5053,31 +5157,16 @@ private struct ContentMoreSidebarView: View {
     private func toolsSection(items: [ToolbarItemID]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Tools & Insert")
-            LazyVGrid(columns: Self.toolGridColumns, spacing: 6) {
+            LazyVGrid(columns: Self.editGridColumns, spacing: 6) {
                 ForEach(items) { item in
-                    let isActive = ContentView.isToolbarItemActive(item, model: model)
-                    Button {
+                    sidebarChipButton(
+                        title: shortTitle(for: item),
+                        systemImage: ContentView.dynamicIcon(for: item, model: model),
+                        isActive: ContentView.isToolbarItemActive(item, model: model)
+                    ) {
                         onClose()
                         onPerformAction(item)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: ContentView.dynamicIcon(for: item, model: model))
-                                .font(.system(size: 15, weight: .medium))
-                            Text(shortTitle(for: item))
-                                .font(.system(size: 10, weight: .medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(isActive ? Color.accentColor : Color.primary.opacity(0.07))
-                        .foregroundColor(isActive ? .white : .primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .pencilHoverEffect(cornerRadius: 10)
                     }
-                    .buttonStyle(.plain)
-                    .pointingHand()
                 }
             }
         }
@@ -5089,129 +5178,68 @@ private struct ContentMoreSidebarView: View {
             if !items.isEmpty {
                 LazyVGrid(columns: Self.editGridColumns, spacing: 6) {
                     ForEach(items) { item in
-                        let disabled = ContentView.isToolbarItemDisabled(item, model: model)
                         let closesOnTap = (item == .cut || item == .copy || item == .paste)
-                        Button {
+                        sidebarChipButton(
+                            title: shortTitle(for: item),
+                            systemImage: ContentView.dynamicIcon(for: item, model: model),
+                            isDisabled: ContentView.isToolbarItemDisabled(item, model: model)
+                        ) {
                             if closesOnTap { onClose() }
                             onPerformAction(item)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: ContentView.dynamicIcon(for: item, model: model))
-                                    .font(.system(size: 12, weight: .medium))
-                                Text(shortTitle(for: item))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.07))
-                            .foregroundColor(disabled ? .secondary.opacity(0.45) : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .pencilHoverEffect(cornerRadius: 9)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(disabled)
-                        .pointingHand()
                     }
                 }
             }
             if hasClear {
-                let disabled = ContentView.isToolbarItemDisabled(.clear, model: model)
-                Button {
+                sidebarRowButton(
+                    title: ContentView.moreMenuLabel(for: .clear, model: model),
+                    systemImage: "trash",
+                    isDestructive: true,
+                    isDisabled: ContentView.isToolbarItemDisabled(.clear, model: model)
+                ) {
                     onClose()
                     onPerformAction(.clear)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(ContentView.moreMenuLabel(for: .clear, model: model))
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.red.opacity(disabled ? 0.05 : 0.12))
-                    .foregroundColor(disabled ? .red.opacity(0.4) : .red)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .pencilHoverEffect(cornerRadius: 10)
                 }
-                .buttonStyle(.plain)
-                .disabled(disabled)
-                .pointingHand()
             }
         }
     }
 
     private func canvasSection(canvasActions: [ToolbarItemID]) -> some View {
         @Bindable var model = model
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Canvas")
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Background")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.secondary)
-                HStack(spacing: 6) {
-                    ForEach(CanvasBackground.allCases, id: \.self) { bg in
-                        let isActive = model.appSettings.canvasBackground == bg
-                        let label = bg == .none ? "Plain" : bg.rawValue.capitalized
-                        Button {
-                            model.appSettings.canvasBackground = bg
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: ContentView.iconName(bg))
-                                    .font(.system(size: 13.5, weight: .medium))
-                                Text(label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(isActive ? Color.accentColor : Color.primary.opacity(0.07))
-                            .foregroundColor(isActive ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .pencilHoverEffect(cornerRadius: 9)
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
+            subLabel("Background")
+            LazyVGrid(columns: Self.twoColGridColumns, spacing: 6) {
+                ForEach(CanvasBackground.allCases, id: \.self) { bg in
+                    let label = bg == .none ? "Plain" : bg.rawValue.capitalized
+                    sidebarChipButton(
+                        title: label,
+                        systemImage: ContentView.iconName(bg),
+                        isActive: model.appSettings.canvasBackground == bg
+                    ) {
+                        model.appSettings.canvasBackground = bg
                     }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Theme")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.secondary)
-                HStack(spacing: 6) {
-                    ForEach(ThemeMode.allCases, id: \.self) { mode in
-                        let isActive = model.appSettings.themeMode == mode
-                        Button {
-                            model.setThemeMode(mode)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: mode.systemImage)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                Text(mode.title)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(isActive ? Color.accentColor : Color.primary.opacity(0.07))
-                            .foregroundColor(isActive ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .pencilHoverEffect(cornerRadius: 9)
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHand()
+            subLabel("Theme")
+            LazyVGrid(columns: Self.editGridColumns, spacing: 6) {
+                ForEach(ThemeMode.allCases, id: \.self) { mode in
+                    sidebarChipButton(
+                        title: mode.title,
+                        systemImage: mode.systemImage,
+                        isActive: model.appSettings.themeMode == mode
+                    ) {
+                        model.setThemeMode(mode)
                     }
                 }
+            }
 
-                Toggle(isOn: Binding(
+            sidebarToggleRow(
+                title: "Warm Paper",
+                systemImage: "cup.and.saucer",
+                isOn: Binding(
                     get: { model.appSettings.isWarmPaper && !model.appSettings.isDarkMode },
                     set: { enabled in
                         if enabled && model.appSettings.isDarkMode {
@@ -5219,40 +5247,21 @@ private struct ContentMoreSidebarView: View {
                         }
                         model.appSettings.isWarmPaper = enabled
                     }
-                )) {
-                    Label("Warm Paper", systemImage: "cup.and.saucer")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-                .padding(.top, 2)
-            }
+                )
+            )
 
             if !canvasActions.isEmpty {
-                HStack(spacing: 6) {
+                subLabel("View & Board")
+                LazyVGrid(columns: Self.editGridColumns, spacing: 6) {
                     ForEach(canvasActions) { item in
-                        let disabled = ContentView.isToolbarItemDisabled(item, model: model)
-                        Button {
+                        sidebarChipButton(
+                            title: shortTitle(for: item),
+                            systemImage: ContentView.dynamicIcon(for: item, model: model),
+                            isDisabled: ContentView.isToolbarItemDisabled(item, model: model)
+                        ) {
                             if item == .renameTissue { onClose() }
                             onPerformAction(item)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: ContentView.dynamicIcon(for: item, model: model))
-                                    .font(.system(size: 12, weight: .medium))
-                                Text(shortTitle(for: item))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.07))
-                            .foregroundColor(disabled ? .secondary.opacity(0.45) : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .pencilHoverEffect(cornerRadius: 9)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(disabled)
-                        .pointingHand()
                     }
                 }
             }
@@ -5263,47 +5272,25 @@ private struct ContentMoreSidebarView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("File & Export")
             if hasOpen {
-                Button {
+                sidebarRowButton(
+                    title: "Open .wb…",
+                    systemImage: "folder"
+                ) {
                     onClose()
                     onPerformAction(.openFile)
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("Open .wb…")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.primary.opacity(0.07))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .pencilHoverEffect(cornerRadius: 10)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.primary)
-                .pointingHand()
             }
             if !exportItems.isEmpty {
-                HStack(spacing: 6) {
+                subLabel("Export As")
+                LazyVGrid(columns: Self.twoColGridColumns, spacing: 6) {
                     ForEach(exportItems) { item in
-                        Button {
+                        sidebarChipButton(
+                            title: shortTitle(for: item),
+                            systemImage: ContentView.dynamicIcon(for: item, model: model)
+                        ) {
                             onClose()
                             onPerformAction(item)
-                        } label: {
-                            Text(shortTitle(for: item))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(Color.primary.opacity(0.07))
-                                .foregroundColor(.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .pencilHoverEffect(cornerRadius: 9)
                         }
-                        .buttonStyle(.plain)
-                        .pointingHand()
                     }
                 }
             }
@@ -5315,183 +5302,105 @@ private struct ContentMoreSidebarView: View {
         return VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Quick Options")
             VStack(spacing: 6) {
-                Toggle(isOn: $model.appSettings.enableShapeDetection) {
-                    Label("Shape Detection", systemImage: "sparkles")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-
-                Toggle(isOn: $model.appSettings.revealSettingsOnSingleTap) {
-                    Label("Single-Tap Options", systemImage: "hand.tap")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-
-                Toggle(isOn: $model.appSettings.autoHideToolOptionsOnDraw) {
-                    Label("Auto-Hide Options", systemImage: "rectangle.compress.vertical")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-
-                Toggle(isOn: $model.appSettings.pencilOnly) {
-                    Label("Apple Pencil Only", systemImage: "applepencil")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
+                sidebarToggleRow(
+                    title: "Shape Detection",
+                    systemImage: "sparkles",
+                    isOn: $model.appSettings.enableShapeDetection
+                )
+                sidebarToggleRow(
+                    title: "Single-Tap Options",
+                    systemImage: "hand.tap",
+                    isOn: $model.appSettings.revealSettingsOnSingleTap
+                )
+                sidebarToggleRow(
+                    title: "Auto-Hide Options",
+                    systemImage: "rectangle.compress.vertical",
+                    isOn: $model.appSettings.autoHideToolOptionsOnDraw
+                )
+                sidebarToggleRow(
+                    title: "Apple Pencil Only",
+                    systemImage: "applepencil",
+                    isOn: $model.appSettings.pencilOnly
+                )
             }
 
-            HStack(spacing: 6) {
-                Button {
+            subLabel("Defaults")
+            LazyVGrid(columns: Self.twoColGridColumns, spacing: 6) {
+                sidebarChipButton(
+                    title: "Save Defaults",
+                    systemImage: "bookmark"
+                ) {
                     model.saveDefaults()
-                } label: {
-                    Label("Save Defaults", systemImage: "bookmark")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .pencilHoverEffect(cornerRadius: 9)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.primary)
-                .pointingHand()
-
                 if model.hasDefaults {
-                    Button {
+                    sidebarChipButton(
+                        title: "Restore",
+                        systemImage: "bookmark.fill"
+                    ) {
                         model.loadDefaults()
-                    } label: {
-                        Label("Restore", systemImage: "bookmark.fill")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.07))
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .pencilHoverEffect(cornerRadius: 9)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundColor(.primary)
-                    .pointingHand()
                 }
             }
-            .padding(.top, 2)
         }
     }
 
     private var toolbarAndAppSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        #if os(macOS)
+        let settingsShortcut: String? = "⌘,"
+        #else
+        let settingsShortcut: String? = nil
+        #endif
+        return VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Toolbar & App")
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Dock Position")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.secondary)
-                HStack(spacing: 5) {
-                    ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
-                        let isActive = model.appSettings.toolbarDockEdge == edge
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                model.appSettings.toolbarDockEdge = edge
-                            }
-                        } label: {
-                            Text(edge.rawValue)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(isActive ? Color.accentColor : Color.primary.opacity(0.07))
-                                .foregroundColor(isActive ? .white : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .pencilHoverEffect(cornerRadius: 8)
+            subLabel("Dock Position")
+            LazyVGrid(columns: Self.twoColGridColumns, spacing: 6) {
+                ForEach(ToolbarDockEdge.allCases, id: \.self) { edge in
+                    sidebarChipButton(
+                        title: edge.rawValue,
+                        systemImage: dockIconName(for: edge),
+                        isActive: model.appSettings.toolbarDockEdge == edge
+                    ) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            model.appSettings.toolbarDockEdge = edge
                         }
-                        .buttonStyle(.plain)
-                        .pointingHand()
                     }
                 }
             }
 
-            Button {
+            sidebarRowButton(
+                title: "Customize Toolbar…",
+                systemImage: "slider.horizontal.3"
+            ) {
                 onClose()
                 onCustomizeToolbar()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 18)
-                    Text("Customize Toolbar…")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(Color.primary.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .pencilHoverEffect(cornerRadius: 10)
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.primary)
-            .pointingHand()
 
-            Button {
+            sidebarRowButton(
+                title: "Settings…",
+                systemImage: "gearshape",
+                shortcut: settingsShortcut
+            ) {
                 onClose()
                 model.requestedSettingsTab = nil
                 model.showSettingsSheet = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 18)
-                    Text("Settings…")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(Color.primary.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .pencilHoverEffect(cornerRadius: 10)
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.primary)
-            .pointingHand()
 
-            HStack(spacing: 6) {
-                Button {
+            LazyVGrid(columns: Self.twoColGridColumns, spacing: 6) {
+                sidebarChipButton(
+                    title: "Help",
+                    systemImage: "questionmark.circle"
+                ) {
                     onClose()
                     model.showHelp = true
-                } label: {
-                    Label("Help", systemImage: "questionmark.circle")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .pencilHoverEffect(cornerRadius: 9)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.primary)
-                .pointingHand()
-
-                Button {
+                sidebarChipButton(
+                    title: "About",
+                    systemImage: "info.circle"
+                ) {
                     onClose()
                     model.showAbout = true
-                } label: {
-                    Label("About", systemImage: "info.circle")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .pencilHoverEffect(cornerRadius: 9)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.primary)
-                .pointingHand()
             }
         }
     }

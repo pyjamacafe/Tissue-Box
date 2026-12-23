@@ -2045,17 +2045,17 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                 {topTools.length > 0 && (
                   <section className="more-sidebar-section">
                     <div className="more-sidebar-section-title">Tools &amp; Insert</div>
-                    <div className="more-sidebar-tool-grid">
+                    <div className="more-sidebar-grid-3">
                       {topTools.map((id) => {
                         const active = isActive(id);
                         return (
                           <button
                             key={id}
                             type="button"
-                            className={`more-sidebar-tile ${active ? 'active' : ''}`}
+                            className={`more-sidebar-chip-btn ${active ? 'active' : ''}`}
                             onClick={() => performAction(id, true)}
                           >
-                            <Icon name={getIcon(id)} size={16} />
+                            <Icon name={getIcon(id)} size={13} />
                             <span>{shortLabel(id)}</span>
                           </button>
                         );
@@ -2103,7 +2103,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                 <section className="more-sidebar-section">
                   <div className="more-sidebar-section-title">Canvas</div>
                   <div className="more-sidebar-sublabel">Background</div>
-                  <div className="more-sidebar-seg-row">
+                  <div className="more-sidebar-grid-2">
                     {(['none', 'grid', 'dots', 'ruled'] as CanvasBackground[]).map((bg) => {
                       const active = state.appSettings.canvasBackground === bg;
                       const label = bg === 'none' ? 'Plain' : bg.charAt(0).toUpperCase() + bg.slice(1);
@@ -2111,10 +2111,10 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                         <button
                           key={bg}
                           type="button"
-                          className={`more-sidebar-tile compact ${active ? 'active' : ''}`}
+                          className={`more-sidebar-chip-btn ${active ? 'active' : ''}`}
                           onClick={() => drawingStore.setCanvasBackground(bg)}
                         >
-                          <Icon name={bg === 'none' ? 'plain' : bg} size={14} />
+                          <Icon name={bg === 'none' ? 'plain' : bg} size={13} />
                           <span>{label}</span>
                         </button>
                       );
@@ -2122,7 +2122,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                   </div>
 
                   <div className="more-sidebar-sublabel">Theme</div>
-                  <div className="more-sidebar-seg-row">
+                  <div className="more-sidebar-grid-3">
                     {(['light', 'dark', 'system'] as const).map((mode) => {
                       const active = state.appSettings.themeMode === mode;
                       const label = mode.charAt(0).toUpperCase() + mode.slice(1);
@@ -2147,26 +2147,30 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     </span>
                     <input
                       type="checkbox"
+                      className="settings-switch"
                       checked={Boolean(state.appSettings.isWarmPaper && !state.appSettings.isDarkMode)}
                       onChange={() => drawingStore.toggleWarmPaper()}
                     />
                   </label>
 
                   {canvasActions.length > 0 && (
-                    <div className="more-sidebar-seg-row">
-                      {canvasActions.map((id) => (
-                        <button
-                          key={id}
-                          type="button"
-                          className="more-sidebar-chip-btn"
-                          disabled={isDisabled(id)}
-                          onClick={() => performAction(id, id === 'renameTissue')}
-                        >
-                          <Icon name={getIcon(id)} size={13} />
-                          <span>{shortLabel(id)}</span>
-                        </button>
-                      ))}
-                    </div>
+                    <>
+                      <div className="more-sidebar-sublabel">View &amp; Board</div>
+                      <div className="more-sidebar-grid-3">
+                        {canvasActions.map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className="more-sidebar-chip-btn"
+                            disabled={isDisabled(id)}
+                            onClick={() => performAction(id, id === 'renameTissue')}
+                          >
+                            <Icon name={getIcon(id)} size={13} />
+                            <span>{shortLabel(id)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </section>
 
@@ -2184,18 +2188,22 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                       </button>
                     )}
                     {exportItems.length > 0 && (
-                      <div className="more-sidebar-seg-row">
-                        {exportItems.map((id) => (
-                          <button
-                            key={id}
-                            type="button"
-                            className="more-sidebar-chip-btn"
-                            onClick={() => performAction(id, true)}
-                          >
-                            <span>{shortLabel(id)}</span>
-                          </button>
-                        ))}
-                      </div>
+                      <>
+                        <div className="more-sidebar-sublabel">Export As</div>
+                        <div className="more-sidebar-grid-2">
+                          {exportItems.map((id) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className="more-sidebar-chip-btn"
+                              onClick={() => performAction(id, true)}
+                            >
+                              <Icon name={getIcon(id)} size={13} />
+                              <span>{shortLabel(id)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </section>
                 )}
@@ -2209,6 +2217,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     </span>
                     <input
                       type="checkbox"
+                      className="settings-switch"
                       checked={state.appSettings.enableShapeDetection !== false}
                       onChange={() =>
                         drawingStore.setAppSettings({
@@ -2224,6 +2233,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     </span>
                     <input
                       type="checkbox"
+                      className="settings-switch"
                       checked={Boolean(state.appSettings.revealSettingsOnSingleTap)}
                       onChange={() =>
                         drawingStore.setAppSettings({
@@ -2239,6 +2249,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     </span>
                     <input
                       type="checkbox"
+                      className="settings-switch"
                       checked={state.appSettings.autoHideToolOptionsOnDraw !== false}
                       onChange={() =>
                         drawingStore.setAppSettings({
@@ -2254,6 +2265,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     </span>
                     <input
                       type="checkbox"
+                      className="settings-switch"
                       checked={Boolean(state.appSettings.pencilOnly || state.sessionStylusMode)}
                       onChange={() => drawingStore.toggleStylusMode()}
                     />
@@ -2263,9 +2275,17 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                 <section className="more-sidebar-section">
                   <div className="more-sidebar-section-title">Toolbar &amp; App</div>
                   <div className="more-sidebar-sublabel">Dock Position</div>
-                  <div className="more-sidebar-seg-row">
+                  <div className="more-sidebar-grid-2">
                     {(['top', 'bottom', 'left', 'right'] as const).map((edge) => {
                       const active = state.appSettings.toolbarDockEdge === edge;
+                      const icon =
+                        edge === 'top'
+                          ? 'chevronUp'
+                          : edge === 'bottom'
+                          ? 'chevronDown'
+                          : edge === 'left'
+                          ? 'chevronLeft'
+                          : 'chevronRight';
                       return (
                         <button
                           key={edge}
@@ -2273,6 +2293,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                           className={`more-sidebar-chip-btn ${active ? 'active' : ''}`}
                           onClick={() => drawingStore.setAppSettings({ toolbarDockEdge: edge })}
                         >
+                          <Icon name={icon} size={13} />
                           <span>{edge.charAt(0).toUpperCase() + edge.slice(1)}</span>
                         </button>
                       );
@@ -2302,7 +2323,7 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo((props) => {
                     <span>Settings…</span>
                     <span className="more-sidebar-key">{modKey},</span>
                   </button>
-                  <div className="more-sidebar-seg-row">
+                  <div className="more-sidebar-grid-2">
                     <button
                       type="button"
                       className="more-sidebar-chip-btn"
